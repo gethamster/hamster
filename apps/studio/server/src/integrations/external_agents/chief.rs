@@ -300,7 +300,9 @@ async fn continuation(
 }
 
 /// Reduce one ask's turn (from `turn_range`) to an invocation status. A follow-up
-/// (`continueInvocationId`) is a new turn in the same conversation.
+/// (`continueInvocationId`) is a new turn in the same conversation. A failed turn's text is
+/// the sentence of a refusal Studio coded for the person, or a fixed line: the event's
+/// `message` is the agent's, and may be a provider's upstream text.
 pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Option<Value>) {
     // A failed turn ends the ask even though the session stays open for the next message.
     if let Some(failed) = turn
@@ -308,9 +310,7 @@ pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Optio
         .rev()
         .find(|e| matches!(e["type"].as_str(), Some("session.failed" | "turn.failed")))
     {
-        let text = failed["data"]["error"]["message"]
-            .as_str()
-            .or(failed["data"]["message"].as_str())
+        let text = crate::error::ModelRefusal::failed_turn_sentence(&failed["data"])
             .unwrap_or("Chief's turn failed.");
         return ("failed", Some(json!({"code":-32000,"message":text})));
     }
@@ -1027,20 +1027,48 @@ mod tests {
 
     #[test]
     fn a_failed_turn_fails_the_ask_while_the_session_waits() {
-        // The sequence a Chief turn records when its model call is aborted.
-        let events = vec![
-            json!({"type":"message.received"}),
-            json!({"type":"step.started"}),
-            json!({"type":"step.failed","data":{"code":"MODEL_CALL_FAILED","message":"model call aborted"}}),
-            json!({"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED","message":"model call aborted"}}),
-            json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
-        ];
+        // The sequence a Chief turn records when its model call fails. The ask's error is
+        // never the event's message (here a provider's upstream text), only a coded
+        // refusal's sentence or a fixed line.
+        let failed = |data: Value| {
+            status(
+                &[
+                    json!({"type":"message.received"}),
+                    json!({"type":"step.started"}),
+                    json!({"type":"step.failed","data":data.clone()}),
+                    json!({"type":"turn.failed","data":data}),
+                    json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+                ],
+                &[],
+            )
+        };
         assert_eq!(
-            status(&events, &[]),
+            failed(json!({"code":"MODEL_CALL_FAILED",
+                "message":"Upstream 429 from api.provider.example: org-7f3a quota exceeded"})),
             (
                 "failed",
-                Some(json!({"code":-32000,"message":"model call aborted"}))
+                Some(json!({"code":-32000,"message":"Chief's turn failed."}))
             )
+        );
+        let refused = crate::error::ModelRefusal::ConversationModelBudgetUsed;
+        let ask_error =
+            |sentence: &str| ("failed", Some(json!({"code":-32000,"message":sentence})));
+        assert_eq!(
+            failed(json!({"code":"MODEL_CALL_FAILED","message":"anything",
+                "details":{"personFacingReason":refused.code(),"retryable":true}})),
+            ask_error(refused.sentence())
+        );
+        // A failed session carries the reason the same way.
+        let session = [
+            json!({"type":"message.received"}),
+            json!({"type":"session.failed","data":{"code":"MODEL_CALL_FAILED","message":"anything",
+                "details":{"personFacingReason":refused.code()}}}),
+        ];
+        assert_eq!(status(&session, &[]), ask_error(refused.sentence()));
+        // An agent from before agent-harness level 2 sends Studio's sentence as the message.
+        assert_eq!(
+            failed(json!({"code":"MODEL_CALL_FAILED","message":refused.sentence()})),
+            ask_error(refused.sentence())
         );
     }
 
@@ -1165,7 +1193,7 @@ mod tests {
         let (start, end) = turn_range(&events, Some(received[1]), &[], 2).unwrap();
         let (state, error) = status(&events[start..end], &[]);
         assert_eq!(state, "failed");
-        assert_eq!(error.unwrap()["message"], "context forbidden");
+        assert_eq!(error.unwrap()["message"], "Chief's turn failed.");
     }
 
     #[test]
@@ -1193,7 +1221,10 @@ mod tests {
             json!({"type":"message.received"}),
             json!({"type":"session.failed","data":{"error":{"message":"boom"}}}),
         ];
-        assert_eq!(status(&failed, &[]).1.unwrap()["message"], "boom");
+        assert_eq!(
+            status(&failed, &[]).1.unwrap()["message"],
+            "Chief's turn failed."
+        );
     }
 
     /// Drive `settle` with scripted live-read signals and re-read results. A missing signal

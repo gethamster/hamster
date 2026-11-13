@@ -184,8 +184,8 @@ fn ingress_key(digest: &str) -> String {
     digest.trim().to_ascii_lowercase()
 }
 
-/// A tenant id as a log line or a reason may show it: escaped, so a line break or a quote
-/// in the configuration cannot forge a line, and at most 64 characters of it.
+/// An id or address as a log line or a reason may show it: escaped, so a line break or a
+/// quote in the configuration cannot forge a line, and at most 64 characters of it.
 pub(crate) fn label(id: &str) -> String {
     let mut label: String = id.chars().take(64).flat_map(char::escape_debug).collect();
     if id.chars().nth(64).is_some() {

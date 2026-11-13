@@ -454,7 +454,7 @@ async fn postgres_brokered_revoked_connection_stays_revoked() -> anyhow::Result<
         let refused = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope))
             .await
             .unwrap_err();
-        assert!(matches!(refused, AppError::Conflict(_)), "{refused:?}");
+        super::super::smoke::assert_refused(refused, "hosted_model_not_turned_on").await;
         assert_eq!(
             connection_rows(&pool, org).await?,
             vec![(derived, "revoked".to_owned(), false, 2, None)]
@@ -960,10 +960,7 @@ async fn postgres_occupied_derived_id_is_a_clear_refusal() -> anyhow::Result<()>
         let refused = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope))
             .await
             .unwrap_err();
-        assert!(
-            matches!(&refused, AppError::Conflict(message) if message == "Studio can’t add this organization’s AI model connection. Ask your instance operator."),
-            "{refused:?}"
-        );
+        super::super::smoke::assert_refused(refused, "platform_connection_not_added").await;
         let ours: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM model_connections WHERE org_id=$1 AND tenant_id=$2",
         )
@@ -1060,36 +1057,26 @@ async fn postgres_hosted_binding_refuses_a_selection_the_broker_cannot_serve() -
         let error = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope))
             .await
             .unwrap_err();
-        let AppError::Conflict(message) = error else {
-            panic!("{error:?}");
-        };
-        assert_eq!(
-            message,
-            "Studio can’t add this organization’s AI model connection. Ask your instance operator."
-        );
+        super::super::smoke::assert_refused(error, "platform_connection_not_added").await;
         refused(&logs, hand);
         let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
         assert_eq!(held, 0, "no permit for a connection the broker refuses");
 
-        // The derived connection exists but another is selected: an administrator can act.
+        // The derived connection exists but another is selected: Studio can't use the
+        // selected one, which only an operator's change to the installation or a database
+        // edit leaves behind.
         sqlx::query(insert)
             .bind(derived).bind(org).bind(&tenant).bind(PROVIDER).bind(cfg.binding.value()?).bind(false)
             .execute(&pool).await?;
         let error = execute(&state, &cfg, "budget.policy", &json!({"scope": scope}))
             .await
             .unwrap_err();
-        let AppError::Conflict(message) = error else {
-            panic!("{error:?}");
-        };
-        assert_eq!(
-            message,
-            "This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again."
-        );
+        super::super::smoke::assert_refused(error, "platform_connection_not_added").await;
         refused(&logs, hand);
         let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
         assert_eq!(held, 0);
 
-        // The administrator selects it again through the admin API; calls work.
+        // An organization administrator selects it again through the admin API; calls work.
         let selected = post(
             &app,
             &format!("/api/v1/organizations/{org}/model-connections/{derived}"),
@@ -1103,6 +1090,101 @@ async fn postgres_hosted_binding_refuses_a_selection_the_broker_cannot_serve() -
         let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
         assert_eq!(permit["connectionId"], json!(derived));
         assert!(!logs.take().contains("not the derived platform connection"));
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// Every state of an organization's Vertex rows answers the one sentence that names who can
+/// act. With the hosted binding only the derived connection is served, so any state other
+/// than it selected needs the operator's replacement procedure, and no selection names the
+/// people who run the installation.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_every_vertex_state_names_who_can_act() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_who_can_act", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        let (hosted, standalone) = (hosted(), brokered());
+        let tenant = hosted.admission.tenant.clone();
+        let derived = connections::platform_connection_id(&tenant, org, PROVIDER);
+        let hand = Uuid::new_v4();
+        let (operator, turn_on) = (
+            Some("platform_connection_not_added"),
+            Some("hosted_model_not_turned_on"),
+        );
+        // Each row is (id, state, selected).
+        type Rows<'a> = &'a [(Uuid, &'a str, bool)];
+        let cases: [(&str, &Config, Rows, Option<&str>); 11] = [
+            ("no row", &hosted, &[], None),
+            ("derived active and selected", &hosted, &[(derived, "active", true)], None),
+            (
+                "derived active, another selected",
+                &hosted,
+                &[(derived, "active", false), (hand, "active", true)],
+                operator,
+            ),
+            ("derived active, none selected", &hosted, &[(derived, "active", false)], turn_on),
+            ("derived revoked, none selected", &hosted, &[(derived, "revoked", false)], operator),
+            (
+                "derived revoked, another selected",
+                &hosted,
+                &[(derived, "revoked", false), (hand, "active", true)],
+                operator,
+            ),
+            ("hand-made only, active and selected", &hosted, &[(hand, "active", true)], operator),
+            ("hand-made only, active, not selected", &hosted, &[(hand, "active", false)], operator),
+            ("hand-made only, pending", &hosted, &[(hand, "pending", false)], operator),
+            (
+                "self-hosted: derived revoked, none selected",
+                &standalone,
+                &[(derived, "revoked", false)],
+                turn_on,
+            ),
+            (
+                "self-hosted: hand-made active, not selected",
+                &standalone,
+                &[(hand, "active", false)],
+                turn_on,
+            ),
+        ];
+        let insert = "INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,is_default) VALUES($1,$2,$3,$4,'platform','Studio Vertex',$5,$6,$7)";
+        for (name, cfg, rows, code) in cases {
+            sqlx::query("DELETE FROM model_connections WHERE org_id=$1")
+                .bind(org)
+                .execute(&pool)
+                .await?;
+            for &(row, row_state, selected) in rows {
+                sqlx::query(insert)
+                    .bind(row).bind(org).bind(&tenant).bind(PROVIDER).bind(row_state)
+                    .bind(cfg.binding.value()?).bind(selected)
+                    .execute(&pool).await?;
+            }
+            match (code, execute(&state, cfg, "budget.policy", &json!({"scope": scope})).await) {
+                (None, Ok(_)) => {
+                    // With no row, the call added the derived connection, selected; it never
+                    // adds one beside an existing Vertex row.
+                    let rows = connection_rows(&pool, org).await?;
+                    assert_eq!(rows.len(), 1, "{name}");
+                    assert_eq!((rows[0].0, rows[0].2), (derived, true), "{name}");
+                }
+                (Some(code), Err(error)) => {
+                    assert!(
+                        matches!(&error, AppError::ModelRefusal(refusal) if refusal.code() == code),
+                        "{name}: {error:?}"
+                    );
+                    super::super::smoke::assert_refused(error, code).await;
+                    assert_eq!(connection_rows(&pool, org).await?.len(), rows.len(), "{name}");
+                }
+                (code, answer) => panic!("{name}: expected {code:?}, got {answer:?}"),
+            }
+        }
         anyhow::Ok(())
     }
     .await;
@@ -1389,13 +1471,7 @@ async fn postgres_hosted_binding_names_the_operator_for_a_hand_enrolled_row() ->
         )
         .await
         .unwrap_err();
-        let AppError::Conflict(message) = error else {
-            panic!("{error:?}");
-        };
-        assert_eq!(
-            message,
-            "Studio can’t add this organization’s AI model connection. Ask your instance operator."
-        );
+        super::super::smoke::assert_refused(error, "platform_connection_not_added").await;
         let line = logs.take();
         assert!(
             line.contains("selected Vertex connection is not the derived platform connection")
@@ -1517,7 +1593,15 @@ async fn postgres_native_receipts_and_limits_charge_as_before() -> anyhow::Resul
         let mut large = reserve(&opened);
         large["inputBytes"] = json!(9000);
         let refused = execute(&state, &cfg, "budget.reserve", &large).await;
-        assert!(matches!(refused, Err(AppError::Forbidden)), "{refused:?}");
+        assert!(
+            matches!(
+                refused,
+                Err(AppError::ModelRefusal(
+                    crate::error::ModelRefusal::ModelRequestTooLarge
+                ))
+            ),
+            "{refused:?}"
+        );
         anyhow::Ok(())
     }
     .await;

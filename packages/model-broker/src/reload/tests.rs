@@ -1062,10 +1062,10 @@ async fn the_readiness_body_has_the_types_the_tenant_sync_reads() {
     assert_eq!(body.as_object().unwrap().len(), 3, "{body}");
 }
 
-/// An authority file rewritten in place, with the configuration unchanged, is read: its
+/// An authority file replaced by rename, with the configuration unchanged, is read: its
 /// tenant gets a new binding and new clients, and the other tenant is kept whole.
 #[tokio::test]
-async fn an_authority_file_rewritten_in_place_rebinds_only_its_tenant() {
+async fn an_authority_file_replaced_by_rename_rebinds_only_its_tenant() {
     let directory = tempfile::tempdir().unwrap();
     let path = write_config(
         directory.path(),

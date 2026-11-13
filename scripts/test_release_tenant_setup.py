@@ -14,7 +14,7 @@ import uuid
 
 import release_tenant_setup as setup
 
-REAL_ENROLL_BROKER = setup.enroll_broker
+REAL_WRITE_BROKER_ENTRY = setup.write_broker_entry
 
 
 class SetupTests(unittest.TestCase):
@@ -72,7 +72,7 @@ class SetupTests(unittest.TestCase):
             def verify_release(self):
                 test.verifies += 1
                 return {'digest':test.context['digest']}, []
-        broker = mock.patch.object(setup, 'enroll_broker', return_value={'revision':1})
+        broker = mock.patch.object(setup, 'write_broker_entry', return_value={'revision':1})
         broker.start()
         self.addCleanup(broker.stop)
         self.cluster = mock.patch.object(setup.kube, 'Cluster', Cluster)
@@ -255,14 +255,14 @@ class SetupTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         return cluster, namespace
 
-    def enroll(self, cluster):
-        return REAL_ENROLL_BROKER(self.context,self.config,cluster,self.directory,self.expires,Path('pinned-sre'),self.organization)
+    def write_entry(self, cluster):
+        return REAL_WRITE_BROKER_ENTRY(self.context,self.config,cluster,self.directory,self.expires,Path('pinned-sre'),self.organization)
 
     def test_broker_registration_preserves_other_tenant_and_retries_without_restart(self):
         cluster, _ = self.broker_cohort()
         prior = json.loads(base64.b64decode(self.objects['secret','model-broker-runtime']['data']['config.json']))
         encode=lambda b:base64.b64encode(b).decode()
-        result=self.enroll(cluster)
+        result=self.write_entry(cluster)
         parsed=json.loads(base64.b64decode(self.objects['secret','model-broker-runtime']['data']['config.json']))
         self.assertEqual(parsed['tenants'][0],prior['tenants'][0])
         derived=setup.model_connection_id(self.tenant,self.organization)
@@ -270,17 +270,17 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(parsed['tenants'][1]['connections'][0]['id'],derived)
         self.assertEqual((result['organization_id'],result['connection_id'],result['revision']),(self.organization,derived,1))
         self.calls=[]
-        self.enroll(cluster)
+        self.write_entry(cluster)
         self.assertFalse(any('patch' in c for c in self.calls))
         parsed['tenants'][1]['connections'][0]['id']='foreign'
         self.objects['secret','model-broker-runtime']['data']['config.json']=encode(json.dumps(parsed).encode())
-        with self.assertRaisesRegex(ValueError,'connection differs'):
-            self.enroll(cluster)
+        with self.assertRaisesRegex(ValueError,'Existing broker connection differs from the connection Studio derives'):
+            self.write_entry(cluster)
         self.assertFalse(any('patch' in c for c in self.calls))
 
     def test_broker_readyz_reporting_the_written_configuration_in_full_passes(self):
         cluster, namespace = self.broker_cohort()
-        result = self.enroll(cluster)
+        result = self.write_entry(cluster)
         written = base64.b64decode(self.objects['secret','model-broker-runtime']['data']['config.json'])
         self.assertEqual(result['config_sha256'], hashlib.sha256(written).hexdigest())
         self.assertEqual(self.forwards, [['kubectl', '--namespace=' + namespace, 'port-forward', '--address=127.0.0.1',
@@ -291,13 +291,13 @@ class SetupTests(unittest.TestCase):
         cluster, _ = self.broker_cohort(tenants_skipped=1)
         with self.assertRaisesRegex(ValueError, 'Model broker skipped 1 tenant entries of the configuration written; '
                                     'their tenant_skipped lines are in the broker log'):
-            self.enroll(cluster)
+            self.write_entry(cluster)
         setup.transport.stop.assert_called_once()
 
     def test_broker_readyz_with_a_stale_configuration_fails(self):
         cluster, _ = self.broker_cohort(configuration_sha256='0' * 64)
         with self.assertRaisesRegex(ValueError, r'Model broker loaded configuration 0{64} instead of the one written \([a-f0-9]{64}\)'):
-            self.enroll(cluster)
+            self.write_entry(cluster)
 
     def test_broker_port_forward_that_never_prints_fails_in_time(self):
         printed = threading.Event()
@@ -307,20 +307,28 @@ class SetupTests(unittest.TestCase):
         with mock.patch.object(setup, 'BROKER_READYZ_SECONDS', 0.2):
             with self.assertRaisesRegex(ValueError, 'Model broker did not answer /readyz within 0.2 seconds: '
                                         'its port-forward did not start'):
-                self.enroll(cluster)
+                self.write_entry(cluster)
+        setup.transport.stop.assert_called_once()
+
+    def test_broker_readyz_request_that_fails_fails_with_its_own_message(self):
+        def refused(url, timeout):
+            raise ConnectionRefusedError(61, 'Connection refused')
+        cluster, _ = self.broker_cohort(readyz=refused)
+        with self.assertRaisesRegex(ValueError, r'^Model broker did not answer /readyz$'):
+            self.write_entry(cluster)
         setup.transport.stop.assert_called_once()
 
     def test_broker_image_older_than_the_script_fails_with_its_own_message(self):
-        def empty(url, timeout):  # main's broker: 200 with an empty body
+        def empty(url, timeout):  # an older broker image (before 8e20ed5ce): 200 with an empty body
             return io.BytesIO(b'')
-        def unenrolled(url, timeout):  # main's broker before a connection is enrolled: 503
+        def unenrolled(url, timeout):  # an older broker image (before 8e20ed5ce) before a connection is enrolled: 503
             raise setup.urllib.request.HTTPError(url, 503, 'Service Unavailable', {}, io.BytesIO(b''))
         for readyz in (empty, unenrolled):
             with self.subTest(readyz.__name__):
                 cluster, _ = self.broker_cohort(readyz=readyz)
                 with self.assertRaisesRegex(ValueError, 'Model broker image is older than this script expects: '
                                             'its /readyz has no configuration_sha256 or tenants_skipped'):
-                    self.enroll(cluster)
+                    self.write_entry(cluster)
 
 
 class StageOrderingTests(unittest.TestCase):

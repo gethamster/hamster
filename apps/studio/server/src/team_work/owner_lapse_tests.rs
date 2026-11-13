@@ -1035,3 +1035,116 @@ async fn postgres_blocked_work_with_an_inactive_owner_names_the_owner() -> anyho
 async fn postgres_blocked_work_with_an_owner_who_left_names_the_owner() -> anyhow::Result<()> {
     lifecycle_case("blocked", OwnerState::MembershipLost).await
 }
+
+/// A failed thread's text stored before Studio typed model refusals: "Delivery execution
+/// failed: " and the agent's message, which can quote a provider, and after `team.stop` the
+/// same line as its "Last progress". Migration 0146 keeps the text only when it is exactly
+/// one of Studio's sentences; otherwise every server read shows the fixed line: the thread's
+/// status, its attention, the `thread.updated` payload and summary, `team.get` and the web
+/// projection (the refusals check's `postgres_refusals_check_hostile_failure_text_on_every_surface`).
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_old_failure_text_reads_the_fixed_line_on_every_surface() -> anyhow::Result<()> {
+    const MIGRATION: &str =
+        include_str!("../../crates/studio-db/migrations/0146_delivery_failure_text.sql");
+    const MARKERS: [&str; 4] = ["api.provider.example", "panicked", "AIzaSyFAKE", "LONGMARK"];
+    probe("old_failure_text", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let owner = f.owner_grant().await?;
+        // What each server surface shows for this thread, as one string per surface.
+        let surfaces = || async {
+            let status = status(&f.state, f.admin, f.org, f.thread).await?;
+            let mut event = crate::system_mcp::events::observe::thread_payload("failed", &status);
+            crate::system_mcp::events::observe::describe(
+                crate::system_mcp::events::THREAD_UPDATED,
+                "failed",
+                &mut event,
+                f.admin,
+            );
+            let got = external(&f.state, &owner, "team.get", &json!({"threadId": f.thread})).await?;
+            let projected = crate::workspace::project_thread(&f.state, f.admin, f.thread).await?;
+            anyhow::Ok([
+                ("team status (progress)", status["progress"].to_string()),
+                ("attention waitingFor", status["attention"].to_string()),
+                ("thread.updated payload and summary", event.to_string()),
+                ("team.get (read threads/<id>)", got.to_string()),
+                ("web thread projection", projected["teamWork"].to_string()),
+            ])
+        };
+        // Stores `progress` on the failed thread, migrates, and returns what is stored.
+        async fn stored(f: &Fixture, progress: String) -> anyhow::Result<String> {
+            sqlx::query("UPDATE team_work SET state='failed',progress=$2 WHERE thread_id=$1")
+                .bind(f.thread)
+                .bind(progress)
+                .execute(&f.pool)
+                .await?;
+            sqlx::raw_sql(MIGRATION).execute(&f.pool).await?;
+            Ok(f.work().await?.1)
+        }
+        for message in [
+            "Upstream 429 from api.provider.example: org-7f3a quota exceeded".to_owned(),
+            "thread 'tokio-runtime-worker' panicked at src/model_broker.rs:512:9:\nstack backtrace:".to_owned(),
+            "request failed: https://generativelanguage.example/v1/models?key=AIzaSyFAKE-token-0123456789".to_owned(),
+            format!("LONGMARK{}", "x".repeat(1_970)),
+            // Near a sentence is not a sentence.
+            format!("{} ", crate::error::ModelRefusal::ConversationModelBudgetUsed.sentence()),
+        ] {
+            let progress = stored(&f, format!("Delivery execution failed: {message}")).await?;
+            assert_eq!(progress, "Delivery execution failed.", "{message:.80}");
+            for (surface, text) in surfaces().await? {
+                for marker in MARKERS {
+                    assert!(!text.contains(marker), "{surface} shows {marker}: {text:.300}");
+                }
+            }
+            let attention = status(&f.state, f.admin, f.org, f.thread).await?["attention"]
+                ["waitingFor"]["message"]
+                .clone();
+            assert_eq!(
+                attention,
+                json!("Delivery execution failed. An authorized teammate can retry it.")
+            );
+        }
+        // Studio's own sentence, today's or an earlier Studio's, stays as written.
+        for sentence in crate::error::ModelRefusal::ALL
+            .iter()
+            .map(|refusal| refusal.sentence())
+            .chain(crate::error::ModelRefusal::EARLIER_SENTENCES.iter().copied())
+        {
+            let line = format!("Delivery execution failed: {sentence}");
+            assert_eq!(stored(&f, line.clone()).await?, line);
+        }
+        // "Last progress", copied by `team.stop` from an old row, keeps what precedes it.
+        sqlx::query("UPDATE team_work SET progress=$2 WHERE thread_id=$1")
+            .bind(f.thread)
+            .bind("Delivery execution failed: Upstream 429 from api.provider.example")
+            .execute(&pool)
+            .await?;
+        external(&f.state, &owner, "team.stop", &json!({"threadId": f.thread, "operationId": "stop-1"}))
+            .await?;
+        let (work, before, _) = f.work().await?;
+        assert_eq!(work, "stopped");
+        assert!(before.ends_with(" Last progress: Delivery execution failed: Upstream 429 from api.provider.example"), "{before}");
+        sqlx::raw_sql(MIGRATION).execute(&pool).await?;
+        let (_, after, _) = f.work().await?;
+        assert_eq!(
+            after,
+            before.replace(
+                "Delivery execution failed: Upstream 429 from api.provider.example",
+                "Delivery execution failed."
+            )
+        );
+        let kept = format!(
+            "Stopped by Owner. Last progress: Delivery execution failed: {}",
+            crate::error::ModelRefusal::EARLIER_SENTENCES[0]
+        );
+        sqlx::query("UPDATE team_work SET progress=$2 WHERE thread_id=$1")
+            .bind(f.thread)
+            .bind(&kept)
+            .execute(&pool)
+            .await?;
+        sqlx::raw_sql(MIGRATION).execute(&pool).await?;
+        assert_eq!(f.work().await?.1, kept);
+        Ok(())
+    })
+    .await
+}

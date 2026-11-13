@@ -144,30 +144,32 @@ struct Policy {
 pub(crate) fn error(value: impl std::fmt::Display) -> ModelError {
     ModelError::other(value.to_string())
 }
-/// Studio writes its budget refusals (4xx) for the person, so they reach the person as
-/// written. Anything else keeps its full text for the log and the harness.
-fn studio_error(value: anyhow::Error) -> ModelError {
-    if let Some(refused) = admission_refusal(&value) {
-        return refused;
-    }
-    match value.downcast_ref::<crate::client::CapabilityError>() {
-        Some(refused)
-            if refused.status.is_client_error()
-                && refused.status != reqwest::StatusCode::FORBIDDEN =>
-        {
-            error(&refused.message)
-        }
-        _ => error(value),
-    }
+/// The agent's own sentence for a model call Studio did not admit, when Studio's answer is
+/// not a refusal for the person.
+pub(crate) const RESERVATION_FAILED: &str = "Studio could not start the model call. Start the work again. If it fails again, ask the people who run this Studio installation.";
+
+/// Studio's answer to an admission call, as the person reads it, on the brokered and the
+/// native path alike: a refusal for the person ([`admission_refusal`]), else
+/// [`RESERVATION_FAILED`]. Studio's text stays in this log; no event carries it.
+pub(crate) fn studio_error(value: anyhow::Error) -> ModelError {
+    tracing::warn!(error = %format!("{value:#}"), "hosted model admission failed");
+    admission_refusal(&value).unwrap_or_else(|| error(RESERVATION_FAILED))
 }
 
+/// Studio's refusal for the person: a coded one as [`ModelError::AdmissionRefused`] with its
+/// code, or, from a Studio before `studio-agent-api` level 3, an uncoded one whose text is
+/// exactly an earlier Studio sentence (`client::EARLIER_STUDIO_SENTENCES`), passed on as
+/// written as it was before. Anything else is not a refusal for the person.
 pub(crate) fn admission_refusal(value: &anyhow::Error) -> Option<ModelError> {
     let refused = value.downcast_ref::<crate::client::CapabilityError>()?;
-    Some(ModelError::AdmissionRefused {
-        reason: refused.admission_reason()?.to_owned(),
-        message: refused.message.clone(),
-        retryable: false,
-    })
+    if let Some(reason) = refused.admission_reason() {
+        return Some(ModelError::AdmissionRefused {
+            reason: reason.to_owned(),
+            message: refused.message.clone(),
+            retryable: false,
+        });
+    }
+    refused.earlier_studio_sentence().map(error)
 }
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -258,6 +260,15 @@ pub(crate) async fn execute(capability: &str, args: Value) -> anyhow::Result<Val
         None
     };
     execute_bound(client.as_ref(), capability, args).await
+}
+/// The reservation call `execute` makes, on the route a test names.
+#[cfg(test)]
+pub(crate) async fn execute_on(
+    client: Option<&StudioClient>,
+    capability: &str,
+    args: Value,
+) -> anyhow::Result<Value> {
+    execute_bound(client, capability, args).await
 }
 async fn execute_bound(
     client: Option<&StudioClient>,
@@ -826,6 +837,56 @@ mod tests {
     fn request_bytes(request: &ModelRequest) -> ModelResult<Vec<u8>> {
         super::request_bytes(request, None)
     }
+    /// The native (unbrokered) path reads Studio's answer as the brokered path does
+    /// (`studio_error`): a coded refusal keeps its reason, an earlier Studio's sentence passes
+    /// on, and any other answer, whatever its status or text, reads as the agent's own
+    /// sentence; Studio's capability, status and text are in no error the event carries.
+    #[test]
+    fn the_native_path_reads_studios_answer_as_the_brokered_path_does() {
+        let refused = |status: u16, message: &str, code: Option<&str>| -> anyhow::Error {
+            crate::client::CapabilityError {
+                capability: "budget.reserve".into(),
+                status: reqwest::StatusCode::from_u16(status).unwrap(),
+                message: message.into(),
+                code: code.map(str::to_owned),
+                retryable: code.map(|_| false),
+            }
+            .into()
+        };
+        for (status, message) in [
+            (401, "Sign in to continue."),
+            (409, "Reload the changed connection."),
+            (500, "Capability failed"),
+            (
+                503,
+                "Model access is unavailable. Try again in a few minutes.",
+            ),
+        ] {
+            let error = studio_error(refused(status, message, None));
+            assert!(matches!(error, ModelError::Other(_)), "{status}: {error:?}");
+            assert_eq!(error.to_string(), RESERVATION_FAILED, "{status}");
+            assert!(
+                !format!("{error:?}").contains(message),
+                "{status}: {error:?}"
+            );
+        }
+        let unreachable = studio_error(anyhow::anyhow!("connection reset"));
+        assert_eq!(unreachable.to_string(), RESERVATION_FAILED);
+        let earlier = crate::client::EARLIER_STUDIO_SENTENCES[0];
+        assert_eq!(
+            studio_error(refused(409, earlier, None)).to_string(),
+            earlier
+        );
+        let coded = studio_error(refused(
+            409,
+            "Studio's sentence",
+            Some("model_request_too_large"),
+        ));
+        assert!(
+            matches!(&coded, ModelError::AdmissionRefused { reason, .. } if reason == "model_request_too_large"),
+            "{coded:?}"
+        );
+    }
     #[test]
     fn settlement_charges_all_input_and_reports_the_cached_share() {
         let usage = adam::model::ModelUsage {
@@ -1092,4 +1153,4 @@ mod tests {
 
 #[cfg(test)]
 #[path = "budgets/smoke.rs"]
-mod smoke;
+pub(crate) mod smoke;
