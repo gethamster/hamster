@@ -858,9 +858,9 @@ impl SystemMcp {
         // edit permission. Without it the ask could only fail while the card showed a proposal
         // waiting for review, so it is refused before Chief.
         if card == mcp_apps::Card::Capture {
-            match acceptance::member_edits(&self.state, &access.grant).await {
-                Ok(true) => {}
-                Ok(false) => return Ok(tools::knowledge_edit_refused()),
+            match acceptance::member_may(&self.state, &access.grant, "edit").await {
+                Ok(Some(_)) => {}
+                Ok(None) => return Ok(tools::knowledge_edit_refused()),
                 Err(error) => {
                     let (Ok(refused) | Err(refused)) = tools::settle(&call, Err(error));
                     return Ok(tools::result(refused, true));
@@ -879,7 +879,7 @@ impl SystemMcp {
                 };
                 let can_decide = decidable
                     && mcp_apps::decides(host)
-                    && match acceptance::member_approval(&self.state, &access.grant).await {
+                    && match acceptance::member_may(&self.state, &access.grant, "approve").await {
                         Ok(member) => member.is_some(),
                         Err(error) => {
                             tracing::warn!(%error, client_id = %access.grant.client_id, "System MCP could not check the member's approve authority; the card offers no decision");
