@@ -53,10 +53,10 @@ const SIGNALS: &str = "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
  ARRAY(SELECT p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id ORDER BY p.file_id) AS proposals,\
  e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,\
  w.conversation_id,c.harness_session_id,e.generation,\
- (SELECT actor_id::text||':'||operation_id::text FROM team_delivery_retries WHERE thread_id=w.thread_id ORDER BY created_at DESC,actor_id DESC,operation_id DESC LIMIT 1) AS retry_id,\
+ (SELECT md5(actor_id::text||':'||operation_id::text) FROM team_delivery_retries WHERE thread_id=w.thread_id ORDER BY created_at DESC,actor_id DESC,operation_id DESC LIMIT 1) AS retry_id,\
  EXISTS(SELECT 1 FROM team_delivery_bindings b WHERE b.thread_id=w.thread_id AND b.generation=e.generation AND b.sandbox_id=e.sandbox_id AND b.state='active') AS serving,\
  EXISTS(SELECT 1 FROM team_deliveries x WHERE x.thread_id=w.thread_id AND x.recovery_generation=e.generation AND x.state='queued') AS continuation,\
- (SELECT v.event->>'type' FROM conversation_events v JOIN conversation_sessions cs ON cs.conversation_id=v.conversation_id AND cs.generation=v.generation WHERE cs.conversation_id=w.conversation_id AND cs.harness_session_id=c.harness_session_id AND v.event->>'type' IN ('turn.started','turn.completed','turn.failed') ORDER BY v.harness_index DESC LIMIT 1) AS last_turn,\
+ (SELECT v.event->>'type' FROM conversation_sessions cs JOIN conversation_events v ON v.conversation_id=cs.conversation_id AND v.generation=cs.generation WHERE cs.conversation_id=w.conversation_id AND cs.state='active' AND cs.harness_session_id=c.harness_session_id AND v.event->>'type' IN ('turn.started','turn.completed','turn.failed') ORDER BY v.harness_index DESC LIMIT 1) AS last_turn,\
  q.id AS question_id,q.question,q.respondent_id,\
  d.id AS delivery_id,d.state AS delivery_state,d.attempts,d.failure_code,d.next_attempt_at,\
  (SELECT id FROM team_deliveries WHERE thread_id=w.thread_id AND state<>'withdrawn' ORDER BY sequence DESC LIMIT 1) AS last_delivery_id,\
@@ -154,36 +154,6 @@ async fn signals(
     Ok(signals)
 }
 
-/// `None` when the thread has no team work.
-#[cfg(test)]
-pub(crate) async fn attention(
-    state: &AppState,
-    thread: Uuid,
-    viewer: Uuid,
-) -> AppResult<Option<Value>> {
-    Ok(attentions(state, &[thread], viewer).await?.remove(&thread))
-}
-
-/// Each thread's attention for one viewer, keyed by thread; threads without team work are absent.
-#[cfg(test)]
-pub(crate) async fn attentions(
-    state: &AppState,
-    threads: &[Uuid],
-    viewer: Uuid,
-) -> AppResult<std::collections::HashMap<Uuid, Value>> {
-    let mut conn = state.pool.acquire().await?;
-    attentions_in_tx(&mut conn, threads, viewer).await
-}
-
-#[cfg(test)]
-pub(crate) async fn attentions_in_tx(
-    conn: &mut sqlx::PgConnection,
-    threads: &[Uuid],
-    viewer: Uuid,
-) -> AppResult<std::collections::HashMap<Uuid, Value>> {
-    Ok(projections_in_tx(conn, threads, viewer).await?.0)
-}
-
 /// Attention and activity share a stored snapshot, but neither is derived from the other.
 pub(crate) async fn projections_in_tx(
     conn: &mut sqlx::PgConnection,
@@ -214,17 +184,22 @@ pub(crate) fn project_activity(
     source_access: bool,
     asked: bool,
 ) -> Value {
+    // Neither is an unknown execution: a viewer without source access is told nothing about it,
+    // and a thread with neither delegated work nor another execution has none. `unknown` means an
+    // execution exists that this projection cannot confirm.
     if !source_access {
         return json!({
-            "kind":"unknown","reason":"source_access","execution":null,
+            "kind":"restricted","reason":"source_access","execution":null,
             "observedAt":chrono::Utc::now()
         });
     }
     let mut activity = activity.unwrap_or_else(|| {
-        json!({
-            "kind":"unknown","reason":"unsupported_execution","execution":null,
-            "observedAt":chrono::Utc::now()
-        })
+        let (kind, reason) = if execution.is_some() {
+            ("unknown", "unsupported_execution")
+        } else {
+            ("none", "no_delegated_work")
+        };
+        json!({"kind":kind,"reason":reason,"execution":null,"observedAt":chrono::Utc::now()})
     });
     if activity["kind"] == "terminal" {
         return activity;

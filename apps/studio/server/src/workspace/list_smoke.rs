@@ -369,7 +369,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
                     assert!(activity["execution"]["conversationId"].is_string());
                     assert_eq!(activity["execution"]["generation"], 1);
                 } else {
-                    assert_eq!(activity["kind"], "unknown", "{activity}");
+                    assert_eq!(activity["kind"], "restricted", "{activity}");
                     assert_eq!(activity["reason"], "source_access");
                     assert_eq!(activity["execution"], Value::Null);
                 }

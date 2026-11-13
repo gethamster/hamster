@@ -193,13 +193,14 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         assert_activity(&state, actor, org, project, thread, kind, reason).await?;
     }
 
-    // Only the current session's last turn counts: an older session's failure (even at a higher
-    // harness index) never stops current work, and a later start in the current session resumes it.
+    // Only the active session's own generation counts. Harness indexes restart per generation, so
+    // an ended generation bound to the same session id, with later events at higher indexes, never
+    // stops current work; a later start in the current generation resumes it.
     sqlx::query("UPDATE team_delivery_bindings SET generation=2,sandbox_id='activity-current',state='active' WHERE id=$1")
         .bind(binding).execute(&pool).await?;
     sqlx::query("UPDATE agent_conversations SET harness_session_id='session-current' WHERE id=$1")
         .bind(conversation).execute(&pool).await?;
-    sqlx::query("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id,state,ended_reason) VALUES($1,1,'session-old','ended','replaced'),($1,2,'session-current','active',NULL)")
+    sqlx::query("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id,state,ended_reason) VALUES($1,1,'session-current','ended','replaced'),($1,2,'session-current','active',NULL)")
         .bind(conversation).execute(&pool).await?;
     let turn = |generation: i64, index: i64, kind: &'static str| {
         sqlx::query("INSERT INTO conversation_events(conversation_id,generation,harness_index,event) VALUES($1,$2,$3,jsonb_build_object('type',$4::text))")
@@ -208,9 +209,17 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     turn(1, 99, "turn.failed").execute(&pool).await?;
     assert_activity(&state, actor, org, project, thread, "active", "running").await?;
     turn(2, 0, "turn.started").execute(&pool).await?;
+    assert_activity(&state, actor, org, project, thread, "active", "running").await?;
     turn(2, 1, "turn.failed").execute(&pool).await?;
     assert_activity(&state, actor, org, project, thread, "waiting", "failed_turn").await?;
     turn(2, 2, "turn.started").execute(&pool).await?;
+    assert_activity(&state, actor, org, project, thread, "active", "running").await?;
+    // An inactive session's later events say nothing either.
+    sqlx::query("UPDATE conversation_sessions SET state='ended',ended_reason='replaced' WHERE conversation_id=$1 AND generation=2")
+        .bind(conversation).execute(&pool).await?;
+    sqlx::query("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id,state) VALUES($1,3,'session-current','active')")
+        .bind(conversation).execute(&pool).await?;
+    turn(2, 3, "turn.failed").execute(&pool).await?;
     assert_activity(&state, actor, org, project, thread, "active", "running").await?;
     // The scenarios below run before any harness session is bound.
     sqlx::query("UPDATE agent_conversations SET harness_session_id=NULL WHERE id=$1")
@@ -239,7 +248,9 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         assert_eq!(execution["conversationId"], json!(conversation));
         assert_eq!(execution["sessionId"], Value::Null);
         assert_eq!(execution["generation"], 2);
-        assert_eq!(execution["retryId"], json!(format!("{actor}:{operation}")));
+        // An opaque key: stable and distinct per retry, without the member's id or operation id.
+        let retry = execution["retryId"].as_str().expect("retry key");
+        assert!(!retry.contains(&actor.to_string()) && !retry.contains(operation), "{retry}");
         assert_ne!(execution["retryId"], previous);
         previous = execution["retryId"].clone();
         let detail = crate::workspace::project_thread(&state, actor, thread).await?;
@@ -282,8 +293,10 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(waiting["respondentId"], json!(actor));
     assert_eq!(status["attention"]["state"], "Needs you");
     // Another viewer sees the wait without being told it needs them.
-    let other = attention(&state, thread, Uuid::new_v4())
+    let other = projections_in_tx(&mut *pool.acquire().await?, &[thread], Uuid::new_v4())
         .await?
+        .0
+        .remove(&thread)
         .expect("team work");
     assert_eq!(other["state"], "Working");
     assert_eq!(other["stage"], "Waiting for an answer");
@@ -353,7 +366,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(view["stage"], "Merged", "{view}");
     assert_eq!(view["state"], "Done", "{view}");
     let mut conn = pool.acquire().await?;
-    let listed = attentions_in_tx(&mut conn, &[thread], actor).await?;
+    let listed = projections_in_tx(&mut conn, &[thread], actor).await?.0;
     assert_eq!(listed[&thread]["stage"], "Merged", "{listed:?}");
     drop(conn);
 
@@ -425,7 +438,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let view = crate::workspace::project_thread(&state, actor, thread).await?;
     assert_eq!(view["stage"], "Merged", "{view}");
     let mut conn = pool.acquire().await?;
-    let listed = attentions_in_tx(&mut conn, &[thread], actor).await?;
+    let listed = projections_in_tx(&mut conn, &[thread], actor).await?.0;
     assert_eq!(listed[&thread]["state"], "Done", "{listed:?}");
     drop(conn);
     // A branch that names the whole thread id is the thread's too.
@@ -816,9 +829,12 @@ fn activity_precedence_covers_human_waits_sleep_capacity_backoff_and_continuatio
             assert_eq!(projected["execution"], activity["execution"]);
         }
         let restricted = project_activity(Some(activity), Some("running"), false, false);
-        assert_eq!(restricted["kind"], "unknown");
+        assert_eq!(restricted["kind"], "restricted");
         assert_eq!(restricted["reason"], "source_access");
         assert_eq!(restricted["execution"], Value::Null);
+        let undelegated = project_activity(None, None, true, false);
+        assert_eq!(undelegated["kind"], "none", "A thread without delegated work has no activity, not an unknown one");
+        assert_eq!(undelegated["reason"], "no_delegated_work");
     }
     for status in [
         "paused",
@@ -834,7 +850,8 @@ fn activity_precedence_covers_human_waits_sleep_capacity_backoff_and_continuatio
             "unknown"
         );
     }
-    assert_eq!(project_activity(None, None, true, false)["kind"], "unknown");
+    // Without delegated work or any other execution there is nothing to confirm: `none`, not `unknown`.
+    assert_eq!(project_activity(None, None, true, false)["kind"], "none");
     assert_eq!(
         project_activity(None, Some("running"), true, false)["kind"],
         "unknown"

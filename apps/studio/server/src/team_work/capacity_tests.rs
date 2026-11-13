@@ -201,8 +201,10 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     .fetch_one(&pool)
     .await?;
     assert_eq!(reason.as_deref(), Some("capacity"));
-    let waiting = crate::team_work::attention::attention(&state, first, actor)
+    let waiting = crate::team_work::attention::projections_in_tx(&mut *pool.acquire().await?, &[first], actor)
         .await?
+        .0
+        .remove(&first)
         .expect("team work");
     assert_eq!(waiting["state"], "Working", "{waiting}");
     assert_eq!(waiting["waitingFor"]["kind"], "environment");
@@ -222,8 +224,10 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     .await?;
     assert_eq!(want(&state, first).await?, "run");
     assert_eq!(want(&state, unfinished).await?, "stop");
-    let waiting = crate::team_work::attention::attention(&state, first, actor)
+    let waiting = crate::team_work::attention::projections_in_tx(&mut *pool.acquire().await?, &[first], actor)
         .await?
+        .0
+        .remove(&first)
         .expect("team work");
     assert_eq!(waiting["waitingFor"]["phase"], "requested");
     assert!(
