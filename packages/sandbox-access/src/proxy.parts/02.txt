@@ -1,0 +1,86 @@
+AD_REQUEST,
+            "sandbox_identity_required",
+        ));
+    }
+    if requested_runtime == Some(crate::runtime::Runtime::Standard)
+        && [
+            "ConfigureProviderRefresh",
+            "RotateProviderCredential",
+            "DeleteProviderRefresh",
+        ]
+        .contains(&method.as_str())
+    {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "refresh_authority_is_docker_gateway",
+        ));
+    }
+    let initial_runtime = requested_runtime.unwrap_or(if method == "CreateSandbox" {
+        app.config.default_runtime()
+    } else {
+        crate::runtime::Runtime::Docker
+    });
+    let policy_config = app
+        .config
+        .for_runtime(initial_runtime)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?;
+    let mut policy = match Policy::for_caller(
+        &method,
+        &binding.workspace_id,
+        caller,
+        app.config.network_profile.as_ref(),
+        crate::policy::OwnerRules::from_config(&policy_config),
+    ) {
+        Ok(policy) => policy,
+        Err(error) => return Ok(policy_refusal("method_denied", &error)),
+    };
+    // Only admitted protocol method names reach span attributes.
+    platform_telemetry::attribute("rpc.method", method.as_str());
+    let (_, body) = request.into_parts();
+    let mut framed = Framed {
+        body,
+        buffer: BytesMut::new(),
+    };
+    let first = tokio::time::timeout(Duration::from_secs(10), framed.message())
+        .await
+        .map_err(|_| ApiError(StatusCode::REQUEST_TIMEOUT, "request_timeout"))?
+        .map_err(|_| ApiError(StatusCode::BAD_REQUEST, "invalid_message"))?
+        .ok_or(ApiError(StatusCode::BAD_REQUEST, "missing_message"))?;
+    let operation = match policy.accept(&first[5..]) {
+        Ok(operation) => operation,
+        Err(error) => return Ok(policy_refusal("target_denied", &error)),
+    };
+    if operation
+        .request_id
+        .as_ref()
+        .is_some_and(|request| uuid::Uuid::parse_str(request).ok() != Some(context.operation_id))
+    {
+        return Err(ApiError(StatusCode::FORBIDDEN, "operation_mismatch"));
+    }
+    if method == "UpdateConfig" && app.config.network_profile.is_none() {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "managed_network_not_enabled",
+        ));
+    }
+    let fence = app
+        .fences
+        .acquire(&binding.tenant_id, &operation.sandbox_ref, &method)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "the sandbox fence is unavailable");
+            ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable")
+        })?;
+    // Studio restarts in a release. A new call that found no Studio waits here for it,
+    // inside the caller's own request timeout, so every caller of this service is
+    // covered by one wait. An open call is asked about again by `recheck`, not here.
+    wait::ride_through(Wait::RELAY, Call::Plain, || async {
+        authorize(&app, &binding, &context, &operation, &token)
+            .await
+            .map_err(|error| Failed {
+                reach: authorization_reach(&error),
+                error,
+            })
+    })
+    .await
+    .ma

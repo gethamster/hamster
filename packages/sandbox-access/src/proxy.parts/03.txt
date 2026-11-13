@@ -1,0 +1,74 @@
+p_err(|error| {
+        let (reason, _) = authorization_diagnostic(&error);
+        tracing::event!(
+            AUTHORIZATION_REFUSAL_LEVEL,
+            site = "authorization_refusal",
+            reason,
+            tenant = %binding.tenant_id,
+            workspace = %binding.workspace_id,
+            sandbox = %operation.sandbox_ref,
+            operation_id = %context.operation_id,
+            upstream_status = error.downcast_ref::<Denied>().map(|denied| denied.0.as_u16()),
+            "sandbox_identity_refused"
+        );
+        authorization_refusal(&error)
+    })?;
+    release_abandoned_create(&app, &binding, &operation, context.operation_id).await?;
+    let runtime = select_runtime(
+        &app,
+        &binding,
+        &operation,
+        requested_runtime,
+        context.operation_id,
+    )?;
+    if let Some(expected) = expected_id {
+        match verify_sandbox_id(&app, &binding, &operation, &expected, &token, runtime).await {
+            Ok(()) => {}
+            Err(LookupRefusal::Access(error)) => return Err(error),
+            Err(LookupRefusal::Gateway(status)) => {
+                platform_telemetry::failure(
+                    "platform_error",
+                    "gateway_declined_lookup",
+                    "sandbox-access",
+                    "gateway_declined_lookup",
+                );
+                return Ok(status.into_http());
+            }
+        }
+    }
+    if provider_write
+        && method == "GetProviderProfile"
+        && context.actor_id == uuid::Uuid::from_u128(0x00000000_0000_4000_8000_000000000001)
+    {
+        crate::source_credentials::rekey(&app, &binding, runtime, &operation.sandbox_ref).await?;
+    }
+    // Library API-key export: Studio may not hold the operator cert. After Studio
+    // authorizes the credential read, sandbox-access calls the primary with its
+    // own admin client and returns only the one requested value.
+    if provider_write && method == "GetProviderCredentials" {
+        let _permit = permit;
+        let _fence = fence;
+        let _compute_guard = compute_guard;
+        return export_library_credentials(&app, &binding, &first).await;
+    }
+    // A restart with a new operator image converges the
+    // template before its next placement. Existing sandboxes keep their image.
+    let mut start_image = None;
+    if let Some(template) = &operation.workload_template {
+        let mut runtime_app = app.clone();
+        runtime_app.config = std::sync::Arc::new(
+            app.config
+                .for_runtime(runtime)
+                .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?,
+        );
+        // `compute_guard` is held until the upstream answers, so the
+        // template the new sandbox is created from is the one decided here.
+        if method == "CreateSandbox" {
+            start_image = crate::start_image::decide(&runtime_app.config, template);
+        }
+        // CreateSandbox already holds the store mutation lock; locking it again would deadlock.
+        match &compute_guard {
+            Some(guard) => {
+                crate::templates::converge_owner_placement_locked(
+                    &runtime_app,
+                 
