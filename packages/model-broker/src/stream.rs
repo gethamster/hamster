@@ -176,15 +176,7 @@ pub(crate) async fn complete(
         input_tokens: usage.map(|u| u.0),
         output_tokens: usage.map(|u| u.1),
     };
-    if tenant
-        .authority
-        .post_with_error_code::<_, Value>("/internal/models/complete", &receipt, error_code)
-        .await
-        .is_err()
-    {
-        // Studio retains the conservative reservation. Never fabricate success or refund.
-        tracing::warn!(call_id=%lease.call_id,"Model accounting needs reconciliation");
-    }
+    crate::completions::settle(tenant, &receipt, error_code).await;
 }
 
 pub(crate) fn platform_funded(tenant: &Tenant, lease: &Lease) -> bool {

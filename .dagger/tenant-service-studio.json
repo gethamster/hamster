@@ -19,14 +19,18 @@
     ".dagger",
     ".dockerignore",
     "LICENSE",
+    "apps/agent/extensions/sandbox-network-profile",
+    "apps/agent/extensions/sandbox-placement-policy",
+    "apps/agent/extensions/service-lifecycle",
     "apps/studio",
     "dagger.json",
     "packages/dependency-preparation",
     "packages/github-authority",
     "packages/identity",
+    "packages/platform-telemetry",
     "packages/product-inventory",
     "packages/provider-library",
-    "packages/sandbox-access/proto",
+    "packages/sandbox-access",
     "packages/sandbox-credential-relay"
   ]
 }

@@ -134,13 +134,31 @@ impl Tenant {
                 .any(|owner| owner.template == "thread-minion")
     }
 
-    /// A thread sandbox placed from a project template runs either an enrolled
-    /// `thread-minion` image or this project's recorded snapshot
+    /// Whether `image` is digest-pinned in a repository that an enrolled
+    /// `template` owner workload names. Access places owner sandboxes only from
+    /// its own operator-configured templates, each build publishes new digests in
+    /// the same repositories, and a retained owner sandbox keeps the image of the
+    /// build that placed it.
+    pub(crate) fn owner_image_matches(&self, template: &str, image: &str) -> bool {
+        image
+            .rsplit_once("@sha256:")
+            .is_some_and(|(repository, hash)| {
+                lower_hex(hash, 64)
+                    && self.owner_workloads.iter().any(|owner| {
+                        owner.template == template
+                            && owner
+                                .image
+                                .rsplit_once("@sha256:")
+                                .is_some_and(|(enrolled, _)| enrolled == repository)
+                    })
+            })
+    }
+
+    /// A thread sandbox placed from a project template runs either an image of an
+    /// enrolled `thread-minion` repository or this project's recorded snapshot
     /// `<prefix>/<tenant>/<project>@sha256:<64 lowercase hex>`.
     pub(crate) fn project_image_matches(&self, image: &str, project: Uuid) -> bool {
-        self.owner_workloads
-            .iter()
-            .any(|owner| owner.template == "thread-minion" && owner.image == image)
+        self.owner_image_matches("thread-minion", image)
             || self.snapshot_prefixes.iter().any(|prefix| {
                 image
                     .strip_prefix(&format!(

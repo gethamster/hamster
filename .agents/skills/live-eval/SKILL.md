@@ -101,7 +101,8 @@ account server is `dashboard-dev`; its tenant manager reports the instance ready
 `onboarding/mcp_shim.py` plays the client's connector UI: sign-in approval, and adding the
 instance server followed by a restart. A script plays the person. It approves sign-ins and
 the card page over HTTP. It asks you at the terminal only for the GitHub App install, GitHub
-connect, and the Claude or Codex sign-in code.
+connect, and the coding sign-in (entering the code the agent shows, or pasting back a code
+when the page gives one).
 
 1. Start a fresh slot (nothing connected) with a GitHub App: `cargo dev github-app`, then
    `SUPABUILD_DEV_SLOT=N cargo dev up --no-open`.

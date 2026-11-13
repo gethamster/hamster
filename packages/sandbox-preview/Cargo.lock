@@ -1919,6 +1919,7 @@ dependencies = [
  "sha2",
  "subtle",
  "system-identity",
+ "system-service-lifecycle",
  "tempfile",
  "tokio",
  "tokio-rustls",
@@ -1930,6 +1931,19 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "system-service-lifecycle"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
  "uuid",
 ]
 

@@ -49,6 +49,9 @@ pub(super) struct Change {
     state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     merge_sha: Option<String>,
+    /// The live branch to open when this frozen submission is no longer current.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    latest_change_id: Option<String>,
     blockers: Vec<String>,
     can_review: bool,
     can_approve: bool,
@@ -757,6 +760,7 @@ fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
         "baseBranch": change.base_branch, "headSha": change.head_sha,
         "baseSha": change.base_sha, "mergeSha": change.merge_sha, "blockers": change.blockers,
         "canReview": change.can_review, "canApprove": change.can_approve, "access": access,
+        "latestChangeId": change.latest_change_id,
         "files": listed, "fileCount": files.len(),
         "additions": total("additions"), "deletions": total("deletions"),
         "project": project,
@@ -947,6 +951,7 @@ mod tests {
             author: None,
             state: "pending".into(),
             merge_sha: None,
+            latest_change_id: None,
             blockers: Vec::new(),
             can_review: true,
             can_approve: true,

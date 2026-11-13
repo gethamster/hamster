@@ -3,6 +3,11 @@ use std::{
     path::PathBuf,
 };
 use system_model_broker::{Broker, Config};
+use system_service_lifecycle::{
+    listener,
+    shutdown::{self, Shutdown},
+    version,
+};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -27,12 +32,25 @@ async fn main() -> anyhow::Result<()> {
     let port: u16 = std::env::var("MODEL_BROKER_BIND_PORT")
         .unwrap_or_else(|_| "8080".to_owned())
         .parse()?;
-    let app = Broker::new(Config::read(&path)?)?.router();
-    let listener = tokio::net::TcpListener::bind(SocketAddr::new(address, port)).await?;
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    let app = Broker::new(Config::read(&path)?)?
+        .router()
+        .merge(version::route(version::Version::of(
+            "model-broker",
+            option_env!("GIT_SHA"),
+        )));
+    // A release starts the next broker on this port before it stops this one, and stops
+    // this one with SIGTERM: calls in progress finish, inside the grace period.
+    let shutdown = Shutdown::on_signal()?;
+    let listener = listener::bind_shared(SocketAddr::new(address, port))?;
+    let served = shutdown
+        .bound(
+            shutdown::grace(),
+            axum::serve(listener, app).with_graceful_shutdown(shutdown.requested()),
+        )
+        .await;
+    match served {
+        Some(result) => result?,
+        None => tracing::warn!("Model calls were still open when the shutdown grace ended"),
+    }
     Ok(())
 }

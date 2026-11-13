@@ -182,7 +182,10 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
             <Button variant="ghost" size="icon-sm" aria-label="Close review" disabled={busy} onClick={close}><X size={16} /></Button>
           </div>
         </header>
-        {newerRevision && <div className="release-notice" role="status"><span>A newer revision is available.</span><Button variant="outline" size="sm" disabled={busy} onClick={() => setDetailCycle(value => value + 1)}>Review latest revision</Button></div>}
+        {(newerRevision || detail.latestChangeId) && <div className="release-notice" role="status"><span>A newer revision is available.</span><Button variant="outline" size="sm" disabled={busy} onClick={() => {
+          if (detail.latestChangeId && !newerRevision) navigateReleases(projectId, { change: detail.latestChangeId, file: null });
+          else setDetailCycle(value => value + 1);
+        }}>Review latest revision</Button></div>}
         {rejecting && detail.canReject && <ConfirmInline label={`Reject ${detail.title}`}
           message={`Reject ${detail.title}? Studio records the rejection and deletes ${detail.branch}. Its unmerged commits are discarded.`}
           confirmLabel={busy ? 'Rejecting…' : 'Reject change'} busy={busy} onCancel={() => setRejecting(false)} onConfirm={() => void act('reject')} />}

@@ -43,6 +43,8 @@ pub(crate) struct ConnectionConfig {
 }
 pub(crate) struct Tenant {
     pub billing: Option<Arc<crate::billing::Billing>>,
+    /// Where completion receipts wait for Studio; `None` when the tenant has no directory.
+    pub completions: Option<crate::outbox::Outbox>,
     pub id: String,
     pub ingress_hash: String,
     pub authority: crate::authority::Authority,
@@ -213,7 +215,11 @@ impl Config {
                 authority_hashes.insert(authority_hash),
                 "authority credential shared across tenants"
             );
-            result.push(Arc::new(Tenant {
+            let completions = crate::completions::open(
+                &tenant.tenant_id,
+                tenant.billing.as_ref().map(|billing| &*billing.outbox_dir),
+            )?;
+            let tenant = Arc::new(Tenant {
                 id: tenant.tenant_id,
                 ingress_hash: tenant.ingress_token_sha256,
                 authority: crate::authority::Authority::new(
@@ -225,10 +231,13 @@ impl Config {
                     .billing
                     .map(crate::billing::Config::build)
                     .transpose()?,
+                completions,
                 connections,
                 capacity: Arc::new(tokio::sync::Semaphore::new(4)),
                 rate: tokio::sync::Mutex::new(Vec::new()),
-            }));
+            });
+            crate::completions::start(&tenant);
+            result.push(tenant);
         }
         Ok(result)
     }

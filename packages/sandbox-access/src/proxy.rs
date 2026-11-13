@@ -21,6 +21,7 @@ use hyper_util::{
 use rustls::pki_types::pem::PemObject;
 use serde_json::json;
 use std::{io, time::Duration};
+use system_service_lifecycle::wait::{self, Call, Failed, Reach, Wait};
 
 /// Pooled TLS HTTP/2 transport to the fixed private OpenShell gateway.
 #[derive(Clone)]
@@ -242,23 +243,33 @@ pub async fn forward(
             tracing::error!(%error, "the sandbox fence is unavailable");
             ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable")
         })?;
-    authorize(&app, &binding, &context, &operation, &token)
-        .await
-        .map_err(|error| {
-            let (reason, _) = authorization_diagnostic(&error);
-            tracing::event!(
-                AUTHORIZATION_REFUSAL_LEVEL,
-                site = "authorization_refusal",
-                reason,
-                tenant = %binding.tenant_id,
-                workspace = %binding.workspace_id,
-                sandbox = %operation.sandbox_ref,
-                operation_id = %context.operation_id,
-                upstream_status = error.downcast_ref::<Denied>().map(|denied| denied.0.as_u16()),
-                "sandbox_identity_refused"
-            );
-            authorization_refusal(&error)
-        })?;
+    // Studio restarts in a release. A new call that found no Studio waits here for it,
+    // inside the caller's own request timeout, so every caller of this service is
+    // covered by one wait. An open call is asked about again by `recheck`, not here.
+    wait::ride_through(Wait::RELAY, Call::Plain, || async {
+        authorize(&app, &binding, &context, &operation, &token)
+            .await
+            .map_err(|error| Failed {
+                reach: authorization_reach(&error),
+                error,
+            })
+    })
+    .await
+    .map_err(|error| {
+        let (reason, _) = authorization_diagnostic(&error);
+        tracing::event!(
+            AUTHORIZATION_REFUSAL_LEVEL,
+            site = "authorization_refusal",
+            reason,
+            tenant = %binding.tenant_id,
+            workspace = %binding.workspace_id,
+            sandbox = %operation.sandbox_ref,
+            operation_id = %context.operation_id,
+            upstream_status = error.downcast_ref::<Denied>().map(|denied| denied.0.as_u16()),
+            "sandbox_identity_refused"
+        );
+        authorization_refusal(&error)
+    })?;
     release_abandoned_create(&app, &binding, &operation, context.operation_id).await?;
     let runtime = select_runtime(
         &app,
@@ -381,29 +392,60 @@ pub async fn forward(
             yield message;
         }
     };
-    let request_body = Body::from_stream(Box::pin(stream)
-        as std::pin::Pin<Box<dyn futures::Stream<Item = Result<Bytes, io::Error>> + Send>>);
-    let upstream = Request::builder()
-        .method("POST")
-        .uri(format!(
-            "{}/openshell.v1.OpenShell/{method}",
-            app.config
-                .gateway_for(runtime)
-                .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?
-                .trim_end_matches('/')
-        ))
-        .header("content-type", "application/grpc")
-        .header("te", "trailers")
-        .header("authorization", format!("Bearer {downstream_token}"))
-        .body(request_body)
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "upstream_unavailable"))?;
-    let response = match receive_upstream_headers(
-        &method,
-        &cancellation,
-        app.upstream.request(upstream),
+    // The caller's frames are read only once a connection to the gateway exists, so an
+    // attempt that found no gateway has consumed none of them and the next one can
+    // send the same call.
+    let input = std::sync::Arc::new(tokio::sync::Mutex::new(Box::pin(stream)
+        as std::pin::Pin<Box<dyn futures::Stream<Item = Result<Bytes, io::Error>> + Send>>));
+    let uri: hyper::Uri = format!(
+        "{}/openshell.v1.OpenShell/{method}",
+        app.config
+            .gateway_for(runtime)
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?
+            .trim_end_matches('/')
     )
-    .await
-    {
+    .parse()
+    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "upstream_unavailable"))?;
+    let authorization: axum::http::HeaderValue = format!("Bearer {downstream_token}")
+        .parse()
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "upstream_unavailable"))?;
+    let upstream = || {
+        let input = input.clone();
+        let mut request = Request::new(Body::from_stream(async_stream::stream! {
+            use futures::StreamExt;
+            let mut input = input.lock_owned().await;
+            while let Some(frame) = input.next().await {
+                yield frame;
+            }
+        }));
+        *request.method_mut() = axum::http::Method::POST;
+        *request.uri_mut() = uri.clone();
+        let headers = request.headers_mut();
+        headers.insert(
+            "content-type",
+            axum::http::HeaderValue::from_static("application/grpc"),
+        );
+        headers.insert("te", axum::http::HeaderValue::from_static("trailers"));
+        headers.insert("authorization", authorization.clone());
+        request
+    };
+    // The gateway is a single instance that a release restarts. A call that found no
+    // connection to it waits here, inside the deadline below and inside the caller's
+    // own request timeout; a call the gateway may have received is sent once.
+    let sent = wait::ride_through(Wait::RELAY, Call::Plain, || async {
+        app.upstream
+            .request(upstream())
+            .await
+            .map_err(|error| Failed {
+                reach: if error.is_connect() {
+                    Reach::Unreached
+                } else {
+                    Reach::Answered
+                },
+                error,
+            })
+    });
+    let response = match receive_upstream_headers(&method, &cancellation, sent).await {
         // The watchdog ended the wait for the gateway's answer. Only Studio's refusal
         // is a revocation, which a lifecycle owner does not retry. A call that ended
         // because Studio gave no decision before its token expired is retried.
@@ -621,8 +663,9 @@ async fn verify_sandbox_id(
             .parse()
             .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?,
     );
-    let mut client = tonic::client::Grpc::new(crate::provision::channel_for(app, runtime).await?)
-        .max_decoding_message_size(4 * 1024 * 1024);
+    let mut client =
+        tonic::client::Grpc::new(crate::provision::channel_waiting_for(app, runtime).await?)
+            .max_decoding_message_size(4 * 1024 * 1024);
     client
         .ready()
         .await
@@ -885,6 +928,19 @@ fn authorization_refusal(error: &anyhow::Error) -> ApiError {
         }
         _ => ApiError(StatusCode::FORBIDDEN, "authorization_denied"),
     }
+}
+
+/// Studio did not receive an authorization request that found no connection. Its 5xx,
+/// a timeout or a broken reply may follow a request it did receive; those are reported
+/// at once, as before.
+fn authorization_reach(error: &anyhow::Error) -> Reach {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<reqwest::Error>())
+        .map_or(Reach::Answered, |error| match wait::reach_of(error) {
+            Reach::Unreached => Reach::Unreached,
+            _ => Reach::Answered,
+        })
 }
 
 // Tracing needs a static callsite level, shared with the diagnostic selector.

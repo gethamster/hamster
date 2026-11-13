@@ -1,5 +1,5 @@
 //! MCP Apps cards. A connection of a card host (`CARD_KINDS`) sees seven card tools beside the
-//! six path tools, and the MCP Apps view that renders them; a pinned card host also gets the
+//! five path tools, and the MCP Apps view that renders them; a pinned card host also gets the
 //! routing paragraph. Each card tool translates its arguments to one path call and runs it through the
 //! same route, schema, grant, links and untrusted marking as the path tools, then shapes the
 //! successful result for its card. The cards reach nothing the path tools don't; which tools a
@@ -698,6 +698,7 @@ impl Kind {
 
     /// The fields a successful result of this kind always has. Values are nullable only where
     /// Studio can return null.
+    #[cfg(test)]
     fn schema(self) -> Value {
         let string = || json!({"type":"string"});
         let nullable = |kind: &str| json!({"type":[kind,"null"]});
@@ -1115,6 +1116,7 @@ impl Card {
         }
     }
 
+    #[cfg(test)]
     fn kinds(self) -> &'static [Kind] {
         match self {
             Card::OpenDecisions | Card::FindDecisions => &[Kind::Decisions],
@@ -1126,8 +1128,11 @@ impl Card {
         }
     }
 
-    /// A successful result of this card's kind, or a refusal (`{error}`).
-    fn output_schema(self) -> Value {
+    /// A successful result of this card's kind, or a refusal (`{error}`). Tests hold every
+    /// result to it; it is not listed, since a model reads each result anyway and the seven
+    /// schemas were over half the card tools' listed size.
+    #[cfg(test)]
+    pub(crate) fn output_schema(self) -> Value {
         let mut shapes: Vec<Value> = self
             .kinds()
             .iter()
@@ -1150,7 +1155,6 @@ impl Card {
         }
         Tool::new(self.name(), self.description(), object(self.input_schema()))
             .with_title(title.clone())
-            .with_raw_output_schema(object(self.output_schema()).into())
             .with_annotations(self.annotations(&title))
             .with_meta(MetaObject(object(meta)))
     }

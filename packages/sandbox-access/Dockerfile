@@ -10,6 +10,7 @@ COPY packages/sandbox-access ./packages/sandbox-access
 COPY packages/sandbox-credential-relay ./packages/sandbox-credential-relay
 COPY apps/agent/extensions/sandbox-network-profile ./apps/agent/extensions/sandbox-network-profile
 COPY apps/agent/extensions/sandbox-placement-policy ./apps/agent/extensions/sandbox-placement-policy
+COPY apps/agent/extensions/service-lifecycle ./apps/agent/extensions/service-lifecycle
 # Enrollment imports these provider profiles; the access binary compiles them in.
 COPY apps/studio/server/examples/thread-minion/github-user.profile.yaml ./apps/studio/server/examples/thread-minion/github-user.profile.yaml
 COPY apps/studio/server/examples/thread-minion/github-installation.profile.yaml ./apps/studio/server/examples/thread-minion/github-installation.profile.yaml

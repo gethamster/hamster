@@ -56,6 +56,56 @@ fn health_routes<S: Clone + Send + Sync + 'static>(
             "/healthz",
             get(|| async { axum::http::StatusCode::NO_CONTENT }),
         )
+        .merge(system_service_lifecycle::version::route(
+            system_service_lifecycle::version::Version {
+                source_commit: platform_telemetry::source_revision(),
+                ..system_service_lifecycle::version::Version::of("studio", None)
+            },
+        ))
+}
+
+/// Readiness: this Studio can serve, because its database answers. The schema was
+/// verified before the listener opened (`studio_db::prepare`). `/healthz` stays the
+/// liveness answer: a database outage must not make the platform restart Studio.
+///
+/// A pool whose connections are all in use by requests is busy, not away: taking a
+/// loaded Studio out of service would turn slow answers into none.
+async fn ready(pool: sqlx::PgPool) -> axum::http::StatusCode {
+    use axum::http::StatusCode;
+    let ping = async {
+        let mut connection = pool.acquire().await?;
+        sqlx::Connection::ping(&mut *connection).await
+    };
+    let busy = || pool.size() > 0 && pool.num_idle() == 0;
+    match tokio::time::timeout(std::time::Duration::from_secs(2), ping).await {
+        Ok(Ok(())) => StatusCode::NO_CONTENT,
+        Ok(Err(sqlx::Error::PoolTimedOut)) | Err(_) if busy() => StatusCode::NO_CONTENT,
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "Studio is not ready: the database did not answer");
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+        Err(_) => {
+            tracing::warn!("Studio is not ready: the database did not answer in time");
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+    }
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    #[tokio::test]
+    async fn a_database_that_refuses_connections_is_not_ready() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy(&format!("postgres://studio@127.0.0.1:{port}/studio"))
+            .unwrap();
+        assert_eq!(
+            super::ready(pool).await,
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
 }
 
 fn health_response(
@@ -118,8 +168,10 @@ pub fn router(state: AppState) -> Router {
         tracing::warn!(%error, "Knowledge storage transport is unavailable");
     }
     let counters = std::sync::Arc::new(release_health::Counters::new());
+    let pool = state.pool.clone();
     Router::new()
         .merge(health_routes(counters.clone()))
+        .route("/readyz", get(move || ready(pool.clone())))
         .merge(auth::router())
         .merge(system_updates::router())
         .merge(agent_access::router())
