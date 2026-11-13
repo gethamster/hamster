@@ -645,11 +645,14 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
     sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,next_attempt_at) VALUES($1,$2,'unsent',now()-interval '1 day')")
         .bind(failing).bind(t.thread).execute(pool).await?;
     let dispatched = crate::team_work::dispatch_one(state).await;
-    let (attempts, hold): (i32, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as("SELECT d.attempts,e.preview_hold_started_at FROM team_deliveries d JOIN team_delivery_environments e USING(thread_id) WHERE d.id=$1")
+    let (attempts, failure, hold): (i32, Option<String>, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as("SELECT d.attempts,d.failure_code,e.preview_hold_started_at FROM team_deliveries d JOIN team_delivery_environments e USING(thread_id) WHERE d.id=$1")
         .bind(failing).fetch_one(pool).await?;
+    // No agent answers here, so the delivery is held for the agent to come back and keeps
+    // its retry budget.
     assert_eq!(
-        attempts, 1,
-        "the failing delivery was attempted: {dispatched:?}"
+        (attempts, failure.as_deref()),
+        (0, Some("agent_unreachable")),
+        "the unreached delivery is held, not charged: {dispatched:?}"
     );
     assert!(hold.is_some(), "a failed send keeps the deferral");
     sqlx::query("DELETE FROM team_deliveries WHERE id=$1")

@@ -346,9 +346,17 @@ try {
  await page.evaluate(()=>localStorage.setItem('studio:releases:project-1:builds',JSON.stringify({repository:'42'})));
  await page.goto(`${base}tests/managed-releases.html#releases?project=project-1&view=builds&repository=42`);
  await page.reload();
+ // Base UI keeps a deselected panel mounted, inert and marked data-ending-style until its exit
+ // completes in the next frame, before paint; wait for that end state, not for the tab alone.
  const shown=async(tab,hash)=>{
-  await page.waitForFunction(([name])=>[...document.querySelectorAll('[role="tab"]')].find(item=>item.textContent===name)?.getAttribute('aria-selected')==='true',[tab]);
+  await page.waitForFunction(([name])=>{
+   const selected=[...document.querySelectorAll('[role="tab"]')].find(item=>item.textContent===name);
+   if(selected?.getAttribute('aria-selected')!=='true')return false;
+   const visible=[...document.querySelectorAll('[role="tabpanel"]')].filter(panel=>!panel.hidden&&panel.getClientRects().length);
+   return visible.every(panel=>panel.getAttribute('aria-labelledby')===selected.id);
+  },[tab]);
   assert.equal(await page.locator('[role="tabpanel"]:visible').count(),1,`${tab} is the only visible view`);
+  assert.equal(await page.locator('[role="tabpanel"]:visible').getAttribute('aria-labelledby'),await page.getByRole('tab',{name:tab,exact:true}).getAttribute('id'),`${tab}’s own panel is the visible one`);
   assert.match(await page.evaluate(()=>window.location.hash),hash,`${tab} keeps its hash`);
  };
  await page.getByRole('button',{name:'Build ffffffffffff',exact:true}).waitFor();

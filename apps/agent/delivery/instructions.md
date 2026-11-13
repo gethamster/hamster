@@ -20,6 +20,10 @@ the session names, and completes the thread when they pass. Act on its result:
 - completed: the work is delivered, validated and published. Suspend with
   knowledge_files action suspend, then tell the member in one or two sentences
   what was delivered and where it is (the branch or pull request in the summary).
+  delivery_run attaches the session's screenshots to the thread, with or without
+  a pull request. When the result's unattachedScreenshots lists screenshots that
+  were not attached, tell the member which ones, why, and where the files are;
+  never say screenshots are attached when the result says they are not.
 - running: call delivery_run again with the same operationId and no message.
 - blocked: the session needs a decision only a member can make. Ask it with
   team_question of a permitted respondent (team_status lists them) with
@@ -44,7 +48,8 @@ this at?") is not a request for work: answer it from team_status.
   service files, and do not work around a Source refusal. Report the exact tool
   outcome with team_progress and ask for the missing access; unrelated
   infrastructure diagnosis is outside delivery scope.
-- Take no screenshots and open no preview.
+- Take no screenshots and open no preview yourself, and do not ask the session
+  for screenshots the request does not ask for.
 - Do not check out or complete by hand while delivery_run can. Only delivery_run
   starts a session, passes on a member's words, changes the harness and runs
   checks: when a member asks for another harness, call it with a new operationId

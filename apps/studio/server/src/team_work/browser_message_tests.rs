@@ -21,8 +21,9 @@ async fn deliveries(pool: &PgPool, thread: Uuid) -> anyhow::Result<Vec<(Uuid, St
     .await?)
 }
 
-async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
-    let state = AppState {
+/// Studio's state for a contract probe on `pool`, with no provider configured.
+async fn contract_state(pool: &PgPool, url: String) -> anyhow::Result<AppState> {
+    Ok(AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
             local_auth: Default::default(),
@@ -41,7 +42,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             harness_service_secret: None,
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-    };
+    })
+}
+
+async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
+    let state = contract_state(pool, url).await?;
     let (owner, executor, commenter) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let mut tx = pool.begin().await?;
     for (user, name) in [
@@ -357,10 +362,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             "This thread has failed, so it takes no new messages.",
             "Read threads/<threadId> for the latest delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>. Or start new work: create discovery?key=<key> with the request in body.",
         ),
+        // No delivery here is blocked or spent, so `team.retry` would take none.
         (
             "blocked",
             "This thread is blocked, so it takes no new messages.",
-            "Read threads/<threadId> for the blocked delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>.",
+            "Read threads/<threadId> for its current state.",
         ),
         (
             "completed",
@@ -546,5 +552,172 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         stop_native(&scoped, &chief, &stop).await?["progress"],
         stopped["progress"]
     );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_refused_thread_message_names_only_a_call_that_works() -> anyhow::Result<()> {
+    let schema = studio_db::test_util::TestSchema::create("team_refused_message", 8).await?;
+    let result = refusals(&schema.pool(), "test-only".into()).await;
+    schema.drop().await?;
+    result
+}
+
+/// A client's message to work that takes none: the refusal stores nothing and moves
+/// nothing, answers the same key alike, and its recovery names a retry only when
+/// `team.retry` takes one.
+async fn refusals(pool: &PgPool, url: String) -> anyhow::Result<()> {
+    let state = contract_state(pool, url).await?;
+    let owner = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner')")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+    let project = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Delivery','delivery')")
+        .bind(project)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
+    let grant = Uuid::new_v4();
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Contract',$5,now()+interval '1 hour')")
+        .bind(grant).bind(owner).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+    let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
+        .bind(thread).bind(org).bind(project).bind(owner).bind(conversation).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Delivery','Contract')").bind(thread).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,isolated,application_id) VALUES($1,$2,$3,$4,$5,true,'system-agent')")
+        .bind(conversation).bind(org).bind(project).bind(owner).bind(format!("team:{thread}")).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','running')")
+        .bind(thread).bind(org).bind(project).bind(conversation).bind(owner).bind(grant).execute(&mut *tx).await?;
+    let opening = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,state,attempts) VALUES($1,$2,'Use the shared Button.','delivered',1)")
+        .bind(opening).bind(thread).execute(&mut *tx).await?;
+    tx.commit().await?;
+    let owner_grant = agent_access::home_grant(&state, grant).await?;
+    let call = |operation: &'static str, args: Value| {
+        let (state, owner_grant) = (state.clone(), owner_grant.clone());
+        async move { external(&state, &owner_grant, operation, &args).await }
+    };
+    let message = |key: &'static str| {
+        call(
+            "team.message",
+            json!({"threadId":thread,"operationId":key,"message":"Make the button blue."}),
+        )
+    };
+    let retry = |delivery: Uuid, key: &'static str| {
+        call(
+            "team.retry",
+            json!({"threadId":thread,"deliveryId":delivery,"operationId":key}),
+        )
+    };
+    let lifecycle = |work: &'static str| async move {
+        sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")
+            .bind(thread)
+            .bind(work)
+            .execute(pool)
+            .await
+    };
+    // The work's state, when it last moved, every delivery's state and the retries taken.
+    let snapshot = || async {
+        let work: (String, chrono::DateTime<chrono::Utc>) =
+            sqlx::query_as("SELECT state,updated_at FROM team_work WHERE thread_id=$1")
+                .bind(thread)
+                .fetch_one(pool)
+                .await?;
+        let deliveries: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id,state FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence",
+        )
+        .bind(thread)
+        .fetch_all(pool)
+        .await?;
+        let retries: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM team_delivery_retries WHERE thread_id=$1")
+                .bind(thread)
+                .fetch_one(pool)
+                .await?;
+        anyhow::Ok((work, deliveries, retries))
+    };
+    let refused = |result: AppResult<Value>| match result {
+        Err(AppError::ConflictWithRecovery { message, recovery }) => (message, recovery),
+        other => panic!("expected a refusal with its recovery: {other:?}"),
+    };
+
+    // Running work takes the message; then everything is delivered.
+    message("while-running").await?;
+    sqlx::query("UPDATE team_deliveries SET state='delivered',attempts=1 WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+
+    // Blocked work with no blocked or spent delivery: the refusal names no retry, because
+    // `team.retry` takes none.
+    lifecycle("blocked").await?;
+    let before = snapshot().await?;
+    let first = refused(message("while-blocked").await);
+    assert!(matches!(
+        retry(opening, "retry-nothing-blocked").await,
+        Err(AppError::Conflict(_))
+    ));
+    assert_eq!(
+        first.1, "Read threads/<threadId> for its current state.",
+        "{first:?}"
+    );
+    // The same key is refused alike, and a refusal stores and moves nothing.
+    assert_eq!(refused(message("while-blocked").await), first);
+    assert_eq!(snapshot().await?, before);
+
+    // With a delivery that spent its budget, or one blocked on its authority or session,
+    // the refusal names the retry and that retry is taken.
+    const BLOCKED_RETRY: &str = "Read threads/<threadId> for the blocked delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>.";
+    for (delivery, failure, key, retry_key) in [
+        ("exhausted", None, "while-exhausted", "retry-exhausted"),
+        (
+            "blocked",
+            Some("authority_or_session"),
+            "while-authority-blocked",
+            "retry-authority",
+        ),
+    ] {
+        lifecycle("blocked").await?;
+        sqlx::query("UPDATE team_deliveries SET state=$2,failure_code=$3 WHERE id=$1")
+            .bind(opening)
+            .bind(delivery)
+            .bind(failure)
+            .execute(pool)
+            .await?;
+        let (_, recovery) = refused(message(key).await);
+        assert_eq!(recovery, BLOCKED_RETRY, "{delivery}");
+        retry(opening, retry_key).await?;
+    }
+
+    // Failed work names a retry of its latest delivery, and that retry is taken.
+    sqlx::query("UPDATE team_deliveries SET state='delivered' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    lifecycle("failed").await?;
+    let (_, recovery) = refused(message("after-failure").await);
+    assert_eq!(
+        recovery,
+        "Read threads/<threadId> for the latest delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>. Or start new work: create discovery?key=<key> with the request in body."
+    );
+    let latest: Uuid = sqlx::query_scalar(
+        "SELECT id FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence DESC LIMIT 1",
+    )
+    .bind(thread)
+    .fetch_one(pool)
+    .await?;
+    retry(latest, "retry-failed").await?;
+
+    // After the work ended, a replay of the accepted key changes nothing.
+    lifecycle("completed").await?;
+    let before = snapshot().await?;
+    message("while-running").await?;
+    assert_eq!(snapshot().await?, before);
     Ok(())
 }

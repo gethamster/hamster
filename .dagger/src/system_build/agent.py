@@ -39,7 +39,21 @@ def release(source, source_inputs, source_identity, platform, variables):
                .directory('/payload'))
     image = (dag.container(platform=dagger.Platform(platform)).from_(RUNTIME)
              .with_exec(['sh', '-ec', 'apt-get update && apt-get install -y --no-install-recommends python3 ca-certificates libssl3 && rm -rf /var/lib/apt/lists/* && useradd --uid 10001 --user-group --no-create-home system-native'])
-             .with_directory('/opt/system-native', payload).with_user('10001:10001')
+             .with_directory('/opt/system-native', payload)
+             # Seals the package: root owns it and the agent runs as another user on a
+             # read-only root, so the launcher takes its hashes from the manifest instead of
+             # reading 150 MB at every start (apps/agent/scripts/native_package.py,
+             # adopt_seal). The second step fails the build when the launcher would not
+             # accept the seal, so the image never ships with the slow start unnoticed.
+             .with_exec(['sh', '-ec', 'h=$(sha256sum /opt/system-native/manifest.json); '
+                         'printf "%s\\n" "${h%% *}" > /opt/system-native.seal'])
+             .with_user('10001:10001')
+             .with_exec(['python3', '-B', '-c',
+                         'import importlib.util as u, pathlib, sys; '
+                         's = u.spec_from_file_location("p", "/opt/system-native/bin/native_package.py"); '
+                         'p = u.module_from_spec(s); s.loader.exec_module(p); '
+                         'sys.exit(0 if p.adopt_seal(pathlib.Path("/opt/system-native"), mounted_read_only=False) '
+                         'else "The package seal is not accepted")'])
              .with_exposed_port(8080)
              .with_entrypoint(['python3', '/opt/system-native/bin/native_package.py', 'launch', '--package',
                                '/opt/system-native', '--', '--host', '0.0.0.0', '--port', '8080']))
