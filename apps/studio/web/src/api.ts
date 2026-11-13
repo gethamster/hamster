@@ -13,7 +13,8 @@ let session: Session | null = null;
 export function setApiSession(value: Session | null) { session = value; }
 export function apiSession() { return session; }
 export class ApiError extends Error {
-  constructor(message: string, public status: number, public code?: string) { super(message); }
+  /** `stored`: a thread message command failed after the message was stored in the thread. */
+  constructor(message: string, public status: number, public code?: string, public stored = false) { super(message); }
 }
 /** `fetch` rejects with a TypeError when the network or server is unreachable; say so in words. */
 async function studioFetch(path: string, options: RequestInit) {
@@ -31,7 +32,7 @@ async function responseError(response: Response): Promise<ApiError> {
     : response.status === 403 ? 'You don’t have access to this. Ask an organization admin for access.'
     : response.status === 404 ? 'Studio can’t find this. Refresh the page.'
     : `Studio couldn’t complete that request (${response.status}). Refresh the page.`;
-  return new ApiError(typeof error?.error === 'string' ? error.error : fallback, response.status, typeof error?.code === 'string' ? error.code : undefined);
+  return new ApiError(typeof error?.error === 'string' ? error.error : fallback, response.status, typeof error?.code === 'string' ? error.code : undefined, error?.stored === true);
 }
 export async function request<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);

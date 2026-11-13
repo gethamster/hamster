@@ -1,41 +1,71 @@
-// Messages a person sent from a thread composer that the list shows before the server's copy.
-// An entry is the server's copy once a read holds a message by the same author with the same
-// operation ID; until then the list shows the entry, so a read that lacks the copy never makes
-// the message vanish.
+// A thread message on its way is its reservation: the operation ID and command body that
+// `reserveOperation` keeps (in memory and in the tab's sessionStorage) until the server
+// answers. This module holds only what the reservation does not: which reservation has a
+// request in flight, accepted messages whose copy the list has not shown yet, and the one
+// refused message that goes back to the field.
 
-export const outboxScope = (userId, conversationId) => JSON.stringify([userId, conversationId]);
+/** The reservation name of a conversation's message; one message per conversation at a time. */
+export const reservationName = (threadId, conversationId) => `thread-message:${threadId}:${conversationId}`;
 
-const EMPTY = Object.freeze([]);
+/** The reserved value of a message: its command fields, with the text trimmed once so a
+ * resend carries exactly the same body, and its files' details for its bubble. */
+export function messageValue({ text, files = [], resourceId, expectedVersion }) {
+  const attachments = files.map(({ id, name, mediaType, size }) => ({ id, name, mediaType, size }));
+  return {
+    expectedVersion: expectedVersion ?? null,
+    payload: {
+      text: text.trim(),
+      ...(resourceId ? { resourceId } : {}),
+      ...(attachments.length ? { attachmentIds: attachments.map(file => file.id) } : {}),
+    },
+    attachments,
+  };
+}
 
-/** True when one of the entries still waits for its command's response. */
-export const sending = entries => entries.some(entry => entry.state === 'sending');
+/** The thread command that sends a reservation; a resend sends the same body. */
+export const commandBody = ({ operationId, value }) =>
+  ({ operationId, expectedVersion: value.expectedVersion, action: 'message', payload: value.payload });
 
-/** True when the message is the stored copy of the entry. */
-export const matches = (entry, message) =>
-  Boolean(message.operationId) && message.authorId === entry.authorId && message.operationId === entry.operationId;
+/** The message a reservation shows. */
+export const reservedMessage = ({ operationId, value }) =>
+  ({ operationId, text: value.payload.text, attachments: value.attachments });
 
-/** The entries the list shows after its messages: every entry not yet returned to the field
- * whose stored copy is not among the messages. */
-export const visible = (entries, messages) =>
-  entries.filter(entry => entry.state !== 'returned' && !messages.some(message => matches(entry, message)));
+/** What the server's answer decides: `accepted`; `stored` (in the thread, its delivery
+ * failed); `refused` (below 500 without `stored`: nothing was stored); `unconfirmed`
+ * (500 and above without `stored`, or no answer). */
+export function outcome(error) {
+  if (!error) return 'accepted';
+  if (error.stored === true) return 'stored';
+  return typeof error.status === 'number' && error.status < 500 ? 'refused' : 'unconfirmed';
+}
+
+/** True when the read holds the stored copy of the message. */
+export const copied = (message, messages, authorId) =>
+  messages.some(item => item.authorId === authorId && item.operationId === message.operationId);
+
+/** The bubbles a conversation shows after its messages: accepted messages, then its reserved
+ * message (`sending` while its request is in flight, else `unconfirmed`), each until the read
+ * being rendered holds its copy. */
+export function pendingMessages(reservation, snapshot, messages, authorId) {
+  const reserved = reservation
+    ? [{ ...reservedMessage(reservation), state: snapshot.sending === reservation.operationId ? 'sending' : 'unconfirmed' }]
+    : [];
+  return [...snapshot.accepted.map(message => ({ ...message, state: 'accepted' })), ...reserved]
+    .filter(message => !copied(message, messages, authorId));
+}
+
+const EMPTY = Object.freeze({ sending: null, accepted: Object.freeze([]), returned: null });
 
 export function createMessageOutbox() {
   const scopes = new Map();
   const listeners = new Map();
-  let sequence = 0;
   const snapshot = scope => scopes.get(scope) ?? EMPTY;
-  const write = (scope, entries) => {
-    if (entries.length) scopes.set(scope, entries);
-    else scopes.delete(scope);
+  const write = (scope, change) => {
+    const next = { ...snapshot(scope), ...change };
+    if (next.sending === null && !next.accepted.length && next.returned === null) scopes.delete(scope);
+    else scopes.set(scope, next);
     listeners.get(scope)?.forEach(listener => listener());
   };
-  const update = (scope, change) => {
-    const entries = snapshot(scope);
-    const next = entries.flatMap(entry => change(entry) ?? []);
-    if (next.length !== entries.length || next.some((entry, index) => entry !== entries[index])) write(scope, next);
-  };
-  const decided = (entry, messages) =>
-    messages.some(message => matches(entry, message)) ? null : { ...entry, state: 'returned' };
   return {
     snapshot,
     subscribe(scope, listener) {
@@ -47,57 +77,37 @@ export function createMessageOutbox() {
         if (!set.size) listeners.delete(scope);
       };
     },
-    /** The new entry, or null while another message of this scope waits for its response. */
-    begin(scope, { operationId, authorId, text, attachments = [] }) {
-      const entries = snapshot(scope);
-      if (sending(entries)) return null;
-      const entry = {
-        key: String(++sequence),
-        operationId,
-        authorId,
-        text: text.trim(),
-        attachments: attachments.map(({ id, name, mediaType, size }) => ({ id, name, mediaType, size })),
-        state: 'sending',
-        failedAt: null,
-      };
-      write(scope, [...entries, entry]);
-      return entry;
+    /** The reserved message's request is in flight. */
+    begin(scope, operationId) {
+      write(scope, { sending: operationId });
     },
-    /** The command answered: the server stored the message. */
-    settle(scope, key) {
-      update(scope, entry => (entry.key === key && entry.state === 'sending' ? { ...entry, state: 'sent' } : entry));
-    },
-    /** The command failed: whether the server stored the message is decided by a later read. */
-    fail(scope, key) {
-      const failedAt = ++sequence;
-      update(scope, entry => (entry.key === key && entry.state === 'sending' ? { ...entry, state: 'failed', failedAt } : entry));
-    },
-    /** A read issued after the failure: a stored copy takes the entry's place; without one, the
-     * entry's text and files go back to the field. */
-    decide(scope, key, messages) {
-      update(scope, entry => (entry.key === key && entry.state === 'failed' ? decided(entry, messages) : entry));
-    },
-    /** Take before issuing a poll read and pass to `observePoll`, so a read already in flight when
-     * a command failed decides nothing. */
-    readMark: () => sequence,
-    /** A poll read of the scope's conversation: a sent entry whose copy it holds is dropped, and a
-     * failed entry is decided when the read was issued after the failure. */
-    observePoll(scope, messages, mark) {
-      update(scope, entry => {
-        if (entry.state === 'sent') return messages.some(message => matches(entry, message)) ? null : entry;
-        if (entry.state === 'failed' && mark >= entry.failedAt) return decided(entry, messages);
-        return entry;
+    /** Records the answer to the message's request and returns its outcome. The caller
+     * releases the reservation unless the outcome is `unconfirmed`. A refusal for an
+     * expired session returns nothing to the field: the sign-in path keeps the text. */
+    finish(scope, message, error) {
+      const result = outcome(error);
+      const accepted = result === 'accepted' || result === 'stored';
+      const returned = result === 'refused' && error.status !== 401;
+      write(scope, {
+        sending: null,
+        ...(accepted ? { accepted: [...snapshot(scope).accepted, message] } : {}),
+        ...(returned ? { returned: message } : {}),
       });
+      return result;
     },
-    /** The text and files of the scope's returned entries, in the order they were sent, once. */
+    /** A poll read of the conversation: accepted messages whose copy it holds are dropped.
+     * A later read that lacks the copy (an older command response) then hides the message
+     * until the next poll, as it does for any sent message. */
+    observePoll(scope, messages, authorId) {
+      const { accepted } = snapshot(scope);
+      const kept = accepted.filter(message => !copied(message, messages, authorId));
+      if (kept.length !== accepted.length) write(scope, { accepted: kept });
+    },
+    /** The refused message's text and files, once. */
     takeReturned(scope) {
-      const returned = snapshot(scope).filter(entry => entry.state === 'returned');
-      if (!returned.length) return null;
-      update(scope, entry => (entry.state === 'returned' ? null : entry));
-      return {
-        text: returned.map(entry => entry.text).filter(Boolean).join('\n\n'),
-        attachments: returned.flatMap(entry => entry.attachments),
-      };
+      const { returned } = snapshot(scope);
+      if (returned) write(scope, { returned: null });
+      return returned;
     },
   };
 }
