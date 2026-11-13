@@ -337,6 +337,93 @@ pub(in crate::system_mcp) async fn call_as(
     .await
 }
 
+/// Keep the setup eval's root result on the production SDK path, including protocol errors.
+pub(in crate::system_mcp) async fn root_for_eval(
+    state: &AppState,
+    grant: &Grant,
+) -> anyhow::Result<Value> {
+    let guard = agent_access::operation_guard(state, grant.id).await?;
+    let response = call_as(
+        state.clone(),
+        grant.clone(),
+        Some(guard),
+        "read",
+        json!({"path": "/"}),
+    )
+    .await?;
+    if let Some(error) = response.get("error") {
+        return Ok(tools::result(json!({"error": error}), true));
+    }
+    let mut result = response
+        .get("result")
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("System MCP root response has neither result nor error"))?;
+    if result.get("isError").is_none() {
+        result["isError"] = json!(false);
+    }
+    Ok(result)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_root_fails_closed_when_delivery_help_or_pending_messages_fail()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_root_delivery_failure", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let grant = member(&state, "Root failure").await?;
+        let read = || async {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            call_as(
+                state.clone(),
+                grant.clone(),
+                Some(guard),
+                "read",
+                json!({"path": "/"}),
+            )
+            .await
+        };
+        let healthy = read().await?;
+        assert_eq!(healthy["result"]["isError"], false, "{healthy}");
+        assert!(healthy.get("error").is_none(), "{healthy}");
+
+        for table in ["mcp_event_subscriptions", "team_message_recipients"] {
+            sqlx::query(&format!(
+                "ALTER TABLE {table} RENAME TO root_failure_hidden"
+            ))
+            .execute(&pool)
+            .await?;
+            let failed = read().await;
+            let mirrored = root_for_eval(&state, &grant).await;
+            sqlx::query(&format!(
+                "ALTER TABLE root_failure_hidden RENAME TO {table}"
+            ))
+            .execute(&pool)
+            .await?;
+
+            let failed = failed?;
+            assert_eq!(failed["error"]["code"], -32603, "{table}: {failed}");
+            assert_eq!(
+                failed["error"]["message"], "Verified agent grant unavailable",
+                "{table}: {failed}",
+            );
+            assert!(failed.get("result").is_none(), "{table}: {failed}");
+            let mirrored = mirrored?;
+            assert_eq!(mirrored["isError"], true, "{table}: {mirrored}");
+            assert_eq!(
+                mirrored["structuredContent"],
+                json!({"error": failed["error"]}),
+                "{table}: {mirrored}",
+            );
+            let restored = read().await?;
+            assert_eq!(restored["result"]["isError"], false, "{table}: {restored}");
+            assert!(restored.get("error").is_none(), "{table}: {restored}");
+        }
+        Ok(())
+    })
+    .await
+}
+
 pub(in crate::system_mcp) fn grant_for(client_id: &str) -> Grant {
     Grant {
         id: uuid::Uuid::new_v4(),
@@ -421,8 +508,10 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
             );
             let role_step = handoff["steps"][6].as_str().unwrap();
             assert!(
-                include_str!("ontology.md")
-                    .contains(&format!("7. {}", role_step.replace(ORIGIN, "{studioOrigin}"))),
+                include_str!("ontology.md").contains(&format!(
+                    "7. {}",
+                    role_step.replace(ORIGIN, "{studioOrigin}")
+                )),
                 "ontology hosted roles must match the invitation handoff: {role_step}"
             );
             assert_eq!(
@@ -583,7 +672,9 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
                     let queries = policy_queries.clone();
                     async move {
                         assert_eq!(
-                            headers.get("authorization").and_then(|value| value.to_str().ok()),
+                            headers
+                                .get("authorization")
+                                .and_then(|value| value.to_str().ok()),
                             Some("Bearer invitation-policy-fixture-token"),
                         );
                         queries.fetch_add(1, Ordering::SeqCst);
@@ -617,7 +708,10 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
                 .env_remove("STUDIO_FEDERATION_DASHBOARD_ORIGIN")
                 .env_remove("STUDIO_IDENTITY_SETUP_TOKEN_FILE");
             if case != "no_setup" {
-                child.env("STUDIO_IDENTITY_SETUP_TOKEN_FILE", "/nonexistent/setup-token");
+                child.env(
+                    "STUDIO_IDENTITY_SETUP_TOKEN_FILE",
+                    "/nonexistent/setup-token",
+                );
             }
             match case {
                 "bootstrap" => {
@@ -627,7 +721,10 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
                     child.env("STUDIO_ZITADEL_UPSTREAM_IDP_ID", "upstream-idp");
                 }
                 "account_env" => {
-                    child.env("STUDIO_FEDERATION_DASHBOARD_ORIGIN", "https://accounts.example.com");
+                    child.env(
+                        "STUDIO_FEDERATION_DASHBOARD_ORIGIN",
+                        "https://accounts.example.com",
+                    );
                 }
                 _ => {}
             }
@@ -641,7 +738,10 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
             );
             assert_eq!(
                 queries.load(Ordering::SeqCst),
-                if matches!(case, "commissioned" | "commissioned_disabled" | "local" | "local_disabled") {
+                if matches!(
+                    case,
+                    "commissioned" | "commissioned_disabled" | "local" | "local_disabled"
+                ) {
                     3
                 } else {
                     0
@@ -659,7 +759,10 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     if case == "account" {
         config.federation.dashboard_origin = Some("https://accounts.example.com".into());
     }
-    let hosted = !matches!(case.as_str(), "commissioned" | "commissioned_disabled" | "local" | "local_disabled");
+    let hosted = !matches!(
+        case.as_str(),
+        "commissioned" | "commissioned_disabled" | "local" | "local_disabled"
+    );
     let grant = grant_for("claude-code");
     let read = call_as(
         state.clone(),
@@ -671,7 +774,11 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     .await?;
     assert_eq!(read["result"]["isError"], false, "{read}");
     let handoff = &read["result"]["structuredContent"];
-    assert_eq!(handoff["mode"], if hosted { "hosted" } else { "local" }, "{read}");
+    assert_eq!(
+        handoff["mode"],
+        if hosted { "hosted" } else { "local" },
+        "{read}"
+    );
     if hosted {
         assert_eq!(
             *handoff,
@@ -695,7 +802,10 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
         assert!(handoff.get("accountSiteNote").is_none(), "{read}");
     } else {
         let steps = handoff["steps"].to_string();
-        assert!(steps.contains(&format!("{ORIGIN}/#settings/people")), "{read}");
+        assert!(
+            steps.contains(&format!("{ORIGIN}/#settings/people")),
+            "{read}"
+        );
         assert!(steps.contains("Create a new identity account"), "{read}");
         assert!(steps.contains("private invitation link"), "{read}");
         assert!(!steps.contains("account site"), "{read}");
@@ -743,7 +853,10 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     ] {
         let reply = call_as(state.clone(), grant.clone(), None, verb, arguments).await?;
         if hosted_refusal {
-            assert_eq!(reply["result"]["structuredContent"]["error"]["code"], "forbidden", "{reply}");
+            assert_eq!(
+                reply["result"]["structuredContent"]["error"]["code"], "forbidden",
+                "{reply}"
+            );
         } else {
             assert_eq!(reply["error"]["code"], -32603, "{reply}");
         }
@@ -765,7 +878,10 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     if case.ends_with("_disabled") {
         let recovery = error["recovery"].as_str().unwrap();
         assert!(recovery.contains("local authentication"), "{unsupported}");
-        assert!(!recovery.contains("private invitation link"), "{unsupported}");
+        assert!(
+            !recovery.contains("private invitation link"),
+            "{unsupported}"
+        );
     }
     Ok(())
 }

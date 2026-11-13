@@ -105,7 +105,26 @@ fn system_prompt(name: &str) -> String {
 /// A System MCP tool call as `/mcp` dispatches it: `read /` with the member's event help and
 /// source readiness, source and setup operations under the member's own authority, and the
 /// rest as `roleplay_eval` runs them.
+/// Repair evals use the real signed test/challenge over loopback; this does not qualify
+/// hosted HTTPS delivery or a real ChatGPT client's native subscription integration.
 async fn call_tool(state: &AppState, grant: &Grant, name: &str, input: &Value) -> Value {
+    if name == "events_subscribe" && grant.client_id == "openai" {
+        let outcome = match agent_access::operation_guard(state, grant.id).await {
+            Ok(guard) => {
+                let outcome = subscribe(state, grant, input, &Sender::loopback())
+                    .await
+                    .map_err(|error| AppError::Invalid(error.message.to_string()));
+                guard.commit().await.and(outcome)
+            }
+            Err(error) => Err(error),
+        };
+        return match outcome {
+            Ok(value) => json!({"isError": false, "structuredContent": value}),
+            Err(error) => {
+                json!({"isError": true, "structuredContent": {"error": error.to_string()}})
+            }
+        };
+    }
     let Some(verb) = tools::Verb::parse(name) else {
         return run_tool(state, grant, name, input).await;
     };
@@ -114,16 +133,10 @@ async fn call_tool(state: &AppState, grant: &Grant, name: &str, input: &Value) -
             return tools::for_era(tools::ontology_text(text), true);
         }
         Ok(tools::Resolved::Ontology) => {
-            let mut result = tools::ontology(None);
-            let readiness = source::readiness(state, grant).await;
-            let setup_missing = readiness.as_ref().is_ok_and(tools::setup_missing);
-            if let Ok(help) = settings::help(state, grant).await {
-                tools::with_suggestion(&mut result, &help["suggestion"], setup_missing);
-            }
-            if let Ok(readiness) = readiness {
-                tools::with_source(&mut result, &readiness);
-            }
-            return tools::for_era(result, true);
+            return match crate::system_mcp::tests::root_for_eval(state, grant).await {
+                Ok(result) => result,
+                Err(error) => tools::result(json!({"error": error.to_string()}), true),
+            };
         }
         Ok(tools::Resolved::Call(call)) => call,
         Err(_) => return run_tool(state, grant, name, input).await,
@@ -141,12 +154,22 @@ async fn call_tool(state: &AppState, grant: &Grant, name: &str, input: &Value) -
         setup::SUBSCRIPTION_STATUS,
         setup::PROJECT_CREATE,
     ];
-    if !sources.contains(&operation) && !setups.contains(&operation) {
+    let webhook = matches!(operation, "webhook.get" | "webhook.save");
+    if !sources.contains(&operation) && !setups.contains(&operation) && !webhook {
         return run_tool(state, grant, name, input).await;
     }
     let outcome = match agent_access::operation_guard(state, grant.id).await {
         Ok(guard) => {
-            let outcome = if sources.contains(&operation) {
+            let outcome = if webhook {
+                settings::execute_with(
+                    state,
+                    grant,
+                    operation,
+                    &call.arguments,
+                    &Sender::loopback(),
+                )
+                .await
+            } else if sources.contains(&operation) {
                 source::execute(state, grant, operation, &call.arguments).await
             } else {
                 setup::execute(state, grant, operation, &call.arguments).await
@@ -174,6 +197,31 @@ async fn turn(
     agent
         .messages
         .push(json!({"role": "user", "parts": [{"text": input}]}));
+    let mut declarations = function_declarations();
+    if agent.grant.client_id == "openai" {
+        declarations.push(json!({
+            "name": "events_subscribe",
+            "description": "The client's native events/subscribe capability in this supported ChatGPT Work chat. Refresh the existing watch using its callback and signing secret; the callback must answer the real signed verification challenge.",
+            "parametersJsonSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "arguments": {"type": "object"},
+                    "delivery": {
+                        "type": "object",
+                        "properties": {
+                            "mode": {"type": "string", "enum": ["webhook"]},
+                            "url": {"type": "string"},
+                            "secret": {"type": "string"}
+                        },
+                        "required": ["mode", "url", "secret"]
+                    },
+                    "ttlMs": {"type": ["integer", "null"]}
+                },
+                "required": ["name", "delivery"]
+            }
+        }));
+    }
     for round in 0.. {
         if round == MAX_ROUNDS {
             turn.stuck = true;
@@ -183,7 +231,7 @@ async fn turn(
             .generate(&json!({
                 "systemInstruction": {"parts": [{"text": system_prompt(agent.name)}]},
                 "contents": agent.messages,
-                "tools": [{"functionDeclarations": function_declarations()}],
+                "tools": [{"functionDeclarations": declarations}],
             }))
             .await?;
         let parts = response["candidates"][0]["content"]["parts"]
@@ -214,8 +262,16 @@ async fn turn(
             let content = result["structuredContent"].clone();
             turn.calls.push(Call {
                 tool: name.to_owned(),
-                path: call["args"]["path"].as_str().unwrap_or_default().to_owned(),
-                body: call["args"]["body"].as_str().unwrap_or_default().to_owned(),
+                path: if name == "events_subscribe" {
+                    "events/subscribe".to_owned()
+                } else {
+                    call["args"]["path"].as_str().unwrap_or_default().to_owned()
+                },
+                body: if name == "events_subscribe" {
+                    call["args"].to_string()
+                } else {
+                    call["args"]["body"].as_str().unwrap_or_default().to_owned()
+                },
                 ok: result["isError"] == false,
                 result: content.clone(),
             });
