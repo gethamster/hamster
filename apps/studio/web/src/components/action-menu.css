@@ -3,3 +3,5 @@
 .action-menu-separator { height: 1px; margin: var(--space-1) calc(var(--overlay-padding) * -1); background: var(--stroke-default); }
 /* Inline failure, pinned above the scrolling rows; shares the rows' inline padding so the left edges line up. */
 .action-menu-error { position: sticky; top: calc(var(--overlay-padding) * -1); z-index: 1; margin: calc(var(--overlay-padding) * -1) calc(var(--overlay-padding) * -1) 0; padding: var(--space-1_5) calc(var(--space-2) + var(--overlay-padding)); background: var(--surface-control); color: var(--destructive); font-size: var(--text-body); line-height: var(--text-body--line-height); overflow-wrap: anywhere; }
+/* A destructive item (Hamster Studio's `text-destructive` menu items): the same text token as ConfirmInline's confirm button. */
+.action-menu-item[data-tone="destructive"] { color: var(--destructive); }
