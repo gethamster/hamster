@@ -117,15 +117,25 @@ async fn postgres_chief_reads_survive_a_workspace_that_is_not_serving() -> anyho
             send(&state, Uuid::new_v4(), chief, &delivered_operation, "Already attempted").await,
             Err(AppError::Forbidden)
         ), "a saved receipt must not bypass conversation authorization");
-        for phase in ["requested", "starting", "lost", "suspended"] {
-            sqlx::query("UPDATE team_workspaces SET phase=$2 WHERE project_id=$1")
+        // A lost workspace with no recorded failure is recovered automatically, so a read
+        // retries. One that parked with a failure class needs an operator.
+        for (phase, failure) in [
+            ("requested", None),
+            ("starting", None),
+            ("lost", None),
+            ("lost", Some("access_denied")),
+            ("suspended", None),
+        ] {
+            let parked = failure.is_some();
+            sqlx::query("UPDATE team_workspaces SET phase=$2,start_failure_class=$3 WHERE project_id=$1")
                 .bind(project)
                 .bind(phase)
+                .bind(failure)
                 .execute(&pool)
                 .await?;
             let unavailable = load(&state, actor, chief, "read").await;
             assert!(
-                if phase == "lost" {
+                if parked {
                     matches!(unavailable, Err(AppError::WorkspaceStartFailed(_)))
                 } else {
                     matches!(unavailable, Err(AppError::Unavailable(_)))
@@ -154,7 +164,7 @@ async fn postgres_chief_reads_survive_a_workspace_that_is_not_serving() -> anyho
             ).bind(org).bind(actor).bind(&uncertain_operation).fetch_one(&pool).await?;
             assert_eq!(status, "unknown", "{phase}: preserve delivery uncertainty");
             assert!(released, "{phase}: route refusal releases the operation lease");
-            if phase == "lost" {
+            if parked {
                 assert!(matches!(
                     send(&state, actor, chief, &Uuid::new_v4().to_string(), "New message").await,
                     Err(AppError::WorkspaceStartFailed(_))

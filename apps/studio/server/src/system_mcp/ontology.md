@@ -798,7 +798,7 @@ The body here is the Authorization value, sent with every event as given (for ex
 | `conflict` | The key was used for a different change, or the thing changed | Read it again, then retry with fresh input or a new key. |
 | `gone` | The conversation has ended | Start a new ask with a new key. |
 | `not_configured` | An operator has to install or configure something on this installation | Do not retry. Tell the person once, and continue the setup that remains. |
-| `workspace_start_failed` | Chief's workspace could not start; this synchronous request was not queued | Do not retry the call. Tell the person what it says: the retry time, or that Supabuild stopped trying and they can ask again. |
+| `workspace_start_failed` | Chief's workspace could not start; this synchronous request was not queued | Do not retry the call. Tell the person what it says: an operator must restore it, or Supabuild stopped trying and they can ask again. |
 | `rate_limited` | Too many `create feedback/tools` reports in the last hour | Carry on without sending more for now. |
 | `forbidden` / `unauthorized` | Not yours to do, or the sign-in expired | Sign in again. This connection reaches only the projects `read projects` lists. A connection lasts 30 days and does not renew: after that, reconnect and sign in again. |
 | `unavailable` / `internal` | Supabuild couldn't complete the call | Retry with the same path, key and body. |
