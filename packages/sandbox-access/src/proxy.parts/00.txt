@@ -1,0 +1,91 @@
+//! Authenticated HTTP/2 proxy that validates protobuf targets and revokes live streams.
+use crate::{
+    ApiError, App,
+    identity::{ContextClaims, IdentityContext, bearer},
+    policy::{MAX_MESSAGE, Operation, Policy},
+    store::Binding,
+};
+use anyhow::{Context, ensure};
+use axum::{
+    body::Body,
+    extract::{Path, State},
+    http::{Request, Response, StatusCode},
+};
+use bytes::{Bytes, BytesMut};
+use http_body::Frame;
+use http_body_util::{BodyExt, StreamBody};
+use hyper_rustls::HttpsConnector;
+use hyper_util::{
+    client::legacy::{Client, connect::HttpConnector},
+    rt::TokioExecutor,
+};
+use rustls::pki_types::pem::PemObject;
+use serde_json::json;
+use std::{io, time::Duration};
+use system_service_lifecycle::wait::{self, Call, Failed, Reach, Wait};
+
+/// Pooled TLS HTTP/2 transport to the fixed private OpenShell gateway.
+#[derive(Clone)]
+pub struct Upstream {
+    pooled: Client<HttpsConnector<HttpConnector>, Body>,
+    connector: HttpsConnector<HttpConnector>,
+}
+impl Upstream {
+    /// Trust the pinned private gateway CA; do not disable certificate verification.
+    pub fn new(ca: &[u8]) -> anyhow::Result<Self> {
+        let mut roots = rustls::RootCertStore::empty();
+        for certificate in rustls::pki_types::CertificateDer::pem_slice_iter(ca) {
+            roots.add(certificate?)?;
+        }
+        ensure!(!roots.is_empty(), "gateway CA required");
+        let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let connector = hyper_rustls::HttpsConnectorBuilder::new()
+            .with_tls_config(tls)
+            .https_only()
+            .enable_http2()
+            .build();
+        Ok(Self {
+            pooled: Client::builder(TokioExecutor::new())
+                .http2_only(true)
+                .build(connector.clone()),
+            connector,
+        })
+    }
+
+    /// Forward an RPC with an independent connection for interactive exec.
+    pub async fn request(
+        &self,
+        request: Request<Body>,
+    ) -> Result<Response<hyper::body::Incoming>, hyper_util::client::legacy::Error> {
+        // A paused export can consume a connection's receive window. Its
+        // destination's acknowledgements must travel on another connection.
+        let client = if request.uri().path() == "/openshell.v1.OpenShell/ExecSandboxInteractive" {
+            Client::builder(TokioExecutor::new())
+                .http2_only(true)
+                .build(self.connector.clone())
+        } else {
+            self.pooled.clone()
+        };
+        client.request(request).await
+    }
+}
+
+/// Proxy a whitelisted OpenShell RPC while preserving gRPC response trailers.
+pub async fn forward(
+    State(app): State<App>,
+    Path(method): Path<String>,
+    request: Request<Body>,
+) -> Result<Response<Body>, ApiError> {
+    let headers = request.headers();
+    if headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_none_or(|v| !v.starts_with("application/grpc"))
+    {
+        return Err(ApiError(
+         
