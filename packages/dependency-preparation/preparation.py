@@ -584,6 +584,24 @@ def safe_parent(root, relative):
     return path
 
 
+def git_directories(staging, roots):
+    """The Git repositories a restored cache holds, relative to the staging root.
+
+    The archive keeps only regular files, so a repository arrives without its empty
+    `refs` tree (and, by design, without config or hooks). Git and libgit2 refuse to
+    open a directory without `refs`: Cargo then reads its `git/db` as missing and,
+    offline, fails to check out a locked Git dependency it has every object for.
+    """
+    for root in roots:
+        top = staging / root
+        if not top.is_dir():
+            continue
+        for current, directories, names in os.walk(top):
+            if 'HEAD' in names and 'objects' in directories:
+                directories.clear()
+                yield PurePosixPath(Path(current).relative_to(staging).as_posix())
+
+
 def atomic_install(operation, destination, directory, journal):
     # Register successful atomic installs before a startup-alarm exception can interrupt us.
     previous = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
@@ -632,6 +650,7 @@ def restore(repository, runtime, manifest, archive, sandbox='/sandbox', timeout=
                 os.chmod(parent / relative.name, 0o755 if member.mode & 0o111 else 0o644)
         if total != expected['unpacked_size'] or count != expected['files']:
             raise ValueError('Dependency archive inventory differs from its manifest')
+        repositories = list(git_directories(staging, roots))
         journal = []
         try:
             for root in roots:
@@ -656,6 +675,9 @@ def restore(repository, runtime, manifest, archive, sandbox='/sandbox', timeout=
                     except FileExistsError:
                         if target.is_symlink() or not target.is_file():
                             raise ValueError('Existing cache entry is not a regular file')
+            for repository in repositories:
+                for refs in ('refs/heads', 'refs/tags'):
+                    safe_parent(sandbox, repository / refs)
             check_deadline(deadline)
         except BaseException:
             # Roll back only entries created by this initialization, preserving existing caches.
