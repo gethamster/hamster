@@ -4,6 +4,7 @@
 // detail, which adds a live refresh of the thread's execution. List rows read summaries only, so
 // a row looks the same whether or not its thread is open.
 import type { MessageAttachment } from "./components/MessageAttachments";
+import type { ThreadActivity } from "./thread-activity.mjs";
 import type { UndeliveredMessage } from "./api";
 import type { StartImage } from "./start-image.mjs";
 import type { ThreadPreview } from "./preview-line.mjs";
@@ -114,7 +115,7 @@ interface ThreadFields {
 /** A thread as the list gives it. `stage` and `state` come from its stored execution status, its
  * open execution questions for the viewer and its team work. */
 export interface ThreadSummary extends ThreadFields {
-  teamWork: { attention: TeamWorkAttention };
+  teamWork: { attention: TeamWorkAttention; activity?: ThreadActivity };
   /** The latest thread message the viewer can read, if any. */
   lastMessage: ThreadMessage | null;
   discussions: DiscussionSummary[];
@@ -183,6 +184,7 @@ export interface ThreadLifecycle {
 /** A thread's team-work status (`team_work.rs::status_with`), as a thread's detail gives it. */
 export interface TeamWorkStatus {
   attention: TeamWorkAttention;
+  activity?: ThreadActivity;
   state: string | null;
   progress: string | null;
   sourceChanges?: { id: string; repository: string; state: string }[];
