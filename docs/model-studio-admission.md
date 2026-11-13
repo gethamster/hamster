@@ -34,9 +34,15 @@ it does not start its new pod; the previous pod keeps serving, and the instance
 heals when its track carries the newer Studio. Those last two facts are read from
 the tenant blueprint and manager code, not run.
 
-The `STUDIO_MODEL_*` hosted mode remains for operator-enrolled OpenAI and
-Anthropic connections through the broker. It cannot run beside the Vertex binding
-and requires all three values:
+The `STUDIO_MODEL_*` hosted mode serves connections an operator enrolls through the
+broker. Production runs it until the switch to the derived Vertex binding (oss-sre
+`model-broker/README.md`, "Install order", step 4); after the switch nothing sets it.
+For every instance the platform job (oss-sre's tenant sync) renders, the broker's
+entry holds only that instance's derived Vertex connection, so no operator-enrolled
+OpenAI or Anthropic connection is served through the hosted broker for it. An entry
+the job cannot render is kept as it was written. After the switch the enroll route
+below has no hosted caller. The mode cannot run beside the Vertex
+binding and requires all three values:
 
 - `STUDIO_MODEL_TENANT_ID`: trusted placement, ASCII letters/digits/hyphen, 1–128 characters.
 - `STUDIO_MODEL_BROKER_AUTHORITY`: independent 32–256 printable ASCII secret.
@@ -75,9 +81,12 @@ otherwise the earlier reservation keeps its call and stops holding bytes, and th
 one gets a fresh 110 seconds. Every permit, first or retry, can therefore be claimed
 for at least 60 seconds after it is issued (the time the broker contract promises), and
 the agent's retries while Studio or the broker is unavailable, which start within 45
-seconds of the first, hold one reservation and count one call, unless one's replacement
-runs, after its locks, with 60 seconds or less left. The cost: a caller that
-keeps re-sending a request it never sends pays one call per 110 seconds or less of hold, and a
+seconds of the first, hold one reservation and count one call, unless a retry's
+replacement runs, after it holds its locks, with 60 seconds (`CLAIM_FLOOR_SECONDS`) or
+less left on the earlier reservation: more than 50 seconds into the first reservation's
+110 (`UNCLAIMED_LIFETIME_SECONDS`), time spent waiting on a lock included. The cost: a
+caller that keeps re-sending a request it never lets be claimed pays one call per 110
+seconds or less of hold, and a
 reservation left behind by a wait-out that gave up holds its bytes for up to 110
 seconds. `permits.rs` asserts at compile time that the floor is at least 60 seconds
 and that the lifetime exceeds the agent's wait-out plus the floor. A
@@ -93,7 +102,7 @@ Each call reserves output bytes for its stream, within what the conversation and
 aggregate windows have left. Most calls reserve 16 KiB plus 64 bytes per output token
 (the Vertex rule), where `tokens` is what the call requests, at most
 `max_output_tokens`; a request of 0 tokens gets `max_output_tokens`. A direct call,
-including a direct OpenRouter call, reserves by this rule as before. A hosted OpenRouter
+including a direct OpenRouter call, reserves by this rule. A hosted OpenRouter
 call (one that runs through the hosted broker) reserves its framed need, 16 KiB plus
 1,024 bytes per token (an allowance for its per-event reasoning metadata, not a measured
 figure), but at most the larger of a third of the conversation's `max_output_bytes` and
@@ -384,7 +393,7 @@ complete reservation until the call's deadline: on the native path the agent rep
 its own usage, and a report that breaks a limit is settled failed whatever byte count
 it names. A missing receipt, a cancellation or an unknown send also keeps the complete
 reservation until the call's deadline; after it, a brokered call's receipt charges the
-output bytes the broker measured, and a native call counts no output, as before.
+output bytes the broker measured, and a native call counts no output.
 Completion is idempotent for the exact receipt and may
 record usage after revocation. It creates no new resource access. Existing native
 `budget.settle` cannot settle/refund hosted broker calls.

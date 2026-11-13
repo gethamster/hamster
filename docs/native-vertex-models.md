@@ -75,9 +75,10 @@ entry names depends on the profile:
   every bound row.
 
 An organization that already has a platform Vertex row keeps it, whatever its id.
-Self-hosted installations can have such a row from before this rule; their sync
-publishes it, so it keeps working. A hosted instance that an operator enrolled by
-hand before this change holds such a row. The procedure in
+Self-hosted installations can have such a row with a random id, added by a Studio
+that did not derive the id; their sync publishes it, so it keeps working. A hosted
+instance whose platform Vertex row an operator enrolled by hand holds such a row.
+The procedure in
 [Replace an organization's Vertex connection](#replace-an-organizations-vertex-connection)
 applies to it, once.
 
@@ -85,7 +86,15 @@ applies to it, once.
 
 The binding takes one optional field, `platform_connection`, whose only value is
 `"derived"`. It means one thing: the broker serving this installation lists the
-derived platform connection and nothing else.
+derived platform connection and nothing else. A hosted instance has exactly one
+organization: a password signup after the first is refused when hosted
+(`studio-identity` `auth/identity.rs`, `hosted && !first`), a sign-in adds a
+personal organization only when not hosted (`new_local_account`), and a federated
+sign-in is refused unless it names the configured `STUDIO_FEDERATION_ORGANIZATION_ID`
+(`auth/federation/handoff.rs`), which the tenant manager sets to the same id as
+`STUDIO_BOOTSTRAP_ORGANIZATION_ID`. The broker entry the platform job renders for the
+instance names only that organization's derived connection, so the broker would
+refuse a second organization on a hosted instance.
 
 ```text
 STUDIO_VERTEX_BINDING_JSON={"tenant_id":"example-project","platform_connection":"derived","binding":{…}}
@@ -152,10 +161,14 @@ and that the instance heals at release adoption are read from the tenant
 blueprint and manager code, not run.
 
 The `STUDIO_MODEL_*` hosted mode in
-[Studio model admission](model-studio-admission.md#operator-configuration) remains
-for operator-enrolled OpenAI and Anthropic connections through the broker. No
-hosted tenant runs it with this binding: the two configurations refuse to start
-together.
+[Studio model admission](model-studio-admission.md#operator-configuration) is the
+mode production runs until the switch to this binding (oss-sre
+`model-broker/README.md`, "Install order", step 4); after the switch nothing sets
+it. For every instance the platform job renders, the broker's entry holds only that
+instance's derived Vertex connection, so an operator-enrolled OpenAI or Anthropic
+connection is not served through the hosted broker for it; an entry the job cannot
+render is kept as it was written. No hosted tenant runs the mode with this binding: the two configurations
+refuse to start together.
 
 The Agent uses these public target settings alongside the normal Studio profile:
 
