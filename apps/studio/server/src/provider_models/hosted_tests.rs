@@ -325,12 +325,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .await?;
     assert!(pending.is_none());
     // Simulate the durable binding after a successful claim for the watchdog checks.
-    let lease = Uuid::new_v4();
-    sqlx::query("UPDATE model_call_permits SET lease_id=$2,claimed_at=now(),wire_sha256=repeat('b',64),wire_input_bytes=600 WHERE call_id=$1")
-        .bind(row.get::<Uuid, _>("call_id"))
-        .bind(lease)
-        .execute(&pool)
-        .await?;
+    let lease = broker_claim(&pool, row.get::<Uuid, _>("call_id"), 600).await?;
     assert_eq!(
         http(
             &app,
@@ -577,6 +572,170 @@ async fn cancelled_openrouter_call(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 const BROKER_AUTHORITY: &str = "isolated-broker-authority-not-a-production-secret";
 
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_openrouter_retries_and_empty_failures_count_like_any_hosted_call()
+-> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("openrouter_retries", 8).await?;
+    let result = openrouter_retries(scratch.pool()).await;
+    scratch.drop().await?;
+    result
+}
+
+// A personal OpenRouter call's rows carry `provider_connection_id`, and retries and
+// receipts treat them as any hosted call: five attempts of one request hold one
+// reservation, and that call, claimed and settled `failed` with no output byte, counts
+// nothing.
+async fn openrouter_retries(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    studio_db::migrate(&pool).await?;
+    let cfg = crate::model_access::smoke::config();
+    let registry_tenant = "provider-registry-fixture";
+    hosted_openrouter_env(&cfg, registry_tenant)?;
+    let (state, app, _, session) = seed(pool.clone()).await?;
+    let app = app.merge(router().with_state(state.clone()));
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (provider, _) = personal_openrouter(&pool, registry_tenant, actor).await?;
+    let scope = conversation(&state, actor, org).await?;
+    let conversation_id: Uuid = serde_json::from_value(scope["conversationId"].clone())?;
+    sqlx::query("UPDATE agent_conversations SET thread_id=NULL WHERE id=$1")
+        .bind(conversation_id)
+        .execute(&pool)
+        .await?;
+    let mut call = Uuid::nil();
+    for _ in 0..5 {
+        let request = json!({"scope":scope,"hostedBroker":true,"callId":Uuid::new_v4(),
+            "requestHash":"a".repeat(64),"provider":"openrouter.chat","modelId":"particle-ai/particle-1",
+            "inputBytes":500,"requestedOutputTokens":100});
+        let receipt = budgets::try_execute(&state, "budget.reserve", &request)
+            .await?
+            .unwrap();
+        call = serde_json::from_value(receipt["callId"].clone())?;
+    }
+    let rows: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT call_id,provider_connection_id FROM model_call_permits WHERE conversation_id=$1",
+    )
+    .bind(conversation_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(rows, vec![(call, Some(provider))]);
+    assert_eq!(
+        crate::model_access::smoke::window_usage(&pool, &scope)
+            .await?
+            .0,
+        1
+    );
+    let lease = broker_claim(&pool, call, 500).await?;
+    let failed = json!({"tenant_id":cfg.tenant,"call_id":call,"lease_id":lease,
+        "connection_id":provider,"connection_revision":1,"outcome":"failed","output_bytes":0});
+    assert_eq!(
+        http(
+            &app,
+            "/internal/models/complete",
+            failed,
+            Some(BROKER_AUTHORITY),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        axum::http::StatusCode::OK
+    );
+    assert_eq!(
+        crate::model_access::smoke::window_usage(&pool, &scope).await?,
+        (0, 0, 0)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_direct_admission_counts_a_window_as_the_hosted_path_does() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("direct_admission_usage", 8).await?;
+    let result = direct_after_free_failures(scratch.pool()).await;
+    scratch.drop().await?;
+    result
+}
+
+// One conversation window, two admissions: four hosted calls that the broker settled
+// `failed` with no output byte use none of its four calls, so a direct-provider call is
+// still admitted, and both paths then count the same one call.
+async fn direct_after_free_failures(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    studio_db::migrate(&pool).await?;
+    let cfg = crate::model_access::smoke::config();
+    let registry_tenant = "provider-registry-fixture";
+    hosted_openrouter_env(&cfg, registry_tenant)?;
+    let (state, app, _, session) = seed(pool.clone()).await?;
+    let app = app.merge(router().with_state(state.clone()));
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (provider, _) = personal_openrouter(&pool, registry_tenant, actor).await?;
+    let scope = conversation(&state, actor, org).await?;
+    sqlx::query("UPDATE agent_conversations SET thread_id=NULL WHERE id=$1")
+        .bind(serde_json::from_value::<Uuid>(
+            scope["conversationId"].clone(),
+        )?)
+        .execute(&pool)
+        .await?;
+    let request = |hash: char, hosted: bool| {
+        let mut args = json!({"scope":scope,"callId":Uuid::new_v4(),
+            "requestHash":hash.to_string().repeat(64),"provider":"openrouter.chat",
+            "modelId":"particle-ai/particle-1","inputBytes":500,"requestedOutputTokens":100});
+        if hosted {
+            args["hostedBroker"] = json!(true);
+        }
+        args
+    };
+    for hash in ['a', 'b', 'c', 'd'] {
+        let receipt = budgets::try_execute(&state, "budget.reserve", &request(hash, true))
+            .await?
+            .unwrap();
+        let call: Uuid = serde_json::from_value(receipt["callId"].clone())?;
+        let lease = broker_claim(&pool, call, 500).await?;
+        let failed = json!({"tenant_id":cfg.tenant,"call_id":call,"lease_id":lease,
+            "connection_id":provider,"connection_revision":1,"outcome":"failed","output_bytes":0});
+        let settled = http(
+            &app,
+            "/internal/models/complete",
+            failed,
+            Some(BROKER_AUTHORITY),
+            "",
+            "",
+        )
+        .await;
+        assert_eq!(settled.status(), axum::http::StatusCode::OK);
+    }
+    assert_eq!(
+        crate::model_access::smoke::window_usage(&pool, &scope).await?,
+        (0, 0, 0)
+    );
+    let direct = budgets::try_execute(&state, "budget.reserve", &request('e', false))
+        .await?
+        .unwrap();
+    let output = direct["outputBytes"].as_i64().unwrap();
+    assert_eq!(
+        crate::model_access::smoke::window_usage(&pool, &scope).await?,
+        (1, 500, output)
+    );
+    Ok(())
+}
+
+/// Writes the columns `permits::claim` writes for a broker's claim of `wire` bytes, without
+/// the claim's validation, room check or per-call ceiling, so it proves nothing about
+/// OpenRouter top-ups. These tests cannot run the real claim of a personal provider's call:
+/// it exports that provider's credential through the operator's credential service, which
+/// a test has none of.
+async fn broker_claim(pool: &sqlx::PgPool, call: Uuid, wire: i64) -> anyhow::Result<Uuid> {
+    let lease = Uuid::new_v4();
+    sqlx::query("UPDATE model_call_permits SET lease_id=$2,claimed_at=now(),wire_sha256=repeat('b',64),wire_input_bytes=$3,input_reserved=GREATEST(input_reserved,$3) WHERE call_id=$1")
+        .bind(call)
+        .bind(lease)
+        .bind(wire)
+        .execute(pool)
+        .await?;
+    Ok(lease)
+}
+
 /// Hosted transport through the broker, with personal providers resolved per call.
 fn hosted_openrouter_env(
     cfg: &crate::model_access::config::Config,
@@ -631,8 +790,8 @@ async fn personal_openrouter(
     Ok((provider, name))
 }
 
-/// Reserve one personal OpenRouter call and claim it, as the broker does on send. The
-/// claim replaces the call's input reservation (everything left) with its wire bytes.
+/// Reserve one personal OpenRouter call and claim it, as the broker does on send: the
+/// claim records the wire bytes, which then count in place of the reservation.
 /// Returns the call, its lease and its reserved output bytes.
 async fn reserve_and_claim(
     state: &AppState,
@@ -647,12 +806,7 @@ async fn reserve_and_claim(
         .await?
         .unwrap();
     let call: Uuid = serde_json::from_value(receipt["callId"].clone())?;
-    let lease = Uuid::new_v4();
-    sqlx::query("UPDATE model_call_permits SET lease_id=$2,claimed_at=now(),wire_sha256=repeat('b',64),wire_input_bytes=600 WHERE call_id=$1")
-        .bind(call)
-        .bind(lease)
-        .execute(pool)
-        .await?;
+    let lease = broker_claim(pool, call, 600).await?;
     let output = receipt["outputBytes"]
         .as_i64()
         .ok_or_else(|| anyhow::anyhow!("reservation without outputBytes"))?;

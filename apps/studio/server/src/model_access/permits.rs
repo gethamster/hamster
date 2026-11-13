@@ -58,6 +58,18 @@ async fn reserve_owned(
     }
     let model = text(args, "modelId", 256)?;
     let call = id(args, "callId")?;
+    // A call reserves its own input bytes. The claim may top the reservation up to the
+    // broker's measured wire bytes (see `claim`). A request above the per-call ceiling could
+    // never be claimed, so it is refused here, with the sentence for the person: only a
+    // smaller request helps. An empty request is no call the agent makes, so it stays 403.
+    let input_bytes = number(args, "inputBytes")?;
+    if input_bytes == 0 {
+        return Err(denied("reserve: empty request"));
+    }
+    if input_bytes > MAX_CALL_INPUT_BYTES {
+        return Err(too_large("reserve: request above the per-call input limit"));
+    }
+    let session = text(&args["scope"], "sessionId", 256)?;
     let (scoped, context) = budgets::scoped(state, &args["scope"]).await?;
     let mut tx = state.pool.begin().await?;
     scoped
@@ -116,6 +128,24 @@ async fn reserve_owned(
         )
         .await?;
         let budget: Uuid = row.get("id");
+        if native_deadline.is_none() {
+            // A retry of the same request from the same session (the agent's wait-out sends
+            // the same request hash with a new call id) replaces that session's unclaimed
+            // reservation for it. An unclaimed permit never had a lease, so it was never
+            // sent; a claimed one is never touched. The conversation lock held here also
+            // serializes this against a claim of that permit. Two identical requests running
+            // at once in one session would look like a retry: the first would lose its
+            // unclaimed reservation and its claim would be refused. No caller does that today
+            // (Adam and the agent make a session's model calls one after another).
+            sqlx::query("DELETE FROM model_call_permits WHERE interactive_budget_id=$1 AND tenant_id=$2 AND org_id=$3 AND actor_id=$4 AND conversation_id=$5 AND session_id=$6 AND scope=$7 AND provider=$8 AND model_id=$9 AND request_hash=$10 AND NOT native_call AND lease_id IS NULL AND completion IS NULL")
+                .bind(budget).bind(&cfg.tenant).bind(context.organization_id).bind(context.actor_id)
+                .bind(conversation).bind(session).bind(&args["scope"]).bind(provider).bind(model)
+                .bind(request_hash).execute(&mut *tx).await?;
+        }
+        // A request above the conversation's whole window can never be admitted in it.
+        if input_bytes > row.get::<i64, _>("max_input_bytes") {
+            return Err(too_large("reserve: request above the conversation's input window"));
+        }
         let totals = budget_usage(&mut tx, budget, false).await?;
         let input = row
             .get::<i64, _>("max_input_bytes")
@@ -129,7 +159,7 @@ async fn reserve_owned(
             .ok_or(AppError::ConversationModelBudgetUsed)?;
         if totals.get::<i64, _>("calls") >= i64::from(row.get::<i32, _>("max_calls"))
             || row.get::<DateTime<Utc>, _>("deadline") <= Utc::now()
-            || number(args, "inputBytes")? > input
+            || input_bytes > input
         {
             return Err(AppError::ConversationModelBudgetUsed);
         }
@@ -144,6 +174,9 @@ async fn reserve_owned(
         )
     };
     let aggregate = aggregate(&mut tx, cfg, context.organization_id).await?;
+    if input_bytes > aggregate.get::<i64, _>("max_input_bytes") {
+        return Err(too_large("reserve: request above the instance's input window"));
+    }
     let totals = budget_usage(&mut tx, aggregate.get("id"), true).await?;
     if totals.get::<i64, _>("calls") >= aggregate.get::<i64, _>("max_calls") {
         return Err(AppError::InstanceModelBudgetUsed);
@@ -163,14 +196,14 @@ async fn reserve_owned(
             .ok_or(AppError::InstanceModelBudgetUsed)?,
     );
     // The conversation's own input was checked above, so only the instance's can fall short.
-    if number(args, "inputBytes")? > input {
+    if input_bytes > input {
         return Err(AppError::InstanceModelBudgetUsed);
     }
-    let input = input.min(2_097_152).min(if native_deadline.is_some() {
-        cfg.policy.max_input_bytes
-    } else {
-        i64::MAX
-    });
+    // A native call is also bounded by the current policy, whose window may predate it.
+    if native_deadline.is_some() && input_bytes > cfg.policy.max_input_bytes {
+        return Err(too_large("reserve: native request above the policy's input limit"));
+    }
+    let input = input_bytes;
     let output = output.min(16_777_216).min(if native_deadline.is_some() {
         cfg.policy.max_output_bytes
     } else {
@@ -199,12 +232,20 @@ async fn reserve_owned(
     let permit = random()?;
     let expires = (Utc::now() + Duration::seconds(60)).min(deadline);
     sqlx::query("INSERT INTO model_call_permits(aggregate_budget_id,call_id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,interactive_budget_id,connection_id,connection_revision,provider,model_id,permit_hash,permit_expires_at,deadline,input_reserved,output_reserved,max_output_tokens,request_hash,native_call,provider_connection_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)")
- .bind(aggregate.get::<Uuid,_>("id")).bind(call).bind(&cfg.tenant).bind(context.organization_id).bind(context.actor_id).bind(context.conversation_id).bind(text(&args["scope"],"sessionId",256)?).bind(&args["scope"]).bind(budget).bind(connection_id).bind(revision).bind(provider).bind(model).bind(hash(&permit)).bind(expires).bind(deadline).bind(input).bind(output).bind(max_tokens).bind(request_hash).bind(native_deadline.is_some()).bind(provider_connection_id).execute(&mut *tx).await?;
+ .bind(aggregate.get::<Uuid,_>("id")).bind(call).bind(&cfg.tenant).bind(context.organization_id).bind(context.actor_id).bind(context.conversation_id).bind(session).bind(&args["scope"]).bind(budget).bind(connection_id).bind(revision).bind(provider).bind(model).bind(hash(&permit)).bind(expires).bind(deadline).bind(input).bind(output).bind(max_tokens).bind(request_hash).bind(native_deadline.is_some()).bind(provider_connection_id).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(
         json!({"callId":call,"callPermit":permit,"connectionId":connection_id.or(provider_connection_id),"connectionRevision":revision,"outputTokens":max_tokens,"outputBytes":output,"policy":{"kind":"bounded_calls","deadlineUnixMs":deadline.timestamp_millis(),"maxInputBytes":input,"maxOutputBytes":output}}),
     )
 }
+/// A request no call, window or policy here can admit. Retrying it fails the same way; a
+/// smaller one can pass, so it is the person's refusal, and the log names the check.
+fn too_large(check: &'static str) -> AppError {
+    tracing::warn!(check, "hosted model admission refused: request too large");
+    AppError::ModelRequestTooLarge
+}
+/// The broker's per-call input ceiling (its pilot maximum): no reservation or claim exceeds it.
+pub(crate) const MAX_CALL_INPUT_BYTES: i64 = 2_097_152;
 /// Stream framing every reservation covers on top of its tokens.
 const FRAMING_BYTES: i64 = 16 * 1024;
 /// Observed Vertex streams carry 23-40 bytes per token, plus fixed framing.
@@ -331,13 +372,27 @@ pub(crate) async fn aggregate(
 /// Budget usage: calls, plus bytes a call actually used or can still use. A reservation
 /// counts only while its call can still run (an unclaimed permit until it expires, a claimed
 /// call until its deadline); after that only measured usage counts, so an interrupted call
-/// does not hold the budget indefinitely.
+/// does not hold the budget indefinitely. A settled call counts its measured output: a
+/// `completed` receipt, or a brokered call's `failed` one, charges its output bytes.
+/// `unknown` and `cancelled` keep the whole reservation until the deadline; after it, a
+/// brokered call's receipt charges the output bytes the broker measured. A native call's
+/// `failed` receipt keeps the whole reservation until the deadline and nothing after it,
+/// as on main: on the native path the agent reports its own usage, and a native receipt is
+/// `failed` when that report breaks a limit (`vertex::budgets::settle`), whatever byte
+/// count it names.
 const USAGE: &str = "count(*) AS calls,\
 coalesce(sum(CASE WHEN wire_input_bytes IS NOT NULL THEN wire_input_bytes WHEN claimed_at IS NULL AND permit_expires_at<=now() THEN 0 ELSE input_reserved END),0)::bigint AS input,\
-coalesce(sum(CASE WHEN completion->>'outcome'='completed' THEN (completion->>'output_bytes')::bigint WHEN claimed_at IS NULL AND permit_expires_at<=now() THEN 0 WHEN deadline<=now() THEN 0 ELSE output_reserved END),0)::bigint AS output";
+coalesce(sum(CASE WHEN completion->>'outcome'='completed' OR (NOT native_call AND completion->>'outcome'='failed') THEN (completion->>'output_bytes')::bigint WHEN claimed_at IS NULL AND permit_expires_at<=now() THEN 0 WHEN deadline<=now() AND NOT native_call AND completion IS NOT NULL THEN (completion->>'output_bytes')::bigint WHEN deadline<=now() THEN 0 ELSE output_reserved END),0)::bigint AS output";
+/// A brokered call's `failed` receipt with no output byte counts nothing at all: no call,
+/// no input, no output. The broker sends one only when no provider body byte crossed it:
+/// nothing left the broker, or the provider answered with an error status. Counting the
+/// second case as nothing assumes a provider does not bill a request it answered with an
+/// error status. A native call's receipt never counts as nothing: its agent could report
+/// zero bytes for an answered call.
+const FREE_FAILURE: &str = "coalesce(NOT native_call AND completion->>'outcome'='failed' AND (completion->>'output_bytes')::bigint=0,false)";
 
-/// Both hosted and direct calls charge the same admission window. Expired hosted
-/// reservations use the broker's measured usage instead of holding bytes forever.
+/// The one count of a window, for every caller: hosted and direct calls charge the same
+/// admission window, and the direct-provider admission reads its windows here too.
 pub(crate) async fn budget_usage(
     conn: &mut PgConnection,
     budget: Uuid,
@@ -350,7 +405,7 @@ pub(crate) async fn budget_usage(
     };
     let query = format!(
         "SELECT sum(calls)::bigint AS calls,sum(input)::bigint AS input,sum(output)::bigint AS output FROM \
-         (SELECT {USAGE} FROM model_call_permits WHERE {permit_column}=$1 UNION ALL \
+         (SELECT {USAGE} FROM model_call_permits WHERE {permit_column}=$1 AND NOT {FREE_FAILURE} UNION ALL \
          SELECT count(*)::bigint,coalesce(sum(input_bytes),0)::bigint,\
          coalesce(sum(coalesce((receipt->>'outputBytes')::bigint,output_reserved)),0)::bigint \
          FROM provider_model_calls WHERE {provider_column}=$1) totals"
@@ -421,6 +476,7 @@ pub(super) async fn claim(
         return Err(AppError::Forbidden);
     }
     let token = text(args, "permit", 43)?;
+    let bytes = number(args, "input_bytes")?;
     if token.len() != 43 {
         return Err(AppError::Forbidden);
     }
@@ -444,28 +500,83 @@ pub(super) async fn claim(
     let (scoped, context) = context(state, &row).await?;
     let mut tx = state.pool.begin().await?;
     authorized(&scoped, &context, &mut tx, &row).await?;
-    // Lock order: organization authorization, interactive budget, call.
-    if let Some(b) = row.get::<Option<Uuid>, _>("interactive_budget_id") {
+    // Lock order: organization authorization, interactive budget, aggregate, call, as in
+    // `reserve_owned`.
+    let budget = row.get::<Option<Uuid>, _>("interactive_budget_id");
+    if let Some(b) = budget {
         sqlx::query("SELECT id FROM model_interactive_budgets WHERE id=$1 FOR UPDATE")
             .bind(b)
             .fetch_one(&mut *tx)
             .await?;
     }
-    let row = sqlx::query("SELECT * FROM model_call_permits WHERE call_id=$1 FOR UPDATE")
-        .bind(row.get::<Uuid, _>("call_id"))
+    let aggregate = row.get::<Uuid, _>("aggregate_budget_id");
+    sqlx::query("SELECT id FROM model_aggregate_budgets WHERE id=$1 FOR UPDATE")
+        .bind(aggregate)
         .fetch_one(&mut *tx)
         .await?;
+    // Only the permit the token names: a retry of the same request may have replaced it
+    // since it was read, and a later reservation may reuse its call id.
+    let row = sqlx::query(
+        "SELECT * FROM model_call_permits WHERE call_id=$1 AND permit_hash=$2 FOR UPDATE",
+    )
+    .bind(row.get::<Uuid, _>("call_id"))
+    .bind(hash(token))
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::Forbidden)?;
     validate_claim(&row, args)?;
+    let reserved = row.get::<i64, _>("input_reserved");
+    if bytes > reserved {
+        // A native call claims its own reservation size; only a hosted call is topped up.
+        let (Some(budget), false) = (budget, row.get::<bool, _>("native_call")) else {
+            return Err(denied("claim: wire body above the reservation"));
+        };
+        top_up(&mut tx, budget, aggregate, bytes, bytes - reserved).await?;
+    }
     let wire = text(args, "wire_sha256", 64)?;
-    let bytes = number(args, "input_bytes")?;
     let lease = Uuid::new_v4();
-    sqlx::query("UPDATE model_call_permits SET lease_id=$2,wire_sha256=$3,wire_input_bytes=$4,claimed_at=now() WHERE call_id=$1").bind(row.get::<Uuid,_>("call_id")).bind(lease).bind(wire).bind(bytes).execute(&mut *tx).await?;
+    let row = sqlx::query("UPDATE model_call_permits SET lease_id=$2,wire_sha256=$3,wire_input_bytes=$4,input_reserved=GREATEST(input_reserved,$4),claimed_at=now() WHERE call_id=$1 RETURNING *").bind(row.get::<Uuid,_>("call_id")).bind(lease).bind(wire).bind(bytes).fetch_one(&mut *tx).await?;
     tx.commit().await?;
     let mut projection = projection(&row, lease);
     if let Some(credential) = credential {
         projection["provider_credential"] = json!(credential.as_str());
     }
     Ok(projection)
+}
+/// A call reserves its abstract request size; the broker measures the provider wire body,
+/// which adds provider defaults and can be larger. The claim takes the difference from what
+/// the conversation and the instance have left, within the per-call ceiling, or refuses as a
+/// wire body above the reservation always was. The refusal is 403, like every other refused
+/// claim: the broker answers any refused claim (other than 502-504) with its own 403 and no
+/// lease, so nothing is sent or settled, and a 409 here would reach the agent the same way.
+async fn top_up(
+    tx: &mut PgConnection,
+    budget: Uuid,
+    aggregate: Uuid,
+    wire: i64,
+    extra: i64,
+) -> AppResult<()> {
+    if wire > MAX_CALL_INPUT_BYTES {
+        return Err(denied("claim: wire body above the per-call input limit"));
+    }
+    for (window, is_aggregate, limits) in [
+        (budget, false, "model_interactive_budgets"),
+        (aggregate, true, "model_aggregate_budgets"),
+    ] {
+        let max: i64 = sqlx::query_scalar(&format!(
+            "SELECT max_input_bytes::bigint FROM {limits} WHERE id=$1"
+        ))
+        .bind(window)
+        .fetch_one(&mut *tx)
+        .await?;
+        let used: i64 = budget_usage(&mut *tx, window, is_aggregate)
+            .await?
+            .get("input");
+        if extra > max - used {
+            return Err(denied("claim: no room to top up the input reservation"));
+        }
+    }
+    Ok(())
 }
 pub(super) async fn authorize(
     state: &AppState,
@@ -495,7 +606,9 @@ pub(super) async fn authorize(
     tx.commit().await?;
     Ok(json!({"authorized":true}))
 }
-/// Only the broker may refund a completed send. Unknown/cancelled/failed keeps full reservation.
+/// Only the broker may settle a send. A completed or failed receipt charges its measured
+/// output, and a failed one with no output byte counts nothing (see [`USAGE`]); unknown and
+/// cancelled keep the full reservation until the deadline, then charge their measured output.
 pub(super) async fn complete(
     state: &AppState,
     cfg: &config::Config,
@@ -615,16 +728,16 @@ pub(super) async fn telemetry(
     Ok(json!({"accepted":true}))
 }
 
+/// Checks a claim against its permit. The wire size is checked against the reservation
+/// under the conversation lock, where `claim` may top it up.
 fn validate_claim(row: &PgRow, args: &Value) -> AppResult<()> {
     let wire = text(args, "wire_sha256", 64)?;
-    let bytes = number(args, "input_bytes")?;
     if wire.len() != 64
         || !wire.bytes().all(|b| b.is_ascii_hexdigit())
         || row.get::<Option<Uuid>, _>("lease_id").is_some()
         || row.get::<DateTime<Utc>, _>("permit_expires_at") <= Utc::now()
         || text(args, "route", 128)? != row.get::<String, _>("provider")
         || text(args, "model_id", 256)? != row.get::<String, _>("model_id")
-        || bytes > row.get::<i64, _>("input_reserved")
         || number(args, "max_output_tokens")? <= 0
         || number(args, "max_output_tokens")? > row.get::<i64, _>("max_output_tokens")
     {

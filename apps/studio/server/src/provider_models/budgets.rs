@@ -173,9 +173,10 @@ async fn reserve(
         .fetch_one(&mut *tx)
         .await?;
     let policy = projection(&row, selection, &cfg)?;
-    // Shared admission windows include calls made before a model-default change.
-    let totals=sqlx::query("SELECT coalesce(sum(calls),0)::bigint AS calls,coalesce(sum(input),0)::bigint AS input,coalesce(sum(output),0)::bigint AS output FROM (SELECT count(*)::bigint AS calls,coalesce(sum(input_bytes),0)::bigint AS input,coalesce(sum(coalesce((receipt->>'outputBytes')::bigint,output_reserved)),0)::bigint AS output FROM provider_model_calls WHERE budget_id=$1 UNION ALL SELECT count(*)::bigint,coalesce(sum(coalesce(wire_input_bytes,input_reserved)),0)::bigint,coalesce(sum(CASE WHEN completion->>'outcome'='completed' THEN (completion->>'output_bytes')::bigint ELSE output_reserved END),0)::bigint FROM model_call_permits WHERE interactive_budget_id=$1) totals")
-        .bind(row.get::<Uuid,_>("id")).fetch_one(&mut *tx).await?;
+    // Shared admission windows include calls made before a model-default change, counted
+    // by the same rule as hosted calls.
+    let totals =
+        crate::model_access::budget_usage(&mut tx, row.get::<Uuid, _>("id"), false).await?;
     if totals.get::<i64, _>("calls") >= i64::from(row.get::<i32, _>("max_calls"))
         || totals
             .get::<i64, _>("input")
@@ -189,8 +190,8 @@ async fn reserve(
         .filter(|v| *v > 0)
         .ok_or_else(exhausted)?;
     let aggregate = crate::model_access::aggregate(&mut tx, &cfg, ctx.organization_id).await?;
-    let aggregate_totals=sqlx::query("SELECT coalesce(sum(calls),0)::bigint AS calls,coalesce(sum(input),0)::bigint AS input,coalesce(sum(output),0)::bigint AS output FROM (SELECT count(*)::bigint AS calls,coalesce(sum(input_bytes),0)::bigint AS input,coalesce(sum(coalesce((receipt->>'outputBytes')::bigint,output_reserved)),0)::bigint AS output FROM provider_model_calls WHERE aggregate_budget_id=$1 UNION ALL SELECT count(*)::bigint,coalesce(sum(coalesce(wire_input_bytes,input_reserved)),0)::bigint,coalesce(sum(CASE WHEN completion->>'outcome'='completed' THEN (completion->>'output_bytes')::bigint ELSE output_reserved END),0)::bigint FROM model_call_permits WHERE aggregate_budget_id=$1) totals")
-        .bind(aggregate.get::<Uuid,_>("id")).fetch_one(&mut *tx).await?;
+    let aggregate_totals =
+        crate::model_access::budget_usage(&mut tx, aggregate.get::<Uuid, _>("id"), true).await?;
     if aggregate_totals.get::<i64, _>("calls") >= aggregate.get::<i64, _>("max_calls")
         || aggregate_totals
             .get::<i64, _>("input")

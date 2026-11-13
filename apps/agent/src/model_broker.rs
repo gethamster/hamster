@@ -381,6 +381,8 @@ fn validate_receipt(receipt: &Receipt, call: &str, input: usize) -> ModelResult<
         || receipt.policy.kind != "bounded_calls"
         || receipt.policy.deadline_unix_ms <= now_ms()
         || receipt.policy.deadline_unix_ms > now_ms().saturating_add(MAX_CALL_MS + CLOCK_SKEW_MS)
+        // `maxInputBytes` is the call's input reservation, the request's own size; it is
+        // not the bound the broker enforces, which the claim may raise to the wire size.
         || receipt.policy.max_input_bytes < input as u64
         || receipt.output_bytes == 0
         || receipt.output_bytes > receipt.policy.max_output_bytes
@@ -448,8 +450,9 @@ const RESERVATION_FAILED: &str = "Studio could not start the model call. Start t
 /// relay transport the host relay turns its own 30-second upstream timeout into a 503
 /// (`minion_owner::relay`), and the guest relay answers 504 after 40 seconds with no reply
 /// (`system_relay`). Neither tells "not taken" from "taken, reply late", so a relayed late
-/// reservation is waited out and reserved again. The cost is bounded: an unclaimed permit
-/// stops holding bytes after 60 seconds (`permit_expires_at`) but still uses one call count.
+/// reservation is waited out and reserved again. That costs nothing: every attempt sends the
+/// same request hash from the same session, and Studio replaces that session's unclaimed
+/// reservation for the request instead of adding one.
 fn studio_unavailable(error: &anyhow::Error) -> bool {
     match error.downcast_ref::<crate::client::CapabilityError>() {
         Some(refused) => matches!(refused.status.as_u16(), 502..=504),
@@ -1098,6 +1101,81 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The broker answers 503 for two seconds, then serves the call. The wait-out reserves
+    /// again on each attempt with a new call id but the same request hash, which is what
+    /// lets Studio replace the earlier unclaimed reservation; the call then completes.
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "mutates isolated process environment; run this HTTP smoke alone"]
+    async fn a_two_second_broker_outage_is_waited_out_with_one_request_hash() {
+        use futures::StreamExt;
+        use wiremock::Request;
+        // The fixture's opening, then the events that finish the message.
+        let answer = [
+            super::stream_fixture::OPENING,
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        ]
+        .concat();
+        let studio = MockServer::start().await;
+        let broker = MockServer::start().await;
+        let _environment = studio_environment(&studio).await;
+        // Studio admits every reservation for the call it names.
+        Mock::given(path("/internal/agent/broker"))
+            .respond_with(|request: &Request| {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "callId": body["arguments"]["callId"], "callPermit": "p".repeat(43),
+                    "connectionId": uuid::Uuid::new_v4(), "connectionRevision": 1,
+                    "outputTokens": 100, "outputBytes": 40_000,
+                    "policy": {"kind": "bounded_calls", "deadlineUnixMs": now_ms() + 600_000,
+                        "maxInputBytes": 1_048_576, "maxOutputBytes": 40_000}}))
+            })
+            .mount(&studio)
+            .await;
+        let started = std::time::Instant::now();
+        Mock::given(path("/anthropic/v1/messages"))
+            .respond_with(move |_: &Request| {
+                if started.elapsed() < Duration::from_secs(2) {
+                    ResponseTemplate::new(503).set_body_json(json!({"error":{
+                        "message":"Model request denied or unavailable.","type":"unavailable"}}))
+                } else {
+                    ResponseTemplate::new(200).set_body_raw(answer.clone(), "text/event-stream")
+                }
+            })
+            .mount(&broker)
+            .await;
+        let model: SharedModel = Arc::new(AnthropicModel::new(
+            "claude-test",
+            ModelAuth::ApiKey("fixture".into()),
+        ));
+        let config = Config::plain(broker.uri(), String::new());
+        let request = ModelRequest::default();
+        let scope = json!({});
+        let stream = wait_out_unavailability(None, || {
+            reserve_and_send(&config, &model, &request, &scope, b"{\"messages\":[]}")
+        })
+        .await
+        .expect("the call is served once the broker is back");
+        let parts: Vec<_> = stream.collect().await;
+        assert!(parts.iter().all(Result::is_ok), "{parts:?}");
+        assert!(started.elapsed() >= Duration::from_secs(2));
+        let sent = broker.received_requests().await.unwrap().len();
+        let reserves = studio.received_requests().await.unwrap();
+        assert!(sent >= 3, "the outage was waited out: {sent} sends");
+        assert_eq!(reserves.len(), sent, "one reservation per send");
+        let mut hashes = std::collections::BTreeSet::new();
+        let mut calls = std::collections::BTreeSet::new();
+        for reserve in &reserves {
+            let body: Value = serde_json::from_slice(&reserve.body).unwrap();
+            assert_eq!(body["capability"], "budget.reserve");
+            hashes.insert(body["arguments"]["requestHash"].to_string());
+            calls.insert(body["arguments"]["callId"].to_string());
+        }
+        assert_eq!(hashes.len(), 1, "every attempt names the same request");
+        assert_eq!(calls.len(), reserves.len(), "every attempt is a new call");
     }
 
     #[test]
@@ -2052,7 +2130,7 @@ pub(crate) mod stream_fixture {
     /// a port freed by dropping a listener could be taken by another test's server.
     pub(crate) const REFUSED: &str = "127.0.0.1:1";
 
-    const OPENING: &str = concat!(
+    pub(crate) const OPENING: &str = concat!(
         "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-test\",\"content\":[],\"usage\":{\"input_tokens\":2,\"output_tokens\":1}}}\n\n",
         "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
         "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\n\n",

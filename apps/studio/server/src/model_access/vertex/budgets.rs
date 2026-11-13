@@ -44,7 +44,7 @@ pub(super) async fn policy(state: &AppState, cfg: &Config, scope: &Value) -> App
     tx.commit().await?;
     Ok(json!({"kind":"bounded_calls","budgetId":budget,
         "connectionId":connection.get::<Uuid,_>("id"),"connectionRevision":connection.get::<i64,_>("revision"),
-        "maxModelCalls":calls,"maxInputBytes":input.min(cfg.admission.policy.max_input_bytes).min(2_097_152),
+        "maxModelCalls":calls,"maxInputBytes":input.min(cfg.admission.policy.max_input_bytes).min(permits::MAX_CALL_INPUT_BYTES),
         "maxOutputBytes":output.min(cfg.admission.policy.max_output_bytes),"maxTokens":cfg.admission.policy.max_output_tokens,
         "deadlineUnixMs":deadline.timestamp_millis()}))
 }

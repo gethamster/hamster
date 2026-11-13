@@ -2,7 +2,9 @@
 pub use studio_core::model_access_config as config;
 mod connections;
 mod permits;
-pub(crate) use permits::{aggregate, interactive_window, reserve_output, reserve_selected};
+pub(crate) use permits::{
+    aggregate, budget_usage, interactive_window, reserve_output, reserve_selected,
+};
 pub(crate) mod router_providers;
 mod routes;
 #[cfg(test)]
