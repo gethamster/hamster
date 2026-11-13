@@ -751,8 +751,9 @@ A member connects their own coding subscription in this chat first: ask which on
 What comes next depends on the returned fields, not on the provider. When `userCode` is
 returned, send it in the same message and tell the person to enter it on that page. When
 `codeEntry` is true, the page shows a short code that the person pastes back: ask for it with
-a masked input box in the same message as the link, and in plain text only if your client
-cannot show input boxes. When `codeEntry` is false, do not ask for a code and do not call
+an ordinary text input box in the same message as the link, or in plain text if your client
+cannot show input boxes. Do not use a masked, password or secret input: you must read the
+code to submit it. When `codeEntry` is false, do not ask for a code and do not call
 `providers/subscription/code`: read the attempt after they sign in. Send the Settings →
 Providers link in `read source`'s `nextStep` only when the sign-in cannot start in this chat.
 A reply of done is not proof: read the attempt. A URL or a sentence is not a
