@@ -3,9 +3,8 @@ import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { createActivityFixture, staleSuffix, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
+import { activeLabel, createActivityFixture, staleSuffix, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
 
-const baseline = process.argv.includes('--baseline');
 const evidenceArgument = process.argv.find(argument => argument.startsWith('--evidence-dir='));
 const evidenceDirectory = resolve(evidenceArgument?.slice('--evidence-dir='.length)
   || fileURLToPath(new URL('../../../../scratch/composer-stop', import.meta.url)));
@@ -101,18 +100,8 @@ try {
   }
 
   await mount();
-  // Keep these two assertions independent: both baseline defects must be reported,
-  // rather than the missing composer action hiding the leftover summary pill.
-  const firstFailures = [];
-  for (const [name, check] of [
-    ['Composer exposes Stop work on running work', async () => assert.equal(await stop.count(), 1)],
-    ['Summary has no separate Stop work… pill', async () => assert.equal(await page.getByRole('button', { name: 'Stop work…', exact: true }).count(), 0)],
-  ]) {
-    try { await check(); console.log(`PASS ${name}`); }
-    catch (cause) { firstFailures.push(new Error(name, { cause })); console.error(`FAIL ${name}: ${cause.message}`); }
-  }
-  if (firstFailures.length) throw new AggregateError(firstFailures, baseline ? 'Baseline independently exposes both composer defects' : 'Composer stop contract failed');
-  assert.equal(baseline, false, '--baseline must fail on the pre-composer baseline; do not use it against the implementation');
+  assert.equal(await stop.count(), 1, 'Composer exposes Stop work on running work');
+  assert.equal(await page.getByRole('button', { name: 'Stop work…', exact: true }).count(), 0, 'Summary has no separate Stop work… pill');
   await expectStop();
   assert.equal(await page.locator('.detail-pane [data-thread-activity]').count(), 1, 'The work status line is shown once');
   assert.equal(await page.locator('.detail-pane .conversation-composer > [data-thread-activity="conversation"]').count(), 1, 'The status line sits above the composer');
@@ -361,6 +350,72 @@ try {
   }
 
   const indicator = page.locator('.detail-pane [data-thread-activity="conversation"]');
+  const wakeWindow = () => page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  const controls = async () => ({
+    label: (await indicator.innerText()).trim(),
+    mark: await indicator.locator('[data-thread-activity-mark]').count(),
+    stop: await stop.count(),
+    send: await send.count(),
+    menu: await menuTrigger.count(),
+  });
+
+  // A wake while work moves and the observation is fresh changes no control, and starts one read.
+  await mount();
+  await expectStop();
+  const settled = await controls();
+  assert.deepEqual(settled, { label: activeLabel, mark: 1, stop: 1, send: 0, menu: 0 });
+  // Measured against the composer bar: a failed read's notice bar can move the whole page.
+  const labelBox = () => indicator.locator('[role="status"]').evaluate(element => {
+    const box = element.getBoundingClientRect();
+    const bar = element.closest('.conversation-composer').querySelector('.chat-composer-bar').getBoundingClientRect();
+    return { x: box.x - bar.x, y: box.y - bar.y, height: box.height };
+  });
+  const movingLabel = await labelBox();
+  fixture.hold();
+  const beforeFocus = fixture.reads.detail;
+  await wakeWindow();
+  await until(() => fixture.reads.detail === beforeFocus + 1, 'A wake starts one detail read');
+  await page.waitForTimeout(300);
+  assert.deepEqual(await controls(), settled, 'A wake changes neither the status line, its mark, the composer button nor the header menu');
+  assert.equal(fixture.reads.detail, beforeFocus + 1, 'One read for one wake');
+  fixture.release();
+  await expectStop();
+
+  // An open confirmation survives a wake, and a real change to out of date, and still works.
+  await stop.click();
+  await expectConfirmationAboveComposer();
+  await wakeWindow();
+  await page.waitForTimeout(300);
+  assert.equal(await confirmation.count(), 1, 'A wake keeps the confirmation open');
+  fixture.fail(503);
+  await indicator.getByText(activeLabel + staleSuffix, { exact: true }).waitFor();
+  assert.equal(await indicator.locator('[data-thread-activity-mark]').count(), 0, 'The status is really out of date');
+  const stillLabel = await labelBox();
+  assert.deepEqual(stillLabel, movingLabel, `The label keeps exactly its position when the mark goes: ${JSON.stringify({ movingLabel, stillLabel })}`);
+  assert.equal(await confirmation.count(), 1, 'Going out of date keeps the confirmation open');
+  assert.equal(await stop.count(), 1, 'Its stop stays mounted as its anchor while it is open');
+  assert.equal(await menuTrigger.count(), 0, 'No second stop appears while it is open');
+  await noCommandsDuring(() => cancel.click());
+  await confirmation.waitFor({ state: 'detached' });
+  await menuTrigger.waitFor();
+  assert.equal(await stop.count(), 0, 'Once closed, the controls settle on the current state: not moving, so the header menu');
+  await capture('out-of-date');
+  await openHeaderStop();
+  fixture.set(snapshot());
+  await indicator.locator('[data-thread-activity-mark]').waitFor();
+  assert.equal(await confirmation.count(), 1, 'Work moving again keeps the header confirmation open');
+  assert.equal(await menuTrigger.count(), 1, 'Its header trigger stays mounted as its anchor');
+  fixture.command(snapshot({ kind: 'terminal', reason: 'stopped', state: 'stopped', stage: 'Execution stopped', progress: '' }));
+  const beforeSurvivingStop = fixture.commands.length;
+  await confirmation.getByRole('button', { name: 'Stop work', exact: true }).click();
+  await until(() => fixture.commands.length === beforeSurvivingStop + 1, 'Stop work in a surviving confirmation stops');
+  assert.equal(fixture.commands.at(-1).action, 'stop');
+  await confirmation.waitFor({ state: 'detached' });
+  await send.waitFor();
+  assert.equal(await menuTrigger.count(), 0, 'Stopped work has no stop');
   const noStopAnywhere = async message => {
     await send.waitFor();
     assert.equal(await stop.count(), 0, `${message}: no composer stop`);

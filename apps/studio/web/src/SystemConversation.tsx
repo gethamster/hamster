@@ -25,6 +25,7 @@ import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import type { ThreadSummary } from "./thread-shapes";
 import { THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
+import "./components/thread-navigation.css";
 
 type ConversationScope="personal";
 type Admission={operationId:string;deliveryId:string;text:string;state:string;result?:{code?:string;error?:string;agentSessionId?:string}};
@@ -387,7 +388,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   // projectAgentConversation already deduplicates each turn's references; a child created again in a later turn shows there too.
   function threadReferences(ids:string[]|undefined){
     return ids?.map(id=><div key={id} data-chief-thread-reference={id} className="flex items-center gap-2 text-sm">
-      <a href={`#${new URLSearchParams({thread:id})}`} onClick={event=>{if(event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();onOpenThread(id);}}}>{threads.find(thread=>thread.id===id)?.title||"Open thread"}</a>
+      <a className="thread-message-link" href={`#${new URLSearchParams({thread:id})}`} onClick={event=>{if(event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();onOpenThread(id);}}}>{threads.find(thread=>thread.id===id)?.title||"Open thread"}</a>
       <ThreadActivityIndicator {...getThreadActivity(id)} surface="chief"/>
     </div>);
   }

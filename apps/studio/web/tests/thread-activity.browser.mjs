@@ -182,28 +182,47 @@ try {
       console.log(`PASS recovery after ${status}: a fresh successful read restores both active marks.`);
     }
 
-    // Reopen the same cached detail without remounting App. A held fresh read cannot authorize animation.
+    // Reopen the same detail without remounting App: its observation is judged by its own age, not by
+    // the navigation. Inside the limit it keeps its state and mark while the reopening read is held.
     await page.evaluate(() => { window.location.hash = ''; });
     await page.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
     fixture.hold();
     const beforeReopen = fixture.reads.detail;
     await page.getByRole('button', { name: new RegExp(`^${title}`) }).click();
-    await until(() => fixture.reads.detail > beforeReopen, 'Reopening cached detail starts a fresh read');
+    await until(() => fixture.reads.detail > beforeReopen, 'Reopening the detail starts a fresh read');
     await page.getByText('Thread detail loaded', { exact: true }).first().waitFor();
-    await expectActivity(false, activeLabel + staleSuffix);
+    await expectActivity(true, activeLabel);
     await page.waitForTimeout(150);
-    await expectActivity(false, activeLabel + staleSuffix);
+    await expectActivity(true, activeLabel);
     fixture.release();
     await expectActivity(true, activeLabel);
-    console.log('PASS cached-before-first-fresh: cached active detail stays static until the fresh HTTP response.');
+    console.log('PASS reopen: a recent observation keeps its state across navigation while the new read is held.');
 
+    // A wake starts a read at once and changes nothing else: an observation inside the limit stays fresh.
+    fixture.hold();
+    const beforeFocus = fixture.reads.detail;
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      document.dispatchEvent(new Event('visibilitychange'));
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    await until(() => fixture.reads.detail > beforeFocus, 'A wake starts a real App detail read at once');
+    await page.waitForTimeout(150);
+    await expectActivity(true, activeLabel);
+    fixture.release();
+    await expectActivity(true, activeLabel);
+    // A return after longer than the limit is out of date by its age until the read it starts answers.
     fixture.hold();
     await page.evaluate(() => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
       Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
       document.dispatchEvent(new Event('visibilitychange'));
     });
-    await expectActivity(false, activeLabel + staleSuffix);
+    await page.waitForTimeout(15500);
     const beforeWake = fixture.reads.detail;
     await page.evaluate(() => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
@@ -213,15 +232,13 @@ try {
     });
     await until(() => fixture.reads.detail > beforeWake, 'Tab wake starts a fresh real App detail read');
     await expectActivity(false, activeLabel + staleSuffix);
-    await page.waitForTimeout(150);
-    await expectActivity(false, activeLabel + staleSuffix);
     fixture.release();
     await expectActivity(true, activeLabel);
     await page.evaluate(() => {
       delete document.visibilityState;
       delete document.hidden;
     });
-    console.log('PASS tab wake: no reanimation before the post-wake successful response.');
+    console.log('PASS wake: a fresh observation keeps its mark across a wake; a long absence is out of date until the read answers.');
 
     fixture.hold();
     await page.waitForTimeout(15500);

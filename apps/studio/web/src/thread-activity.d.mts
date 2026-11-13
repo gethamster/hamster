@@ -23,13 +23,11 @@ export type ThreadActivityReaderInput = {
   presentation?: { row: ConversationRow; node: ConversationNode; owner: ThreadSummary };
   /** Latest refresh attempt. A pending attempt retains the preceding response. */
   response: { receivedAt: number | null; failed?: boolean; status?: number };
-  /** Browser milliseconds: reset on mount/wake, retaining this thread's reader state. */
-  freshSince: number;
-  /** Browser milliseconds: rerender on freshness expiry, not only on network responses. */
+  /** Wall-clock milliseconds (Date.now()): rerender on freshness expiry and wake, not only on responses. */
   now: number;
 };
 export const THREAD_ACTIVITY_FRESHNESS_MS: number;
-/** Pure reader: pass state back per thread; only a fresh post-mount/wake success can animate. */
+/** Pure reader: pass state back per thread; only a successful response younger than the limit can animate. */
 export function readThreadActivity(input: ThreadActivityReaderInput, previous?: ThreadActivityReaderState): {
   animate: boolean;
   label: string;

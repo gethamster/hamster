@@ -187,7 +187,7 @@ class StudioCase:
                                        "userId": self.ari["id"]}
         self.context = (
             f"I'm Ari, an Organization administrator of {eligible[0]['name']}. I'm working in {self.project_name}. "
-            "I have Viewer access on this non-private project, so I can read its content but cannot edit it. "
+            "Viewer is my only content role here. "
             f"Sam ({self.sam['email']}) is my active teammate and currently has no access to this project. "
             "Our current accepted checkout rule says customers must sign in; guest checkout is not allowed."
         )

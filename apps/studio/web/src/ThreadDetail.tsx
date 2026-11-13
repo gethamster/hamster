@@ -58,6 +58,7 @@ import {
 import { jobsFor, handoffContext } from "./jobs.mjs";
 import { normalizeThreadView } from "./thread-view.mjs";
 import { signalsHash } from "./signals.mjs";
+import { threadChangeLinks } from "./work-summary-text.mjs";
 import { isSessionExpired, keepExpiredDraft, takeExpiredDraft, SESSION_EXPIRED_MESSAGE } from "./session-expiry.mjs";
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -204,12 +205,14 @@ export function Detail({
   // Moving work with an empty draft turns Send into Stop only in the thread's own conversation,
   // where typed text steers the delivery agent; discussions and documents send to Chief and keep
   // Send, so there (as for stoppable work that is not moving) the stop is in the thread header menu.
-  const mayStop = thread.permissions?.execute === true;
+  const stoppable = thread.permissions?.execute === true && canStop(thread.teamWork);
   const ownConversation = conversation.id === thread.id;
-  const stopSurface: StopSurface | null = !mayStop || !canStop(thread.teamWork) ? null
+  const offeredStop: StopSurface | null = !stoppable ? null
     : activity.animate && ownConversation ? (!draft.trim() && files.items.length === 0 ? "composer" : null)
     : "header";
-  const workActions = useTeamWorkActions(command, stopSurface);
+  const workActions = useTeamWorkActions(command, offeredStop, stoppable);
+  // An open confirmation keeps its stop where it was opened (see useTeamWorkActions).
+  const stopSurface = workActions.stopSurface;
   const view = normalizeThreadView(storedView, thread.revision) as View;
   useEffect(() => { if (storedView !== view) setView(view); }, [storedView, view, setView]);
   useEffect(() => {
@@ -415,6 +418,11 @@ export function Detail({
                     Open incident
                   </Button>
                 )}
+                {threadChangeLinks(thread.projectId, thread.teamWork).map((link: { id: string; label: string; href: string }) => (
+                  <Button key={link.id} variant="outline" size="sm" nativeButton={false} render={<a href={link.href} />}>
+                    {link.label}
+                  </Button>
+                ))}
                 <PinButton pinned={pinned} onClick={togglePin} />
                 {view === "conversation" && (
                   <Button
@@ -544,7 +552,7 @@ export function Detail({
               canSubmitEmpty={files.items.length > 0 && files.canSend(draft)}
               submitDisabled={files.busy}
               stopAction={stopSurface === "composer" ? {
-                disabled: workActions.pending,
+                disabled: workActions.stopping,
                 confirming: workActions.confirmingStop,
                 onConfirmingChange: confirming => confirming ? workActions.requestStop() : workActions.cancelStop(),
                 confirmation: <WorkStopConfirmation actions={workActions} />,

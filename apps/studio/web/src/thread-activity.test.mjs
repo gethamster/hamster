@@ -9,7 +9,6 @@ const input = (kind = 'active', extra = {}) => ({
   activity: { kind, reason: 'test', execution: { ...execution }, observedAt: new Date(now).toISOString() },
   work,
   response: { receivedAt: now },
-  freshSince: now - 1,
   now,
   ...extra,
 });
@@ -99,21 +98,30 @@ test('explicit waiting headlines retain progress and active work retains its old
 test('browser response freshness expires at the fifteen-second boundary', () => {
   assert.equal(THREAD_ACTIVITY_FRESHNESS_MS, 15_000);
   for (const age of [14_999, 15_000, 15_001]) {
-    const value = read('starting', { response: { receivedAt: now - age }, freshSince: now - 20_000 });
+    const value = read('starting', { response: { receivedAt: now - age } });
     assert.equal(value.animate, age < THREAD_ACTIVITY_FRESHNESS_MS);
     if (age >= THREAD_ACTIVITY_FRESHNESS_MS) assert.equal(value.label, 'Starting… · Status may be out of date');
   }
 });
 
-test('mount and wake require a successful response after their freshness boundary', () => {
+test('staleness is decided by the observation, never by a wake', () => {
+  // Nothing observed in this page (cached data after mount) never animates.
   assert.equal(read('active', { response: { receivedAt: null } }).animate, false);
   const previous = read('active');
-  const waking = read('active', { freshSince: now + 1, now: now + 1 }, previous.state);
-  assert.equal(waking.animate, false);
-  assert.equal(waking.label, 'Execution in progress · Editing files · Status may be out of date');
-  assert.equal(read('active', {
-    freshSince: now + 1, now: now + 2, response: { receivedAt: now + 2 },
-  }, waking.state).animate, true);
+  // A wake re-reads the clock: an observation inside the limit stays fresh, with its mark.
+  for (const later of [1, 14_999]) {
+    const waking = read('active', { now: now + later }, previous.state);
+    assert.deepEqual([waking.animate, waking.label], [true, 'Execution in progress · Editing files'], `${later} ms later`);
+  }
+  // A return after the limit (a hidden tab or a sleeping machine, by the wall clock) is out of date by its age...
+  const returned = read('active', { now: now + 20_000 }, previous.state);
+  assert.deepEqual([returned.animate, returned.label], [false, 'Execution in progress · Editing files · Status may be out of date']);
+  // ...until the read it started answers.
+  const answered = read('active', {
+    now: now + 20_001, response: { receivedAt: now + 20_001 },
+    activity: { ...input().activity, observedAt: new Date(now + 20_000).toISOString() },
+  }, returned.state);
+  assert.deepEqual([answered.animate, answered.label], [true, 'Execution in progress · Editing files']);
 });
 
 test('all refresh failures immediately stop animation and retain the last label', () => {
