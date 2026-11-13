@@ -140,7 +140,8 @@ Link to the flow files from docs and reviews; never copy their text, which goes 
   `PROJECT_ARGUMENT`). The result then carries the project, and `bridge.callTool` sends it back on every follow-up
   call (`../mcp-apps-cards.mjs` `cardProject`, `inProject`): a card never needs to pass it itself.
 - The seven card tools reach nothing the path tools don't: each is one path call under the connection's own grant
-  (`mcp_apps.rs` module docs). The person-only actions (`decide_proposal`, `ChangeAction`) have no path tool and
+  (`mcp_apps.rs` module docs). They are drift to fold into paths: a new capability is a path route, never a card tool
+  ([system-mcp-routes](../../../../../.agents/skills/system-mcp-routes/SKILL.md)). The person-only actions (`decide_proposal`, `ChangeAction`) have no path tool and
   are gated by `decides`.
 - Tool copy says what each tool returns or does, then "Use this when…", in positive words; a sibling is named as
   the route for its case ("to look something up, use search or read"). Card

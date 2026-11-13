@@ -1,9 +1,12 @@
-//! System's MCP tools: `create`, `read`, `update`, `delete`, `search` and `message`. Each takes
+//! System's MCP tools: `read`, `search`, `create`, `update` and `message`. `delete` is no longer
+//! listed: ending a thing is `update` to its end state, and a `delete` call is refused with
+//! that call (`MOVED`). Each takes
 //! a resource path from the ontology (`ontology.md`, served by `read /` and as `system://ontology`) and,
 //! where a path says so, a freeform Markdown body. A route turns the verb and path into one
 //! Studio operation under the caller's verified grant; the arguments it builds are checked
 //! against that operation's own strict schema. Tool names, paths and the ontology are the
-//! public contract; keep them stable.
+//! public contract; keep them stable. A new capability is a new route on a noun path, never a new
+//! tool or verb (`.agents/skills/system-mcp-routes`).
 use crate::error::AppError;
 use axum::response::IntoResponse;
 use serde_json::{Value, json};
@@ -56,19 +59,19 @@ impl Verb {
                 "Search Supabuild by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), the team's terms a text names (vocabulary?q=…), or your own private facts by words (memory?q=…). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON."
             }
             Verb::Read => {
-                r#"Read one item or list a collection in Supabuild by path: delivery threads, outstanding decisions and questions, Discovery asks, published knowledge, the team's vocabulary, your own private memory, members, messageable teammates and permission grantors (teammates?grantors=approve|git_merge), and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the ontology: every path and what each verb does on it. Returns JSON, with a Supabuild link where the item has one."#
+                r#"Read one item or list a collection in Supabuild by path: delivery threads, outstanding decisions and questions, Discovery asks, published knowledge, the team's vocabulary, your own private memory, members, messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a Supabuild link where the item has one."#
             }
             Verb::Create => {
-                "Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback with this project (feedback, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
+                "Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, start a thread Signals suggested, create a project (source/project), invite a person (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback with this project (feedback, with the report as body), report a problem with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
             }
             Verb::Update => concat!(
-                "Change something that exists in Supabuild by path, with the change as body: answer a delivery thread's question or Chief's request in a Discovery ask, record the person's decision on a knowledge document, submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), correct one of your private facts (memory/<factId>?version=<n>), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
+                "Change something that exists in Supabuild by path, with the change as body: answer a delivery thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close an incident (incidents/<incidentId>/closure), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, invitations/<invitationId>/revocation, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, providers/subscription), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
                 "Use this when the person answers a question, decides on a proposal or corrects a record. ",
                 people_decide!(),
                 ". Returns the result as JSON, with a Supabuild link where the item has one."
             ),
             Verb::Delete => {
-                "Cancel or remove something in Supabuild by path: stop a delivery thread's work for good (threads/<threadId>?key=<key>; it takes no more messages and its environment is scheduled for deletion), cancel a Discovery ask (discovery/<invocationId>), forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because a running ask can't be cancelled yet."
+                "Cancel or remove something in Supabuild by path: stop a delivery thread's work for good (threads/<threadId>?key=<key>; it takes no more messages and its environment is scheduled for deletion), cancel a Discovery ask (discovery/<invocationId>), revoke an invitation or a role grant, forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because a running ask can't be cancelled yet."
             }
             Verb::Message => {
                 "Send a message by path, with the message as body: send exact words to a teammate (teammates/<memberId>, with consent before an access request), steer a delivery thread (threads/<threadId>) or follow up a finished Discovery ask (discovery/<invocationId>), so its agent continues with the context it has. Use this when the person wants to message a teammate, guide work already under way or ask a follow-up. Each call carries ?key=<key>, so a retry with the same key applies once."
@@ -94,9 +97,9 @@ impl Verb {
     /// can fetch from the web, and both Chief and the delivery agents publish knowledge,
     /// which may change or remove a still-proposed document (decided ones are refused,
     /// `knowledge_files` `lifecycle_guard`). Their own records only add, but the turn they
-    /// start can overwrite, so they stay destructive. `delete` stays inside Studio: it stops
-    /// a delivery thread's work (deleting its sandbox), forgets a fact, removes the webhook,
-    /// or is the cancel call for an ask. Every change is keyed in its path or replays by its content, so
+    /// start can overwrite, so they stay destructive. `update` also ends things: it stops a
+    /// delivery thread's work (deleting its sandbox), forgets a fact, removes the webhook or a
+    /// grant, revokes an invitation, or is the cancel call for an ask. Every change is keyed in its path or replays by its content, so
     /// the same arguments apply at most once: each tool is idempotent.
     fn annotations(self) -> Value {
         let mut hints = match self {
@@ -140,9 +143,19 @@ impl Verb {
     }
 }
 
+/// The verbs `tools/list` lists. `Delete` still parses, so a client that kept the old list is
+/// told the update that replaced its call.
+pub const LISTED: [Verb; 5] = [
+    Verb::Create,
+    Verb::Read,
+    Verb::Update,
+    Verb::Search,
+    Verb::Message,
+];
+
 /// Tool definitions as `tools/list` returns them.
 pub fn definitions() -> Vec<Value> {
-    Verb::ALL
+    LISTED
         .into_iter()
         .map(|verb| {
             json!({
@@ -263,6 +276,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(
                 json!({"message":text(),"idempotencyKey":key(),"continueInvocationId":uuid()}),
                 &["message", "idempotencyKey"],
+            ),
+        ),
+        (
+            super::feedback::TOOLS_OPERATION,
+            object(
+                json!({"kind":{"type":"string","enum":["broken","confusing","missing","idea"]},"body":{"type":"string","minLength":1,"maxLength":4000},"tool":{"type":"string","maxLength":200}}),
+                &["kind", "body"],
             ),
         ),
         (
@@ -648,6 +668,69 @@ fn section(title: &str) -> &'static str {
     ONTOLOGY[start..end].trim_end()
 }
 
+/// The ontology's own sections, which `read /` gives in full: the opening, `How to call`,
+/// `Rules` and `Errors`. Every other `## <name>` is one entity, read with
+/// `read ontology/<name>`.
+const CORE_SECTIONS: [&str; 3] = ["How to call", "Rules", "Errors"];
+
+/// The `## <name>` headings of the ontology's entity sections, in order.
+pub fn section_names() -> impl Iterator<Item = &'static str> {
+    ONTOLOGY
+        .lines()
+        .filter_map(|line| line.strip_prefix("## "))
+        .filter(|name| !CORE_SECTIONS.contains(name))
+}
+
+/// One entity section by its exact name, heading included.
+pub fn entity_section(name: &str) -> Option<&'static str> {
+    section_names()
+        .any(|known| known == name)
+        .then(|| section(name))
+}
+
+/// What `read /` returns instead of the whole ontology, which is too long for some clients'
+/// tool results: the opening, how to call and the rules in full, one line per entity section
+/// (its first sentence), and the errors. Sections are read with `read ontology/<name>`.
+pub static INDEX: LazyLock<String> = LazyLock::new(|| {
+    let opening = &ONTOLOGY[..ONTOLOGY.find("\n## ").map_or(ONTOLOGY.len(), |at| at + 1)];
+    let entries: Vec<String> = section_names()
+        .map(|name| {
+            let prose = section(name)
+                .split("\n\n")
+                .nth(1)
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let first = prose
+                .split_inclusive(". ")
+                .next()
+                .unwrap_or_default()
+                .trim_end();
+            format!("- `{name}`: {first}")
+        })
+        .collect();
+    format!(
+        "{}\n\n{}\n\n{}\n\n## Sections\n\nEach section lists its paths, what each verb does on them and what comes back. \
+         Before you call a path for the first time, read its section with `read ontology/<section>`, for example \
+         `read ontology/threads`. `read ontology` returns every section at once; it is long.\n\n{}\n\n{}\n",
+        opening.trim_end(),
+        section("How to call"),
+        section("Rules"),
+        entries.join("\n"),
+        section("Errors"),
+    )
+});
+
+/// `read ontology` or `read ontology/<section>` as a tool result: the Markdown itself.
+pub fn ontology_text(text: &str) -> Value {
+    json!({
+        "content": [{"type":"text","text":text}],
+        "structuredContent": {"uri": ONTOLOGY_URI, "ontology": text},
+        "isError": false,
+    })
+}
+
 /// A structured content value as an MCP tool result.
 pub(super) fn result(structured: Value, error: bool) -> Value {
     json!({
@@ -704,8 +787,10 @@ impl Call {
 }
 
 pub enum Resolved {
-    /// `read /`: the ontology itself.
+    /// `read /`: the ontology's index.
     Ontology,
+    /// `read ontology` (every section) or `read ontology/<section>` (one).
+    Section(&'static str),
     Call(Call),
 }
 
@@ -797,10 +882,11 @@ pub fn ontology(knowledge: Option<&Value>) -> Value {
             )
         }
     };
-    let text = format!("{ONTOLOGY}\n## Your team's knowledge types\n\n{section}\n");
+    let index = INDEX.as_str();
+    let text = format!("{index}\n## Your team's knowledge types\n\n{section}\n");
     json!({
         "content": [{"type":"text","text":text}],
-        "structuredContent": {"uri": ONTOLOGY_URI, "ontology": ONTOLOGY, "knowledgeTypes": listed, "untrusted": ["knowledgeTypes"]},
+        "structuredContent": {"uri": ONTOLOGY_URI, "ontology": index, "knowledgeTypes": listed, "untrusted": ["knowledgeTypes"]},
         "isError": false,
     })
 }
@@ -1088,7 +1174,8 @@ pub fn with_source(result: &mut Value, source: &Value) {
     if let Some(next) = source["nextStep"].as_str()
         && let Some(text) = result["content"][0]["text"].as_str()
     {
-        result["content"][0]["text"] = json!(format!("{text}\n## Setup still missing\n\n{next}\n"));
+        // First, so a client that cuts a long result short still shows it.
+        result["content"][0]["text"] = json!(format!("## Setup still missing\n\n{next}\n\n{text}"));
     }
     result["structuredContent"]["source"] = source.clone();
 }
