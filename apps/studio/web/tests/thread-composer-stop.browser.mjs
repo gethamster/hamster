@@ -411,6 +411,29 @@ try {
   await noCommandsDuring(() => cancel.click());
   await confirmation.waitFor({ state: 'detached' });
 
+  // A document's conversation also sends to Chief: Send stays, and the header menu stops the work.
+  const artifactSummary = { id: 'activity-document', documentId: 'activity-document-file', threadId, kind: 'spec', title: 'Spec document', path: null, status: 'draft', reviews: [], pinned: false, revision: 1, version: 1 };
+  const artifact = { ...artifactSummary, knowledgeRevision: 'k1', sequence: 1, body: 'Spec body', content: 'Spec body', permissions: { comment: true }, at: '2026-11-12T12:00:00.000Z', messages: [], producer: 'Owner', versions: [], reviewEvents: [], conversationId: null };
+  const withDocument = snapshot();
+  withDocument.records = { ...withDocument.records, artifacts: [artifact] };
+  fixture.set(withDocument);
+  const documentNode = await page.evaluate(async summary => {
+    const { reconcileConversations } = await import('/src/conversations.mjs');
+    return reconcileConversations([], [summary]).find(node => node.object?.kind === 'artifact')?.id;
+  }, { ...withDocument, records: { ...withDocument.records, artifacts: [artifactSummary] } });
+  assert.ok(documentNode, 'The document has its own conversation');
+  await page.goto('about:blank');
+  await page.goto(`${fixture.base}#thread=${encodeURIComponent(documentNode)}`);
+  await page.locator('.detail-pane form.chat-composer').waitFor();
+  await indicator.locator('[data-thread-activity-mark]').waitFor();
+  await send.waitFor();
+  assert.equal(await stop.count(), 0, 'A document composer never turns into Stop');
+  await capture('document-moving');
+  await openHeaderStop();
+  assert.ok((await confirmation.textContent()).includes(warning), 'The header menu stops work from a document');
+  await noCommandsDuring(() => cancel.click());
+  await confirmation.waitFor({ state: 'detached' });
+
   // Live regions: only the open thread's status is announced; list rows are plain text.
   assert.equal(await indicator.locator('[role="status"][aria-live="polite"]').count(), 1, 'The open thread status is a polite live region');
   for (const row of await page.locator('[data-thread-activity="list"]').all()) {
