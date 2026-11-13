@@ -200,10 +200,10 @@ async fn poll(state: AppState, code: device_store::Due, lease: Duration, renew: 
             break retry;
         }
     };
-    if let Work::Retry(interval) = retry {
-        if let Err(error) = device_store::reschedule(&state.pool, &code, expected, interval).await {
-            tracing::warn!(%error, member=%code.member, "GitHub device retry could not be scheduled");
-        }
+    if let Work::Retry(interval) = retry
+        && let Err(error) = device_store::reschedule(&state.pool, &code, expected, interval).await
+    {
+        tracing::warn!(%error, member=%code.member, "GitHub device retry could not be scheduled");
     }
 }
 

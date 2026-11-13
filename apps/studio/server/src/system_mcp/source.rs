@@ -205,7 +205,7 @@ async fn execute_with(
                 "reason": account.reason,
                 "retryable": account.retryable,
                 "nextStep": if account.retryable || account.reason == "installation_not_connected" || account.reason == "installation_gone" {
-                    crate::source::readiness::github_pending_step(&result, true, &account.reason).step
+                    crate::source::readiness::github_pending_step(&result, true, account.reason).step
                 } else if account.reason == "sandbox_contract_mismatch" {
                     json!({"actor": "operator", "action": "check_studio_sandbox_access_compatibility", "readAfter": "source/repositories"})
                 } else {
