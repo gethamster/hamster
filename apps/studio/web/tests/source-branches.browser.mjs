@@ -8,6 +8,7 @@ await server.listen();
 const browser=await chromium.launch({executablePath:process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
 const page=await browser.newPage({viewport:{width:1280,height:1000}});
 const reply=(route,value,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(value)});
+const toastWith=text=>page.locator('[data-sonner-toaster] [data-sonner-toast]').filter({hasText:text});
 const errors=[];
 page.on('pageerror',error=>errors.push(error.message));
 let selections=[];
@@ -19,6 +20,7 @@ let ourGitSelection=[];
 // Milliseconds each settings read takes; a live GitHub listing asks GitHub for every installation's repositories.
 let readDelay=0;
 const slow=()=>new Promise(resolve=>setTimeout(resolve,readDelay));
+let failOurGitSelection=false;
 const repository={installationId:1,id:2,fullName:'example/repo',defaultBranch:'main'};
 await page.route('**/auth/session',route=>reply(route,{user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],projects:[{id:'project-1',orgId:'org-1',name:'First project'}]}));
 await page.route('**/api/v1/admin/organizations/org-1/github',async route=>{
@@ -34,6 +36,7 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source'
   return reply(route,{provider,ourGitAvailable:true,ourGitRepositories,repositories});
 });
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source/our-git/selection',route=>{
+  if(failOurGitSelection)return reply(route,{error:'Our Git could not save that selection.'},400);
   ourGitSelection=route.request().postDataJSON().repositoryIds;
   return reply(route,{provider:'our_git',repositoryIds:ourGitSelection});
 });
@@ -56,14 +59,15 @@ try{
   await save.waitFor({state:'detached'});
   assert.equal(await page.getByText('No repositories selected',{exact:true}).count(),0,'the picker closes on the saved selection, not the one before it');
   await page.getByText('example/repo: release/preview',{exact:true}).waitFor({timeout:500});
-  await page.getByText('Repositories saved.',{exact:true}).waitFor();
+  assert.equal(await page.getByText('Repositories saved.',{exact:true}).count(),0,'the row shows the saved selection; no success line repeats it');
   readDelay=0;
   assert.equal(selections[0].baseBranch,'release/preview');
   await page.getByRole('button',{name:'Choose',exact:true}).click();
   assert.equal(await branch.inputValue(),'release/preview');
   await branch.fill('missing');
   await page.getByRole('button',{name:'Save',exact:true}).click();
-  await page.getByRole('alert').waitFor();
+  await toastWith('That source base branch does not exist.').waitFor();
+  assert.equal(await page.getByRole('alert').filter({hasText:'That source base branch does not exist.'}).count(),0,'a failed save is a toast, not an inline alert');
   assert.equal(selections[0].baseBranch,'release/preview');
   await page.getByRole('button',{name:'Cancel',exact:true}).click();
   assert.equal(await page.getByRole('alert').count(),0);
@@ -85,6 +89,18 @@ try{
   await save.waitFor({state:'detached'});
   await page.getByText('example/second: release/2026',{exact:true}).waitFor();
   assert.deepEqual(ourGitSelection,['our-2']);
+  // A failed Our Git save toasts, leaves no inline alert and keeps the picker open on the choice.
+  await page.getByRole('button',{name:'Choose',exact:true}).click();
+  await page.getByRole('checkbox',{name:'example/first',exact:true}).check();
+  failOurGitSelection=true;
+  await save.click();
+  await toastWith('Our Git could not save that selection.').waitFor();
+  failOurGitSelection=false;
+  assert.equal(await page.getByRole('alert').filter({hasText:'Our Git could not save that selection.'}).count(),0,'a failed Our Git save is a toast, not an inline alert');
+  assert.ok(await page.getByRole('checkbox',{name:'example/first',exact:true}).isChecked());
+  assert.deepEqual(ourGitSelection,['our-2']);
+  await page.getByRole('button',{name:'Cancel',exact:true}).click();
+  await page.getByText('example/second: release/2026',{exact:true}).waitFor();
   await page.setViewportSize({width:390,height:844});
   await page.getByRole('heading',{name:'Source',exact:true}).waitFor();
   if(process.env.SOURCE_BRANCH_SCREENSHOT)await page.screenshot({path:process.env.SOURCE_BRANCH_SCREENSHOT});

@@ -13,6 +13,7 @@ import {LoadingPulse} from './components/LoadingPulse';
 import {FolderGit2,GitBranch} from 'lucide-react';
 import {RepositoryPicker,type PickedRepository} from './components/RepositoryPicker';
 import { userMessage } from "./api-errors.mjs";
+import { toast } from './components/ui/sonner';
 
 type Provider = 'github'|'our_git';
 type Creation = {operationId:string;name:string;baseBranch:string};
@@ -46,7 +47,7 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
 }
 
 function OurGit({org,project,source:data,refresh}:{org:string;project:string;source:Source;refresh:()=>Promise<Source>}) {
- const [error,setError]=useState('');const [notice,setNotice]=useState('');const [busy,setBusy]=useState(false);const [form,setForm]=useState<'connect'|'create'|null>(null);
+ const [busy,setBusy]=useState(false);const [form,setForm]=useState<'connect'|'create'|null>(null);
  const [name,setName]=useState('');const [branch,setBranch]=useState('main');const [token,setToken]=useState('');const [operation,setOperation]=useState(()=>crypto.randomUUID());
  const [installationAccess,setInstallationAccess]=useState(false);
  const [available,setAvailable]=useState<string[]|null>(null);const [listError,setListError]=useState('');
@@ -57,12 +58,11 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
  useEffect(()=>{if(!enrollment)return;const control=new AbortController();
   request<Available>(path(org,project)+'/our-git/available',{signal:control.signal}).then(r=>setAvailable(r.repositories.map(x=>x.fullName))).catch(e=>{if(!control.signal.aborted)setListError(userMessage(e))});
   return()=>control.abort()},[org,project,enrollment]);
- async function act(run:()=>Promise<void>){setBusy(true);setError('');setNotice('');try{await run()}catch(e){setError(userMessage(e))}finally{setBusy(false)}}
+ async function act(run:()=>Promise<void>){setBusy(true);try{await run()}catch(e){toast.error(userMessage(e),{id:'source:action'})}finally{setBusy(false)}}
  const selectionPath=path(org,project)+'/our-git/selection';
  async function choose(repositoryId:string){
   await request(selectionPath,{method:'PUT',body:JSON.stringify({repositoryId})});
   await refresh();
-  setNotice('Repository connected.');
  }
  async function enroll(fullName:string,baseBranch:string,installation:boolean,operationId:string){
   const result=await request<{repositoryId:string}>(path(org,project)+'/our-git'+(installation?'/installation':''),{method:'POST',body:JSON.stringify({operationId,fullName,baseBranch,...(!installation?{token}:{})})});
@@ -85,11 +85,10 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
   await request(selectionPath,{method:'PUT',body:JSON.stringify({repositoryIds})});
   await refresh();
   setEditing(false);
-  setNotice('Repositories saved.');
  }
  async function connect(){await choose(await enroll(name,branch,installationAccess,operation));setToken('');setForm(null);setOperation(crypto.randomUUID());}
  async function createRepository(input:Creation){
-  try{const result=await request<{repositoryId:string}>(path(org,project)+'/our-git/create',{method:'POST',body:JSON.stringify(input)});await choose(result.repositoryId);setForm(null);setOperation(crypto.randomUUID());setNotice('Repository created.');}
+  try{const result=await request<{repositoryId:string}>(path(org,project)+'/our-git/create',{method:'POST',body:JSON.stringify(input)});await choose(result.repositoryId);setForm(null);setOperation(crypto.randomUUID());}
   catch(error){await refresh().catch(()=>{});throw error;}
  }
  function openForm(next:'connect'|'create',installation=false){setForm(next);setEditing(false);setInstallationAccess(installation);setName('');setBranch('main');setToken('');setOperation(crypto.randomUUID());}
@@ -99,14 +98,14 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
  const names=[...new Set([...data.ourGitRepositories.map(repo=>repo.fullName),...(available??[])])].sort();
  const choices=names.map(fullName=>({key:fullName,fullName,defaultBranch:current.find(repo=>repo.fullName===fullName)?.defaultBranch??data.ourGitRepositories.find(repo=>repo.fullName===fullName)?.baseBranch??'main'}));
  const loading=enrollment&&available===null&&!listError;
- return <div className="grid gap-4" aria-busy={busy}>{error&&<p role="alert" className="text-sm text-destructive">{error}</p>}{notice&&<p role="status" className="text-sm">{notice}</p>}
+ return <div className="grid gap-4" aria-busy={busy}>
   {listError&&<p role="alert" className="text-sm text-destructive">{listError}</p>}
   <DividedList card><DetailRow icon={<FolderGit2 size={16}/>} title="Repositories"
    meta={current.length?current.map(repo=>`${repo.fullName}: ${repo.defaultBranch}`).join(', '):loading?'Loading repositories…':choices.length?'No repositories selected':'No repositories available'}
-   actions={!editing&&!loading&&(choices.length>0||current.length>0)&&<Button variant="ghost" size="sm" disabled={busy} onClick={()=>{setError('');setForm(null);setEditing(true)}}>Choose</Button>}>
+   actions={!editing&&!loading&&(choices.length>0||current.length>0)&&<Button variant="ghost" size="sm" disabled={busy} onClick={()=>{setForm(null);setEditing(true)}}>Choose</Button>}>
    {editing&&<RepositoryPicker legend="Our Git repositories" busy={busy} repositories={choices}
     initial={current.filter(repo=>names.includes(repo.fullName)).map(repo=>({key:repo.fullName,branch:repo.defaultBranch}))}
-    onSave={chosen=>void act(()=>save(chosen))} onCancel={()=>{setEditing(false);setError('')}}/>}
+    onSave={chosen=>void act(()=>save(chosen))} onCancel={()=>setEditing(false)}/>}
   </DetailRow></DividedList>
   {!!data.ourGitCreations?.length&&<section className="grid gap-2" aria-label="Unfinished repositories"><h3 className="text-sm font-medium">Finish creating a repository</h3><DividedList card>{data.ourGitCreations.map(item=><DetailRow key={item.operationId} icon={<GitBranch size={16}/>} title={item.name} meta={item.baseBranch} actions={<Button variant="outline" size="sm" disabled={busy||!data.ourGitCreationAvailable} onClick={()=>void act(()=>createRepository(item))}>Resume creation</Button>}/>)}</DividedList></section>}
   <div className="flex flex-wrap gap-2">{data.ourGitCreationAvailable&&<Button size="sm" disabled={busy} onClick={()=>openForm('create')}>Create repository</Button>}{enrollment&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('connect',true)}>Connect by name</Button>}<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('connect')}>Connect repository</Button></div>
