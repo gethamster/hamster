@@ -20,11 +20,11 @@ export function useLocalDraft(identity: string[], fallback = ""): [string, (valu
   },[key]);
   const saveAt = (destination: string, value: string) => {
     try { drafts.set(destination,value); }
-    catch { toast.error("Your draft could not be saved on this device.", { id: "draft" }); }
+    catch { toast.error("Your draft could not be saved on this device.", { id: "draft:storage" }); }
   };
   const clear = () => {
     try { drafts.clear(key); }
-    catch { toast.error("The saved draft could not be cleared on this device.", { id: "draft" }); }
+    catch { toast.error("The saved draft could not be cleared on this device.", { id: "draft:storage" }); }
   };
   const save = (value: string) => saveAt(key,value);
   const copyTo = (identity: string[]) => saveAt(
