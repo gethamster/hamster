@@ -533,3 +533,125 @@ async fn native_reserve(
         .await
         .unwrap()
 }
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_cancelled_openrouter_call_leaves_room_for_the_next_call() -> anyhow::Result<()> {
+    let scratch =
+        studio_db::test_util::TestSchema::create("openrouter_reservation_share", 8).await?;
+    let result = cancelled_openrouter_call(scratch.pool()).await;
+    scratch.drop().await?;
+    result
+}
+
+// #443's incident for a personal OpenRouter call: a call that was claimed and then
+// reported cancelled keeps its reservation until its deadline, and the next call in the
+// same conversation is still admitted.
+async fn cancelled_openrouter_call(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    studio_db::migrate(&pool).await?;
+    let mut cfg = crate::model_access::smoke::config();
+    cfg.policy.max_output_bytes = 65_536;
+    cfg.policy.aggregate.max_output_bytes = 131_072;
+    let registry_tenant = "provider-registry-fixture";
+    let authority = "isolated-broker-authority-not-a-production-secret";
+    unsafe {
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", registry_tenant);
+        std::env::set_var(
+            "STUDIO_PROVIDER_CREDENTIALS_CONFIG",
+            "/fixture/operator-config",
+        );
+        std::env::set_var(
+            "STUDIO_VERTEX_BINDING_JSON",
+            json!({"tenant_id":cfg.tenant,"binding":{
+            "project_id":"system-test","location":"global","model_id":"gemini-4-argon",
+            "service_account":"test-vertex@system-test.iam.gserviceaccount.com"}})
+            .to_string(),
+        );
+        std::env::set_var(
+            "STUDIO_VERTEX_POLICY_JSON",
+            serde_json::to_string(&cfg.policy)?,
+        );
+        std::env::set_var("STUDIO_VERTEX_BROKER_AUTHORITY", authority);
+        std::env::set_var("STUDIO_VERTEX_TRANSPORT", "broker");
+        std::env::set_var(
+            "STUDIO_HARNESS_SERVICE_SECRET",
+            "isolated-native-authority-not-a-production-secret",
+        );
+        std::env::remove_var("STUDIO_MODEL_BROKER_AUTHORITY");
+        std::env::remove_var("STUDIO_MODEL_INTERACTIVE_POLICY_JSON");
+        std::env::remove_var("STUDIO_MODEL_TENANT_ID");
+        std::env::set_var(
+            "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON",
+            serde_json::to_string(&cfg.policy)?,
+        );
+    }
+    let (state, app, _, session) = seed(pool.clone()).await?;
+    let app = app.merge(router().with_state(state.clone()));
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let scope = conversation(&state, actor, org).await?;
+    sqlx::query("UPDATE agent_conversations SET thread_id=NULL WHERE id=$1")
+        .bind(serde_json::from_value::<Uuid>(
+            scope["conversationId"].clone(),
+        )?)
+        .execute(&pool)
+        .await?;
+    let provider = Uuid::new_v4();
+    let name = system_provider_library::connection_name(&provider.simple().to_string());
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,$2,'openrouter','api-key','openrouter','personal',$3,$3,'Mine',$4,$5,'active',true)")
+        .bind(provider).bind(registry_tenant).bind(actor).bind(&name).bind(system_provider_library::profile_name(&provider.simple().to_string())).execute(&pool).await?;
+    sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,owner_user_id,role,connection_id,model_id,updated_by) VALUES($1,'personal',$2,'system',$3,'particle-ai/particle-1',$2)")
+        .bind(registry_tenant).bind(actor).bind(provider).execute(&pool).await?;
+    let request = || {
+        json!({"scope":scope,"hostedBroker":true,"callId":Uuid::new_v4(),
+        "requestHash":"a".repeat(64),"provider":"openrouter.chat","modelId":"particle-ai/particle-1",
+        "inputBytes":500,"requestedOutputTokens":100})
+    };
+    let first = budgets::try_execute(&state, "budget.reserve", &request())
+        .await?
+        .unwrap();
+    let call: Uuid = serde_json::from_value(first["callId"].clone())?;
+    // The broker claimed it, as `/internal/models/claim` records, then the stream was
+    // cancelled after 1,000 bytes.
+    let lease = Uuid::new_v4();
+    sqlx::query("UPDATE model_call_permits SET lease_id=$2,claimed_at=now(),wire_sha256=repeat('b',64),wire_input_bytes=600 WHERE call_id=$1")
+        .bind(call)
+        .bind(lease)
+        .execute(&pool)
+        .await?;
+    let cancelled = json!({"tenant_id":cfg.tenant,"call_id":call,"lease_id":lease,
+        "connection_id":provider,"connection_revision":1,"outcome":"cancelled","output_bytes":1000});
+    assert_eq!(
+        http(
+            &app,
+            "/internal/models/complete",
+            cancelled,
+            Some(authority),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        axum::http::StatusCode::OK
+    );
+    let second = budgets::try_execute(&state, "budget.reserve", &request())
+        .await?
+        .unwrap();
+    // 100 tokens at the Vertex rule (16 KiB + 100 x 64) is more than a third of the
+    // 64 KiB window, so each call reserves exactly that.
+    assert_eq!(first["outputBytes"], json!(22_784));
+    assert_eq!(second["outputBytes"], json!(22_784));
+    // The second call is claimed too, which replaces its input reservation (everything
+    // left) with its wire bytes. The cancelled call still holds all 22,784 output bytes,
+    // not the 1,000 it relayed: a third call gets only what the two reservations left.
+    sqlx::query("UPDATE model_call_permits SET lease_id=$2,claimed_at=now(),wire_sha256=repeat('b',64),wire_input_bytes=600 WHERE call_id=$1")
+        .bind(serde_json::from_value::<Uuid>(second["callId"].clone())?)
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await?;
+    let third = budgets::try_execute(&state, "budget.reserve", &request())
+        .await?
+        .unwrap();
+    assert_eq!(third["outputBytes"], json!(65_536 - 2 * 22_784));
+    Ok(())
+}
