@@ -2473,16 +2473,24 @@ async fn stopped_thread(
         Err(AppError::Conflict(_))
     ));
     // Nothing moves stopped work again; a second stop replays.
-    let retry = json!({"threadId":thread,"deliveryId":told,"operationId":"retry-stopped"});
-    assert!(matches!(
-        external(state, &owner, "team.retry", &retry).await,
-        Err(AppError::Conflict(_))
-    ));
-    let message = json!({"threadId":thread,"operationId":"message-stopped","message":"go on"});
-    assert!(matches!(
-        external(state, &owner, "team.message", &message).await,
-        Err(AppError::ThreadEnded { stopped: true })
-    ));
+    for (operation, args) in [
+        (
+            "team.retry",
+            json!({"threadId":thread,"deliveryId":told,"operationId":"retry-stopped"}),
+        ),
+        (
+            "team.message",
+            json!({"threadId":thread,"operationId":"message-stopped","message":"go on"}),
+        ),
+    ] {
+        assert!(
+            matches!(
+                external(state, &owner, operation, &args).await,
+                Err(AppError::Conflict(_))
+            ),
+            "{operation}"
+        );
+    }
     assert_eq!(
         external(state, &owner, "team.stop", &stop).await?["progress"],
         stopped["progress"]
@@ -2955,9 +2963,9 @@ async fn unasked(
 
 /// A coding session outlives the turn that started it, and the runtime refuses its own
 /// suspension while one runs. While it runs the runtime checkpoints its code at least
-/// once a minute, unchanged work included, so the backstop leaves a thread up while
-/// its generation checkpointed within the hold, past a preview hold's ceiling too. An
-/// old checkpoint, or one of an earlier generation, holds nothing.
+/// once a minute, so the backstop leaves a thread up while its generation changed its
+/// code within the hold, past a preview hold's ceiling too. An old change, or one of an
+/// earlier generation, holds nothing.
 async fn coding_session(
     state: &AppState,
     pool: &PgPool,
@@ -2987,7 +2995,7 @@ async fn coding_session(
             .bind(thread).bind(generation).bind(&sandbox).bind(held).execute(pool).await?;
         sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,preview_ports) VALUES($1,$2,$3,$4,'tm-coding','http://127.0.0.1:1/','{3000}')")
             .bind(Uuid::new_v4()).bind(thread).bind(generation).bind(&sandbox).execute(pool).await?;
-        sqlx::query("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories,created_at) VALUES($1,$2,$3,1,1,$4,$5,'[]',now()-make_interval(mins=>$6))")
+        sqlx::query("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories,created_at,progressed_at) VALUES($1,$2,$3,1,1,$4,$5,'[]',now()-make_interval(mins=>$6),now()-make_interval(mins=>$6))")
             .bind(Uuid::new_v4()).bind(thread).bind("d".repeat(64)).bind(of).bind(&sandbox).bind(checkpointed)
             .execute(pool).await?;
         threads.push(thread);

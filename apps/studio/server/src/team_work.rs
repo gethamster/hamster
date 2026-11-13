@@ -41,7 +41,7 @@ const RETRYABLE: &str =
 /// resumes only through `team.retry`; completed and stopped work never resumes. `ended`
 /// is the same set for a state already read. Code that treats one of these states on its
 /// own (attention, completion, the sandbox and preview guards, the owner's `desired`, the
-/// `team.retry` guard on `"completed" | "stopped"`, `wake_for_follow_up`'s refusals, and in the web `canStop`,
+/// `team.retry` guard on `"completed" | "stopped"`, and in the web `canStop`,
 /// `workspaceLine`, `redoesLostWork`, the MCP card's `threadComposer` and the shared-work
 /// panel's waiting line in `TeamWorkSummary`) needs a look whenever a state joins them.
 pub(crate) const ENDED: &str = "('failed','completed','stopped')";
@@ -267,7 +267,7 @@ const CHANGE_READ: std::time::Duration = std::time::Duration::from_secs(12);
 /// Set on a `team.get` status whose source change could not be read this time.
 pub(crate) const CHANGE_UNAVAILABLE: &str = "sourceChangeUnavailable";
 /// Whether a pull request's head `branch` is `thread`'s own. The delivery agent names it
-/// `system/<first 8 characters of the thread id>-<slug>` (apps/agent/delivery/instructions.md);
+/// `system/<first 8 characters of the thread id>-<slug>` (apps/agent/delivery/session.md);
 /// a branch naming the whole thread id is its own too. Another thread's pull request linked
 /// in its summary isn't. Both the source-change card (which offers Approve and merge) and
 /// the walkthrough on the pull request decide by this one rule. A thread's attention states
@@ -856,32 +856,38 @@ async fn wake_for_follow_up(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
 ) -> AppResult<Option<AppError>> {
-    // The work's row lock orders this with completion, which locks team_work, not the
-    // resource, so the state read here is the one the wake acts on.
-    let lifecycle: Option<String> =
-        sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
-            .bind(thread)
-            .fetch_optional(&mut **tx)
-            .await?;
-    let refusal = match lifecycle.as_deref() {
-        None => AppError::NotFound,
-        Some("completed") => AppError::ThreadEnded { stopped: false },
-        Some("stopped") => AppError::ThreadEnded { stopped: true },
-        Some("failed") => AppError::Conflict(
-            "This thread's work failed, so it takes no messages. Read the thread for its current state.".into(),
-        ),
-        Some("blocked") => AppError::Conflict(
-            "This thread is blocked, so it takes no messages. Read the thread for its current state.".into(),
-        ),
-        Some(_) => {
-            sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1")
+    // Lifecycle guard rides on the write: completion can commit after this
+    // transaction's earlier reads because it locks team_work, not the resource.
+    let queued = sqlx::query(&format!("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state<>'blocked' AND state NOT IN {ENDED}"))
+        .bind(thread).execute(&mut **tx).await?;
+    if queued.rows_affected() != 1 {
+        // Every other state moves to `queued`, so a refusal is blocked or ended work
+        // (a missing row fails earlier, at the owner lookup): none is in flight.
+        let lifecycle: Option<String> =
+            sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
                 .bind(thread)
-                .execute(&mut **tx)
+                .fetch_optional(&mut **tx)
                 .await?;
-            return Ok(None);
-        }
-    };
-    Ok(Some(refusal))
+        let (message, recovery) = match lifecycle.as_deref() {
+            Some("blocked") => (
+                "This thread is blocked, so it takes no new messages.",
+                "Read threads/<threadId> for the blocked delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>.",
+            ),
+            Some("failed") => (
+                "This thread has failed, so it takes no new messages.",
+                "Read threads/<threadId> for the latest delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>. Or start new work: create discovery?key=<key> with the request in body.",
+            ),
+            _ => (
+                "This thread has finished, so it takes no new messages.",
+                "Start new work: create discovery?key=<key> with the request in body.",
+            ),
+        };
+        return Ok(Some(AppError::ConflictWithRecovery {
+            message: message.into(),
+            recovery: recovery.into(),
+        }));
+    }
+    Ok(None)
 }
 
 /// Queues follow-up work from `actor`, through their client grant when they have
@@ -2242,17 +2248,17 @@ mod tests {
         ] {
             assert!(!delivery_branch(branch, thread), "{branch}");
         }
-        // The agent mints the branch from its instructions, so they name the same length.
+        // The coding session mints the branch from its guide, so they name the same length.
         // That file is in STUDIO_PINNED_AGENT_PATHS (scripts/check_scope.py), which runs
         // these tests when it changes: keep the two in step.
-        let instructions = std::fs::read_to_string(concat!(
+        let guide = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../agent/delivery/instructions.md"
+            "/../../agent/delivery/session.md"
         ))
         .unwrap();
         assert!(
-            instructions.contains("`system/<first 8 characters of the thread id>-<short slug>`"),
-            "the delivery instructions name the branch delivery_branch accepts"
+            guide.contains("`system/<first 8 characters of the thread id>-<short slug>`"),
+            "the coding session's guide names the branch delivery_branch accepts"
         );
     }
     #[test]
@@ -2398,8 +2404,6 @@ mod continuation_link_tests;
 mod delegation_tests;
 #[cfg(test)]
 mod delivery_tests;
-#[cfg(test)]
-mod finished_message_tests;
 pub(crate) mod knowledge_bundle;
 pub mod minion;
 pub mod oauth_vault;

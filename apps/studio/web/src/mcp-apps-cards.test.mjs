@@ -443,8 +443,6 @@ test("a change action's refusal reads in the thread card's words", () => {
   assert.deepEqual([refused.message, refused.retry, refused.studioUrl], ["You need merge access to Git on this project to approve it.", false, CHANGE_URL("x")]);
   assert.equal(decideOutcome(hostRefused(), "", THREAD_WORDS).message, "This chat couldn’t run that. Review it in Studio.");
   assert.equal(decideOutcome({ structuredContent: { error: { code: "conflict" } }, isError: false }, "", THREAD_WORDS).refresh, true);
-  // A thread that ended after the card was drawn refuses its message as gone; the card re-reads and shows the ask.
-  assert.equal(decideOutcome({ structuredContent: { error: { code: "gone" } }, isError: false }, "", THREAD_WORDS).refresh, true);
 });
 
 test("get_guidance explains why each item applies and flags gaps", () => {

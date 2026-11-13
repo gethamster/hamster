@@ -21,9 +21,8 @@ async fn deliveries(pool: &PgPool, thread: Uuid) -> anyhow::Result<Vec<(Uuid, St
     .await?)
 }
 
-/// Studio's state for a contract probe on `pool`, with no provider configured.
-pub(super) async fn contract_state(pool: &PgPool, url: String) -> anyhow::Result<AppState> {
-    Ok(AppState {
+async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
+    let state = AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
             local_auth: Default::default(),
@@ -42,11 +41,7 @@ pub(super) async fn contract_state(pool: &PgPool, url: String) -> anyhow::Result
             harness_service_secret: None,
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-    })
-}
-
-async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
-    let state = contract_state(pool, url).await?;
+    };
     let (owner, executor, commenter) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let mut tx = pool.begin().await?;
     for (user, name) in [
@@ -252,30 +247,6 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         "{raced:?}"
     );
     assert_eq!(deliveries(pool, thread).await?.len(), 1);
-    // Ended work hands every later composer message to Chief too, never the delivery
-    // agent's refusal: nothing is queued and the work stays where it ended.
-    for (work, op) in [
-        ("completed", "after-completed"),
-        ("stopped", "after-stopped"),
-    ] {
-        sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")
-            .bind(thread)
-            .bind(work)
-            .execute(pool)
-            .await?;
-        let sent = send(owner, json!({"text":"Make the button blue."}), op).await;
-        assert!(
-            matches!(&sent, Err(AppError::Unavailable(m)) if m.contains("Chief")),
-            "{work}: {sent:?}"
-        );
-        assert_eq!(deliveries(pool, thread).await?.len(), 1, "{work}");
-        let lifecycle: String =
-            sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
-                .bind(thread)
-                .fetch_one(pool)
-                .await?;
-        assert_eq!(lifecycle, work);
-    }
 
     // The owner's lapsed client grant is reported as the thread's state, never as the
     // member's own sign-in.
@@ -369,11 +340,61 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .bind(thread)
         .execute(pool)
         .await?;
-    changed["operationId"] = json!("after-completion");
-    assert!(matches!(
-        message_native(&state, &chief, &changed).await,
-        Err(AppError::ThreadEnded { stopped: false })
-    ));
+    // Each refused state says its real reason and names the call that helps.
+    for (lifecycle, reason, recovery) in [
+        (
+            "completed",
+            "This thread has finished, so it takes no new messages.",
+            "Start new work: create discovery?key=<key> with the request in body.",
+        ),
+        (
+            "stopped",
+            "This thread has finished, so it takes no new messages.",
+            "Start new work: create discovery?key=<key> with the request in body.",
+        ),
+        (
+            "failed",
+            "This thread has failed, so it takes no new messages.",
+            "Read threads/<threadId> for the latest delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>. Or start new work: create discovery?key=<key> with the request in body.",
+        ),
+        (
+            "blocked",
+            "This thread is blocked, so it takes no new messages.",
+            "Read threads/<threadId> for the blocked delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>.",
+        ),
+        (
+            "completed",
+            "This thread has finished, so it takes no new messages.",
+            "Start new work: create discovery?key=<key> with the request in body.",
+        ),
+    ] {
+        sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")
+            .bind(thread)
+            .bind(lifecycle)
+            .execute(pool)
+            .await?;
+        changed["operationId"] = json!(format!("after-{lifecycle}"));
+        match message_native(&state, &chief, &changed).await {
+            Err(error @ AppError::ConflictWithRecovery { .. }) => {
+                let AppError::ConflictWithRecovery {
+                    message,
+                    recovery: named,
+                } = &error
+                else {
+                    unreachable!()
+                };
+                assert_eq!(
+                    (message.as_str(), named.as_str()),
+                    (reason, recovery),
+                    "{lifecycle}"
+                );
+                assert!(!message.contains("has not finished"));
+                let response = axum::response::IntoResponse::into_response(error);
+                assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+            }
+            other => panic!("{lifecycle}: {other:?}"),
+        }
+    }
     // An identical retry remains a receipt even when the original work has ended.
     assert_eq!(message_native(&state, &chief, &adjustment).await?, receipt);
     // Stopping has its own lifecycle route; an unanswered question is not a prerequisite.

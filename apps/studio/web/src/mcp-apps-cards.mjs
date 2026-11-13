@@ -832,7 +832,7 @@ const retries = error => error.retryable === true || error.code === "unavailable
 
 /** Whether a refusal says the item changed under the card (already answered or decided, a changed session...) or is
  * gone. The card says what Studio said and re-reads, which shows the real state. */
-const stale = code => code === "conflict" || code === "not_found" || code === "gone";
+const stale = code => code === "conflict" || code === "not_found";
 
 /** An answer's result: done, or failed with what to tell the person, whether retrying can help and whether to
  * re-read the card. */

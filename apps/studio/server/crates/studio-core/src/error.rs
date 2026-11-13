@@ -64,6 +64,9 @@ pub enum AppError {
     SourceGitHubReach(String),
     #[error("{0}")]
     Conflict(String),
+    /// A conflict whose body also names the call that resolves it (`recovery`).
+    #[error("{message}")]
+    ConflictWithRecovery { message: String, recovery: String },
     #[error(
         "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it."
     )]
@@ -86,9 +89,6 @@ pub enum AppError {
     MustLinkGitHub,
     #[error("This conversation has ended. Start a new conversation to continue.")]
     AgentSessionEnded,
-    /// A thread's work is completed, or stopped, so it takes no more messages.
-    #[error("{}", if *stopped { "This thread was stopped, so it takes no more messages." } else { "This thread's work is complete, so it takes no more messages." })]
-    ThreadEnded { stopped: bool },
     /// The agent has not yet made a new session ready; the message was not delivered.
     #[error("The agent session is starting. Retry with the same operation ID.")]
     AgentSessionStarting,
@@ -125,7 +125,9 @@ impl IntoResponse for AppError {
             Self::Invalid(message) | Self::SourceGitHubReach(message) => {
                 (StatusCode::BAD_REQUEST, message.clone())
             }
-            Self::Conflict(message) => (StatusCode::CONFLICT, message.clone()),
+            Self::Conflict(message) | Self::ConflictWithRecovery { message, .. } => {
+                (StatusCode::CONFLICT, message.clone())
+            }
             Self::HostedModelNotEnrolled
             | Self::ProviderNotSupportedOnHostedTransport
             | Self::HostedProviderTransportNotConfigured => {
@@ -135,7 +137,6 @@ impl IntoResponse for AppError {
                 (StatusCode::CONFLICT, self.to_string())
             }
             Self::AgentSessionEnded => (StatusCode::GONE, self.to_string()),
-            Self::ThreadEnded { .. } => (StatusCode::GONE, self.to_string()),
             Self::AgentSessionStarting | Self::AgentUnreachable => {
                 (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
             }
@@ -164,6 +165,9 @@ impl IntoResponse for AppError {
             body["code"] = json!("hosted_provider_transport_not_configured");
             body["retryable"] = json!(false);
         }
+        if let Self::ConflictWithRecovery { recovery, .. } = &self {
+            body["recovery"] = json!(recovery);
+        }
         if matches!(self, Self::ReauthenticationRequired) {
             body["code"] = json!("reauthentication_required");
         }
@@ -180,9 +184,6 @@ impl IntoResponse for AppError {
         }
         if matches!(self, Self::AgentSessionEnded) {
             body["code"] = json!("agent_session_ended");
-        }
-        if matches!(self, Self::ThreadEnded { .. }) {
-            body["code"] = json!("thread_ended");
         }
         if matches!(self, Self::WorkspaceStartFailed(_)) {
             body["code"] = json!("workspace_start_failed");
