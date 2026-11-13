@@ -451,9 +451,11 @@ const RESERVATION_FAILED: &str = "Studio could not start the model call. Start t
 /// relay transport the host relay turns its own 30-second upstream timeout into a 503
 /// (`minion_owner::relay`), and the guest relay answers 504 after 40 seconds with no reply
 /// (`system_relay`). Neither tells "not taken" from "taken, reply late", so a relayed late
-/// reservation is waited out and reserved again. That costs nothing: every attempt sends the
+/// reservation is waited out and reserved again. That adds no call: every attempt sends the
 /// same request hash from the same session, and Studio replaces that session's unclaimed
-/// reservation for the request instead of adding one.
+/// reservation for the request while it has more than 60 of its 110 seconds left. Every
+/// attempt of this wait-out starts within 45 seconds of the first; one whose replacement
+/// runs, after its locks, with 60 seconds or less left adds a call.
 fn studio_unavailable(error: &anyhow::Error) -> bool {
     match error.downcast_ref::<crate::client::CapabilityError>() {
         Some(refused) => matches!(refused.status.as_u16(), 502..=504),
