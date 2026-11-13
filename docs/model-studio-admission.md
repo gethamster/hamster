@@ -34,9 +34,14 @@ it does not start its new pod; the previous pod keeps serving, and the instance
 heals when its track carries the newer Studio. Those last two facts are read from
 the tenant blueprint and manager code, not run.
 
-The `STUDIO_MODEL_*` hosted mode remains for operator-enrolled OpenAI and
-Anthropic connections through the broker. It cannot run beside the Vertex binding
-and requires all three values:
+The `STUDIO_MODEL_*` hosted mode serves connections an operator enrolls through the
+broker. Production runs it until the switch to the derived Vertex binding (oss-sre
+`model-broker/README.md`, "Install order", step 4); after the switch nothing sets it.
+The hosted broker's list, written by oss-sre's tenant sync, holds only each
+instance's derived Vertex connection, so an operator-enrolled OpenAI or Anthropic
+connection is not served through the hosted broker, and after the switch the
+enroll route below has no hosted caller. The mode cannot run beside the Vertex
+binding and requires all three values:
 
 - `STUDIO_MODEL_TENANT_ID`: trusted placement, ASCII letters/digits/hyphen, 1–128 characters.
 - `STUDIO_MODEL_BROKER_AUTHORITY`: independent 32–256 printable ASCII secret.
@@ -79,7 +84,7 @@ Each call reserves output bytes for its stream, within what the conversation and
 aggregate windows have left. Most calls reserve 16 KiB plus 64 bytes per output token
 (the Vertex rule), where `tokens` is what the call requests, at most
 `max_output_tokens`; a request of 0 tokens gets `max_output_tokens`. A direct call,
-including a direct OpenRouter call, reserves by this rule as before. A hosted OpenRouter
+including a direct OpenRouter call, reserves by this rule. A hosted OpenRouter
 call (one that runs through the hosted broker) reserves its framed need, 16 KiB plus
 1,024 bytes per token (an allowance for its per-event reasoning metadata, not a measured
 figure), but at most the larger of a third of the conversation's `max_output_bytes` and
@@ -262,7 +267,7 @@ complete reservation until the call's deadline: on the native path the agent rep
 its own usage, and a report that breaks a limit is settled failed whatever byte count
 it names. A missing receipt, a cancellation or an unknown send also keeps the complete
 reservation until the call's deadline; after it, a brokered call's receipt charges the
-output bytes the broker measured, and a native call counts no output, as before.
+output bytes the broker measured, and a native call counts no output.
 Completion is idempotent for the exact receipt and may
 record usage after revocation. It creates no new resource access. Existing native
 `budget.settle` cannot settle/refund hosted broker calls.
