@@ -1815,6 +1815,76 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_capture_needs_the_persons_edit_permission() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_capture_edit", capture_needs_edit).await
+}
+
+/// Chief publishes a capture's proposal as the person, under their own edit permission, so a
+/// person without it is refused before any ask starts, with the knowledge recovery; a person
+/// with it still reaches Chief.
+async fn capture_needs_edit(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{grantor_actor, member, state_for};
+    let state = state_for(pool.clone()).await?;
+    let client = format!("dcr_{}", "e".repeat(43));
+    let mut owner = member(&state, "Owner").await?;
+    let mut viewer = grantor_actor(
+        &state,
+        &owner,
+        "Viewer",
+        &[("Viewer", false, owner.project_id)],
+    )
+    .await?;
+    as_chatgpt(&pool, &mut owner, &client).await?;
+    as_chatgpt(&pool, &mut viewer, &client).await?;
+    let capture =
+        json!({"kind":"decision","title":"Guest checkout","statement":"Guests may check out."});
+    let call = |grant: &Grant| {
+        let (state, grant, capture) = (state.clone(), grant.clone(), capture.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), "capture", capture).await?;
+            anyhow::Ok(response["result"].clone())
+        }
+    };
+    let asks = |grant: &Grant| {
+        let (pool, grant) = (pool.clone(), grant.id.to_string());
+        async move {
+            anyhow::Ok(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation'='chief.start' AND data->>'grantId'=$1")
+                .bind(grant).fetch_one(&pool).await?)
+        }
+    };
+
+    let refused = call(&viewer).await?;
+    let error = &refused["structuredContent"]["error"];
+    assert_eq!(
+        (&refused["isError"], &error["code"], &error["status"]),
+        (&json!(true), &json!("forbidden"), &json!(403)),
+        "{refused}"
+    );
+    assert_eq!(conforms(Card::Capture, &refused), Ok(()), "{refused}");
+    let recovery = error["recovery"].as_str().unwrap();
+    assert!(
+        recovery.contains("Editor") && recovery.contains("Content steward"),
+        "{recovery}"
+    );
+    assert_eq!(
+        asks(&viewer).await?,
+        0,
+        "no ask starts for a person who cannot edit"
+    );
+
+    // This fixture has no Chief, so the editor's ask is refused after it starts, never as forbidden.
+    let reached = call(&owner).await?;
+    assert_ne!(
+        reached["structuredContent"]["error"]["code"], "forbidden",
+        "{reached}"
+    );
+    assert_eq!(asks(&owner).await?, 1, "{reached}");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_card_decides_as_the_member() -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_card_decide", card_decides).await
 }
