@@ -91,9 +91,10 @@ organization: a password signup after the first is refused when hosted
 (`studio-identity` `auth/identity.rs`, `hosted && !first`), a sign-in adds a
 personal organization only when not hosted (`new_local_account`), and a federated
 sign-in is refused unless it names the configured `STUDIO_FEDERATION_ORGANIZATION_ID`
-(`auth/federation/handoff.rs`). The broker's list names only the derived connection
-of the configured organization (`STUDIO_BOOTSTRAP_ORGANIZATION_ID`), so the broker
-would refuse a second organization on a hosted instance.
+(`auth/federation/handoff.rs`), which the tenant manager sets to the same id as
+`STUDIO_BOOTSTRAP_ORGANIZATION_ID`. The broker's list names only that organization's
+derived connection, so the broker would refuse a second organization on a hosted
+instance.
 
 ```text
 STUDIO_VERTEX_BINDING_JSON={"tenant_id":"example-project","platform_connection":"derived","binding":{…}}
