@@ -121,7 +121,8 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   }, [list.error, document.error, client]);
   function changeFilters(next: KnowledgeFilters) {
     setFilters(next);
-    window.history.replaceState(null, "", `#${knowledgeHash({ ...route, filters: next })}`);
+    // Read the route from the address: a document opened just before has not reached `route` until its hashchange.
+    window.history.replaceState(null, "", `#${knowledgeHash({ ...knowledgeRoute(window.location.hash), filters: next })}`);
   }
   const open = (doc: string, revision?: string) => {
     if (!current.current.active || current.current.route !== route || !isKnowledgeHash(window.location.hash)) return;

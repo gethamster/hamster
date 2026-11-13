@@ -758,8 +758,9 @@ pub async fn run(
     Ok(record)
 }
 
-/// Refuse to cite a run whose code revisions no longer match the workspace:
-/// evidence from before the final change does not validate it.
+/// Refuse to cite a run unless it ran on committed code that still matches the
+/// workspace: evidence from uncommitted changes to tracked files, or from before
+/// the final change, does not validate what is delivered.
 pub fn ensure_current(root: &Path, workspace: &Path, ids: &[String]) -> anyhow::Result<()> {
     let current = revisions(workspace);
     for id in ids {
@@ -781,6 +782,17 @@ pub fn ensure_current(root: &Path, workspace: &Path, ids: &[String]) -> anyhow::
             "Validation run {id} ran against {:?}, but the workspace is now at {:?}; rerun validation on the current revision",
             record.revisions,
             current
+        );
+        let dirty: Vec<&str> = record
+            .revisions
+            .iter()
+            .filter(|(_, r)| r.dirty)
+            .map(|(path, _)| path.as_str())
+            .collect();
+        ensure!(
+            dirty.is_empty(),
+            "Validation run {id} ran with uncommitted changes in {}; commit them (and push them if the repository has a remote), then run validation again",
+            dirty.join(", ")
         );
     }
     Ok(())

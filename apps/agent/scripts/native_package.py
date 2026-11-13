@@ -32,13 +32,24 @@ def require(condition, message):
         raise ValueError(message)
 
 
+_DIGESTS = {}
+
+
 def digest(path):
+    """SHA-256 of a regular file. One process hashes a file once: verification reads
+    the executable and each packaged file several times, and on a small instance the
+    repeats were most of a 40 second start. A changed file (size, modification time
+    or inode) is read again."""
     require(path.is_file() and not path.is_symlink(), "Expected a regular package file")
-    with path.open("rb") as stream:
-        hasher = hashlib.sha256()
-        for chunk in iter(lambda: stream.read(65536), b""):
-            hasher.update(chunk)
-        return hasher.hexdigest()
+    status = path.stat()
+    key = (str(path), status.st_ino, status.st_size, status.st_mtime_ns)
+    if key not in _DIGESTS:
+        with path.open("rb") as stream:
+            hasher = hashlib.sha256()
+            for chunk in iter(lambda: stream.read(1 << 20), b""):
+                hasher.update(chunk)
+        _DIGESTS[key] = hasher.hexdigest()
+    return _DIGESTS[key]
 
 
 def json_object(pairs):
@@ -315,8 +326,13 @@ def stage_sandbox(stage, app, env, args):
                              args.model_provider, args.model_id, stage / "sandbox")
 
 
-def verify_sandbox(root, manifest):
-    """A Linux package carries the sandbox agent built from its own executable."""
+def verify_sandbox(root, manifest, executable=True):
+    """A Linux package carries the sandbox agent built from its own executable.
+
+    `executable` unpacks the archive to compare the executable inside it. A launch
+    skips that: packaging and `verify` already proved it, the archive's own hash is
+    in the manifest and was just checked, and unpacking a 100 MB executable took 17
+    seconds of each start at a small instance's CPU limit and held it all in memory."""
     names = {name for name in manifest["files"] if name.startswith("sandbox/")}
     if not names:
         require(manifest["platform"]["os"] != "Linux", "Linux package is missing its sandbox agent")
@@ -328,11 +344,17 @@ def verify_sandbox(root, manifest):
             and record["archive"] == {"name": "agent.tar.gz", "sha256": manifest["files"]["sandbox/agent.tar.gz"],
                                       "bytes": (root / "sandbox/agent.tar.gz").stat().st_size},
             "Sandbox agent record disagrees with its archive")
+    if not executable:
+        return
     with tarfile.open(root / "sandbox/agent.tar.gz", "r:gz") as archive:
         member = archive.getmember("bin/system-agent")
         require(member.isfile(), "Sandbox agent executable is missing")
-        delivered = hashlib.sha256(archive.extractfile(member).read()).hexdigest()
-    require(delivered == manifest["artifacts"]["binarySha256"], "Sandbox agent is not this package's executable")
+        delivered = hashlib.sha256()
+        with archive.extractfile(member) as stream:
+            for chunk in iter(lambda: stream.read(1 << 20), b""):
+                delivered.update(chunk)
+    require(delivered.hexdigest() == manifest["artifacts"]["binarySha256"],
+            "Sandbox agent is not this package's executable")
 
 
 @contextlib.contextmanager
@@ -472,7 +494,7 @@ def build(args):
                           "nativeDeploymentId": manifest["artifacts"]["nativeDeploymentId"]}))
 
 
-def verify(root, expected_manifest=None):
+def verify(root, expected_manifest=None, sandbox_executable=True):
     require(root.is_dir() and not root.is_symlink(), "Package root must be a directory")
     if expected_manifest:
         require(HASH.fullmatch(expected_manifest) and digest(root / "manifest.json") == expected_manifest,
@@ -513,7 +535,7 @@ def verify(root, expected_manifest=None):
         require(pathlib.PurePosixPath(name).name not in (".env", "auth.json", "oauth.secret")
                 and not name.endswith((".db", ".sqlite", ".sqlite3", ".env")),
                 "Private runtime material cannot enter a package")
-    verify_sandbox(root, manifest)
+    verify_sandbox(root, manifest, sandbox_executable)
     require(source_digest(sources["files"]) == sources["sha256"], "Authored source identity disagrees")
     require(source_files(app, generated=True) == sources["packagedFiles"], "Packaged authored snapshot disagrees")
     require(all(sources["packagedFiles"].get(name) == sha for name, sha in sources["files"].items()),
@@ -610,7 +632,7 @@ def validate_owner_routes(manifest, env):
 
 def launch(args):
     root = pathlib.Path(args.package).absolute()
-    manifest = verify(root, args.manifest_sha256)
+    manifest = verify(root, args.manifest_sha256, sandbox_executable=False)
     require(manifest["platform"]["os"] == platform.system()
             and manifest["platform"]["architecture"] == platform.machine(), "Package platform does not match this host")
     env = os.environ.copy()
