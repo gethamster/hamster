@@ -88,12 +88,13 @@ function Picker({ variant }: { variant?: "field" | "ghost" }) {
   const [value, setValue] = useState(variant === "field" ? "" : "auto");
   return <PillPicker ariaLabel="Release policy" variant={variant} placeholder="Choose a policy" value={value} onChange={setValue} options={POLICY} />;
 }
-function Toasts() {
+/** The toast specimen: an error, a success, and a persistent error that offers Try again. */
+export function ToastSpecimen() {
   const saved = () => toast.success("Release settings saved.", { id: "gallery:success" });
   return <div className="mcp-web-row">
-    <Button variant="outline" onClick={() => toast.error("Studio is temporarily unavailable (503). Try again in a few minutes.", { id: "gallery:error" })}>Show error</Button>
+    <Button variant="outline" onClick={() => toast.error("The update request could not be saved. Refresh the page.", { id: "gallery:error" })}>Show error</Button>
     <Button variant="outline" onClick={saved}>Show success</Button>
-    <Button variant="outline" onClick={() => toast.error("The update request could not be saved. Refresh the page.", {
+    <Button variant="outline" onClick={() => toast.error("Studio is temporarily unavailable (503). Try again in a few minutes.", {
       id: "gallery:retry", duration: Infinity, closeButton: true, action: { label: "Try again", onClick: saved },
     })}>Show error with retry</Button>
   </div>;
@@ -191,7 +192,7 @@ const PIECES: [name: string, piece: ReactNode][] = [
     <EmptyList message="Couldn’t load threads" role="alert" action={{ label: "Try again", onClick: nothing }} />
   </div>],
   ["LoadingPulse", <div className="mcp-web-loading"><LoadingPulse label="Loading threads" /></div>],
-  ["toast", <Toasts />],
+  ["toast", <ToastSpecimen />],
   ["MessageBubble", <div className="mcp-web-stack">
     <MessageBubble author="Jordan Kim">Holding. Ceiling lands by Friday.</MessageBubble>
     <MessageBubble author="You" outgoing>Good, keep the rollback on the thread.</MessageBubble>

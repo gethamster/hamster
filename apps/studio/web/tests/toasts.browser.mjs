@@ -50,7 +50,7 @@ try {
     }
     assert.equal(await page.locator('[data-sonner-toaster] [role="alert"], [role="alert"] [data-sonner-toast]').count(), 0, 'Toasts announce politely, never through role="alert".');
     assert.equal(await errorToast.count(), 1, 'Repeating a toast id replaces the toast instead of stacking copies.');
-    assert.match(await errorToast.innerText(), /The ID could not be copied\./, 'The error toast shows its message.');
+    assert.match(await errorToast.innerText(), /The update request could not be saved\. Refresh the page\./, 'The error toast shows its message.');
 
     const showSuccess = page.getByRole('button', { name: 'Show success', exact: true });
     await showSuccess.focus();
@@ -60,13 +60,13 @@ try {
     const lightToastBackground = await backgroundOf(page.locator(successSelector));
 
     await page.mouse.move(0, 0);
-    await page.getByRole('button', { name: 'Show retry', exact: true }).click();
+    await page.getByRole('button', { name: 'Show error with retry', exact: true }).click();
     await page.mouse.move(0, 0);
     const retryToast = toastWith(page, 'Studio is temporarily unavailable (503).');
     await retryToast.waitFor();
     await page.waitForTimeout(6000);
     assert.equal(await retryToast.count(), 1, 'A toast with an infinite duration stays until dismissed.');
-    assert.equal(await toastWith(page, 'The ID could not be copied.').count(), 0, 'A default toast closes after its lifetime.');
+    assert.equal(await toastWith(page, 'The update request could not be saved.').count(), 0, 'A default toast closes after its lifetime.');
     await retryToast.getByRole('button', { name: 'Close toast', exact: true }).click();
     await retryToast.waitFor({ state: 'detached' });
     assert.equal(await retryToast.count(), 0, 'The close button dismisses the persistent toast.');
