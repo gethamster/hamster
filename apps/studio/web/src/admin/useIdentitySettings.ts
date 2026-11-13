@@ -55,6 +55,6 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boo
       if (await onChanged?.() !== false && loaded && saved) toast.success(saved, { id: 'identity:saved' });
     } finally { operating.current = false; if (alive.current) setBusy(false); }
   }
-  const retry = () => void refresh().catch(e => readFailed(e, false, true));
+  const retry = () => { setError(''); void refresh().catch(e => readFailed(e, false, true)); };
   return { base, data, error, refused, notice, busy, reauthenticate, act, retry, setNotice, alive };
 }

@@ -14,7 +14,7 @@ page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 let canManageOrganization = true, canManageIdentity = true, canInviteNewIdentity = true, identityUnavailable = false, identityMode = 'local';
 let invitationPolicyError = null, identityActionFailure = null, identityReloadFailsAfterWrite = false;
-let failOrganizationAfterIdentityWrite = 0, organizationFailure = 0;
+let failOrganizationAfterIdentityWrite = 0, organizationFailure = 0, identityHold = null;
 const organizationRefusal = 'You no longer manage this organization.';
 const members = [{ id: 'owner', name: 'Owner', email: 'owner@example.test', active: true, kind: 'person' }, { id: 'member', name: 'Morgan Member', email: 'morgan@example.test', active: true, kind: 'person' }];
 const invitations = [{ id: 'invite', subject: 'invited@example.test', expiresAt: '2026-12-01T00:00:00Z' }];
@@ -34,7 +34,7 @@ await page.route('**/api/**', route => {
     members[1].active = route.request().postDataJSON().active;
     return reply(route, {});
   }
-  if (path === '/api/v1/identity/org-1') return identityUnavailable ? reply(route, { error: 'Identity service unavailable.' }, 503) : reply(route, { issuer: 'https://identity.example.test', mode: identityMode, users: members.map(member => ({ ...member, subject: member.id, recovery: member.id === 'owner' })), invitations, providers, capabilities: { manageIdentity: canManageIdentity, inviteNewIdentity: canInviteNewIdentity }, invitationPolicyError });
+  if (path === '/api/v1/identity/org-1') return Promise.resolve(identityHold).then(() => identityUnavailable ? reply(route, { error: 'Identity service unavailable.' }, 503) : reply(route, { issuer: 'https://identity.example.test', mode: identityMode, users: members.map(member => ({ ...member, subject: member.id, recovery: member.id === 'owner' })), invitations, providers, capabilities: { manageIdentity: canManageIdentity, inviteNewIdentity: canInviteNewIdentity }, invitationPolicyError }));
   if (path.endsWith('/recovery')) return reply(route, { recoveryUrl: 'https://identity.example.test/recovery/fixture-only' });
   if (path === '/api/v1/identity/org-1/users') {
     const input = route.request().postDataJSON();
@@ -249,7 +249,14 @@ try {
   await page.getByRole('alert').getByText('Identity service unavailable.').waitFor();
   assert.equal(await toastWith(page, 'Identity service unavailable.').count(), 0, 'A first-load failure stays in place, not in a toast');
   identityUnavailable = false;
+  // While Try again runs, the failure and its button give way to the loading state, as on main.
+  let release;
+  identityHold = new Promise(resolve => { release = resolve; });
   await page.getByRole('button', { name: 'Try again', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'Loading account settings…' }).waitFor({ state: 'attached' });
+  assert.equal(await page.getByRole('alert').filter({ hasText: 'Identity service unavailable.' }).count(), 0, 'A running retry hides the earlier failure');
+  assert.equal(await page.getByRole('button', { name: 'Try again', exact: true }).count(), 0, 'A running retry cannot be started twice');
+  release(); identityHold = null;
   await invite.getByLabel('Identity user ID', { exact: true }).waitFor();
   assert.equal(await page.getByRole('alert').filter({ hasText: 'Identity service unavailable.' }).count(), 0, 'A good retry clears the load failure');
   // A once-shown link stays, beside the refusal, when the organization reload after issuing it is refused.

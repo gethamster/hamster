@@ -162,6 +162,10 @@ try {
   await token.getByRole('button', { name: 'Copy token', exact: true }).click();
   await token.getByRole('button', { name: 'Token copied', exact: true }).waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'agent-token-1');
+  // Cancel stays available beside the refusal, so the setup can be closed; opening it again waits for a good load.
+  await agents.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await token.waitFor({ state: 'detached' });
+  assert.equal(await agents.getByRole('button', { name: 'Connect agent', exact: true }).isDisabled(), true, 'Connect agent stays disabled while the list is refused.');
 
   // Connection requests: a failed revoke toasts; a failed reload keeps the list; a refused reload replaces it.
   await page.goto(`${server.resolvedUrls.local[0]}tests/connection-requests.html`);

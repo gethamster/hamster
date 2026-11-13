@@ -828,6 +828,18 @@ CREATE TABLE public.conversation_sessions (
 );
 
 --
+-- Name: dependency_preparation_runtimes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.dependency_preparation_runtimes (
+    singleton boolean DEFAULT true NOT NULL,
+    runtimes jsonb NOT NULL,
+    studio_started_at timestamp with time zone NOT NULL,
+    seen_at timestamp with time zone NOT NULL,
+    CONSTRAINT dependency_preparation_runtimes_singleton_check CHECK (singleton)
+);
+
+--
 -- Name: documents; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3551,6 +3563,13 @@ ALTER TABLE public.conversation_sessions
 
 ALTER TABLE ONLY public.conversation_sessions
     ADD CONSTRAINT conversation_sessions_pkey PRIMARY KEY (conversation_id, generation);
+
+--
+-- Name: dependency_preparation_runtimes dependency_preparation_runtimes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.dependency_preparation_runtimes
+    ADD CONSTRAINT dependency_preparation_runtimes_pkey PRIMARY KEY (singleton);
 
 --
 -- Name: documents documents_pkey; Type: CONSTRAINT; Schema: public; Owner: -
