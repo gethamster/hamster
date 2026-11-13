@@ -1,0 +1,74 @@
+nding, &create(second), second)
+            .await
+            .expect("absent sandbox releases the intent");
+        select_runtime(&app, &binding, &create(second), None, second).expect("new intent");
+        // Once a sandbox exists under the name, a different create keeps the original intent.
+        let third = uuid::Uuid::new_v4();
+        fixture.state.sandboxes.lock().await.insert(
+            "tenant-a".into(),
+            vec![crate::proto::openshell::v1::Sandbox {
+                metadata: Some(crate::proto::openshell::datamodel::v1::ObjectMeta {
+                    name: "tw-0123456789ab-158".into(),
+                    workspace: "tenant-a".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }],
+        );
+        release_abandoned_create(&app, &binding, &create(third), third)
+            .await
+            .expect("lookup");
+        assert!(select_runtime(&app, &binding, &create(third), None, third).is_err());
+        // The pinned request itself always proceeds.
+        select_runtime(&app, &binding, &create(second), None, second).expect("same intent");
+    }
+
+    #[tokio::test]
+    async fn create_pins_default_and_preserves_legacy_sessions() {
+        let fixture = crate::test_fixture::fixture().await;
+        let mut app = fixture.app.clone();
+        let mut config = (*app.config).clone();
+        config.standard_runtime = Some(StandardRuntime {
+            gateway_endpoint: "https://standard.example".into(),
+            sandbox_image: config.sandbox_image.clone(),
+            sandbox_resource_profile: config.sandbox_resource_profile,
+            owner_placements: config.owner_placements.clone(),
+            owner_policies: config.owner_policies.clone(),
+        });
+        app.config = std::sync::Arc::new(config);
+        let binding = app
+            .store
+            .prepare("tenant-a")
+            .expect("valid runtime test fixture");
+        let id = uuid::Uuid::new_v4();
+        let mut operation = Operation {
+            action: "create",
+            sandbox_ref: "sandbox-new".into(),
+            method: "CreateSandbox".into(),
+            request_id: Some(id.to_string()),
+            update_profile: None,
+            our_git_profile_config: None,
+            providers: Vec::new(),
+            workload_template: None,
+            forward_port: None,
+        };
+        assert_eq!(
+            select_runtime(&app, &binding, &operation, None, id)
+                .expect("valid runtime test fixture"),
+            Runtime::Standard
+        );
+        assert_eq!(
+            select_runtime(&app, &binding, &operation, Some(Runtime::Standard), id)
+                .expect("valid runtime test fixture"),
+            Runtime::Standard
+        );
+        assert!(select_runtime(&app, &binding, &operation, Some(Runtime::Docker), id).is_err());
+        operation.method = "GetSandbox".into();
+        operation.action = "read";
+        assert_eq!(
+            select_runtime(&app, &binding, &operation, None, id)
+                .expect("valid runtime test fixture"),
+            Runtime::Standard
+        );
+        operation.sandbox_ref = "legacy-session".into();
+       

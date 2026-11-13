@@ -1,0 +1,89 @@
+ assert_eq!(
+            select_runtime(&app, &binding, &operation, None, id)
+                .expect("valid runtime test fixture"),
+            Runtime::Docker
+        );
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    fn lookup(code: tonic::Code) -> LookupRefusal {
+        lookup_refusal(&tonic::Status::new(code, "gateway detail"))
+    }
+
+    #[test]
+    fn a_rate_limited_identity_lookup_is_the_gateways_refusal_not_a_sandbox_conflict() {
+        // The gateway has one rate limit for every tenant. When the lookup before a
+        // call meets it, the caller must read the gateway's refusal, as a direct call
+        // would, and not a verdict about its sandbox.
+        match lookup(tonic::Code::ResourceExhausted) {
+            LookupRefusal::Gateway(status) => {
+                assert_eq!(status.code(), tonic::Code::ResourceExhausted);
+                assert!(
+                    !status.message().contains("gateway detail"),
+                    "no gateway text reaches the caller"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_unavailable_gateway_is_not_a_sandbox_conflict() {
+        for code in [
+            tonic::Code::Unavailable,
+            tonic::Code::DeadlineExceeded,
+            tonic::Code::Unknown,
+            tonic::Code::Internal,
+            tonic::Code::Cancelled,
+            tonic::Code::Aborted,
+        ] {
+            match lookup(code) {
+                LookupRefusal::Access(ApiError(status, reason)) => {
+                    assert_eq!(status, StatusCode::BAD_GATEWAY, "{code:?}");
+                    assert_eq!(reason, "gateway_unavailable");
+                }
+                other => panic!("{code:?}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_about_the_sandbox_stays_an_identity_conflict() {
+        for code in [
+            tonic::Code::NotFound,
+            tonic::Code::PermissionDenied,
+            tonic::Code::Unauthenticated,
+            tonic::Code::FailedPrecondition,
+        ] {
+            match lookup(code) {
+                LookupRefusal::Access(ApiError(status, reason)) => {
+                    assert_eq!(status, StatusCode::CONFLICT, "{code:?}");
+                    assert_eq!(reason, "sandbox_identity_unavailable");
+                }
+                other => panic!("{code:?}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_decision_by_studio_is_an_authorization_denial() {
+        let refusal = |error: anyhow::Error| {
+            let ApiError(status, reason) = authorization_refusal(&error);
+            (status.as_u16(), reason)
+        };
+        // Studio was not reached or failed with a 5xx status, as while it restarts for a
+        // release (`authorize` marks both).
+        assert_eq!(
+            refusal(anyhow::anyhow!("connection refused").context(Unavailable)),
+            (503, "authorization_unavailable")
+        );
+        // Studio did not accept the caller's token.
+        assert_eq!(
+            refusal(Denied(reqwest::StatusCode::UNAUTHORIZED).into()),
+            (401, "invalid_identity")
+        );
+        // Studio decided, or the tenant's enrollment no l
