@@ -30,19 +30,29 @@ async fn postgres_platform_telemetry_retries_exact_window_until_acknowledged() -
         let client = Client::builder().no_proxy().timeout(Duration::from_secs(2)).build()?;
         let preference = settings.preference()?;
         let mut enrolled = false;
-        assert!(!send(&mut connection, &settings, &client, &preference, &mut enrolled).await?);
+        assert!(matches!(send(&mut connection, &settings, &client, &preference, &mut enrolled).await?, Sent::Refused));
         std::fs::write(state.path().join("reporting"), "no\n")?;
-        assert!(!send(&mut connection, &settings, &client, &preference, &mut enrolled).await?);
+        assert!(matches!(send(&mut connection, &settings, &client, &preference, &mut enrolled).await?, Sent::Refused));
         assert_eq!(writes.lock().unwrap().as_slice(), std::slice::from_ref(&summary));
         std::fs::remove_file(state.path().join("reporting"))?;
-        assert!(send(&mut connection, &settings, &client, &preference, &mut enrolled).await?);
+        assert!(matches!(send(&mut connection, &settings, &client, &preference, &mut enrolled).await?, Sent::Delivered));
         assert_eq!(writes.lock().unwrap().as_slice(), &[summary.clone(), summary]);
         let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM platform_telemetry_windows")
             .fetch_one(&mut *connection).await?;
         assert_eq!(pending, 0);
+        // With no completed window left, the sender waits for the next minute.
+        assert!(matches!(send(&mut connection, &settings, &client, &preference, &mut enrolled).await?, Sent::NothingDue));
+        assert_eq!(writes.lock().unwrap().len(), 2);
         server.abort();
         Ok(())
     }).await
+}
+
+#[test]
+fn an_idle_sender_waits_for_the_minute_that_can_complete_a_window() {
+    assert_eq!(until_next_minute(120), Duration::from_secs(60));
+    assert_eq!(until_next_minute(121), Duration::from_secs(59));
+    assert_eq!(until_next_minute(179), Duration::from_secs(1));
 }
 
 #[test]
