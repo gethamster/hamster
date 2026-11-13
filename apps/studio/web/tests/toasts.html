@@ -1,0 +1,12 @@
+<!doctype html><html><body><div id="root" style="padding:32px"></div><script type="module">
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import '/src/index.css';
+import { initializeAppearance } from '/src/appearance.mjs';
+import { Toaster } from '/src/components/ui/sonner.tsx';
+import { ToastSpecimen } from '/src/McpAppsIndexWeb.tsx';
+initializeAppearance(window, document);
+createRoot(document.getElementById('root')).render(React.createElement(React.Fragment, null,
+  React.createElement(ToastSpecimen),
+  React.createElement(Toaster)));
+</script></body></html>
