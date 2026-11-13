@@ -412,33 +412,20 @@ enum Attempt {
     Failed(ModelError),
 }
 
-/// Studio being down is worth waiting out. Only a refusal Studio typed for the person
-/// (`client::ADMISSION_REASONS`) keeps its reason, as [`ModelError::AdmissionRefused`], and
-/// an earlier Studio's uncoded sentence passes on as written ([`budgets::admission_refusal`]);
-/// every other refusal reads as the agent's own sentence, and Studio's text stays in this
-/// log. Nothing was sent, so a retry never repeats a provider call.
+/// Studio being down is worth waiting out. Any other answer fails the call as the person
+/// reads it ([`budgets::studio_error`]): a refusal Studio typed for the person keeps its
+/// reason, an earlier Studio's uncoded sentence passes on as written, and every other answer
+/// reads as the agent's own sentence, Studio's text staying in the log. Nothing was sent, so
+/// a retry never repeats a provider call.
 fn reservation_error(error: anyhow::Error) -> Attempt {
-    tracing::warn!(error = %format!("{error:#}"), "hosted model reservation failed");
-    if let Some(refused) = budgets::admission_refusal(&error) {
-        return Attempt::Failed(refused);
-    }
     if studio_unavailable(&error) {
+        tracing::warn!(error = %format!("{error:#}"), "hosted model reservation failed");
         return Attempt::Unavailable(budgets::error(RESERVATION_UNAVAILABLE));
     }
-    Attempt::Failed(
-        match error.downcast_ref::<crate::client::CapabilityError>() {
-            // Studio's generic 403 says nothing the reader can act on.
-            Some(denied) if denied.status == reqwest::StatusCode::FORBIDDEN => {
-                budgets::error(RESERVATION_REFUSED)
-            }
-            _ => budgets::error(RESERVATION_FAILED),
-        },
-    )
+    Attempt::Failed(budgets::studio_error(error))
 }
 const RESERVATION_UNAVAILABLE: &str =
     "Studio did not answer, so the model call did not start. Try again in a few minutes.";
-const RESERVATION_REFUSED: &str = "Studio refused the model call for this session. Start the work again. If it fails again, ask your Supabuild administrator.";
-const RESERVATION_FAILED: &str = "Studio could not start the model call. Start the work again. If it fails again, ask your Supabuild administrator.";
 
 /// Studio's relay or proxy reported it down (502, 503, 504), or no connection was made.
 /// Both transports read these the same way (`client::capability_response`). Studio's
@@ -794,6 +781,7 @@ fn final_in_task(error: HarnessError, mode: RunMode) -> Option<ModelError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::budgets::RESERVATION_FAILED;
     use wiremock::{Mock, MockServer, Respond, ResponseTemplate, matchers::path};
 
     /// The two ways an agent reaches Studio for a model call's admission: the host
@@ -943,7 +931,7 @@ mod tests {
                 403,
                 json!({"error": "You do not have access to this action."}),
                 None,
-                RESERVATION_REFUSED,
+                RESERVATION_FAILED,
             ),
             (
                 "budget.reserve",
@@ -1476,7 +1464,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         ) else {
             panic!("a refused reservation was waited out");
         };
-        assert_eq!(forbidden.to_string(), RESERVATION_REFUSED);
+        assert_eq!(forbidden.to_string(), RESERVATION_FAILED);
     }
     #[tokio::test]
     async fn broker_deployment_faults_never_read_as_a_missing_key() {
