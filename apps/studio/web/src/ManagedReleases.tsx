@@ -71,7 +71,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   const refreshedAt = useRef(0);
   const currentReview = useRef({ active, selected });
   currentReview.current = { active, selected };
-  // The polling closure keeps an old render's state; failures check what is on screen now.
+  // A ref, because the poll closure outlives this render.
   const shown = useRef({ changes: false, detail });
   shown.current = { changes: !loading && !loadError, detail };
   const failedReview = useRef('');

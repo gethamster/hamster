@@ -11,7 +11,7 @@ export function useSignalRead<T>(url: string | null, pollMs = 0) {
   const [attempt, setAttempt] = useState(0);
   const asked = useRef(false);
   const data = result?.url === url ? result.data : null;
-  // The load closure keeps an old render's state; failures check what is on screen now.
+  // A ref, because the load closure outlives this render.
   const shown = useRef(data);
   shown.current = data;
 

@@ -83,7 +83,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
   const generation = useRef(0);
   const refreshed = useRef({ key: '', at: 0 });
   const saving = useRef(false);
-  // The polling closure keeps an old render's state; failures check what is on screen now.
+  // A ref, because the poll closure outlives this render.
   const shown = useRef({ data, details });
   shown.current = { data, details };
   function accept(value: ReleaseOverview, replaceForm = true) {

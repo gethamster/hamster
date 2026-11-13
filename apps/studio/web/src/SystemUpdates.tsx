@@ -8,7 +8,7 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { LoadingPulse } from './components/LoadingPulse';
 import { Choice, Field, formClass } from './admin/AdminControls';
 import { singleFlight } from './single-flight.mjs';
-import { failedReadOutcome, userMessage } from "./api-errors.mjs";
+import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
 
 type Schedule = { enabled: boolean; minute_utc: number };
@@ -56,7 +56,7 @@ export function SystemUpdates() {
   const [details, setDetails] = useState<ReleaseDetails | null>(null), [loadingDetails, setLoadingDetails] = useState(false);
   const [detailsError, setDetailsError] = useState('');
   const revision = useRef(0);
-  // The polling closure keeps the first render's state; failures check what is on screen now.
+  // Refs, because the poll closure outlives this render.
   const shown = useRef(report); shown.current = report;
   const shownFeatures = useRef(features); shownFeatures.current = features;
   useEffect(() => {
@@ -132,10 +132,8 @@ export function SystemUpdates() {
     setLoadingDetails(true); setDetailsError('');
     try { setDetails(await request<ReleaseDetails>('/api/v1/system/release-details')); }
     catch (cause) {
-      // The read runs over the report on screen; only a refusal takes the details' place.
       const message = userMessage(cause, 'Release details are unavailable. Refresh the page.');
-      const outcome = failedReadOutcome(cause, { shown: !!report, started: true });
-      if (outcome === 'refused' || outcome === 'in-place') setDetailsError(message);
+      if (isAccessRefusal(cause)) setDetailsError(message);
       else toast.error(message, { id: 'updates:details' });
     }
     finally { setLoadingDetails(false); }

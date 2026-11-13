@@ -24,7 +24,7 @@ export function SystemReleaseTracks({ selected, onSelect, active: visible = true
  const [artifactComponent, setArtifactComponent] = useState<string | null>(null);
  useEffect(() => { setArtifactComponent(null); }, [selected]);
  const pending=useRef(false), generation=useRef(0), refreshedAt=useRef(0);
- // The polling closure keeps an old render's state; failures check what is on screen now.
+ // A ref, because the poll closure outlives this render.
  const shown=useRef(data); shown.current=data;
  async function refresh(started:boolean,signal?:AbortSignal) {
   if(pending.current)return;pending.current=true;setBusy(true);const current=++generation.current;

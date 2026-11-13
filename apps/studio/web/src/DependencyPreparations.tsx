@@ -21,7 +21,7 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
   const [error, setError] = useState("");
   const [retrying, setRetrying] = useState(false);
   const base = `/api/v1/organizations/${orgId}/projects/${projectId}/dependency-preparations`;
-  // The polling closure keeps an old render's state; failures check what is on screen now.
+  // A ref, because the poll closure outlives this render.
   const shown = useRef(listing); shown.current = listing;
   useEffect(() => {
     const controller = new AbortController();
