@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { isTransientError, request } from '@/api';
 import { useAuth } from '@/auth/AuthBoundary';
 import { Button } from '@/components/ui/button';
-import { runAction } from '../run-action';
+import { reloadWarning, runAction } from '../run-action';
 import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { LoadingPulse } from '@/components/LoadingPulse';
@@ -11,7 +11,7 @@ import { BasicPages } from './BasicPages';
 import { GroupsPage, RolesPage } from './GroupsRolesPages';
 import { AccessPage } from './AccessPage';
 import { ActivityPage } from './ActivityPage';
-import { Field, formClass, ADMIN_RELOAD_TOAST, reloadWarning } from './AdminControls';
+import { Field, formClass, ADMIN_RELOAD_TOAST } from './AdminControls';
 import { pageTitles, type AccessData, type AdminData, type Mutate, type OrganizationPage, type ProjectAccessOptions } from './admin-types';
 import { isAccessRefusal, userMessage } from "../api-errors.mjs";
 export type { OrganizationPage } from './admin-types';
@@ -61,7 +61,7 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     catch (failure) {
       if (!mounted.current) return false;
       if (isAccessRefusal(failure)) { setData(null); setError(userMessage(failure)); setRetryable(false); }
-      else reloadWarning('organization settings', ADMIN_RELOAD_TOAST);
+      else reloadWarning('organization settings', ADMIN_RELOAD_TOAST, failure);
       return false;
     }
   }

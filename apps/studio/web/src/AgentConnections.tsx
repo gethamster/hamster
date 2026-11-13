@@ -11,7 +11,7 @@ import { ConfirmInline } from './components/ConfirmInline';
 import { SettingsRow, SettingsStatus } from './components/SettingsSection';
 import { ClaudeGlyph, GrokGlyph, OpenAIGlyph } from './components/brand-glyphs';
 import { LoadingPulse } from './components/LoadingPulse';
-import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
+import { Choice, Field, formClass } from './admin/AdminControls';
 import { AgentWebhook } from './AgentWebhook';
 import { ProjectChecks } from './components/ProjectChecks';
 import {
@@ -21,7 +21,7 @@ import {
 import { singleFlight } from './single-flight.mjs';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
-import { runAction } from './run-action';
+import { reloadWarning, runAction } from './run-action';
 
 const providers: { value: AgentProvider; label: string; glyph: ReactNode }[] = [
   { value: 'claude', label: 'Claude', glyph: <ClaudeGlyph size={16} /> }, { value: 'openai', label: 'OpenAI', glyph: <OpenAIGlyph size={16} /> },
@@ -121,7 +121,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     const outcome = failedReadOutcome(failure, { shown: listLoaded.current, started });
     if (outcome === 'refused') { listLoaded.current = false; setData(null); setRefusal(userMessage(failure)); }
     else if (outcome === 'in-place') setLoadError(userMessage(failure));
-    else if (outcome === 'toast') reloadWarning('agent connections', 'agents:reload');
+    else if (outcome === 'toast') reloadWarning('agent connections', 'agents:reload', failure);
   }
   /** Shows one connection as the server just confirmed it, before the reload. */
   function show(changed: AgentConnection) {

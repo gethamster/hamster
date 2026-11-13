@@ -21,7 +21,7 @@ const timings = [
 
 export function SignalDetail({ item, view, base, project, initialDetail, onClose, onInference, onIncident, onChanged }: {
   item: SignalRecord; view: LegacySignalView; base: string; project: string; initialDetail?: SignalIssue | null; onClose: () => void;
-  onInference: (key: string, record?: SignalRecord) => void; onIncident: (id: string) => void; onChanged: (after: string) => Promise<void>;
+  onInference: (key: string, record?: SignalRecord) => void; onIncident: (id: string) => void; onChanged: (subject: string) => Promise<void>;
 }) {
   const [section, setSection] = useState<Section>("overview");
   const [error, setError] = useState("");
@@ -54,10 +54,9 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
       await post(`${base}/incidents/${encodeURIComponent(item.id)}/close`, { operationId: operation.current, reason });
       setClosed(true);
       setClosing(false);
-      const after = "Incident closed, but the latest incident could not be loaded. Refresh to see it.";
-      await onChanged(after);
-      issue.refreshAfter(after);
-      work.refreshAfter(after);
+      await onChanged("incident");
+      issue.refreshAfter("incident");
+      work.refreshAfter("incident");
     } catch (cause) {
       setError(userMessage(cause));
     } finally {

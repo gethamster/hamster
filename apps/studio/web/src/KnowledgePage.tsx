@@ -6,6 +6,7 @@ import { ListPanel } from "./components/ListPanel";
 import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
 import { toast } from "./components/ui/sonner";
+import { reloadWarning } from "./run-action";
 import { knowledgeRoute, knowledgeHash, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, STANDING_GROUPS, type KnowledgeFilters } from "./knowledge.mjs";
 import { Grid2X2, History, Plus, Table2, X } from "lucide-react";
 import { VocabularyChanges } from "./VocabularyChanges";
@@ -149,7 +150,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   // Every refresh follows the person's own change: when it fails, the change stands and the screen may be out of date.
   const refresh = () => client.invalidateQueries({ queryKey: scope }, { throwOnError: true }).catch(failure => {
     const outcome = failedReadOutcome(failure, { shown: true, started: true });
-    if (outcome === "toast") toast.warning("Changes saved, but the latest knowledge could not be loaded. Refresh to see it.", { id: "knowledge:reload", description: userMessage(failure, "Knowledge is unavailable. Refresh the page.") });
+    if (outcome === "toast") reloadWarning("knowledge", "knowledge:reload", failure);
   });
   async function decide(action: "accept" | "reject" | "retire") {
     if (!view || !route.project) return;

@@ -3,7 +3,7 @@ import { request } from "./api";
 import { clearOperation, durableAction, pendingOperation } from "./agent-intelligence";
 import { splitFrontmatter } from "./markdown.mjs";
 import { useLocalDraft } from "./components/useLocalDraft";
-import { toast } from "./components/ui/sonner";
+import { reloadWarning } from "./run-action";
 import type { DocumentView } from "./knowledge-types";
 import { userMessage } from "./api-errors.mjs";
 
@@ -47,7 +47,7 @@ export function useKnowledgeDraft(projectId: string, view: DocumentView, onSaved
           const updated = await request<DocumentView>(url);
           if (alive.current) onSaved(updated);
           if (latest.current.title.trim() === payload.title && latest.current.content === payload.content) { clearTitle(); clearContent(); }
-        } catch { if (alive.current) toast.warning("Changes saved, but the latest document could not be loaded. Refresh to see its activity.", { id: "knowledge:reload" }); }
+        } catch (failure) { if (alive.current) reloadWarning("document", "knowledge:reload", failure); }
       }
     } catch (failure) { if (alive.current) setError(userMessage(failure)); }
     finally { saving.current = false; if (alive.current) setVersion(value => value + 1); }

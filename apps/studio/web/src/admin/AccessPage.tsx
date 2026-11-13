@@ -10,7 +10,8 @@ import { DetailRow } from '@/components/DetailRow';
 import { ConfirmInline } from '@/components/ConfirmInline';
 import { SettingsRow, SettingsStatus } from '@/components/SettingsSection';
 import { LoadingPulse } from '@/components/LoadingPulse';
-import { Choice, Field, FormActions, formClass, formValue, ADMIN_RELOAD_TOAST, reloadWarning } from './AdminControls';
+import { Choice, Field, FormActions, formClass, formValue, ADMIN_RELOAD_TOAST } from './AdminControls';
+import { reloadWarning } from '../run-action';
 import { kindLabels, personLabel, permissions, type Access, type AccessPageProps, type Resource } from './admin-types';
 import { failedReadOutcome, userMessage } from "../api-errors.mjs";
 
@@ -57,7 +58,7 @@ export function useResourceAccess(base: string, resourceId: string) {
     } catch (failure) {
       if (version !== generation.current || !alive.current) return;
       // Try again runs with nothing loaded; a reload after a saved change runs with the grants on screen.
-      if (failedReadOutcome(failure, { shown: !!access, started: true }) === 'toast') reloadWarning('access', ADMIN_RELOAD_TOAST);
+      if (failedReadOutcome(failure, { shown: !!access, started: true }) === 'toast') reloadWarning('access', ADMIN_RELOAD_TOAST, failure);
       else { setAccess(null); setError(userMessage(failure, 'Access could not be loaded. Refresh the page.')); setRetryable(isTransientError(failure)); }
     }
   }

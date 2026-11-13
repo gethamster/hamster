@@ -3,12 +3,12 @@ import { ArrowUpRight, X } from "lucide-react";
 import { apiSession, ApiError, operationId, post } from "./api";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { Button, buttonVariants } from "./components/ui/button";
-import { toast } from "./components/ui/sonner";
+import { runAction } from "./run-action";
+import "./uncertain-line.css";
 import { SignalResults } from "./SignalResults";
 import { metricKey, metricSelection, signalLabel, signalsHash } from "./signals.mjs";
 import { useSignalRead } from "./signals-requests";
 import type { SignalSuggestion } from "./signals-types";
-import { userMessage } from "./api-errors.mjs";
 
 const suggestionLabels: Record<string, string> = {
   pending: "Investigating", suggested: "Suggested", insufficient_evidence: "Insufficient evidence",
@@ -48,7 +48,7 @@ export function SignalSuggestions({ base, project, queued, onClose, onFocus }: {
     <SignalResults loading={data.loading && !visible.length} error={data.error} refresh={data.refresh}
       empty={data.data && !visible.length ? "No suggested Threads yet." : undefined}>
       {visible.length > 0 && <ul className="signal-suggestions" aria-label="Thread suggestions">
-        {visible.map(item => <Suggestion key={item.id} item={item} project={project} base={base} onChanged={() => data.refreshAfter("Thread started, but the latest suggestions could not be loaded. Refresh to see them.")} />)}
+        {visible.map(item => <Suggestion key={item.id} item={item} project={project} base={base} onChanged={() => data.refreshAfter("suggestions")} />)}
       </ul>}
     </SignalResults>
   </section>;
@@ -62,6 +62,8 @@ function Suggestion({ item, base, project, onChanged }: {
 }) {
   const [started, setStarted] = useState<SignalSuggestion>();
   const [busy, setBusy] = useState(false);
+  // A start whose outcome is not known; the suggestions read settles it, since the row leaves "Suggested" once a thread starts.
+  const [uncertain, setUncertain] = useState("");
   const active = useRef(false);
   const display = started ?? item;
   const evidence = evidenceLink(display, project);
@@ -70,13 +72,13 @@ function Suggestion({ item, base, project, onChanged }: {
     if (active.current) return;
     active.current = true;
     setBusy(true);
+    setUncertain("");
     try {
-      const next = await signalMutation<SignalSuggestion>(`${base}/suggestions/${encodeURIComponent(item.id)}/start`, {});
-      toast.dismiss("signals:start-thread");
+      let next: SignalSuggestion | undefined;
+      if (await runAction(async () => { next = await signalMutation<SignalSuggestion>(`${base}/suggestions/${encodeURIComponent(item.id)}/start`, {}); },
+        { toastId: "signals:start-thread", onUncertain: setUncertain }) !== "ok") return;
       setStarted(next);
       onChanged();
-    } catch (cause) {
-      toast.error(userMessage(cause), { id: "signals:start-thread" });
     } finally {
       active.current = false;
       setBusy(false);
@@ -92,6 +94,7 @@ function Suggestion({ item, base, project, onChanged }: {
       {display.status === "suggested" && <Button size="sm" disabled={busy} onClick={() => void start()}>{busy ? "Starting…" : "Start Thread"}</Button>}
       {evidence && <a className={buttonVariants({ size: "sm", variant: "ghost" })} href={evidence.href}>{evidence.label}</a>}
     </div>
+    {uncertain && display.status === "suggested" && <p className="uncertain-line" role="alert">{uncertain}</p>}
   </li>;
 }
 

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, request } from '@/api';
 import { toast } from '@/components/ui/sonner';
-import { runAction } from '../run-action';
-import { ADMIN_RELOAD_TOAST, reloadWarning } from './AdminControls';
+import { reloadWarning, runAction } from '../run-action';
+import { ADMIN_RELOAD_TOAST } from './AdminControls';
 import { failedReadOutcome, userMessage } from "../api-errors.mjs";
 
 export type IdentityMember = { id: string; name: string; email?: string; active: boolean; recovery: boolean; subject?: string };
@@ -28,7 +28,7 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boo
   const readFailed = useCallback((e: unknown, shown: boolean, started: boolean) => {
     if (!alive.current) return;
     const outcome = failedReadOutcome(e, { shown, started });
-    if (outcome === 'toast') reloadWarning('identity settings', ADMIN_RELOAD_TOAST);
+    if (outcome === 'toast') reloadWarning('identity settings', ADMIN_RELOAD_TOAST, e);
     else { setData(null); setError(userMessage(e, 'Identity settings could not be loaded. Refresh the page.')); setRefused(outcome === 'refused'); }
   }, []);
   useEffect(() => {

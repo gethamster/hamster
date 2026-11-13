@@ -22,14 +22,9 @@ import { releasesRoute } from './managed-releases';
 import './releases.css';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
-import { runAction } from './run-action';
+import { reloadWarning, runAction } from './run-action';
 
-const reloadAfter = {
-  review: 'Accepted, but the latest changes could not be loaded. Refresh to see them.',
-  approve: 'Approved and merged, but the latest changes could not be loaded. Refresh to see them.',
-  reject: 'Rejected, but the latest changes could not be loaded. Refresh to see them.',
-};
-type ChangeAction = keyof typeof reloadAfter;
+type ChangeAction = 'review' | 'approve' | 'reject';
 
 export function ManagedReleases(props: ProjectSettingsProps & { active?: boolean }) {
   const { session } = useAuth();
@@ -114,10 +109,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           setDetail(null);
           setLoadError(userMessage(failure));
         } else if (outcome === 'in-place') setLoadError(userMessage(failure));
-        else if (outcome === 'toast') {
-          const after = startedRead.current;
-          if (typeof after === 'string') toast.warning(reloadAfter[after], { id: 'releases:changes', description: userMessage(failure) });
-        }
+        else if (outcome === 'toast' && typeof startedRead.current === 'string') reloadWarning('changes', 'releases:changes', failure);
       }
     }
     finally { if (alive.current && current === generation.current) setLoading(false); if (current === generation.current) pending.current = false; }

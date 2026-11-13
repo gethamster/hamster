@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { request, post } from "./api";
-import { toast } from "./components/ui/sonner";
+import { reloadWarning, runAction } from "./run-action";
+import "./uncertain-line.css";
 import { Button } from "./components/ui/button";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { LoadingPulse } from "./components/LoadingPulse";
@@ -20,6 +21,8 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm, active = tru
   const [error, setError] = useState("");
   const [correctError, setCorrectError] = useState("");
   const [pending, setPending] = useState("");
+  // An action whose outcome is not known, said above the feed until the next action or a good read of the feed.
+  const [uncertain, setUncertain] = useState("");
   const [correcting, setCorrecting] = useState<Change | null>(null);
   const [reload, setReload] = useState(0);
   const shown = useRef(changes);
@@ -33,27 +36,27 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm, active = tru
     void Promise.all([
       request<{ changes: Change[]; canEdit: boolean }>(`/api/v1/projects/${projectId}/vocabulary/changes`, { signal: controller.signal }),
       request<Status>(`/api/v1/projects/${projectId}/vocabulary`, { signal: controller.signal }),
-    ]).then(([loaded, current]) => { if (controller.signal.aborted) return; setChanges(loaded.changes); setCanEdit(loaded.canEdit); setStatus(current); setError(""); })
+    ]).then(([loaded, current]) => { if (controller.signal.aborted) return; setChanges(loaded.changes); setCanEdit(loaded.canEdit); setStatus(current); setError(""); setUncertain(""); })
       .catch(failure => {
         if (controller.signal.aborted) return;
         const outcome = failedReadOutcome(failure, { shown: !!shown.current, started });
         if (outcome === "refused") { setChanges(null); setStatus(null); setCanEdit(false); setError(userMessage(failure, "The vocabulary feed is unavailable. Refresh the page.")); }
         else if (outcome === "in-place") setError(userMessage(failure, "The vocabulary feed is unavailable. Refresh the page."));
-        else if (outcome === "toast") toast.warning("Change saved, but the latest vocabulary changes could not be loaded. Refresh to see them.", { id: "vocabulary:reload", description: userMessage(failure, "The vocabulary feed is unavailable. Refresh the page.") });
+        else if (outcome === "toast") reloadWarning("vocabulary changes", "vocabulary:reload", failure);
       });
     return () => controller.abort();
   }, [projectId, reload, active]);
   async function act(key: string, operation: "undo" | "not_a_term" | "correct", path: string, draft?: Draft) {
-    setPending(key); setCorrectError("");
+    setPending(key); setCorrectError(""); setUncertain("");
     try {
-      await post(path, draft ?? {});
+      // Correct is a form: its rejection stays at the form. Undo and Not a term are buttons: theirs toasts.
+      if (await runAction(() => post(path, draft ?? {}), {
+        toastId: operation === "correct" ? undefined : "vocabulary:action", onFormError: setCorrectError, onUncertain: setUncertain,
+        describe: failure => userMessage(failure, "The change was not saved. Refresh the page."),
+      }) !== "ok") return;
       setCorrecting(null);
-      if (operation !== "correct") toast.dismiss("vocabulary:action");
       afterAction.current = true;
       setReload(v => v + 1);
-    } catch (failure) {
-      if (operation === "correct") setCorrectError(userMessage(failure, "The change was not saved. Refresh the page."));
-      else toast.error(userMessage(failure, "The change was not saved. Refresh the page."), { id: "vocabulary:action" });
     } finally { setPending(""); }
   }
   return <section className="vocabulary-changes" aria-label="Vocabulary changed">
@@ -63,6 +66,7 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm, active = tru
       {status.held.length > 0 && ` Waiting for shared use: ${status.held.map(h => h.name).join(", ")}.`}
     </p>}
     {error && <p role="alert">{error}</p>}
+    {uncertain && <p className="uncertain-line" role="alert">{uncertain}</p>}
     {!changes && !error && <LoadingPulse label="Loading…" />}
     {changes?.length === 0 && <p className="muted-note">No vocabulary changes yet.</p>}
     <ol role="list" className="vocabulary-feed">{(changes ?? []).map(change => <li key={change.id} data-undone={change.undoneAt ? "true" : undefined}>

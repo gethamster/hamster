@@ -19,8 +19,8 @@ import { SignalActivity, useSignalPages, useSignalRead, useSignalSearch } from "
 import { metricKey, metricSelection, signalKey, signalLabel, signalQuery, isSignalsHash, signalsHash, signalsRoute, signalWindow, traceSpanKey, traceWindow } from "./signals.mjs";
 import type { LegacySignalView, MetricDescriptor, SignalInvestigation, SignalIssue, SignalRecord, SignalSource, SignalSuggestion, SignalTab, SignalView, SignalWindow, TraceSummary } from "./signals-types";
 import "./signals.css";
-import { userMessage } from "./api-errors.mjs";
-import { toast } from "./components/ui/sonner";
+import "./uncertain-line.css";
+import { runAction } from "./run-action";
 
 type Route = ReturnType<typeof signalsRoute> & Partial<Record<"project" | "start" | "end" | "scope" | "environment" | "span" | "service" | "aggregation" | "attribute" | "attribute_value" | "group_by", string>>;
 const tabs: { value: SignalTab; label: string }[] = [
@@ -97,6 +97,8 @@ function ProjectSignals({ orgId, project, route, configured, accessible, active 
   const [suggestions, setSuggestions] = useState(false);
   const [queued, setQueued] = useState<SignalSuggestion>();
   const [busy, setBusy] = useState(false);
+  // An investigation request whose outcome is not known: said in the detail panel until the next request or another signal.
+  const [investigationUncertain, setInvestigationUncertain] = useState("");
   const suggesting = useRef(false);
   const suggestButton = useRef<HTMLButtonElement>(null);
   const focusSuggestions = useRef(false);
@@ -128,6 +130,7 @@ function ProjectSignals({ orgId, project, route, configured, accessible, active 
 
   useEffect(() => {
     setSuggestions(false);
+    setInvestigationUncertain("");
   }, [route.view, route.signal]);
 
   const navigate = (nextView: SignalView, signal = "", context = {}) => {
@@ -152,13 +155,13 @@ function ProjectSignals({ orgId, project, route, configured, accessible, active 
     if (suggesting.current) return;
     suggesting.current = true;
     setBusy(true);
+    setInvestigationUncertain("");
     try {
-      const suggestion = await signalMutation<SignalSuggestion>(`${base}/investigate`, input);
-      toast.dismiss("signals:investigate");
+      let suggestion: SignalSuggestion | undefined;
+      if (await runAction(async () => { suggestion = await signalMutation<SignalSuggestion>(`${base}/investigate`, input); },
+        { toastId: "signals:investigate", onUncertain: setInvestigationUncertain }) !== "ok") return;
       setQueued(suggestion);
       if (current.current.route === route) openSuggestions();
-    } catch (cause) {
-      toast.error(userMessage(cause), { id: "signals:investigate" });
     } finally {
       suggesting.current = false;
       setBusy(false);
@@ -228,6 +231,7 @@ function ProjectSignals({ orgId, project, route, configured, accessible, active 
     </Panel>
     <Panel id="detail" label="Signal details" hidden={!suggestions && !route.signal} minWidth={320}>
       {busy && <p className="signal-evidence" role="status">Requesting investigation…</p>}
+      {investigationUncertain && <p className="uncertain-line" role="alert">{investigationUncertain}</p>}
       {configured && suggestions ? <SignalSuggestions base={base} project={project} queued={queued} onClose={closeSuggestions}
         onFocus={active && focusSuggestions.current ? () => { focusSuggestions.current = false; } : undefined} />
         : configured && traceDetails ? <SignalTraceDetail key={detailKey} base={base} traceId={route.signal} window={windowForDetail} selected={route.span}
@@ -236,7 +240,7 @@ function ProjectSignals({ orgId, project, route, configured, accessible, active 
           : configured && metric ? <SignalMetricDetail key={detailKey} base={base} metric={metric} window={metricWindow}
             service={route.service ?? serviceQuery.trim()} initialFilters={route} onClose={close} onInvestigate={input => void investigate(input)} />
             : configured && record ? <RecordDetail key={`${route.view}:${route.signal}`} base={base} project={project} route={route} item={selectedIncident} close={close}
-              onChanged={async after => incidents.refreshAfter(after)} onInvestigate={input => void investigate(input)} onTrace={openHistoricalTrace} onIncident={id => navigate("incidents", id)} />
+              onChanged={async subject => incidents.refreshAfter(subject)} onInvestigate={input => void investigate(input)} onTrace={openHistoricalTrace} onIncident={id => navigate("incidents", id)} />
               : route.signal && <UnavailableDetail message={unconfigured || "This signal is unavailable for this project."} close={close} />}
     </Panel>
   </ReorderablePanels>;
@@ -252,7 +256,7 @@ function UnavailableDetail({ message, close, loading = false, retry = () => {} }
 }
 
 function RecordDetail({ base, project, route, item, close, onChanged, onTrace, onIncident, onInvestigate }: {
-  base: string; project: string; route: Route; item?: SignalRecord; close: () => void; onChanged: (after: string) => Promise<void>;
+  base: string; project: string; route: Route; item?: SignalRecord; close: () => void; onChanged: (subject: string) => Promise<void>;
   onTrace: (key: string, record?: SignalRecord) => void; onIncident: (id: string) => void;
   onInvestigate: (input: SignalInvestigation) => void;
 }) {
@@ -271,6 +275,6 @@ function RecordDetail({ base, project, route, item, close, onChanged, onTrace, o
   }
   return record
     ? <SignalDetail item={record} view={route.view as LegacySignalView} base={base} project={project} initialDetail={issue.data}
-      onClose={close} onInference={onTrace} onIncident={onIncident} onChanged={async after => { incident.refreshAfter(after); await onChanged(after); }} />
+      onClose={close} onInference={onTrace} onIncident={onIncident} onChanged={async subject => { incident.refreshAfter(subject); await onChanged(subject); }} />
     : <UnavailableDetail close={close} loading={status.loading} message={status.error || (status.loading ? undefined : "This signal is unavailable for this project.")} retry={status.refresh} />;
 }
