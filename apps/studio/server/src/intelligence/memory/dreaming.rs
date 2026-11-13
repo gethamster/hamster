@@ -85,7 +85,12 @@ pub(crate) async fn confine(
     }
 }
 
-/// The background loop every Studio entrypoint runs: one `tick` a second. A failed step is
+/// Between background steps. Runs are due every six hours and hold leases of ten
+/// minutes or more, so nothing here needs a one second answer; at one second the two
+/// steps were about eight idle transactions a second on every instance's database.
+const TICK: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The background loop every Studio entrypoint runs: one `tick` every `TICK`. A failed step is
 /// logged and retried; claims are leased, so concurrent replicas never run one owner twice.
 pub async fn run(state: AppState) {
     loop {
@@ -96,7 +101,7 @@ pub async fn run(state: AppState) {
         if let Err(error) = crate::vocabulary::dreaming::tick(&state).await {
             tracing::warn!(%error, "Vocabulary dreaming step pending");
         }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        tokio::time::sleep(TICK).await;
     }
 }
 
