@@ -854,6 +854,19 @@ impl SystemMcp {
                 ));
             }
         };
+        // A capture's one effect is a proposal Chief publishes as the person, under their own
+        // edit permission. Without it the ask could only fail while the card showed a proposal
+        // waiting for review, so it is refused before Chief.
+        if card == mcp_apps::Card::Capture {
+            match acceptance::member_edits(&self.state, &access.grant).await {
+                Ok(true) => {}
+                Ok(false) => return Ok(tools::knowledge_edit_refused()),
+                Err(error) => {
+                    let (Ok(refused) | Err(refused)) = tools::settle(&call, Err(error));
+                    return Ok(tools::result(refused, true));
+                }
+            }
+        }
         let outcome = self.perform(&call, access, context, card.wait()).await?;
         let result = match tools::settle(&call, outcome) {
             Ok(content) => {

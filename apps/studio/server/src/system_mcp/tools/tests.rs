@@ -2042,7 +2042,9 @@ fn refusal_recovery(call: &Call, error: AppError) -> String {
 }
 
 /// A refused knowledge publication names who can edit, since asking Chief cannot help (Chief
-/// publishes as the person); forbidden calls elsewhere keep their own recoveries.
+/// publishes as the person); forbidden calls elsewhere keep their own recoveries. An archived
+/// project refuses edit to everyone with the same `Forbidden`, so the recovery limits who can
+/// to an active project and says nobody changes an archived one.
 #[test]
 fn a_forbidden_knowledge_publication_names_who_can_edit() {
     let publish = call(
@@ -2052,7 +2054,10 @@ fn a_forbidden_knowledge_publication_names_who_can_edit() {
     );
     let knowledge = refusal_recovery(&publish, AppError::Forbidden);
     assert!(
-        knowledge.contains("Editor") && knowledge.contains("Content steward"),
+        knowledge.contains("Editor")
+            && knowledge.contains("Content steward")
+            && knowledge.contains("active project")
+            && knowledge.contains("archived"),
         "{knowledge}"
     );
     let general = refusal_recovery(
