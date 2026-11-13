@@ -593,11 +593,8 @@ async function run(theme) {
       ['failed', 'Studio could not confirm the App setup. Reload this page to see which App is in use.'],
     ]) {
       await page.goto(`${base}?githubAppError=${code}`);
-      await toastWith(page, message).waitFor();
-      await section.waitFor();
-      assert.equal(await toastWith(page, message).count(), 1, 'A return code is shown once');
-      assert.equal(await section.getByText(message, { exact: true }).count(), 0, 'A return code is a toast, not an inline alert');
-      assert.equal(await toastWith(page, 'delete').count(), 0);
+      await section.getByText(message, { exact: true }).waitFor();
+      assert.equal(await section.getByText('delete', { exact: false }).count(), 0);
     }
     assert.match(page.url(), /#settings\/integrations$/);
     assert.equal(new URL(page.url()).search, '');
