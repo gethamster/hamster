@@ -13,7 +13,8 @@ export function isTransientError(error) {
 
 const refusalStatuses = new Set([401, 403, 404]);
 /** Studio refused the read: the session ended, access was lost, or the item is gone. A poll that
- * gets one keeps the refusal on screen in place of the content instead of failing quietly. */
+ * gets one keeps the refusal on screen in place of the content instead of failing quietly.
+ * @param {unknown} error @returns {error is Error & { status: number }} */
 export function isAccessRefusal(error) {
   return refusalStatuses.has(error?.status);
 }

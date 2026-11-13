@@ -412,8 +412,19 @@ try {
     const [popup, trigger] = await Promise.all([confirmation.boundingBox(), menuTrigger.boundingBox()]);
     assert.ok(popup.y >= trigger.y + trigger.height, 'The confirmation opens below its trigger');
     if (state !== 'failed') {
+      // The header confirmation returns focus to its trigger on Cancel, Escape and an outside click, as on main.
+      const triggerFocused = () => page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Thread actions', null, { timeout: 2000 });
       await noCommandsDuring(() => cancel.click());
       await confirmation.waitFor({ state: 'detached' });
+      await triggerFocused();
+      await openHeaderStop();
+      await page.keyboard.press('Escape');
+      await confirmation.waitFor({ state: 'detached' });
+      await triggerFocused();
+      await openHeaderStop();
+      await page.locator('.detail-pane .messages').click({ position: { x: 4, y: 4 } });
+      await confirmation.waitFor({ state: 'detached' });
+      await triggerFocused();
       continue;
     }
     await capture('header-confirmation');
@@ -443,6 +454,8 @@ try {
     fixture.releaseCommands();
     await confirmation.waitFor({ state: 'detached' });
     await menuTrigger.waitFor({ state: 'detached' });
+    // After a confirmed stop the trigger is gone, so focus falls back to the page.
+    await page.waitForFunction(() => document.activeElement === document.body, null, { timeout: 2000 });
   }
 
   const indicator = page.locator('.detail-pane [data-thread-activity="conversation"]');

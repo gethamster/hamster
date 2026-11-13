@@ -45,9 +45,9 @@ export function PrototypePanel({thread,command,currentUserId}:{thread:ThreadDeta
   return <PageContent spacing="responsive" className="prototype-panel" aria-label="Prototype workspace">
     <PanelContentHeader title="Prototype" titleAccessory={<VersionPicker value={version.id} onChange={setSelectedVersion} versions={lifecycle.versions.map((v:any)=>({value:v.id,label:`v${v.number}${v.id===lifecycle.currentVersionId&&executionReady?" · Current":""}`}))}/>} actions={command&&<Button size="sm" variant="ghost" disabled={!currentExecution} onClick={()=>setRevising(!revising)}>{revising?"Cancel":"Revise"}</Button>}/>
     {revising&&<ChatComposer value={revisionText} label="Describe the revision" submitLabel="Revise prototype" error={error} disabled={pending} textareaProps={{placeholder:"What should change?",onChange:event=>setRevisionText(event.target.value),maxLength:4000}} onSubmit={async()=>{
-      if(!command||pending)return;setPending(true);
+      if(!command||pending)return;setPending(true);setError("");
       const revised=await runAction(()=>command("feedback",{text:revisionText,commit:version.commit}),{onFormError:setError});setPending(false);
-      if(revised){clearRevision();setError("");setRevising(false);setSelectedVersion("");}
+      if(revised){clearRevision();setRevising(false);setSelectedVersion("");}
     }}/>}
     <div className="prototype-toolbar"><div className="prototype-view-controls"><PageTabs ariaLabel="Prototype view" value={view} onChange={setView} items={[{value:"preview",label:"Preview"},{value:"changes",label:"Changes"}]}/></div>
       <div className="prototype-toolbar-actions panel-muted-actions">

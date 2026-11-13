@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { chromium, webkit } from 'playwright';
 import { createServer } from 'vite';
 import { evidence } from './thread-activity-fixture.mjs';
+import { toastWith } from './toasts.mjs';
 
 const requests = [];
 const streams = [];
@@ -447,6 +448,56 @@ try {
   await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
   await input.fill('Next authorized message');
   assert.equal(await page.getByRole('button', { name: 'Send message', exact: true }).isEnabled(), true, 'Delivery and turn completion together release admission for the next draft.');
+
+  // The status read after the person's own send fails with an error that is neither transient nor
+  // a refusal: its sentence shows in a toast (the conversation stays on screen), not in the composer.
+  {
+    const failure = 'Studio hit an unexpected error (500). Refresh the page.';
+    await freshOwnScenario();
+    await page.route(url => new URL(url).pathname === '/api/v1/conversations/old/messages', async route => {
+      const { operationId } = route.request().postDataJSON();
+      await route.fulfill({ json: { conversationId: 'old', operationId, state: 'accepted' } });
+    });
+    await page.route(url => new URL(url).pathname.startsWith('/api/v1/conversations/old/messages/'), route => route.fulfill({ status: 500, json: { error: failure } }));
+    await input.fill('Is the export ready?');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    await toastWith(page, failure).waitFor();
+    assert.equal(await composerAlerts(), 0, 'A failed read after a send is not in the composer’s error slot');
+    assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getByText('Is the export ready?', { exact: true }).count(), 1, 'The sent message stays on screen');
+    await page.unrouteAll();
+  }
+
+  // A failed conversation-list read with nothing on screen shows its reason in place of the empty
+  // state; Send stays available (with no conversation it starts a new one).
+  {
+    const failure = 'Studio hit an unexpected error (500). Refresh the page.';
+    await page.route(url => new URL(url).pathname === '/api/v1/conversations', route => route.request().method() === 'GET' ? route.fulfill({ status: 500, json: { error: failure } }) : route.fallback());
+    await freshOwnScenario();
+    await conversationAlert(failure).waitFor();
+    assert.equal(await page.getByText('What’s on your mind?', { exact: true }).count(), 0, 'The empty state does not hide the failure');
+    await input.fill('Still here?');
+    assert.equal(await page.getByRole('button', { name: 'Send message', exact: true }).isEnabled(), true);
+    await page.unrouteAll();
+  }
+
+  // A reply still awaited when the reads give up: the last failure's sentence shows in the
+  // conversation, and "Reconnecting to Studio…" does not stay on screen.
+  {
+    const stalledFixture = await freshOwnScenario();
+    await consumed(stalledFixture, event('turn.started', 'stalled-turn'));
+    stalledFixture.status.stream = 503;
+    stalledFixture.error = 'The connection was interrupted.';
+    stalledFixture.streams.at(-1).end();
+    for (const wait of [1001, 2001, 3001]) {
+      await settle();
+      await page.clock.fastForward(wait);
+    }
+    await conversationAlert(stalledFixture.error).waitFor();
+    await page.clock.fastForward(16001);
+    await settle();
+    assert.equal(await page.getByText('Reconnecting to Studio…', { exact: true }).count(), 0, 'The given-up wait does not say it is reconnecting');
+  }
+
   assert.deepEqual(errors, []);
   console.log('PASS idle Chief does not poll, stream leases resume by cursor, live requests appear, and sends preserve focus and delivery');
 } finally {

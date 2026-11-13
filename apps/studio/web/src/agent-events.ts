@@ -1,6 +1,8 @@
 import { THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
 
 export const AGENT_WORKING_LABEL='Working on it…';
+/** What a failed turn says when its event carries no sentence of its own. */
+export const STOPPED_TURN='The agent stopped before it finished. Send your message again.';
 type ChiefSession={terminal:boolean;active:Set<string>;completed:Set<string>;stage:string};
 export type ChiefResponseObservation={sessionId?:string;sessions:Map<string,ChiefSession>};
 export type ChiefResponseContact={down:boolean;receivedAt:number|null;accessStatus:number|null};

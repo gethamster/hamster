@@ -77,7 +77,7 @@ import {
   insertMention,
   mentionSegments,
 } from "./mentions.mjs";
-import { userMessage } from "./api-errors.mjs";
+import { isTransientError, userMessage } from "./api-errors.mjs";
 type View =
   | "conversation"
   | "brief"
@@ -146,7 +146,7 @@ export function Detail({
   togglePin: () => void;
 }) {
   const agentId=(conversation.id===thread.id || (conversation.object && conversation.object.kind!=="artifact"))?thread.conversationId:thread.records.artifacts.find((record)=>record.id===conversation.object?.recordId)?.conversationId||thread.discussions.find((discussion)=>discussion.id===conversation.id)?.conversationId;
-  const {messages:agentMessages,failedTurn}=useAgentConversation(agentId ?? undefined);
+  const {messages:agentMessages,failedTurn,refusal:agentRefusal}=useAgentConversation(agentId ?? undefined);
   const messageArtifacts =
     conversation.id === thread.id
       ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
@@ -214,7 +214,7 @@ export function Detail({
       if (!returned) return;
       setDraft(current => joinDrafts(returned.text, current));
       files.restore(returned.attachments);
-      setComposerError({ message: returned.reason, conversationId: conversation.id });
+      setComposerError({ message: returned.reason });
     };
     restore();
     return threadMessages.subscribe(outboxScope, restore);
@@ -248,10 +248,8 @@ export function Detail({
   const [pending,setPending] = useState(false);
   // The composer's own error: a refused message's reason, an expired session, or a mention that
   // does not fit. A refusal and an expired session last until the next Send; the mention error
-  // also ends at the next edit, since the input it rejected was the choice, not the text. It
-  // belongs to the conversation it was raised in, and shows only there.
-  const [composerError,setComposerError] = useState<{ message: string; conversationId: string; untilEdit?: boolean } | null>(null);
-  const shownComposerError = composerError?.conversationId === conversation.id ? composerError : null;
+  // also ends at the next edit, since the input it rejected was the choice, not the text.
+  const [composerError,setComposerError] = useState<{ message: string; untilEdit?: boolean } | null>(null);
   useEffect(() => {
     const kept = takeExpiredDraft(sessionStorage, apiSession()?.user.id, conversation.id);
     if (kept) setDraft(kept);
@@ -282,7 +280,7 @@ export function Detail({
     if (!query) return;
     const next = insertMention(draft, query, matches[index].name.trim().replace(/\s+/g, " "));
     if (next.text.length > 4000) {
-      setComposerError({ message: "The message is too long to add this mention. Shorten the message.", conversationId: conversation.id, untilEdit: true });
+      setComposerError({ message: "The message is too long to add this mention. Shorten the message.", untilEdit: true });
       return;
     }
     setDraft(next.text);
@@ -338,18 +336,16 @@ export function Detail({
     setView(next);
   }
   /** Retry of a stored message Chief did not receive. A definite failure toasts under its own id,
-   * which the next good Retry dismisses; an uncertain one adds nothing, since its Retry row stays;
-   * an expired session says so in the composer. */
+   * which the next good Retry dismisses; an uncertain one says nothing more, since its Retry row
+   * stays; an expired session says so in the composer. */
   async function retry(message: UndeliveredMessage) {
     if(pending)return;
     setPending(true);
     await runAction(() => onRetryMessage(message), {
       toastId: "thread:retry-delivery",
-      onUncertain: () => {},
       describe: failure => {
-        if (!isSessionExpired(failure)) return userMessage(failure);
-        setComposerError({ message: SESSION_EXPIRED_MESSAGE, conversationId: conversation.id });
-        return null;
+        if (isSessionExpired(failure)) setComposerError({ message: SESSION_EXPIRED_MESSAGE });
+        return isSessionExpired(failure) || isTransientError(failure) ? null : userMessage(failure);
       },
     });
     setPending(false);
@@ -364,7 +360,7 @@ export function Detail({
     if (!isSessionExpired(error)) return;
     // The sign-in screen replaces this page; keep the message, and what was typed since, for after sign-in.
     keepExpiredDraft(sessionStorage, apiSession()?.user.id, conversation.id, joinDrafts(sentText, latestDraft.current));
-    setComposerError({ message: SESSION_EXPIRED_MESSAGE, conversationId: conversation.id });
+    setComposerError({ message: SESSION_EXPIRED_MESSAGE });
   }
   // The message joins the list and the field empties in the same commit; the server answers later.
   function send() {
@@ -590,6 +586,7 @@ export function Detail({
                 </Fragment>
               ))}
               <FailedTurn message={failedTurn} />
+              {agentRefusal && <p role="alert">{agentRefusal}</p>}
               <TeamWorkSummary projectId={thread.projectId} work={thread.teamWork} proposals={thread.knowledgeProposals} members={thread.members} actions={workActions} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               </PageContent>
@@ -621,7 +618,7 @@ export function Detail({
                 },
               ]}
               value={draft}
-              error={shownComposerError?.message}
+              error={composerError?.message}
               label="Message the thread"
               textareaRef={composer}
               onSubmit={send}
@@ -643,7 +640,7 @@ export function Detail({
                 maxLength: 4000,
                 onChange: (event) => {
                   setDraft(event.target.value);
-                  if (shownComposerError?.untilEdit) setComposerError(null);
+                  if (composerError?.untilEdit) setComposerError(null);
                   setCursor(event.target.selectionStart);
                   setMentionIndex(0);
                   const nextQuery = mentionQuery(
@@ -804,7 +801,7 @@ export function Detail({
           )}
           {view === "context" && (
             <PageContent spacing="responsive">
-            <ContextPanel thread={thread} command={command} currentUserId={currentUserId} onError={setError} />
+            <ContextPanel thread={thread} command={command} currentUserId={currentUserId} />
             </PageContent>
           )}
           {thread.revision > 0 && (
@@ -829,7 +826,6 @@ export function Detail({
               }
               thread={thread}
               command={command} currentUserId={currentUserId}
-              onError={setError}
             />
             </PageContent>
           )}

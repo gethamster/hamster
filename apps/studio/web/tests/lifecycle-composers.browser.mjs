@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
-import { toastWith } from './toasts.mjs';
+import { linkedAlertText, noToast as noLiveToast, toastWith } from './toasts.mjs';
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
@@ -52,9 +52,6 @@ async function check(label, run) {
 const liveToasts = page.locator('li[data-sonner-toast]:not([data-removed="true"])');
 const activeToastIds = () => page.evaluate(() => window.activeToastIds());
 const panel = name => page.locator(`[data-case="${name}"]`);
-/** The text of the role="alert" elements the field names in aria-describedby. */
-const linkedAlertText = field => field.evaluate(element => (element.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)
-  .map(id => document.getElementById(id)).filter(node => node?.getAttribute('role') === 'alert').map(node => node.textContent).join('\n'));
 async function waitForLinkedAlert(field, sentence) {
   const handle = await field.elementHandle();
   await page.waitForFunction(([element, text]) => (element.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean)
@@ -63,10 +60,7 @@ async function waitForLinkedAlert(field, sentence) {
 }
 /** A toast left by an earlier section (older code toasts typed failures) expires before the next one starts. */
 const toastsGone = () => liveToasts.first().waitFor({ state: 'detached', timeout: 8000 });
-async function noToast() {
-  await page.waitForTimeout(500);
-  assert.equal(await liveToasts.count(), 0, `toasts shown: ${JSON.stringify(await liveToasts.allInnerTexts())}`);
-}
+const noToast = () => noLiveToast(page);
 
 /** Answers `key` with `status` and the sentence, runs `submit` (after typing `text` into `field`), and waits for the answer. */
 async function fail({ field, text, key, submit, status = 422, sentence }) {
@@ -173,6 +167,7 @@ try {
     await checkUncertainInline({ label: 'C32 Accept preview', key: 'thread-prototype:accept', submit: accept, inline: scope.locator('p[role="alert"]:not(.chat-composer-error)') });
     await check('C32 Accept preview: the uncertain line shows while Revise is open, apart from the revise slot', async () =>
       assert.equal(await linkedAlertText(field), reviseSentence));
+    await checkClearedAtNextSubmit('C31 Revise', field, 'thread-prototype:feedback', () => scope.getByRole('button', { name: 'Revise prototype', exact: true }).click());
 
     await scope.getByRole('button', { name: 'Record resolution' }).click();
     const resolution = scope.getByRole('textbox', { name: 'Resolution evidence', exact: true });

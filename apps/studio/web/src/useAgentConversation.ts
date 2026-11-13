@@ -1,22 +1,30 @@
 import { useEffect, useRef, useState } from "react";
 import { request, consumeNdjson } from "./api";
-import { agentMessages, appendAgentEvent, mergeAgentHistory, eventKey, agentStreamStart, type AgentStreamCursor, type AgentMessage } from "./agent-events";
+import { agentMessages, appendAgentEvent, mergeAgentHistory, eventKey, agentStreamStart, STOPPED_TURN, type AgentStreamCursor, type AgentMessage } from "./agent-events";
 import { singleFlight } from "./single-flight.mjs";
+import { isAccessRefusal, userMessage } from "./api-errors.mjs";
 
 /** The thread's agent conversation. `failedTurn` is the sentence of a turn that failed on the live
- * stream, until the next turn starts. A failed read or stream shows nothing: the 3 s read retries,
- * and the messages already shown stay. */
+ * stream, until the next turn starts. A refused read or stream (401, 403, 404) replaces the
+ * messages with `refusal` and stops reading. Any other failed read or stream shows nothing: the
+ * 3 s read retries, and the messages already shown stay. */
 export function useAgentConversation(id?:string){
  const [messages,setMessages]=useState<AgentMessage[]>([]);
  const [failedTurn,setFailedTurn]=useState("");
+ const [refusal,setRefusal]=useState("");
  // Cursor of the older stored page, when Studio's history holds more than one page.
  const [before,setBefore]=useState("");
  const cursor=useRef("");cursor.current=before;
  const loadOlder=useRef<()=>Promise<void>>(async()=>{});
  useEffect(()=>{
-  setMessages([]);setFailedTurn("");setBefore("");if(!id)return;
+  setMessages([]);setFailedTurn("");setRefusal("");setBefore("");if(!id)return;
   let disposed=false;let streaming=false;let events:any[]=[];let older:any[]=[];
   const controller=new AbortController();
+  const stop=()=>{disposed=true;controller.abort();window.clearInterval(timer);};
+  const failed=(cause:unknown)=>{
+   if(disposed||!isAccessRefusal(cause))return;
+   stop();setMessages([]);setFailedTurn("");setRefusal(userMessage(cause));
+  };
   let streamCursor:AgentStreamCursor|null=null;
   const publish=()=>{const known=new Set(events.map(eventKey));setMessages(agentMessages([...older.filter(event=>!known.has(eventKey(event))),...events]));};
   loadOlder.current=async()=>{
@@ -44,14 +52,14 @@ export function useAgentConversation(id?:string){
       nextIndex++;
       if(!streamCursor||streamCursor.sessionId!==sessionId||nextIndex>streamCursor.nextIndex)streamCursor={sessionId,nextIndex};
       const next=appendAgentEvent(events,event);if(next!==events){events=next;publish();}
-      if(["turn.failed","session.failed"].includes(event.type))setFailedTurn(event.data?.message||"The agent stopped before it finished. Send your message again.");
+      if(["turn.failed","session.failed"].includes(event.type))setFailedTurn(event.data?.message||STOPPED_TURN);
       else if(event.type==="turn.started")setFailedTurn("");
-     },controller.signal).catch(()=>{}).finally(()=>{streaming=false;});
+     },controller.signal).catch(failed).finally(()=>{streaming=false;});
     }
-   }catch{}
+   }catch(cause){failed(cause);}
   });
   void load();const timer=window.setInterval(()=>void load(),3000);
-  return()=>{disposed=true;controller.abort();window.clearInterval(timer);};
+  return stop;
  },[id]);
- return {messages,failedTurn,hasOlder:before!=="",loadOlder:()=>loadOlder.current()};
+ return {messages,failedTurn,refusal,hasOlder:before!=="",loadOlder:()=>loadOlder.current()};
 }

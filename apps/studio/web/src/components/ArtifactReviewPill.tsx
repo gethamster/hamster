@@ -1,7 +1,7 @@
 import { useLocalDraft } from "./useLocalDraft";
-import { FieldShell } from "./FieldShell";
+import { FieldShell, useFieldError } from "./FieldShell";
 import { Popover } from "@base-ui/react/popover";
-import { useId, useState } from "react";
+import { useState } from "react";
 import { Check, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { overlayPositioning } from "./overlay";
@@ -29,7 +29,7 @@ export function ArtifactReviewPill({ draftIdentity, review, name, own, editable,
   const [open, setOpen] = useState(false);
   const [comment, setComment, clearComment] = useLocalDraft(draftIdentity,review.comment || "");
   const [error, setError] = useState("");
-  const errorId = useId();
+  const fieldError = useFieldError(error);
   async function decide(status: "approved" | "changes_requested" | "pending", text: string) {
     setError("");
     if (await runAction(() => onDecision(status,text), { onFormError: setError })) { clearComment(); setOpen(false); }
@@ -50,9 +50,9 @@ export function ArtifactReviewPill({ draftIdentity, review, name, own, editable,
         <Popover.Popup className="overlay-surface artifact-review-details">
           {own && editable ? <>
             <FieldShell><textarea aria-label="Review comment" placeholder="Add a comment…" maxLength={5000}
-              aria-describedby={error ? errorId : undefined}
+              aria-describedby={fieldError.describedBy()}
               value={comment} onChange={(event) => setComment(event.target.value)} /></FieldShell>
-            {error && <p id={errorId} className="field-error" role="alert">{error}</p>}
+            {fieldError.alert}
             <div className="artifact-review-actions">
               <Button size="sm" onClick={() => { decide("approved", comment); }}><Check size={14} />Approve</Button>
               <Button size="sm" variant="secondary" onClick={() => { decide("changes_requested", comment); }}><X size={14} />Request changes</Button>

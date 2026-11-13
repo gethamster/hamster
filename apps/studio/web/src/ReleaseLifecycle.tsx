@@ -17,13 +17,11 @@ export function ReleaseLifecycle({
   thread,
   command,
   currentUserId,
-  onError,
   onFollowUp,
 }: {
   thread: ThreadDetail;
   command: ThreadCommand;
   currentUserId: string;
-  onError: (message: string) => void;
   onFollowUp: (text: string) => void;
 }) {
   const [adding, setAdding] = useState(false);
@@ -35,7 +33,6 @@ export function ReleaseLifecycle({
     if (!await runAction(() => command("finding",{text}), { onFormError: setError })) return;
     clearText();
     setAdding(false);
-    onError("");
   }
   return (
     <section className="wp-release-section release-signals" aria-label="Signals">

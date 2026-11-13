@@ -16,7 +16,7 @@ import { Plus, Upload } from "lucide-react";
 import { ConfirmPopover } from "./ConfirmPopover";
 import { Button } from "@/components/ui/button";
 import { shouldSubmitOnEnter } from "../composer-keyboard.mjs";
-import { FieldShell, FieldSubmit } from "./FieldShell";
+import { FieldShell, FieldSubmit, useFieldError } from "./FieldShell";
 import "./chat.css";
 
 type ComposerAction = { label: string; icon?: ReactNode; onSelect: () => void };
@@ -88,7 +88,7 @@ export function ChatComposer({
   const focusFrame = useRef<number | undefined>(undefined);
   const submitButton = useRef<HTMLButtonElement>(null);
   const hintId = useId();
-  const errorId = useId();
+  const fieldError = useFieldError(error, "chat-composer-error");
   useImperativeHandle(textareaRef, () => input.current!, []);
   const restoreInputFocus = () => {
     const textarea = input.current;
@@ -262,15 +262,7 @@ export function ChatComposer({
           ref={input}
           value={value}
           aria-label={label}
-          aria-describedby={
-            [
-              textareaProps?.["aria-describedby"],
-              hint ? hintId : null,
-              error ? errorId : null,
-            ]
-              .filter(Boolean)
-              .join(" ") || undefined
-          }
+          aria-describedby={fieldError.describedBy(textareaProps?.["aria-describedby"], hint ? hintId : null)}
           onChange={(event) => {
             edited();
             textareaProps?.onChange?.(event);
@@ -320,11 +312,7 @@ export function ChatComposer({
           {hint}
         </span>
       )}
-      {error && (
-        <p id={errorId} className="field-error chat-composer-error" role="alert">
-          {error}
-        </p>
-      )}
+      {fieldError.alert}
       {recoveryAction && (
         <Button type="button" variant="secondary" size="sm" className="mt-3" disabled={disabled} onClick={recoveryAction.onSelect}>
           {recoveryAction.label}

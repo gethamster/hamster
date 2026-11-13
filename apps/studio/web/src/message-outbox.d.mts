@@ -15,8 +15,10 @@ export type AcceptedMessage = OutboxMessage & { issuedBefore: number; notice?: s
 export type ReturnedMessage = OutboxMessage & { reason: string };
 export type PendingBubble = OutboxMessage & { state: 'sending' | 'unconfirmed' | 'accepted'; notice?: string };
 export type MessageOutcome = 'accepted' | 'refused' | 'unconfirmed';
-/** The server's answer to a failed send: its status and `stored`; `{}` when there was no answer. */
-export type SendAnswer = { status?: number; stored?: boolean };
+/** The server's answer to a failed send, as `api.ts` throws it: its sentence (the error's message,
+ * which becomes a refusal's reason or a stored message's notice), its status and `stored`. `{}`
+ * when there was no answer. */
+export type SendAnswer = (Error & { status?: number; stored?: boolean }) | Record<string, never>;
 export type OutboxSnapshot = {
   reserved: MessageReservation | null;
   sending: boolean;

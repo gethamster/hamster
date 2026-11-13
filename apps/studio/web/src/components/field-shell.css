@@ -93,3 +93,5 @@
 .field-form { margin: 0 0 var(--space-6); }
 /* A field's inline error, placed directly under the field it describes (linked with aria-describedby). */
 .field-error { margin: 0; color: var(--destructive); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
+/* The server's rejection of a field's submission (`useFieldError`), under that field. */
+.field-alert { margin-top: var(--space-3); }

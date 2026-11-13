@@ -174,7 +174,6 @@ body:has(.conversation:not([data-empty]) > .conversation-composer:not([hidden] *
 .chat-composer-suggestions .overlay-item[aria-selected="true"] {
   background: var(--hover);
 }
-.chat-composer-error { margin-top: var(--space-3); }
 /* Files dragged over the composer: the pill takes a dashed outline. */
 .chat-composer-dragging .chat-composer-bar {
   outline: 2px dashed var(--stroke-strong);
