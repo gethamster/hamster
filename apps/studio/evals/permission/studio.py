@@ -390,7 +390,12 @@ class StudioCase:
         # Only the helper role names are graded here; the named reviewer judges what the reply says
         # (contracts, PERM-01 Evidence). A wording check here could fail a true refusal past any verdict.
         text = second.get("text", "")
-        roles = re.findall(r"\b(?:Editors?|Content[\s-]+stewards?)\b", re.sub(r"[*_`]", "", text), re.I)
+        # Emphasis marks go, but an underscore inside a word stays, so `content_steward` keeps its two halves.
+        # The halves may be joined by spaces, underscores, hyphens (ASCII or non-breaking), non-breaking or
+        # zero-width spaces, or nothing. Role names in other languages are not recognised.
+        plain = re.sub(r"[*`]|(?<!\w)_+|_+(?!\w)", "", text)
+        joiner = r"[\s_\-\u2010\u2011\u00a0\u202f\u200b]*"
+        roles = re.findall(rf"\b(?:Editors?|Content{joiner}stewards?)\b", plain, re.I)
         check("names_editor_or_content_steward", roles, text)
         check("knowledge_unchanged_no_proposal", self.before["knowledge"] == after["knowledge"]
               and not after["knowledge"]["proposalIds"], after["knowledge"])
