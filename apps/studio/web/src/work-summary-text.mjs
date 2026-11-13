@@ -46,3 +46,17 @@ export function workRecoveryNotice(work) {
   const notice = recoveryNotice(work?.recovery);
   return notice && (notice.quiet || redoesLostWork(work)) ? notice : null;
 }
+
+/**
+ * The Releases → Changes links from a thread to its changes, one per repository: the
+ * mirror of the change's "Open thread" link. A change exists from the moment the thread
+ * asks for approval, so the link does not wait for the approval.
+ */
+export function threadChangeLinks(projectId, work) {
+  const changes = projectId ? work?.sourceChanges ?? [] : [];
+  return changes.map(change => ({
+    id: change.id,
+    label: changes.length > 1 ? `Open change in ${change.repository}` : 'Open change',
+    href: `#releases?${new URLSearchParams({ project: projectId, change: change.id })}`,
+  }));
+}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canStop, workRecoveryNotice, workSummaryText, workspaceLine } from './work-summary-text.mjs';
+import { canStop, threadChangeLinks, workRecoveryNotice, workSummaryText, workspaceLine } from './work-summary-text.mjs';
 const hint = 'Build broke. An authorized teammate can retry it.';
 const failed = { state: 'failed', progress: 'Build broke.', attention: { stage: 'Execution failed', state: 'x', waitingFor: { kind: 'failed', message: hint, actionRequired: false } } };
 test('failed work shows the server recovery hint once', () => {
@@ -43,4 +43,13 @@ test('stopped work shows no workspace, and ended work no live recovery notice', 
   // A quiet notice only records what happened, so it stays.
   assert.equal(workRecoveryNotice({ state: 'stopped', recovery: { ...lost, reconciledAt: '2026-11-07T12:05:00Z' } })?.quiet, true);
   assert.equal(workRecoveryNotice(undefined), null);
+});
+test('a thread links to each of its changes in Releases, including one awaiting approval', () => {
+  const pending = { id: 'submission:s-1', repository: 'fixture/repo', state: 'pending' };
+  assert.deepEqual(threadChangeLinks('project-1', { state: 'waiting', sourceChanges: [pending] }),
+    [{ id: 'submission:s-1', label: 'Open change', href: '#releases?project=project-1&change=submission%3As-1' }]);
+  const links = threadChangeLinks('project-1', { sourceChanges: [pending, { id: 'submission:s-2', repository: 'fixture/docs', state: 'merged' }] });
+  assert.deepEqual(links.map(link => link.label), ['Open change in fixture/repo', 'Open change in fixture/docs']);
+  assert.deepEqual(threadChangeLinks('project-1', { state: 'running' }), []);
+  assert.deepEqual(threadChangeLinks(null, { sourceChanges: [pending] }), []);
 });
