@@ -2,7 +2,6 @@ import { useState, type ReactNode } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { CircleCheck, FileText, History, KeyRound, Plus, Share2 } from "lucide-react";
 import { Choice, Field, FormActions, formClass } from "@/admin/AdminControls";
-import { useActionFeedback } from "@/components/ActionFeedback";
 import { ActionMenuContent } from "@/components/ActionMenuContent";
 import { BackButton } from "@/components/BackButton";
 import { ChatComposer } from "@/components/ChatComposer";
@@ -31,6 +30,7 @@ import { SubmitField } from "@/components/SubmitField";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { toast } from "@/components/ui/sonner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AccessView } from "./admin/AccessPage";
 import type { Access, AccessData } from "./admin/admin-types";
@@ -88,9 +88,15 @@ function Picker({ variant }: { variant?: "field" | "ghost" }) {
   const [value, setValue] = useState(variant === "field" ? "" : "auto");
   return <PillPicker ariaLabel="Release policy" variant={variant} placeholder="Choose a policy" value={value} onChange={setValue} options={POLICY} />;
 }
-function Feedback() {
-  const say = useActionFeedback();
-  return <Button variant="outline" onClick={() => say("Link copied")}>Show feedback</Button>;
+function Toasts() {
+  const saved = () => toast.success("Release settings saved.", { id: "gallery:success" });
+  return <div className="mcp-web-row">
+    <Button variant="outline" onClick={() => toast.error("Studio is temporarily unavailable (503). Try again in a few minutes.", { id: "gallery:error" })}>Show error</Button>
+    <Button variant="outline" onClick={saved}>Show success</Button>
+    <Button variant="outline" onClick={() => toast.error("The update request could not be saved. Refresh the page.", {
+      id: "gallery:retry", duration: Infinity, closeButton: true, action: { label: "Try again", onClick: saved },
+    })}>Show error with retry</Button>
+  </div>;
 }
 function AddAction() {
   const [open, setOpen] = useState(false);
@@ -185,7 +191,7 @@ const PIECES: [name: string, piece: ReactNode][] = [
     <EmptyList message="Couldn’t load threads" role="alert" action={{ label: "Try again", onClick: nothing }} />
   </div>],
   ["LoadingPulse", <div className="mcp-web-loading"><LoadingPulse label="Loading threads" /></div>],
-  ["useActionFeedback", <Feedback />],
+  ["toast", <Toasts />],
   ["MessageBubble", <div className="mcp-web-stack">
     <MessageBubble author="Jordan Kim">Holding. Ceiling lands by Friday.</MessageBubble>
     <MessageBubble author="You" outgoing>Good, keep the rollback on the thread.</MessageBubble>
@@ -200,7 +206,7 @@ const GROUPS = [
   { title: "Navigation", names: ["PageHeader", "PageTabs", "PanelContentHeader", "ListToolbar"] },
   { title: "Lists and content", names: ["ListRow", "DividedList and DetailRow", "FileList", "Table", "MarkdownView", "EvidenceDisclosure"] },
   { title: "Conversation", names: ["MessageBubble", "ChatComposer", "PersonAvatar"] },
-  { title: "Status and feedback", names: ["StatusPill", "ConfirmInline", "EmptyList", "LoadingPulse", "useActionFeedback"] },
+  { title: "Status and feedback", names: ["StatusPill", "ConfirmInline", "EmptyList", "LoadingPulse", "toast"] },
 ];
 const WIDE_PIECES = new Set(["ListToolbar", "FileList", "MarkdownView", "MessageBubble"]);
 

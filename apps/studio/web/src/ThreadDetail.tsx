@@ -8,7 +8,7 @@ import { walkthroughs } from "./walkthrough-line.mjs";
 import { WalkthroughLine } from "./WalkthroughLine";
 import { useAgentConversation } from "./useAgentConversation";
 import { apiSession, type ThreadCommand, type Session } from "./api";
-import { useActionFeedback } from "./components/ActionFeedback";
+import { toast } from "./components/ui/sonner";
 import { LifecycleQuestions } from "./LifecyclePanel";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PageContent } from "./components/PageContent";
@@ -252,7 +252,7 @@ export function Detail({
       composer.current?.setSelectionRange(next.cursor, next.cursor);
     });
   }
-  const setError = useActionFeedback();
+  const setError = (message: string) => { if (message) toast.error(message, { id: "thread:action" }); else toast.dismiss("thread:action"); };
   const [copied, setCopied] = useState("");
   const [destination, setDestination] = useState("ChatGPT");
   const heading = useRef<HTMLHeadingElement>(null);
