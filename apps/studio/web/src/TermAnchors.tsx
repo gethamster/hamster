@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { request } from "./api";
-import { isAccessRefusal, userMessage } from "./api-errors.mjs";
+import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 
 type Resolved = { anchor: string; resolution: "resolved" | "dangling" | "invalid" | "unknown"; repo?: string; commit?: string; detail?: string };
 const LABEL: Record<Resolved["resolution"], string> = {
@@ -14,6 +14,8 @@ const LABEL: Record<Resolved["resolution"], string> = {
 export function TermAnchors({ projectId, termId, active = true }: { projectId: string; termId: string; active?: boolean }) {
   const [anchors, setAnchors] = useState<Resolved[] | null>(null);
   const [error, setError] = useState("");
+  const shown = useRef(anchors);
+  shown.current = anchors;
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -21,8 +23,9 @@ export function TermAnchors({ projectId, termId, active = true }: { projectId: s
       .then(value => { if (!controller.signal.aborted) { setAnchors(value.anchors); setError(""); } })
       .catch(failure => {
         if (controller.signal.aborted) return;
-        if (isAccessRefusal(failure)) setAnchors(null);
-        setError(userMessage(failure, "Anchors are unavailable. Refresh the page."));
+        const outcome = failedReadOutcome(failure, { shown: !!shown.current, started: false });
+        if (outcome === "refused") { setAnchors(null); setError(userMessage(failure, "Anchors are unavailable. Refresh the page.")); }
+        else if (outcome === "in-place") setError(userMessage(failure, "Anchors are unavailable. Refresh the page."));
       });
     return () => controller.abort();
   }, [projectId, termId, active]);
