@@ -4,6 +4,7 @@ use adam_protocol::{AuthAttributeValue, SessionAuthContext};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use system_identity::RUNTIME_CAPABILITIES;
+use system_service_lifecycle::wait::{self, Call, Failed, Reach, Wait};
 
 /// A definitive capability response, distinguished from an uncertain transport failure.
 #[derive(Debug)]
@@ -27,6 +28,12 @@ impl std::fmt::Display for CapabilityError {
 impl std::error::Error for CapabilityError {}
 
 impl CapabilityError {
+    /// The sandbox relay or the lifecycle owner did not hand this call to Studio.
+    fn unreached(&self) -> bool {
+        self.status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+            && self.code.as_deref() == Some(wait::UNREACHED_CODE)
+    }
+
     pub(crate) fn admission_reason(&self) -> Option<&str> {
         (matches!(self.capability.as_str(), "budget.policy" | "budget.reserve")
             && self.status == reqwest::StatusCode::CONFLICT
@@ -360,6 +367,18 @@ impl StudioClient {
     }
     /// Channel and schedule broker; this is never exposed as a model tool.
     pub async fn broker_execute(capability: &str, arguments: Value) -> anyhow::Result<Value> {
+        if !waits_for_studio(capability) {
+            return Self::broker_execute_once(capability, arguments).await;
+        }
+        wait::ride_through(Wait::CALLER, Call::Plain, || async {
+            Self::broker_execute_once(capability, arguments.clone())
+                .await
+                .map_err(|error| waiting(capability, error))
+        })
+        .await
+    }
+
+    async fn broker_execute_once(capability: &str, arguments: Value) -> anyhow::Result<Value> {
         // Admission, delivery and lifecycle stay with System outside the thread sandbox.
         anyhow::ensure!(
             !crate::minion::active(),
@@ -613,9 +632,17 @@ impl StudioClient {
         );
         let started = std::time::Instant::now();
         let call_id = uuid::Uuid::new_v4();
-        let result = self
-            .execute_inner(capability, arguments, call_id, started)
-            .await;
+        let result = if waits_for_studio(capability) {
+            wait::ride_through(Wait::CALLER, Call::Plain, || async {
+                self.execute_inner(capability, arguments.clone(), call_id, started)
+                    .await
+                    .map_err(|error| waiting(capability, error))
+            })
+            .await
+        } else {
+            self.execute_inner(capability, arguments, call_id, started)
+                .await
+        };
         tracing::info!(target: "system_timing", phase="studio_complete", %call_id,
             session_id=%self.session, turn_id=self.turn.as_deref().unwrap_or(""),
             conversation_id=%self.conversation, capability,
@@ -690,6 +717,33 @@ impl StudioClient {
     }
 }
 
+/// Whether this client waits for a Studio that a call did not reach. It does for every
+/// capability but a model call's reservation: the model call owns that wait
+/// (`model_broker::wait_out_unavailability`), and two waits on one path would add up.
+fn waits_for_studio(capability: &str) -> bool {
+    capability != "budget.reserve"
+}
+
+/// How far a failed call to Studio got. Studio never received a call that found no
+/// connection, or that the sandbox relay or the lifecycle owner did not hand on
+/// (`system_relay::unreached_reply`); such a call is sent again. Any other transport
+/// failure, the relay's unmarked 503 and its 504 included, may have reached Studio and
+/// is final here, because a capability call carries no operation ID of its own.
+fn waiting(capability: &str, error: anyhow::Error) -> Failed<anyhow::Error> {
+    let reach = match error.downcast_ref::<CapabilityError>() {
+        Some(refused) if refused.unreached() => Reach::Unreached,
+        Some(_) => Reach::Answered,
+        None => error
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<reqwest::Error>())
+            .map_or(Reach::Answered, wait::reach_of),
+    };
+    if reach == Reach::Unreached {
+        tracing::warn!(capability, error = %format!("{error:#}"), "Studio call not received; waiting for Studio");
+    }
+    Failed { reach, error }
+}
+
 /// A refusal keeps its status even without a JSON body: the sandbox relay answers a
 /// callback it could not deliver in time with an empty 504.
 fn capability_result(
@@ -713,9 +767,13 @@ fn capability_error(
         .and_then(|body| body.get("error").and_then(Value::as_str).map(str::to_owned))
         .unwrap_or_else(|| "Capability was denied or unavailable".to_owned());
     let admission = matches!(capability, "budget.policy" | "budget.reserve");
-    let code = admission
-        .then(|| body?.get("code")?.as_str().map(str::to_owned))
-        .flatten();
+    let code = if wait::unreached_reply(status.as_u16(), body) {
+        Some(wait::UNREACHED_CODE.to_owned())
+    } else {
+        admission
+            .then(|| body?.get("code")?.as_str().map(str::to_owned))
+            .flatten()
+    };
     let retryable = admission
         .then(|| body?.get("retryable")?.as_bool())
         .flatten();
@@ -745,6 +803,36 @@ mod capability_result_tests {
                 .to_string()
                 .contains("team.progress 504 Gateway Timeout")
         );
+    }
+
+    /// Only a call Studio cannot have received is sent again: the relay's marked 503, or
+    /// no connection. The relay's unmarked 503 and its 504 may have reached Studio.
+    #[test]
+    fn only_a_call_studio_did_not_receive_is_sent_again() {
+        use super::{Call, Reach, waiting};
+        let reach = |status, body: &[u8]| {
+            let error = capability_result("team.progress", status, body).unwrap_err();
+            waiting("team.progress", error).reach
+        };
+        let unreached = crate::system_relay::unreached_reply();
+        assert_eq!(unreached.status, 503);
+        assert_eq!(
+            reach(StatusCode::SERVICE_UNAVAILABLE, unreached.body.as_bytes()),
+            Reach::Unreached
+        );
+        for (status, body) in [
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                &br#"{"error":"System authorization unavailable"}"#[..],
+            ),
+            (StatusCode::GATEWAY_TIMEOUT, b""),
+            (StatusCode::FORBIDDEN, br#"{"error":"denied"}"#),
+        ] {
+            let reach = reach(status, body);
+            assert!(!Call::Plain.resends(reach), "{status} was sent again");
+        }
+        let local = waiting("team.progress", anyhow::anyhow!("Invalid capability"));
+        assert_eq!(local.reach, Reach::Answered);
     }
 
     #[test]

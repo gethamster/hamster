@@ -242,7 +242,8 @@ pub(crate) async fn status_for_member(actor: Uuid, attempt: Uuid) -> AppResult<V
     })
 }
 
-/// Hands the agent the code the person pasted from Claude's or Codex's page.
+/// Hands a code the member pasted from the provider's page, via their agent, to the attempt's
+/// sign-in client. Only an attempt with code entry takes one.
 pub(crate) async fn submit_for_member(actor: Uuid, attempt: Uuid, code: &str) -> AppResult<Value> {
     let user = CurrentUser {
         user_id: actor,

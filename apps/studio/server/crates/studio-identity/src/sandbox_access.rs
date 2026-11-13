@@ -6,6 +6,7 @@
 //! operation and then performs it in the tenant's workspace.
 use prost::Message;
 use std::{path::PathBuf, time::Duration};
+use system_service_lifecycle::wait::{self, Call, Failed, Wait};
 use tonic::{
     Request,
     client::Grpc,
@@ -276,7 +277,18 @@ impl SandboxAccess {
         if let Some(body) = body {
             request = request.json(body);
         }
-        let response = request.send().await.map_err(|_| Error::Unavailable)?;
+        // Sandbox access restarts in a release. A request that found no connection did
+        // nothing, so it waits for access and is sent again; any other failure is final.
+        let response = wait::ride_through(Wait::CALLER, Call::Plain, || async {
+            let attempt = request
+                .try_clone()
+                .ok_or(Failed::answered(Error::Unavailable))?;
+            attempt.send().await.map_err(|error| Failed {
+                reach: wait::reach_of(&error),
+                error: Error::Unavailable,
+            })
+        })
+        .await?;
         let status = response.status();
         let bytes = response.bytes().await.map_err(|_| Error::Unavailable)?;
         if !status.is_success() {
@@ -307,9 +319,12 @@ impl SandboxAccess {
         }
     }
 
-    async fn channel(&self) -> Result<Channel, Error> {
+    /// One attempt to connect. Only a connection that was never made is worth waiting
+    /// out; a certificate that is not trusted is a misconfiguration.
+    async fn channel(&self) -> Result<Channel, Failed<Error>> {
+        let not_configured = |_| Failed::answered(Error::NotConfigured);
         let mut endpoint = Endpoint::from_shared(self.endpoint.clone())
-            .map_err(|_| Error::NotConfigured)?
+            .map_err(not_configured)?
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(30));
         if self.endpoint.starts_with("https://") {
@@ -317,12 +332,33 @@ impl SandboxAccess {
             if let Some(path) = &self.ca_file {
                 let pem = tokio::fs::read(path)
                     .await
-                    .map_err(|_| Error::NotConfigured)?;
+                    .map_err(|_| Failed::answered(Error::NotConfigured))?;
                 tls = tls.ca_certificate(Certificate::from_pem(pem));
             }
-            endpoint = endpoint.tls_config(tls).map_err(|_| Error::NotConfigured)?;
+            endpoint = endpoint.tls_config(tls).map_err(not_configured)?;
         }
-        endpoint.connect().await.map_err(|_| Error::Unavailable)
+        endpoint.connect().await.map_err(|error| {
+            if wait::connect_failed(&error) {
+                Failed::unreached(Error::Unavailable)
+            } else {
+                Failed::answered(Error::Unavailable)
+            }
+        })
+    }
+
+    /// A client connected to sandbox access. Only the connection is waited for: sandbox
+    /// access restarts in a release, and a call that found no connection did nothing.
+    /// The call itself is then sent once.
+    async fn connected(&self) -> Result<Grpc<Channel>, Error> {
+        wait::ride_through(Wait::CALLER, Call::Plain, || async {
+            let mut client = Grpc::new(self.channel().await?);
+            client
+                .ready()
+                .await
+                .map_err(|_| Failed::unreached(Error::Unavailable))?;
+            Ok(client)
+        })
+        .await
     }
 
     async fn call<B: Message + Default + Clone + 'static>(
@@ -361,8 +397,7 @@ impl SandboxAccess {
                 runtime.parse().map_err(|_| Error::NotConfigured)?,
             );
         }
-        let mut client = Grpc::new(self.channel().await?);
-        client.ready().await.map_err(|_| Error::Unavailable)?;
+        let mut client = self.connected().await?;
         client
             .unary(
                 request,

@@ -206,11 +206,11 @@ pub(super) async fn coding_safety(
             sqlx::query("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,turn,state,generation,member_id) VALUES($1,'idle-writing','claude',1,$2,$3,$4)")
                 .bind(thread).bind(writing).bind(generation).bind(scope.2).execute(pool).await?;
             if expired {
-                sqlx::query("UPDATE team_coding_attempts SET updated_at=now()-interval '2 hours' WHERE thread_id=$1")
+                sqlx::query("UPDATE team_coding_attempts SET updated_at=now()-interval '2 hours',progressed_at=now()-interval '2 hours' WHERE thread_id=$1")
                     .bind(thread).execute(pool).await?;
             }
             if let Some(recent) = checkpoint {
-                sqlx::query("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories,created_at) VALUES($1,$2,$3,1,1,2,$4,'[]',CASE WHEN $5 THEN now() ELSE now()-interval '2 hours' END)")
+                sqlx::query("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories,created_at,progressed_at) VALUES($1,$2,$3,1,1,2,$4,'[]',CASE WHEN $5 THEN now() ELSE now()-interval '2 hours' END,CASE WHEN $5 THEN now() ELSE now()-interval '2 hours' END)")
                     .bind(Uuid::new_v4()).bind(thread).bind("d".repeat(64)).bind(thread.to_string()).bind(recent).execute(pool).await?;
             }
             while idle_one(state).await? {}
@@ -239,7 +239,7 @@ pub(super) async fn coding_safety(
         )
         .await?;
         tx.commit().await?;
-        sqlx::query("UPDATE team_coding_attempts SET updated_at=now()-interval '2 hours' WHERE thread_id=$1 AND attempt_id=$2")
+        sqlx::query("UPDATE team_coding_attempts SET updated_at=now()-interval '2 hours',progressed_at=now()-interval '2 hours' WHERE thread_id=$1 AND attempt_id=$2")
             .bind(thread).bind(terminal).execute(pool).await?;
         for (turn, observation) in [
             (2, "running"),
@@ -299,7 +299,7 @@ pub(super) async fn coding_safety(
         "racing coding cannot lose its binding"
     );
     sqlx::query(
-        "UPDATE team_coding_attempts SET updated_at=now()-interval '2 hours' WHERE thread_id=$1",
+        "UPDATE team_coding_attempts SET updated_at=now()-interval '2 hours',progressed_at=now()-interval '2 hours' WHERE thread_id=$1",
     )
     .bind(thread)
     .execute(pool)
@@ -317,7 +317,7 @@ pub(super) async fn coding_safety(
         "a recent checkpoint cannot lose its binding"
     );
     sqlx::query(
-        "UPDATE team_code_checkpoints SET created_at=now()-interval '2 hours' WHERE thread_id=$1",
+        "UPDATE team_code_checkpoints SET created_at=now()-interval '2 hours',progressed_at=now()-interval '2 hours' WHERE thread_id=$1",
     )
     .bind(thread)
     .execute(pool)

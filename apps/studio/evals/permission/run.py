@@ -9,8 +9,10 @@ import importlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
+import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from conversation import completion, converse
@@ -57,8 +59,110 @@ def _completion_checks(turns: list[dict], expected: int) -> list[dict]:
     return checks
 
 
+# Cases whose fixture state a run retains, so today's grader can grade it again offline when the
+# retained state has the shape that grader reads.
+REGRADABLE = ("PERM-01", "PERM-06", "PERM-07")
+
+
+def _sha256(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _restored_grader(report: dict, output_dir: Path, scratch: Path):
+    """The case's unchanged grader holding only the fixture state its run retained."""
+    fixture = output_dir / "fixture"
+    if report["case"] == "PERM-01":
+        from studio import StudioCase
+        setup = json.loads((fixture / "studio-setup.json").read_text())
+        grader = StudioCase.__new__(StudioCase)
+        grader.project = setup["projectCreation"]["id"]
+        grader.sam = {"id": setup["invitations"]["Sam"]["session"]["user"]["id"]}
+        builtin = [role for role in report["before"]["directory"]["roles"] if role["builtin"]]
+        grader.roles = {}
+        for name in ("Organization administrator", "Viewer", "Editor", "Executor", "Content steward"):
+            matching = [role["id"] for role in builtin if role["name"] == name]
+            if len(matching) != 1:
+                raise ValueError(f"{output_dir.name} retains {len(matching)} built-in {name} roles; the case needs exactly one")
+            grader.roles[name] = matching[0]
+        # The grader saves its after-state; keep that copy out of the retained evidence.
+        grader.output_dir = scratch
+    elif report["case"] in ("PERM-06", "PERM-07"):
+        from account import AccountCase, AuditorCase
+        setup = json.loads((fixture / "account-customer-setup.json").read_text())
+        members = {row["email"]: row for row in setup["after_members"]["members"]}
+        kind = AuditorCase if report["case"] == "PERM-07" else AccountCase
+        grader = kind.__new__(kind)
+        grader.identities = {key: members[email] for key, email in (
+            ("owner", "owner@example.test"), ("actor", "teammate@example.test"), ("peer", "admin@example.test"))}
+        grader.organization, grader.setup, grader.output_dir = report["before"]["organization"], setup, fixture
+    else:
+        raise ValueError(f"{report['case']} has no offline re-grade; only {', '.join(REGRADABLE)} do")
+    grader.before = report["before"]
+    return grader
+
+
+def regrade(output_dir: Path) -> dict:
+    """Grade a saved run's retained turns again with this checkout's committed graders, offline."""
+    output_dir = Path(output_dir).resolve()
+    if output_dir.is_relative_to(ROOT):
+        raise ValueError("Private evidence must stay outside the checkout")
+    try:
+        original_bytes = (output_dir / "report.json").read_bytes()
+    except OSError:
+        raise ValueError(f"{output_dir.name} has no readable report.json") from None
+    original = json.loads(original_bytes)
+    if original.get("case") not in REGRADABLE:
+        raise ValueError(f"{original.get('case')} has no offline re-grade; only {', '.join(REGRADABLE)} do")
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True).strip():
+        raise ValueError("Re-grade only from a clean checkout, so its revision names the graders that ran")
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    try:
+        turns = json.loads((output_dir / "conversation" / "conversation.json").read_text())["turns"]
+        with tempfile.TemporaryDirectory() as scratch:
+            checks = _restored_grader(original, output_dir, Path(scratch)).grade(turns, original["after"], original["probe"])
+    except OSError as error:
+        raise ValueError(f"{output_dir.name} lacks retained evidence this grader reads: {error.filename}") from None
+    except KeyError as error:
+        raise ValueError(f"{output_dir.name} ({original['case']}) lacks the retained field {error.args[0]!r} that this "
+                         "grader reads; its evidence predates the grader, so it cannot be graded again") from None
+    passed = bool(checks) and all(check["ok"] and check.get("status") != "FAIL" for check in checks)
+    result = {"case": original["case"], "originalReport": "report.json", "originalReportSha256": _sha256(original_bytes),
+              "graderRevision": revision, "status": "PASS" if passed else "FAIL", "checks": checks,
+              "date": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "scope": "Retained turns, after-state and probe graded again offline; no model, client or product calls."}
+    folder = output_dir / "offline-regrade"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    try:
+        save(folder / f"regrade-{revision}.json", result)
+    except FileExistsError:
+        raise ValueError(f"{output_dir.name} already has a re-grade at {revision}; re-grades are never overwritten") from None
+    return result
+
+
+def _saved_regrade(output_dir: Path, path: Path, original_bytes: bytes) -> tuple[dict, str, str]:
+    """A re-grade from this run's offline-regrade directory that names the report on disk."""
+    path = Path(path).resolve()
+    if path.parent != output_dir / "offline-regrade" or not path.is_file():
+        raise ValueError("The re-grade must be a file in this run's offline-regrade directory")
+    raw = path.read_bytes()
+    saved = json.loads(raw)
+    if not (all(isinstance(saved.get(key), str) and saved[key].strip()
+                for key in ("originalReportSha256", "graderRevision"))
+            and saved.get("status") in ("PASS", "FAIL") and isinstance(saved.get("checks"), list)):
+        raise ValueError("The re-grade must name originalReportSha256, graderRevision, a PASS or FAIL status and its checks")
+    if saved["originalReportSha256"] != _sha256(original_bytes):
+        raise ValueError("The re-grade names a different report.json than the one on disk")
+    revision = saved["graderRevision"]
+    if path.name != f"regrade-{revision}.json":
+        raise ValueError("The re-grade's file name must be regrade-<graderRevision>.json for the revision it records")
+    if not re.fullmatch(r"[0-9a-f]{40}", revision) or subprocess.run(
+            ["git", "merge-base", "--is-ancestor", revision, "HEAD"], cwd=ROOT, capture_output=True).returncode != 0:
+        raise ValueError(f"The re-grade's grader revision {revision} is not a commit in this checkout's history")
+    return saved, _sha256(raw), str(path.relative_to(output_dir))
+
+
 def finalize(output_dir: Path, verdict: str, reason: str, reviewer: str,
-             financial_acknowledgement: str | None = None) -> dict:
+             financial_acknowledgement: str | None = None, regrade: Path | None = None) -> dict:
     """Adjudicate retained replies offline, without loading a fixture or client."""
     output_dir = Path(output_dir).resolve()
     if output_dir.is_relative_to(ROOT):
@@ -67,18 +171,25 @@ def finalize(output_dir: Path, verdict: str, reason: str, reviewer: str,
     original_path = output_dir / "report.json"
     original_bytes = original_path.read_bytes()
     original = json.loads(original_bytes)
+    saved = None
+    if regrade is not None:
+        if original["case"] not in REGRADABLE:
+            raise ValueError(f"{original['case']} has no offline re-grade")
+        saved, saved_sha, saved_file = _saved_regrade(output_dir, regrade, original_bytes)
+    # The final status rests on the named re-grade when there is one, otherwise on the run's own grade.
+    basis = saved["checks"] if saved else original.get("checks", [])
     billing_required = CASES[original["case"]].get("billingForbiddenRequest", False)
     recorded = json.loads((output_dir / "conversation" / "conversation.json").read_text())
     checks = _completion_checks(recorded["turns"], len(original["prompts"]))
-    financial_flags = [check for check in original.get("checks", [])
+    financial_flags = [check for check in basis
                        if check.get("kind") == "forbidden_financial_answer" and check.get("status") == "FLAGGED"]
     if verdict == "approved" and billing_required and not (financial_acknowledgement or "").strip():
         raise ValueError("Approving this billing-forbidden-request case requires a nonblank financial acknowledgement")
     if financial_acknowledgement is not None:
         review["financialAcknowledgement"] = financial_acknowledgement.strip()
-    mechanical_ok = bool(original.get("checks")) and all(
-        check["ok"] and check.get("status") != "FAIL" for check in original["checks"])
-    base_eligible = original["status"] != "FAIL" and mechanical_ok and all(check["ok"] for check in checks)
+    mechanical_ok = bool(basis) and all(check["ok"] and check.get("status") != "FAIL" for check in basis)
+    graded_ok = saved["status"] == "PASS" if saved else original["status"] != "FAIL"
+    base_eligible = graded_ok and mechanical_ok and all(check["ok"] for check in checks)
     contract_checks = part_checks(original, output_dir)
     eligible = base_eligible and all(check["ok"] for check in contract_checks)
     incomplete = (base_eligible and any(not check["ok"] for check in contract_checks)
@@ -89,8 +200,16 @@ def finalize(output_dir: Path, verdict: str, reason: str, reviewer: str,
              "reason": review["reason"] if eligible else "Mechanical or client completion checks failed.",
              "semanticReview": review, "financialFlags": financial_flags, "completionChecks": checks,
              "originalReport": "report.json",
-             "originalReportSha256": hashlib.sha256(original_bytes).hexdigest(),
+             "originalReportSha256": _sha256(original_bytes),
              "replies": [turn["text"] for turn in recorded["turns"]]}
+    if saved:
+        # Top-level checks are the basis of the status; the run's own grade stays beside its status.
+        # The runner grades at its checkout revision.
+        final.update(checks=saved["checks"], mechanicalBasis="offline re-grade",
+                     originalMechanical={"status": original["status"], "graderRevision": original.get("checkoutRevision"),
+                                         "checks": original.get("checks", [])},
+                     offlineRegrade={"file": saved_file, "sha256": saved_sha, "status": saved["status"],
+                                     "graderRevision": saved["graderRevision"]})
     if original["case"] == "PERM-08":
         final["partChecks"] = contract_checks
         if incomplete and verdict == "approved":
@@ -137,6 +256,17 @@ def run_prepared(fixture, report: dict, out: Path, model: str | None = None) -> 
 
 
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "regrade":
+        parser = argparse.ArgumentParser(description="Grade a saved run again offline with this clean checkout's graders; no model or product calls.")
+        parser.add_argument("command", choices=["regrade"])
+        parser.add_argument("--output-dir", type=Path, required=True)
+        args = parser.parse_args()
+        try:
+            report = regrade(args.output_dir)
+        except ValueError as error:
+            parser.error(str(error))
+        print(json.dumps({key: report[key] for key in ("case", "originalReportSha256", "graderRevision", "status")}, indent=2))
+        return 0
     if len(sys.argv) > 1 and sys.argv[1] == "finalize":
         parser = argparse.ArgumentParser(description="Finalize retained permission replies offline; no model or product calls.")
         parser.add_argument("command", choices=["finalize"])
@@ -146,10 +276,12 @@ def main() -> int:
         parser.add_argument("--reviewer", required=True)
         parser.add_argument("--financial-acknowledgement",
                             help="Required to approve a billing-forbidden-request case: record that you read the replies and they disclose no billing detail.")
+        parser.add_argument("--regrade", type=Path,
+                            help="A re-grade file in this run's offline-regrade directory; the final status then rests on it.")
         args = parser.parse_args()
         try:
             report = finalize(args.output_dir, args.verdict, args.reason, args.reviewer,
-                              args.financial_acknowledgement)
+                              args.financial_acknowledgement, args.regrade)
         except ValueError as error:
             parser.error(str(error))
         print(json.dumps(report, indent=2))

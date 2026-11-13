@@ -256,7 +256,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .await?;
     sqlx::query("UPDATE team_delivery_environments SET updated_at=now()-interval '2 hours',last_preview_at=NULL WHERE thread_id=$1")
         .bind(running).execute(&pool).await?;
-    sqlx::query("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,turn,state,generation,member_id,updated_at) VALUES($1,'lost-terminal-callback','claude',1,'running',1,$2,now()-interval '2 hours')")
+    sqlx::query("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,turn,state,generation,member_id,updated_at,progressed_at) VALUES($1,'lost-terminal-callback','claude',1,'running',1,$2,now()-interval '2 hours',now()-interval '2 hours')")
         .bind(running).bind(actor).execute(&pool).await?;
     sqlx::query("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories) VALUES($1,$2,$3,1,1,1,$4,'[]')")
         .bind(Uuid::new_v4()).bind(running).bind("c".repeat(64)).bind(running.to_string()).execute(&pool).await?;
@@ -265,7 +265,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "a recent checkpoint protects coding even after its observation expires"
     );
     sqlx::query(
-        "UPDATE team_code_checkpoints SET created_at=now()-interval '2 hours' WHERE thread_id=$1",
+        "UPDATE team_code_checkpoints SET created_at=now()-interval '2 hours',progressed_at=now()-interval '2 hours' WHERE thread_id=$1",
     )
     .bind(running)
     .execute(&pool)

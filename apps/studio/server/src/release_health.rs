@@ -42,9 +42,14 @@ pub(crate) struct Counters {
 }
 
 impl Counters {
+    /// This process's counters, under the instance ID `/version` reports for it.
     pub(crate) fn new() -> Self {
+        Self::of(system_service_lifecycle::version::instance())
+    }
+
+    fn of(instance: Uuid) -> Self {
         Self {
-            instance: Uuid::new_v4(),
+            instance,
             epoch: Mutex::new(Epoch::default()),
         }
     }
@@ -98,7 +103,10 @@ pub(crate) async fn observe(
     next: Next,
 ) -> Response {
     // Probes must not manufacture application traffic or hide a quiet release.
-    let counted = !matches!(request.uri().path(), "/health" | "/healthz");
+    let counted = !matches!(
+        request.uri().path(),
+        "/health" | "/healthz" | "/readyz" | "/version"
+    );
     let response = next.run(request).await;
     if counted {
         counters.record(response.status());
@@ -181,9 +189,10 @@ mod tests {
 
     #[test]
     fn omits_unattributed_telemetry_and_changes_identity_on_restart() {
-        let first = Counters::new();
+        // Two processes: each has its own instance ID.
+        let first = Counters::of(Uuid::new_v4());
         assert!(response(&first, &Snapshot::default()).headers().is_empty());
-        let second = Counters::new();
+        let second = Counters::of(Uuid::new_v4());
         assert_ne!(
             response(&first, &snapshot()).headers()["x-system-health-instance"],
             response(&second, &snapshot()).headers()["x-system-health-instance"],

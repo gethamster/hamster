@@ -96,6 +96,7 @@ async fn run_tool(state: &AppState, grant: &Grant, name: &str, input: &Value) ->
     let result = match tools::route(verb, input) {
         Err(refused) => refused,
         Ok(tools::Resolved::Ontology) => tools::ontology(None),
+        Ok(tools::Resolved::Section(text)) => tools::ontology_text(text),
         Ok(tools::Resolved::Call(call)) => {
             let outcome = match agent_access::operation_guard(state, grant.id).await {
                 Ok(guard) => {

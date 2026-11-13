@@ -22,6 +22,12 @@ struct Fake {
     refusal: Option<&'static str>,
     /// What Studio answers `team.screenshot` with, instead of storing the image.
     screenshot_refusal: Option<&'static str>,
+    /// Steers the session takes and System does not record, answered before `sessions`.
+    unrecorded: Mutex<u32>,
+    /// What the supervisor answers every steer after `unrecorded` with instead of taking it.
+    steer_refusal: Option<&'static str>,
+    /// The start with this operation ID launches `att-2`, and System does not record it.
+    unrecorded_start: Option<&'static str>,
     /// The member's connected harnesses; Claude and Codex when the test says nothing.
     subscriptions: Option<Vec<Harness>>,
     progress: Mutex<Progress>,
@@ -125,11 +131,26 @@ impl Effects for Fake {
                 message,
                 ..
             } => format!("steer:{operation_id}:{message}"),
-            Session::Inspect { .. } => "inspect".into(),
+            Session::Inspect { attempt_id, .. } => format!("inspect:{attempt_id}"),
             Session::Cancel { attempt_id, .. } => format!("cancel:{attempt_id}"),
         });
         if matches!(input, Session::Cancel { .. }) {
             return Ok(json!({"state":"cancelled"}));
+        }
+        if matches!(input, Session::Steer { .. }) {
+            let mut unrecorded = self.unrecorded.lock().unwrap();
+            if *unrecorded > 0 {
+                *unrecorded -= 1;
+                return Err(unrecorded_error("att-1"));
+            }
+            if let Some(refusal) = self.steer_refusal {
+                anyhow::bail!(refusal);
+            }
+        }
+        if let Session::Start { operation_id, .. } = &input
+            && self.unrecorded_start == Some(operation_id.as_str())
+        {
+            return Err(unrecorded_error("att-2"));
         }
         self.sessions
             .lock()
@@ -209,6 +230,15 @@ impl Effects for Fake {
         *self.progress.lock().unwrap() = progress.clone();
         Ok(())
     }
+}
+
+/// What `coding::execute` returns when the session took the request and System did not
+/// record it.
+fn unrecorded_error(attempt_id: &str) -> anyhow::Error {
+    anyhow::Error::msg(crate::coding::Applied {
+        attempt_id: attempt_id.to_owned(),
+        failure: "Studio answered 503".to_owned(),
+    })
 }
 
 fn delivered() -> Result<Report, String> {
@@ -1360,4 +1390,124 @@ fn a_report_names_each_screenshot_by_absolute_path_with_a_caption() {
         let error = report(refused.clone()).unwrap_err();
         assert!(error.contains("screenshots"), "{refused}: {error}");
     }
+}
+
+fn steered(unrecorded: u32) -> Fake {
+    let fake = Fake {
+        existing: vec!["/sandbox/repos/oss-system".into()],
+        unrecorded: Mutex::new(unrecorded),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    *fake.progress.lock().unwrap() = Progress {
+        operation_id: "round-1".into(),
+        attempt_id: Some("att-1".into()),
+        turns: 3,
+        ..Progress::default()
+    };
+    fake
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_steered_turn_system_did_not_record_is_reported_again_not_replaced() {
+    let fake = steered(1);
+    let follow_up = input("round-2", Some("Also cover the back button."));
+    let result = run(&fake, &follow_up, LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("start:"), 0, "{:?}", fake.calls());
+    assert_eq!(fake.count("steer:round-2:turn:1:"), 2, "{:?}", fake.calls());
+    assert_eq!(fake.count("steer:"), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_steered_turn_that_stays_unrecorded_is_waited_on_and_never_given_again() {
+    let fake = steered(RECORD_RETRIES + 1);
+    let follow_up = input("round-2", Some("Also cover the back button."));
+    let error = run(&fake, &follow_up, LONG).await.unwrap_err();
+    assert!(error.is::<crate::coding::Applied>(), "{error:#}");
+    assert_eq!(fake.count("start:"), 0, "{:?}", fake.calls());
+    assert_eq!(
+        fake.count("steer:round-2:turn:1:"),
+        RECORD_RETRIES as usize + 1
+    );
+    assert_eq!(fake.load().turns, 1, "the turn the session took is saved");
+    // The same call again waits on that turn instead of giving it again.
+    let result = run(&fake, &follow_up, LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("steer:"), RECORD_RETRIES as usize + 1);
+    assert_eq!(fake.count("inspect"), 1);
+    assert_eq!(fake.count("start:"), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_steer_the_session_took_is_never_replaced_when_its_replay_fails() {
+    let fake = Fake {
+        steer_refusal: Some("The coding state could not be locked"),
+        ..steered(1)
+    };
+    let error = run(
+        &fake,
+        &input("round-2", Some("Also cover the back button.")),
+        LONG,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("could not be locked"),
+        "{error:#}"
+    );
+    assert_eq!(fake.count("steer:round-2:turn:1:"), 2);
+    assert_eq!(fake.count("start:"), 0, "{:?}", fake.calls());
+    assert_eq!(fake.load().turns, 1, "the turn the session took is saved");
+}
+
+#[tokio::test]
+async fn a_session_that_cannot_be_steered_is_replaced_by_a_new_one() {
+    let fake = Fake {
+        steer_refusal: Some("The native session has not been established; inspect before steering"),
+        ..steered(0)
+    };
+    let result = run(
+        &fake,
+        &input("round-2", Some("Also cover the back button.")),
+        LONG,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("steer:round-2:turn:1:"), 1);
+    assert_eq!(
+        fake.count("start:round-2:start:1:"),
+        1,
+        "{:?}",
+        fake.calls()
+    );
+}
+
+#[tokio::test]
+async fn a_replacing_session_system_did_not_record_is_the_one_the_same_call_waits_on() {
+    let fake = Fake {
+        offered: one_repository(),
+        subscriptions: Some(vec![Harness::Codex, Harness::Claude]),
+        unrecorded_start: Some("round-1:start:3"),
+        ..Fake::default()
+    }
+    .with_sessions(&["failed", "failed", "idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let round = input("round-1", Some("Fix the tabs."));
+    let error = run(&fake, &round, LONG).await.unwrap_err();
+    assert!(error.is::<crate::coding::Applied>(), "{error:#}");
+    assert_eq!(fake.count("cancel:att-1"), 1);
+    let saved = fake.load();
+    assert_eq!(saved.attempt_id.as_deref(), Some("att-2"), "{saved:?}");
+    assert_eq!(saved.harness, Some(Harness::Claude));
+    // The same call again waits on the new session, never on the cancelled one.
+    let result = run(&fake, &round, LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("inspect:att-2"), 1, "{:?}", fake.calls());
+    assert_eq!(fake.count("inspect:att-1"), 0);
+    assert_eq!(fake.count("start:"), 2);
 }

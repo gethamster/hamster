@@ -791,7 +791,9 @@ impl Supervisor {
         };
         self.launch(&attempt, 1, prompt).await?;
         drop(guard);
-        let mut receipt = self.inspect(&attempt_id)?;
+        let mut receipt = self
+            .inspect(&attempt_id)
+            .map_err(|error| applied(&attempt_id, error))?;
         receipt["replayed"] = json!(replay);
         Ok(receipt)
     }
@@ -851,6 +853,7 @@ impl Supervisor {
         self.launch(&attempt, turn, message).await?;
         drop(guard);
         self.inspect(attempt_id)
+            .map_err(|error| applied(attempt_id, error))
     }
 
     pub async fn cancel(&self, operation_id: &str, attempt_id: &str) -> anyhow::Result<Value> {
@@ -983,11 +986,17 @@ impl Supervisor {
         } else {
             "idle"
         };
-        let heartbeat = std::fs::metadata(&output)
-            .ok()
+        let metadata = std::fs::metadata(&output).ok();
+        let heartbeat = metadata
+            .as_ref()
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs());
+        // Growth of this size is the session's progress; liveness alone is not. Cursor
+        // (`--output-format json`) prints only when its turn ends, so it gives no size
+        // and System counts each of its reports as progress.
+        let output_bytes =
+            (attempt.harness != Harness::Cursor).then(|| metadata.map_or(0, |m| m.len()));
         if summary.session.is_some() && attempt.native_session_id.is_some() {
             ensure!(
                 summary.session == attempt.native_session_id,
@@ -998,7 +1007,7 @@ impl Supervisor {
             "turn":attempt.turns,"state":state,"pid":turn.pid,"generation":turn.generation,
             "exitCode":turn.exit_code,"exitSignal":turn.exit_signal,"cancelled":turn.cancelled,
             "cancelOutcome":turn.cancel_outcome,"pgid":turn.pgid,
-            "heartbeatAt":heartbeat,"events":summary.events,"completed":summary.completed,
+            "heartbeatAt":heartbeat,"outputBytes":output_bytes,"events":summary.events,"completed":summary.completed,
             "lastMessage":summary.last_message,
             "note":"A heartbeat or exit is liveness, not validation or delivery."});
         if state == "failed" {
@@ -1375,18 +1384,60 @@ async fn record(
     operation: Option<String>,
     result: &Value,
 ) -> anyhow::Result<()> {
-    client.execute("team.coding", json!({"operationId":operation,"attemptId":result["attemptId"],
+    client
+        .execute("team.coding", coding_report(generation, operation, result))
+        .await?;
+    Ok(())
+}
+
+/// The `team.coding` body for an inspected attempt. System counts a report as progress
+/// only when its turn, state or `outputBytes` changed (`team_work/minion.rs`).
+fn coding_report(generation: u64, operation: Option<String>, result: &Value) -> Value {
+    json!({"operationId":operation,"attemptId":result["attemptId"],
         "harness":result["harness"],"nativeSessionId":result["nativeSessionId"],"turn":result["turn"],
         "state":result["state"],"generation":generation,"exitCode":result["exitCode"],
-        "cancelled":result["cancelled"]})).await?;
-    Ok(())
+        "cancelled":result["cancelled"],"outputBytes":result["outputBytes"]})
+}
+
+/// A start, steer or cancel had its effect on `attempt_id`, and what followed failed:
+/// inspecting or waiting on the turn, System recording it, or an uncertain launch. Only
+/// the same operation ID may follow it, never other work in its place: a replay reports
+/// the same turn and launches nothing. Holds the failure, because a tool error shows the
+/// model only the outermost message.
+#[derive(Debug)]
+pub(crate) struct Applied {
+    pub(crate) attempt_id: String,
+    pub(crate) failure: String,
+}
+
+impl std::fmt::Display for Applied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The coding session took this request, but what followed failed: {}. Never start \
+             other work in its place: repeat this operation ID, or inspect attempt {}",
+            self.failure, self.attempt_id
+        )
+    }
+}
+
+/// Marks `error` as following an effect on `attempt_id`, once.
+fn applied(attempt_id: &str, error: anyhow::Error) -> anyhow::Error {
+    if error.is::<Applied>() {
+        return error;
+    }
+    let failure = format!("{error:#}");
+    error.context(Applied {
+        attempt_id: attempt_id.to_owned(),
+        failure,
+    })
 }
 
 /// Tool entry: execute, then record the attempt's observable state in System.
 pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value> {
     let supervisor = Supervisor::in_sandbox()?;
     watch_captures(&client);
-    let (operation, result) = match &input {
+    let (operation, started, wait) = match &input {
         Input::Start {
             operation_id,
             harness,
@@ -1394,12 +1445,8 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
             wait_seconds,
         } => (
             Some(operation_id.clone()),
-            supervisor
-                .waited(
-                    supervisor.start(operation_id, *harness, prompt).await?,
-                    inspect_wait(*wait_seconds),
-                )
-                .await?,
+            supervisor.start(operation_id, *harness, prompt).await?,
+            inspect_wait(*wait_seconds),
         ),
         Input::Steer {
             operation_id,
@@ -1408,12 +1455,8 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
             wait_seconds,
         } => (
             Some(operation_id.clone()),
-            supervisor
-                .waited(
-                    supervisor.steer(operation_id, attempt_id, message).await?,
-                    inspect_wait(*wait_seconds),
-                )
-                .await?,
+            supervisor.steer(operation_id, attempt_id, message).await?,
+            inspect_wait(*wait_seconds),
         ),
         Input::Cancel {
             operation_id,
@@ -1421,6 +1464,7 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
         } => (
             Some(operation_id.clone()),
             supervisor.cancel(operation_id, attempt_id).await?,
+            std::time::Duration::ZERO,
         ),
         Input::Inspect {
             attempt_id,
@@ -1430,24 +1474,34 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
             supervisor
                 .inspect_waiting(attempt_id, inspect_wait(*wait_seconds))
                 .await?,
+            std::time::Duration::ZERO,
         ),
     };
-    record(&client, supervisor.generation, operation, &result).await?;
-    // Code leaves the sandbox after every supervised step, so a replacement
-    // continues from here. A failed checkpoint is reported, never fatal.
-    let settled = result["state"] != "running";
-    let checkpoint = crate::code_checkpoint::save(&client, settled)
-        .await
-        .unwrap_or_else(|error| json!({"saved":false,"error":format!("{error:#}")}));
-    let mut result = result;
-    result["codeCheckpoint"] = checkpoint;
-    if !matches!(input, Input::Inspect { .. }) && result["state"] == "uncertain_launch" {
-        bail!(
-            "Coding launch outcome is uncertain; inspect attempt {} instead of starting new work",
-            result["attemptId"]
-        );
+    // Start, steer and cancel had their effect on this attempt; inspect has none.
+    let effect = operation.is_some();
+    let attempt = started["attemptId"].as_str().map(str::to_owned);
+    let reported: anyhow::Result<Value> = async move {
+        let mut result = supervisor.waited(started, wait).await?;
+        record(&client, supervisor.generation, operation, &result).await?;
+        // Code leaves the sandbox after every supervised step, so a replacement
+        // continues from here. A failed checkpoint is reported, never fatal.
+        let settled = result["state"] != "running";
+        result["codeCheckpoint"] = crate::code_checkpoint::save(&client, settled)
+            .await
+            .unwrap_or_else(|error| json!({"saved":false,"error":format!("{error:#}")}));
+        if effect && result["state"] == "uncertain_launch" {
+            bail!(
+                "Coding launch outcome is uncertain; inspect attempt {} instead of starting new work",
+                result["attemptId"]
+            );
+        }
+        Ok(result)
     }
-    Ok(result)
+    .await;
+    match attempt {
+        Some(attempt) if effect => reported.map_err(|error| applied(&attempt, error)),
+        _ => reported,
+    }
 }
 
 #[cfg(test)]
@@ -1967,6 +2021,10 @@ mod tests {
                 ..Default::default()
             },
         );
+        // What the process printed before it went quiet. Each report carries its
+        // unchanged size, so Studio reads liveness apart from progress.
+        let printed = "{\"type\":\"thread.started\",\"thread_id\":\"session-att-quiet\"}\n";
+        std::fs::write(s.output_path("att-quiet", 1), printed).unwrap();
         let mut watcher = CaptureWatcher::default();
         let at = tokio::time::Instant::now();
         let mut reports = 0;
@@ -1979,6 +2037,10 @@ mod tests {
                 .report(&s, at + std::time::Duration::from_secs(seconds), |result| {
                     reports += 1;
                     assert_eq!(result["state"], "running");
+                    assert_eq!(
+                        coding_report(3, None, &result)["outputBytes"],
+                        printed.len()
+                    );
                     std::future::ready(Ok(()))
                 })
                 .await
@@ -2494,6 +2556,52 @@ mod tests {
             "One primary coding session is already running"
         );
         assert_eq!(s.attempt("att-a").unwrap().turns, 1);
+    }
+
+    #[tokio::test]
+    async fn a_steer_that_fails_after_its_turn_launched_is_applied() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let s = Supervisor::at(&dir.path().join("coding"), &app, 3);
+        let attempt = Attempt {
+            attempt_id: "att-a".into(),
+            harness: Harness::Codex,
+            native_session_id: Some("t-1".into()),
+            turns: 2,
+        };
+        s.write(&s.attempt_dir("att-a").join("attempt.json"), &attempt)
+            .unwrap();
+        // The steer was admitted and its turn launched, and the turn's output names
+        // another native session, so the inspect after the launch fails.
+        s.admit(
+            "op-steer",
+            Operation {
+                attempt_id: "att-a".into(),
+                turn: 2,
+                kind: "steer".into(),
+                fingerprint: fingerprint(&json!({"attempt":"att-a","message":"more"})),
+            },
+        )
+        .unwrap();
+        s.write(
+            &s.turn_path("att-a", 2),
+            &Turn {
+                pid: Some(1),
+                generation: 3,
+                exit_code: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        std::fs::write(
+            s.output_path("att-a", 2),
+            "{\"type\":\"thread.started\",\"thread_id\":\"t-2\"}\n",
+        )
+        .unwrap();
+        let error = s.steer("op-steer", "att-a", "more").await.unwrap_err();
+        assert!(error.is::<Applied>(), "{error:#}");
+        assert!(format!("{error:#}").contains("Native session identity changed"));
     }
 
     #[tokio::test]
