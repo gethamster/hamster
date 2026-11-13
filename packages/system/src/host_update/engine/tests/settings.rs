@@ -234,3 +234,130 @@ fn interrupted_settings_update_reports_recovery_and_never_replays_the_request() 
     );
     Ok(())
 }
+const WAIT: &str = "a wait that clears on its own";
+const BLOCK: &str = "a block that needs action";
+fn wait() -> Option<Hold> {
+    Some(Hold::Wait(WAIT.into()))
+}
+fn block() -> Option<Hold> {
+    Some(Hold::Block(BLOCK.into()))
+}
+fn manual(fixture: &Fixture) -> Result<Value> {
+    queue(
+        fixture,
+        Action::Schedule {
+            schedule: Schedule {
+                enabled: false,
+                minute_utc: 0,
+            },
+        },
+    )?;
+    fixture.engine().poll()?;
+    queue(fixture, Action::Check {})?;
+    fixture.engine().poll()?;
+    Ok(status(fixture)?.available.expect("available"))
+}
+fn install(fixture: &Fixture, plan: &Value) -> Result<()> {
+    queue(
+        fixture,
+        Action::Install {
+            release_id: "r2".into(),
+            catalog_sha256: plan["catalog_sha256"].as_str().expect("digest").into(),
+        },
+    )?;
+    fixture.engine().poll()?;
+    Ok(())
+}
+#[test]
+fn a_wait_returns_a_manual_install_to_checked_with_its_reason() -> Result<()> {
+    let mut fixture = Fixture::new();
+    fixture.config.settings_updates_enabled = true;
+    desired(&fixture);
+    let plan = manual(&fixture)?;
+    *fixture.host.hold.borrow_mut() = wait();
+    install(&fixture, &plan)?;
+    let waiting = status(&fixture)?;
+    assert_eq!(waiting.phase, "checked");
+    assert_eq!(waiting.error.as_deref(), Some(WAIT));
+    assert_eq!(
+        waiting.available,
+        Some(plan.clone()),
+        "Install stays offered"
+    );
+    assert!(fixture.host.calls.borrow().is_empty());
+    *fixture.host.hold.borrow_mut() = None;
+    install(&fixture, &plan)?;
+    assert_eq!(status(&fixture)?.phase, "ready");
+    assert_eq!(fixture.host.calls.borrow().len(), 1);
+    Ok(())
+}
+#[test]
+fn a_block_fails_a_manual_install_with_its_reason() -> Result<()> {
+    let mut fixture = Fixture::new();
+    fixture.config.settings_updates_enabled = true;
+    desired(&fixture);
+    let plan = manual(&fixture)?;
+    *fixture.host.hold.borrow_mut() = block();
+    install(&fixture, &plan)?;
+    let blocked = status(&fixture)?;
+    assert_eq!(blocked.phase, "failed");
+    assert_eq!(blocked.error.as_deref(), Some(BLOCK));
+    let error = fixture
+        .engine()
+        .apply(
+            &fixture.config.update_manifest_uri,
+            &Default::default(),
+            &BTreeMap::new(),
+        )
+        .expect_err("a block refuses the update");
+    assert_eq!(format!("{error:#}"), BLOCK);
+    assert!(fixture.host.calls.borrow().is_empty());
+    Ok(())
+}
+#[test]
+fn a_wait_keeps_the_automatic_phase_and_retries_on_the_next_poll() -> Result<()> {
+    let mut fixture = Fixture::new();
+    fixture.config.settings_updates_enabled = true;
+    desired(&fixture);
+    queue(&fixture, Action::Automatic {})?;
+    fixture.engine().poll()?;
+    assert_eq!(status(&fixture)?.phase, "saved");
+    *fixture.host.hold.borrow_mut() = wait();
+    fixture.engine().poll()?;
+    let waiting = status(&fixture)?;
+    assert_eq!(waiting.phase, "saved");
+    assert_eq!(waiting.error.as_deref(), Some(WAIT));
+    assert!(fixture.host.calls.borrow().is_empty());
+    *fixture.host.hold.borrow_mut() = None;
+    fixture.engine().poll()?;
+    assert_eq!(status(&fixture)?.phase, "ready");
+    assert_eq!(fixture.host.calls.borrow().len(), 1);
+    Ok(())
+}
+#[test]
+fn a_nightly_wait_retries_the_same_night_and_a_block_uses_it() -> Result<()> {
+    for (hold, retried) in [(wait(), true), (block(), false)] {
+        let mut fixture = Fixture::new();
+        fixture.config.settings_updates_enabled = true;
+        desired(&fixture);
+        queue(
+            &fixture,
+            Action::Schedule {
+                schedule: Schedule {
+                    enabled: true,
+                    minute_utc: 0,
+                },
+            },
+        )?;
+        fixture.engine().poll()?;
+        *fixture.host.hold.borrow_mut() = hold;
+        fixture.engine().poll()?;
+        let held = status(&fixture)?;
+        assert_eq!(held.phase == "failed", !retried);
+        assert!(fixture.host.calls.borrow().is_empty());
+        *fixture.host.hold.borrow_mut() = None;
+        fixture.engine().poll()?;
+        assert_eq!(fixture.host.calls.borrow().len(), usize::from(retried));
+    }
+    Ok(())
+}

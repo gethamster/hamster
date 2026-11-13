@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { isTransientError, request } from '@/api';
 import { useAuth } from '@/auth/AuthBoundary';
 import { Button } from '@/components/ui/button';
-import { toast } from '@/components/ui/sonner';
+import { runAction } from '../run-action';
 import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { LoadingPulse } from '@/components/LoadingPulse';
@@ -11,7 +11,7 @@ import { BasicPages } from './BasicPages';
 import { GroupsPage, RolesPage } from './GroupsRolesPages';
 import { AccessPage } from './AccessPage';
 import { ActivityPage } from './ActivityPage';
-import { Field, formClass } from './AdminControls';
+import { Field, formClass, ADMIN_RELOAD_TOAST, reloadWarning } from './AdminControls';
 import { pageTitles, type AccessData, type AdminData, type Mutate, type OrganizationPage, type ProjectAccessOptions } from './admin-types';
 import { isAccessRefusal, userMessage } from "../api-errors.mjs";
 export type { OrganizationPage } from './admin-types';
@@ -61,7 +61,7 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     catch (failure) {
       if (!mounted.current) return false;
       if (isAccessRefusal(failure)) { setData(null); setError(userMessage(failure)); setRetryable(false); }
-      else toast.warning('Changes saved, but the latest organization settings could not be loaded. Refresh the page.', { id: 'admin:reload' });
+      else reloadWarning('organization settings', ADMIN_RELOAD_TOAST);
       return false;
     }
   }
@@ -69,14 +69,8 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     setBusy(true);
     setError('');
     try {
-      try { await request(path, { method, body: JSON.stringify(body) }); }
-      catch (failure) {
-        const message = userMessage(failure, 'The change could not be saved. Refresh the page.');
-        if (toastId) toast.error(message, { id: toastId });
-        else if (mounted.current) setError(message);
-        return false;
-      }
-      if (toastId) toast.dismiss(toastId);
+      if (!await runAction(() => request(path, { method, body: JSON.stringify(body) }), { toastId, onFormError: message => { if (mounted.current) setError(message); },
+        describe: failure => userMessage(failure, 'The change could not be saved. Refresh the page.') })) return false;
       await refreshSession();
       if (!mounted.current) return false;
       // The change was saved, so the caller still closes its form.

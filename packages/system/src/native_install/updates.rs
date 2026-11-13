@@ -5,14 +5,28 @@ use super::{
 };
 use crate::install::{InstallOptions, ReleaseSource};
 use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const INPUT_FILE: &str = "native-install-input.json";
+const SIGN_IN_HOLD: &str = "updates/sign-in-hold.json";
+/// Studio's provider sign-in lifetime, which also bounds the hold it advertises.
+const LONGEST_SIGN_IN_HOLD: u64 = 600;
+
+/// When a release first and last waited for a provider sign-in pending in Studio.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SignInHold {
+    catalog_sha256: String,
+    since: u64,
+    seen: u64,
+}
 
 fn catalog(path: &Path, historical: bool) -> Result<Catalog> {
     let metadata = fs::symlink_metadata(path)?;
@@ -55,6 +69,68 @@ pub(crate) fn hold(state: &Path, catalog: &Value) -> Result<Option<String>> {
         configure::recorded_issuer(&state).as_deref(),
         configure::issuer_template(&arguments),
     ))
+}
+
+/// Delay an update that restarts Studio while a provider sign-in is pending in it,
+/// because the sign-in exists only in Studio's memory. A release waits at most
+/// `LONGEST_SIGN_IN_HOLD` seconds from the first hold it saw. A check without a
+/// hold ends that wait, so a later sign-in gets its own. `None` admits the update.
+pub(crate) fn sign_in_hold(
+    state: &Path,
+    scope: &str,
+    catalog: &Value,
+    services: &[String],
+) -> Result<Option<String>> {
+    if !services.iter().any(|name| name == "studio") {
+        return Ok(None);
+    }
+    let state = paths::state(state, false)?;
+    if !runtime::studio_holds_rollout(&read_receipt(&state, scope)?.catalog) {
+        clear_sign_in_hold(&state)?;
+        return Ok(None);
+    }
+    let path = paths::under(&state, SIGN_IN_HOLD)?;
+    use sha2::{Digest, Sha256};
+    let catalog_sha256 = format!("{:x}", Sha256::digest(serde_json::to_vec(catalog)?));
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let previous = match fs::read(&path) {
+        Ok(bytes) => Some(
+            serde_json::from_slice::<SignInHold>(&bytes).context("invalid sign-in hold record")?,
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    // A hold seen longer than a sign-in lifetime after the last one is a new sign-in.
+    let since = match previous {
+        Some(hold)
+            if hold.catalog_sha256 == catalog_sha256
+                && hold.since <= hold.seen
+                && hold.seen <= now
+                && now - hold.seen <= LONGEST_SIGN_IN_HOLD =>
+        {
+            hold.since
+        }
+        _ => now,
+    };
+    write_json(
+        &path,
+        &SignInHold {
+            catalog_sha256,
+            since,
+            seen: now,
+        },
+    )?;
+    let waiting = now < since + LONGEST_SIGN_IN_HOLD;
+    Ok(waiting.then(|| {
+        "A provider sign-in is in progress in Studio. The update continues when it finishes, within 10 minutes.".into()
+    }))
+}
+
+fn clear_sign_in_hold(state: &Path) -> Result<()> {
+    match fs::remove_file(paths::under(state, SIGN_IN_HOLD)?) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
 }
 
 /// Explain why a Mac installation from before local sandbox access cannot move to
@@ -371,6 +447,10 @@ pub(crate) fn transition(
         },
     )?;
     let mut report = runtime::start_selected(&next, &state, services)?;
+    // The replaced Studio took its sign-ins along; a later one gets its own wait.
+    if services.iter().any(|name| name == "studio") {
+        clear_sign_in_hold(&state)?;
+    }
     report["healthy"] = report["ready"].clone();
     Ok(report)
 }

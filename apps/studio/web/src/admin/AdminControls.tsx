@@ -4,6 +4,7 @@ import { Input } from '@/components/ui/input';
 import { PillPicker, type PillPickerProps } from '@/components/PillPicker';
 import type { Named } from './admin-types';
 import { SettingsSection } from '@/components/SettingsSection';
+import { toast } from '@/components/ui/sonner';
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {
   return <label className="settings-field">
@@ -29,3 +30,8 @@ export function FormSection({ label, children, ...props }: ComponentPropsWithout
 }
 export const formClass = 'card-surface settings-form-card';
 export const formValue = (form: FormData, key: string) => String(form.get(key) || '').trim();
+
+/** People, Access and the organization pages reload together after one change, so their warnings share this id and show once. */
+export const ADMIN_RELOAD_TOAST = 'admin:reload';
+/** A saved change's reload failed, so the screen may be out of date. `subject` names what was not loaded. */
+export const reloadWarning = (subject: string, id: string) => toast.warning(`Changes saved, but the latest ${subject} could not be loaded. Refresh the page.`, { id });

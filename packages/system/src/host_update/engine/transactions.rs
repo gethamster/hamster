@@ -178,7 +178,9 @@ impl Engine<'_> {
         let held = if planned.no_change {
             None
         } else {
-            self.host.hold(&release.catalog)?
+            self.host
+                .hold(&release.catalog, &planned.services)?
+                .map(|hold| hold.to_string())
         };
         Ok(
             json!({"release_id":planned.release_id,"selected":planned.selected,"artifacts":planned.artifacts,"versions":release.release.artifacts.iter().map(|(id,p)|(id, &p.version)).collect::<BTreeMap<_,_>>(),"services":planned.services,"retired_services":planned.retired,"catalog_sha256":planned.catalog_sha256,"no_change":planned.no_change,"held":held}),
@@ -323,9 +325,7 @@ impl Engine<'_> {
                 json!({"status":"ready","changed":false,"release_id":resolved.release.release_id,"cleanup_held":cleanup_held}),
             );
         }
-        if let Some(reason) = self.host.hold(&resolved.catalog)? {
-            anyhow::bail!(reason);
-        }
+        self.admit(&resolved.catalog, &plan.services)?;
         self.verify_receipt(
             before
                 .current
@@ -340,6 +340,8 @@ impl Engine<'_> {
             &proposed.artifacts,
             &self.config.release_dir,
         )?;
+        // A download can take minutes; a hold that began meanwhile still stops nothing.
+        self.admit(&resolved.catalog, &plan.services)?;
         let journal = Journal {
             schema_version: 1,
             operation_id: uuid::Uuid::new_v4().to_string(),
@@ -352,6 +354,15 @@ impl Engine<'_> {
         };
         self.state.write("journal.json", &journal)?;
         self.finish_journal(&journal, &path)
+    }
+    /// Refuse to proceed while the host holds this update. A wait stays typed so
+    /// Settings can tell it from a failure; a block keeps its plain reason.
+    fn admit(&self, catalog: &Value, services: &[String]) -> Result<()> {
+        match self.host.hold(catalog, services)? {
+            None => Ok(()),
+            Some(Hold::Block(reason)) => anyhow::bail!(reason),
+            Some(wait) => Err(wait.into()),
+        }
     }
     fn bind_observation(
         selection: &mut Selection,
