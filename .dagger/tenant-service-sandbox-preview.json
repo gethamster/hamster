@@ -19,6 +19,7 @@
     ".dagger",
     ".dockerignore",
     "LICENSE",
+    "apps/agent/extensions/service-lifecycle",
     "apps/studio/web/package-lock.json",
     "apps/studio/web/package.json",
     "apps/studio/web/src",

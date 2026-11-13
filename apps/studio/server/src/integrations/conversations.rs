@@ -1,5 +1,5 @@
 use super::{
-    clients::{Clients, json_response},
+    clients::{self, Clients, json_response},
     operations,
 };
 use crate::{
@@ -20,6 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
 use std::time::Duration;
+use system_service_lifecycle::wait::{Backoff, Wait, proxy_unreached};
 use uuid::Uuid;
 
 pub(super) mod admission;
@@ -709,6 +710,7 @@ async fn send_scoped(
             "Enter a message of at most 32,000 bytes.".into(),
         ));
     }
+    let wait = agent_wait(&origin);
     let source_kind = match origin {
         MessageOrigin::Ordinary(kind) => kind,
         MessageOrigin::Team => "external_agent",
@@ -767,7 +769,10 @@ async fn send_scoped(
             provenance,
             source_kind,
             legacy_reservation,
-            operations::Dispatch::Direct,
+            Sending {
+                dispatch: operations::Dispatch::Direct,
+                wait,
+            },
         )
         .await
     }
@@ -805,7 +810,37 @@ enum Upstream {
     },
     /// The route did not verify Studio's signature; nothing was delivered.
     Unverified,
+    /// The agent did not receive the request; nothing was delivered.
+    Unreached,
+    /// The request was sent and no response arrived; the agent may have the message.
+    Lost,
 }
+
+/// Who waits for an agent that a message did not reach. A caller that is waiting for the
+/// answer (a member, an agent host) gets the shared wait here. Team deliveries and
+/// Studio's own messages already sit in a durable queue that sends them again, so they
+/// are not also held here: one unreachable agent would stall every other delivery.
+fn agent_wait(origin: &MessageOrigin) -> Option<Wait> {
+    match origin {
+        MessageOrigin::Team | MessageOrigin::Ordinary("system") => None,
+        MessageOrigin::Ordinary(_) => Some(Wait::CALLER),
+    }
+}
+
+/// How one message is dispatched, and who waits for an agent it did not reach.
+#[derive(Clone, Copy)]
+struct Sending {
+    dispatch: operations::Dispatch,
+    /// `None` when a durable queue sends the message again; see [`agent_wait`].
+    wait: Option<Wait>,
+}
+
+/// Sends one message, with the session and route repairs a first attempt can need.
+///
+/// With `wait`, an agent that is restarting or being replaced is waited out: a request
+/// that found no agent, or whose response was lost, is sent again after a pause. Every
+/// send carries its delivery or operation ID, so the agent accepts a repeat once. Each
+/// attempt runs in its own transaction, so the wait holds no lock.
 async fn send_upstream(
     state: &AppState,
     actor: Uuid,
@@ -815,10 +850,12 @@ async fn send_upstream(
     provenance: Option<&Value>,
     source_kind: &str,
     legacy_reservation: bool,
-    dispatch: operations::Dispatch,
+    sending: Sending,
 ) -> AppResult<Value> {
+    let Sending { dispatch, wait } = sending;
     let mut conversation = conversation.clone();
     let (mut restored, mut rerouted) = (false, false);
+    let mut backoff = wait.map(Backoff::start);
     loop {
         let attempt = send_upstream_once(
             state,
@@ -848,6 +885,22 @@ async fn send_upstream(
             Upstream::Unverified => {
                 reroute(state, actor, &mut conversation, rerouted).await?;
                 rerouted = true;
+            }
+            outcome @ (Upstream::Unreached | Upstream::Lost) => {
+                let waited = match backoff.as_mut() {
+                    Some(backoff) => backoff.pause().await,
+                    None => false,
+                };
+                if !waited {
+                    return Err(match outcome {
+                        Upstream::Unreached => AppError::AgentUnreachable,
+                        _ => clients::Transport::Lost.into(),
+                    });
+                }
+                tracing::info!(
+                    conversation = %conversation.id,
+                    "Agent did not answer a delivery; sending it again"
+                );
             }
         }
     }
@@ -1031,6 +1084,8 @@ async fn send_upstream_once(
             let receipt = match deliver(warm).await? {
                 Delivery::Receipt(receipt) => receipt,
                 Delivery::Unverified => return Ok(Upstream::Unverified),
+                Delivery::Unreached => return Ok(Upstream::Unreached),
+                Delivery::Lost => return Ok(Upstream::Lost),
             };
             let session = receipt["sessionId"]
                 .as_str()
@@ -1132,6 +1187,8 @@ async fn send_upstream_once(
         other => match other? {
             Delivery::Receipt(receipt) => receipt,
             Delivery::Unverified => return Ok(Upstream::Unverified),
+            Delivery::Unreached => return Ok(Upstream::Unreached),
+            Delivery::Lost => return Ok(Upstream::Lost),
         },
     };
     let returned = receipt["sessionId"].as_str().ok_or_else(|| {
@@ -1187,6 +1244,11 @@ enum Delivery {
     /// 401: the owner's ingress or the agent did not verify Studio's signature against the
     /// generation it serves, so nothing was delivered.
     Unverified,
+    /// No connection was made, or the relay in front of the agent answered 502, 503 or
+    /// 504 because it had no agent to give the request to. Nothing was delivered.
+    Unreached,
+    /// The request was sent and no response arrived.
+    Lost,
 }
 
 async fn deliver_within(
@@ -1201,18 +1263,27 @@ async fn deliver_within(
         let attempt = request
             .try_clone()
             .ok_or_else(|| AppError::Unavailable("The agent request cannot be resent.".into()))?;
-        let response = attempt.send().await;
-        let unverified = response
-            .as_ref()
-            .is_ok_and(|response| response.status() == reqwest::StatusCode::UNAUTHORIZED);
-        match json_response(response).await {
+        let (status, bytes) = match clients::receive(attempt.send().await).await {
+            Ok(response) => response,
+            Err(clients::Transport::Unreached) => return Ok(Delivery::Unreached),
+            Err(clients::Transport::Lost) => return Ok(Delivery::Lost),
+            Err(other) => return Err(other.into()),
+        };
+        match clients::interpret(status, &bytes) {
             Err(AppError::AgentSessionStarting)
                 if tokio::time::Instant::now() + delay < deadline =>
             {
                 tokio::time::sleep(delay).await;
                 delay = (delay * 2).min(MAX_DELAY);
             }
-            Err(AppError::Forbidden) if unverified => return Ok(Delivery::Unverified),
+            Err(AppError::Forbidden) if status == reqwest::StatusCode::UNAUTHORIZED => {
+                return Ok(Delivery::Unverified);
+            }
+            // `interpret` has already read the owner's own "route not ready" 503 as a
+            // starting session; what is left of these statuses is a relay with no agent.
+            Err(AppError::Unavailable(_)) if proxy_unreached(status.as_u16()) => {
+                return Ok(Delivery::Unreached);
+            }
             other => return other.map(Delivery::Receipt),
         }
     }
@@ -1580,6 +1651,48 @@ mod delivery_tests {
         );
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (format!("http://{address}/"), attempts, server)
+    }
+
+    /// An agent that is restarting did not receive the message: nothing listens on its
+    /// port, or the relay in front of it has no agent to give the request to. That is
+    /// told apart from the agent's own failure, which may have delivered the message.
+    #[tokio::test]
+    async fn an_agent_that_is_not_there_did_not_receive_the_message() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed = format!("http://{}/", listener.local_addr().unwrap());
+        drop(listener);
+        let request = reqwest::Client::new()
+            .post(closed)
+            .json(&json!({"message":"hello","deliveryId":"actor:operation"}));
+        assert!(matches!(deliver(request).await, Ok(Delivery::Unreached)));
+
+        for status in [
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::GATEWAY_TIMEOUT,
+        ] {
+            let (url, attempts, server) = refusing_owner(0, status).await;
+            let request = reqwest::Client::new()
+                .post(url)
+                .json(&json!({"message":"hello","deliveryId":"actor:operation"}));
+            assert!(
+                matches!(deliver(request).await, Ok(Delivery::Unreached)),
+                "{status}"
+            );
+            // The caller that owns the wait sends it again, not this attempt.
+            assert_eq!(attempts.load(Ordering::SeqCst), 1);
+            server.abort();
+        }
+
+        let (url, _, server) = refusing_owner(0, StatusCode::INTERNAL_SERVER_ERROR).await;
+        let request = reqwest::Client::new()
+            .post(url)
+            .json(&json!({"message":"hello","deliveryId":"actor:operation"}));
+        assert!(matches!(
+            deliver(request).await,
+            Err(AppError::Unavailable(_))
+        ));
+        server.abort();
     }
 
     /// The owner published the sandbox's next generation under the same route while

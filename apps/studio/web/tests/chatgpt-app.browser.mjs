@@ -56,9 +56,9 @@ const CLAUDE_CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
 const VIEW_VERSION = (await readFile(new URL('../chatgpt-view-version', import.meta.url), 'utf8')).trim();
 const VIEW_URI = `ui://supabuild/view-${VIEW_VERSION}.html`;
 const ASSETS = `${origin}/chatgpt/${VIEW_VERSION}`;
-const PATH_TOOLS = ['read', 'search', 'create', 'update', 'message', 'delete'];
-/** Model tools beside the path tools: agents report tool problems with `submit_feedback`. */
-const MODEL_TOOLS = [...PATH_TOOLS, 'submit_feedback'];
+const PATH_TOOLS = ['read', 'search', 'create', 'update', 'message'];
+/** Model tools beside the cards: the path tools alone. Tool problems are `create feedback/tools`. */
+const MODEL_TOOLS = [...PATH_TOOLS];
 /** Each card tool's own title, the noun a result's `_meta` heads the card with (`Card::title`); `tools/list` titles
  * the tool itself as an action instead. */
 const CARD_TITLES = {
@@ -383,7 +383,7 @@ async function checkSurface(token) {
   const { tools: listed } = await rpc(token, 'tools/list');
   const tools = appOnly(listed, 'ChatGPT');
   const cards = tools.filter(tool => tool._meta?.ui?.resourceUri === VIEW_URI);
-  assert.deepEqual(tools.filter(tool => !cards.includes(tool)).map(tool => tool.name).sort(), [...MODEL_TOOLS].sort(), 'A ChatGPT connection keeps the six path tools and submit_feedback.');
+  assert.deepEqual(tools.filter(tool => !cards.includes(tool)).map(tool => tool.name).sort(), [...MODEL_TOOLS].sort(), 'A ChatGPT connection keeps the six path tools.');
   assert.equal(cards.length, 7, 'A ChatGPT connection adds seven card tools.');
   for (const tool of cards) {
     assert.deepEqual(tool._meta?.ui?.visibility, ['model', 'app'], `${tool.name} visibility`);
@@ -392,7 +392,7 @@ async function checkSurface(token) {
     for (const hint of ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint']) {
       assert.equal(typeof tool.annotations?.[hint], 'boolean', `${tool.name} ${hint}`);
     }
-    assert.equal(tool.outputSchema?.type, 'object', `${tool.name} outputSchema`);
+    assert.equal(tool.outputSchema, undefined, `${tool.name} lists no outputSchema`);
   }
   assert.deepEqual(tools.find(tool => tool.name === 'open_decisions')._meta['openai/ui']?.entrypoints, [{ type: 'global' }, { type: 'thread' }]);
   assert.equal(tools.find(tool => tool.name === 'capture').annotations.readOnlyHint, false);

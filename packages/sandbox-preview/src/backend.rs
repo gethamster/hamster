@@ -439,15 +439,16 @@ pub(crate) fn verify_sandbox(tenant: &Tenant, target: &Target, sandbox: &Sandbox
         .and_then(|spec| spec.template.as_ref())
         .map(|template| template.image.as_str());
     let provenance = sandbox.created_from_workload_template.as_ref();
-    let enrolled = image.zip(provenance).is_some_and(|(image, provenance)| {
-        tenant.workload_matches(image, &provenance.name, &provenance.resource_version)
-    });
     let placed = match &target.owner_binding {
-        // UUID equality pins the sandbox; provenance pins what it runs.
+        // UUID equality pins the sandbox; provenance and the enrolled repository
+        // of its owner template pin what it runs, at any build's digest.
         Some(owner) => {
             id == owner.sandbox_id
                 && match provenance {
-                    Some(provenance) if provenance.name == owner.workload_template => enrolled,
+                    Some(provenance) if provenance.name == owner.workload_template => image
+                        .is_some_and(|image| {
+                            tenant.owner_image_matches(&owner.workload_template, image)
+                        }),
                     // A thread sandbox placed from its project's template
                     // (`snap-<first 14 hex>`, Access's rule) carries that name and a
                     // per-project version instead.
@@ -461,10 +462,13 @@ pub(crate) fn verify_sandbox(tenant: &Tenant, target: &Target, sandbox: &Sandbox
                     _ => false,
                 }
         }
+        // A generic sandbox has only its creator's conversation label, so it must
+        // run one exact enrolled image/template/version tuple.
         None => {
-            enrolled
-                && meta.labels.get("system.horde.sh/conversation")
-                    == Some(&target.conversation.to_string())
+            image.zip(provenance).is_some_and(|(image, provenance)| {
+                tenant.workload_matches(image, &provenance.name, &provenance.resource_version)
+            }) && meta.labels.get("system.horde.sh/conversation")
+                == Some(&target.conversation.to_string())
         }
     };
     if meta.name != target.sandbox
