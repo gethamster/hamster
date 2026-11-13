@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
-import { toastWith } from './toasts.mjs';
+import { noToast, toastGone, toastWith } from './toasts.mjs';
 
 const server = await createServer({root:fileURLToPath(new URL('..',import.meta.url)),server:{host:'127.0.0.1',port:0}});
 await server.listen();
@@ -51,6 +51,7 @@ await page.route('**/api/v1/projects/*/knowledge/**',async route=>{
 const change={id:id(90),termId:id(6),operation:'create',origin:'agent',summary:{preferred:'Project',definition:'The shared meaning of a project.'},evidenceCount:0,at:'2026-11-11T00:00:00Z',by:'System vocabulary'};
 await page.route(url=>url.pathname.startsWith('/api/v1/projects/')&&url.pathname.includes('/vocabulary'),route=>{
   const url=new URL(route.request().url());
+  if(route.request().method()==='POST'&&actionStatus===503)return reply(route,{error:'The change may have been saved. Refresh the page before trying again.'},503);
   if(route.request().method()==='POST')return actionStatus===200?reply(route,{}):reply(route,{error:'This term changed since you opened it. Refresh the page.'},actionStatus);
   if(feedStatus!==200)return reply(route,feedStatus===403?{error:'You don’t have access to this. Ask an organization admin for access.'}:{},feedStatus);
   if(url.pathname.endsWith('/changes'))return reply(route,{changes:[change],canEdit:true});
@@ -163,7 +164,7 @@ try{
   listStatus=503;
   await page.getByRole('button',{name:'Use as guidance',exact:true}).click();
   await page.getByRole('button',{name:'Guidance',exact:true}).waitFor();
-  const knowledgeReload=toastWith(page, 'Changes saved, but the latest knowledge could not be loaded. Refresh to see it.');
+  const knowledgeReload=toastWith(page, 'Changes saved, but the latest knowledge could not be loaded. Refresh the page.');
   await knowledgeReload.waitFor();
   assert.equal(await knowledgeReload.locator('[data-description]').innerText(),'Studio is temporarily unavailable (503). Try again in a few minutes.');
   assert.equal(await decisionAlert.count(),0,'a recorded decision clears the earlier failure');
@@ -179,7 +180,7 @@ try{
   await knowledgeReload.waitFor();
   await painted();
   assert.equal(await page.locator('[data-sonner-toast][data-removed="false"]').count(),1,'a decision whose reloads fail shows one toast');
-  assert.equal(await liveToastWith('Changes saved, but the latest knowledge could not be loaded. Refresh to see it.').count(),1,'the one toast is the reload warning');
+  assert.equal(await liveToastWith('Changes saved, but the latest knowledge could not be loaded. Refresh the page.').count(),1,'the one toast is the reload warning');
   assert.equal(await knowledgeReload.locator('[data-description]').innerText(),'Documents are being reindexed. Try again in a minute.');
   listStatus=200;docStatus=200;
   await page.getByRole('button',{name:'Knowledge',exact:true}).click();
@@ -239,6 +240,13 @@ try{
   await page.getByRole('button',{name:'Close vocabulary changes',exact:true}).click();
   await page.getByRole('button',{name:'Vocabulary changed',exact:true}).click();
   await feedItem.waitFor();
+  // An action whose outcome is not known says so above the feed, never in a toast; the next action clears it.
+  // The earlier steps' toasts expire first, so any toast seen is this action's.
+  await toastGone(page,'',{timeout:6000});
+  actionStatus=503;
+  await notATerm.click();
+  await feed.locator('.uncertain-line[role="alert"]').filter({hasText:'The change may have been saved.'}).waitFor();
+  await noToast(page,'an action whose outcome is not known shows inline, not in a toast');
   // An action that fails toasts and leaves no inline alert.
   actionStatus=409;
   await notATerm.click();
@@ -270,7 +278,7 @@ try{
   const failedReload=page.waitForResponse(response=>response.url().includes('/vocabulary/changes')&&response.status()===503);
   await notATerm.click();
   await failedReload;
-  const vocabularyReload=toastWith(page, 'Change saved, but the latest vocabulary changes could not be loaded. Refresh to see them.');
+  const vocabularyReload=toastWith(page, 'Changes saved, but the latest vocabulary changes could not be loaded. Refresh the page.');
   await vocabularyReload.waitFor();
   assert.equal(await vocabularyReload.locator('[data-description]').innerText(),'Studio is temporarily unavailable (503). Try again in a few minutes.');
   assert.equal(await feed.getByRole('listitem').count(),entriesBefore,'a failed reload adds no entry the server did not return');

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { createServer } from "vite";
-import { toastWith } from "./toasts.mjs";
+import { noToast, toastWith } from "./toasts.mjs";
 
 const server = await createServer({ root: fileURLToPath(new URL("..", import.meta.url)), server: { host: "127.0.0.1", port: 0 } });
 await server.listen();
@@ -47,6 +47,8 @@ let failWork = false;
 let failReloads = false;
 let refuseClose = false;
 let failStart = false;
+let uncertainStart = false;
+let uncertainInvestigate = false;
 const failure = (route, status, error) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify({ error }) });
 const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 const listPanel = page.locator('[data-panel-id="list"]');
@@ -108,6 +110,7 @@ await page.route(url => url.pathname.startsWith(base), async route => {
       assert.equal(input.evidence.group_by, "service.name");
       assert.equal(input.evidence.aggregation, "p99");
       assert.equal(route.request().headers()["x-studio-csrf"], "fixture");
+      if (uncertainInvestigate) return failure(route, 504, "The investigation request may have gone through. Check the suggestions before asking again.");
       if (failInvestigate) return failure(route, 500, "The investigation could not start.");
       proposal = suggestion;
       return reply(route, suggestion);
@@ -117,6 +120,7 @@ await page.route(url => url.pathname.startsWith(base), async route => {
       return reply(route, { items: proposal ? [proposal] : [] });
     case "/suggestions/suggestion-1/start":
       assert.match(route.request().postDataJSON().operationId, /^[a-f0-9-]{36}$/);
+      if (uncertainStart) return failure(route, 503, "The thread may have started. Check the suggestions before starting it again.");
       if (failStart) return failure(route, 500, "The thread could not start.");
       proposal = { ...suggestion, status: "started", thread_id: "thread-1" };
       return reply(route, proposal);
@@ -237,6 +241,12 @@ try {
   await page.getByRole("option", { name: "Service", exact: true }).click();
   await chart.waitFor();
   assert.equal(metricRequests.at(-1).group_by, "service.name");
+  // An investigation whose outcome is not known says so in the detail panel, never in a toast; the next request clears it.
+  uncertainInvestigate = true;
+  await page.getByRole("button", { name: "Investigate", exact: true }).click();
+  await detailPanel.locator('.uncertain-line[role="alert"]').filter({ hasText: "The investigation request may have gone through." }).waitFor();
+  await noToast(page, "an investigation whose outcome is not known shows inline, not in a toast");
+  uncertainInvestigate = false;
   failInvestigate = true;
   await page.getByRole("button", { name: "Investigate", exact: true }).click();
   const investigateToast = toastWith(page, "The investigation could not start.");
@@ -255,11 +265,19 @@ try {
   await detailPanel.getByRole("alert").filter({ hasText: "Suggestions could not load." }).waitFor();
   assert.equal(await detailPanel.getByRole("button", { name: "Start Thread", exact: true }).count(), 1, "a failed first suggestions read keeps the suggestion just created and its Start Thread");
   failSuggestions = 0;
+  // A Start Thread whose outcome is not known says so in the suggestion, never in a toast; the next start clears it.
+  uncertainStart = true;
+  await page.getByRole("button", { name: "Start Thread", exact: true }).click();
+  const startUncertain = detailPanel.locator('li .uncertain-line[role="alert"]').filter({ hasText: "The thread may have started." });
+  await startUncertain.waitFor();
+  await noToast(page, "a Start Thread whose outcome is not known shows inline, not in a toast");
+  uncertainStart = false;
   // A failed Start Thread toasts; the next successful start dismisses that toast before its own timer would.
   failStart = true;
   await page.getByRole("button", { name: "Start Thread", exact: true }).click();
   const startFailure = page.locator('[data-sonner-toast][data-removed="false"]').filter({ hasText: "The thread could not start." });
   await startFailure.waitFor();
+  assert.equal(await startUncertain.count(), 0, "the next Start Thread clears the line about the last one");
   failStart = false;
   const started = page.waitForResponse(response => response.url().endsWith(`${base}/suggestions/suggestion-1/start`) && response.status() === 200);
   await page.getByRole("button", { name: "Start Thread", exact: true }).click();
@@ -316,9 +334,9 @@ try {
   ].map(matches => page.waitForResponse(response => matches(response) && response.status() === 500));
   await detailPanel.getByRole("button", { name: "Close incident", exact: true }).click();
   await Promise.all(failedReloads);
-  const closedReload = toastWith(page, "Incident closed, but the latest incident could not be loaded. Refresh to see it.");
+  const closedReload = toastWith(page, "Changes saved, but the latest incident could not be loaded. Refresh the page.");
   await closedReload.waitFor();
-  assert.equal(await toastWith(page, "Incident closed, but").count(), 1, "the failed reloads after a close make one toast");
+  assert.equal(await toastWith(page, "the latest incident could not be loaded").count(), 1, "the failed reloads after a close make one toast");
   assert.equal(await closedReload.getAttribute("data-type"), "warning", "a failed reload after a close warns rather than errors");
   assert.match(await closedReload.locator("[data-description]").innerText(), /Incidents could not reload\./, "the reload warning keeps the server's reason");
   await painted();
@@ -329,7 +347,7 @@ try {
   const failedPersonRetry = page.waitForResponse(response => response.url().endsWith(`${base}/incidents/incident-1/work`) && response.status() === 500);
   await detailPanel.getByRole("button", { name: "Retry", exact: true }).click();
   await failedPersonRetry;
-  const retryFailure = toastWith(page, "Incidents could not reload.").filter({ hasNotText: "Incident closed, but" });
+  const retryFailure = toastWith(page, "Incidents could not reload.").filter({ hasNotText: "the latest incident could not be loaded" });
   await retryFailure.waitFor();
   await painted();
   assert.equal(await retryFailure.getAttribute("data-type"), "error", "a failed Retry after a close errors");

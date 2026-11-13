@@ -300,7 +300,7 @@ try {
  const failedReload=page.waitForResponse(response=>response.url().endsWith('/releases/changes')&&response.status()===503);
  await page.getByRole('button',{name:'Accept',exact:true}).click();
  await failedReload;
- const acceptedReload=toastWith(page, 'Accepted, but the latest changes could not be loaded. Refresh to see them.');
+ const acceptedReload=toastWith(page, 'Changes saved, but the latest changes could not be loaded. Refresh the page.');
  await acceptedReload.waitFor();
  assert.equal(await acceptedReload.getAttribute('data-type'),'warning','a failed reload after Accept warns rather than errors');
  assert.match(await acceptedReload.locator('[data-description]').innerText(),/Source is temporarily unavailable\./,'the reload warning keeps the server’s reason');

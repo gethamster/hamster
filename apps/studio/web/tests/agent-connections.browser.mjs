@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
-import { toastWith } from './toasts.mjs';
+import { noToast, toastWith } from './toasts.mjs';
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
@@ -48,7 +48,8 @@ await page.route('**/api/v1/agent-connections/agent-1/webhook', route => route.r
 
 let outbound = { status: 200, body: { requests: [{ id: 'out-1', label: 'Example service', credentialOwnerId: 'owner', state: 'verified', verified: true, challengeUrl: '/api/v1/outbound-connections/out-1/challenge' }] } };
 await page.route('**/api/v1/conversations/conversation-1/outbound-connections', route => reply(route, outbound.body, outbound.status));
-await page.route('**/api/v1/outbound-connections/out-1/challenge', route => reply(route, { error: 'Fixture revoke refused' }, 409));
+let challenge = { status: 409, body: { error: 'Fixture revoke refused' } };
+await page.route('**/api/v1/outbound-connections/out-1/challenge', route => reply(route, challenge.body, challenge.status));
 
 try {
   // A first load that fails shows its reason in place of the list, with Try again.
@@ -71,7 +72,7 @@ try {
   await reloadWarning.waitFor();
   assert.equal(await reloadWarning.getAttribute('data-type'), 'warning', 'A failed reload after a revoke warns; it is not an error.');
   assert.equal(await row.count(), 0, 'The revoked row leaves the list although the reload failed.');
-  assert.equal(await toastWith(page, 'Fixture list reload failure').count() + await toastWith(page, 'Couldn\'t revoke').count(), 0, 'Only the one warning: no reload error, no revoke failure.');
+  assert.equal(await toastWith(page, 'Fixture list reload failure').filter({ hasNotText: 'Changes saved' }).count() + await toastWith(page, 'Couldn\'t revoke').count(), 0, 'Only the one warning: no reload error, no revoke failure.');
   list = { status: 200, body: listed };
   await poll();
   await row.waitFor();
@@ -172,9 +173,19 @@ try {
   const requests = page.getByRole('list', { name: 'Connection requests', exact: true });
   const service = requests.getByText('Example service', { exact: true });
   await service.waitFor();
+  // A revoke whose outcome is not known closes the confirmation and says so in its row, never in a toast; the next revoke clears it.
+  challenge = { status: 503, body: { error: 'The revoke may have gone through. Reload before revoking again.' } };
+  await requests.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await page.getByRole('region', { name: 'Revoke Example service', exact: true }).getByRole('button', { name: 'Revoke', exact: true }).click();
+  const revokeUncertain = requests.getByRole('listitem').filter({ hasText: 'Example service' }).locator('.uncertain-line[role="alert"]').filter({ hasText: challenge.body.error });
+  await revokeUncertain.waitFor();
+  assert.equal(await page.getByRole('region', { name: 'Revoke Example service', exact: true }).count(), 0, 'A revoke whose outcome is not known closes its confirmation.');
+  await noToast(page, 'A revoke whose outcome is not known shows inline, not in a toast');
+  challenge = { status: 409, body: { error: 'Fixture revoke refused' } };
   await requests.getByRole('button', { name: 'Revoke', exact: true }).click();
   await page.getByRole('region', { name: 'Revoke Example service', exact: true }).getByRole('button', { name: 'Revoke', exact: true }).click();
   await toastWith(page, 'Fixture revoke refused').waitFor();
+  assert.equal(await revokeUncertain.count(), 0, 'The next revoke clears the line about the last one.');
   assert.equal(await alertWith('Fixture revoke refused').count(), 0, 'A failed revoke leaves no inline alert.');
   await page.getByRole('region', { name: 'Revoke Example service', exact: true }).getByRole('button', { name: 'Cancel', exact: true }).click();
 
