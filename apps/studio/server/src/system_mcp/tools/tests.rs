@@ -1971,6 +1971,31 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
     ));
     assert!(recovery(&reply, unavailable()).contains("repeating it has no further effect"));
     assert!(recovery(&ask, AppError::Forbidden).contains("reconnect"));
+    // A retry refused because the thread owner's account is inactive is the thread's state:
+    // a conflict that names it, never the caller's sign-in and its reconnect step.
+    let retry = call(
+        Verb::Create,
+        &format!("threads/{T}/deliveries/{D}/retries?key=r-1"),
+        None,
+    );
+    let owner_inactive = outcome(
+        &retry,
+        Err(AppError::Conflict(crate::team_work::OWNER_INACTIVE.into())),
+    );
+    let error = &owner_inactive["structuredContent"]["error"];
+    assert_eq!(
+        (&error["code"], &error["message"], &error["retryable"]),
+        (
+            &json!("conflict"),
+            &json!(crate::team_work::OWNER_INACTIVE),
+            &json!(false)
+        )
+    );
+    assert!(
+        !error["recovery"].as_str().unwrap().contains("Reconnect"),
+        "{error}"
+    );
+    assert!(recovery(&retry, AppError::Unauthorized).contains("Reconnect"));
     assert!(
         recovery(
             &steer,

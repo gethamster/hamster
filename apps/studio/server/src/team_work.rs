@@ -521,7 +521,7 @@ pub(crate) async fn external(
             // Reconciling an authority block is exactly these checks: the retrying member
             // may execute the thread, and the owner's grant is active and still authorized.
             // Delivery re-checks both on every attempt, so a block that is still real recurs.
-            let owner = thread_grant(state, owner_id, thread).await?;
+            let owner = owner_grant(state, owner_id, thread).await?;
             authorize(state, &owner, thread, "execute").await?;
             let work = sqlx::query(
                 "SELECT state,conversation_id FROM team_work WHERE thread_id=$1 FOR UPDATE",
@@ -595,12 +595,12 @@ pub(crate) async fn external(
                 .await?;
         }
     } else if operation == "team.answer" {
-        let owner_grant: Uuid =
+        let owner_id: Uuid =
             sqlx::query_scalar("SELECT grant_id FROM team_work WHERE thread_id=$1")
                 .bind(thread)
                 .fetch_one(&mut *tx)
                 .await?;
-        let owner = thread_grant(state, owner_grant, thread).await?;
+        let owner = owner_grant(state, owner_id, thread).await?;
         authorize(state, &owner, thread, "execute").await?;
         let question = id(args, "questionId")?;
         let answer = text(args, "answer", 10000)?;
@@ -846,15 +846,9 @@ pub(crate) async fn takes_composer_message(
             message_committed: false,
         });
     }
-    // The owner's lapsed client grant is the thread's state, not this member's sign-in.
-    queue_follow_up(state, &mut tx, actor, org, None, thread, op, message)
-        .await
-        .map_err(|error| match error {
-            AppError::Unauthorized => AppError::Conflict(
-                "The client that started this delivery is no longer connected. Its owner must reconnect it before the delivery can take messages.".into(),
-            ),
-            error => error,
-        })?;
+    // The owner's lapsed connection is the thread's state, not this member's sign-in
+    // (`owner_grant`).
+    queue_follow_up(state, &mut tx, actor, org, None, thread, op, message).await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -933,7 +927,7 @@ async fn queue_follow_up(
         .bind(thread)
         .fetch_one(&mut **tx)
         .await?;
-    let owner = thread_grant(state, owner_id, thread).await?;
+    let owner = owner_grant(state, owner_id, thread).await?;
     authorize(state, &owner, thread, "execute").await?;
     if let Some(prior) = sqlx::query("SELECT text,origin_grant_id FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id=$2 AND operation_id=$3")
         .bind(thread).bind(actor).bind(op).fetch_optional(&mut **tx).await? {
@@ -1874,10 +1868,18 @@ async fn withdraw_if_stopped(
 }
 
 /// Progress of work blocked on its authority or session: a member's `team.retry` reconciles it.
-const AUTHORITY_BLOCKED: &str = "Continuation requires renewed authority or session reconciliation.";
+const AUTHORITY_BLOCKED: &str =
+    "Continuation requires renewed authority or session reconciliation.";
 /// Progress of work whose starting connection ended for good (revoked, expired, or its home
 /// project archived): no connection comes back under its id, so no retry can continue it.
 const CONNECTION_ENDED: &str = "The connection that started this thread has ended, so the thread cannot continue. Start new work to continue it.";
+/// Refusal for a thread whose starting member's account is inactive: their connection
+/// stays, but nothing it started runs until the account is active again.
+pub(crate) const OWNER_INACTIVE: &str = "The member who started this thread has an inactive account, so the thread cannot continue. Ask your instance operator to reactivate it.";
+/// A connection `c`, with its home project `p`, that can still come back under its id: it
+/// was not revoked, has not expired and its home project is not archived.
+const CONNECTION_LIVE: &str =
+    "c.revoked_at IS NULL AND c.expires_at>now() AND p.archived_at IS NULL";
 /// What a member's retry sends the agent after its owner's access lapsed and came back.
 const LAPSE_CONTINUATION: &str = "System paused this thread's work because the access of the member who started it lapsed. A member retried it once access returned. Continue from where you stopped in this conversation's history; do not repeat steps you already finished.";
 
@@ -1890,13 +1892,17 @@ async fn record_owner_lapse(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
 ) -> AppResult<()> {
-    let ended: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM team_work w JOIN agent_connections c ON c.id=w.grant_id JOIN projects p ON p.id=c.project_id WHERE w.thread_id=$1 AND c.revoked_at IS NULL AND c.expires_at>now() AND p.archived_at IS NULL)")
+    let ended: bool = sqlx::query_scalar(&format!("SELECT NOT EXISTS(SELECT 1 FROM team_work w JOIN agent_connections c ON c.id=w.grant_id JOIN projects p ON p.id=c.project_id WHERE w.thread_id=$1 AND {CONNECTION_LIVE})"))
         .bind(thread)
         .fetch_one(&mut **tx)
         .await?;
     sqlx::query("UPDATE team_work SET progress=$2 WHERE thread_id=$1")
         .bind(thread)
-        .bind(if ended { CONNECTION_ENDED } else { AUTHORITY_BLOCKED })
+        .bind(if ended {
+            CONNECTION_ENDED
+        } else {
+            AUTHORITY_BLOCKED
+        })
         .execute(&mut **tx)
         .await?;
     if !ended {
@@ -1908,6 +1914,28 @@ async fn record_owner_lapse(
             .await?;
     }
     Ok(())
+}
+
+/// The thread owner's grant, checked for an operation a caller asked for. When the owner's
+/// connection no longer signs in, that is the thread's state, not the caller's sign-in: the
+/// caller's own grant was already checked. It is refused as a conflict that says why: the
+/// connection ended (the reason the thread's block records), or the owner's account is
+/// inactive.
+async fn owner_grant(state: &AppState, grant: Uuid, thread: Uuid) -> AppResult<Grant> {
+    match thread_grant(state, grant, thread).await {
+        Err(AppError::Unauthorized) => {
+            let state_of: Option<(bool, bool)> = sqlx::query_as(&format!("SELECT {CONNECTION_LIVE},u.active FROM agent_connections c JOIN projects p ON p.id=c.project_id JOIN users u ON u.id=c.actor_id WHERE c.id=$1"))
+                .bind(grant)
+                .fetch_optional(&state.pool)
+                .await?;
+            Err(match state_of {
+                Some((true, false)) => AppError::Conflict(OWNER_INACTIVE.into()),
+                Some((true, true)) => AppError::Unauthorized,
+                Some((false, _)) | None => AppError::Conflict(CONNECTION_ENDED.into()),
+            })
+        }
+        other => other,
+    }
 }
 
 /// The agent, or the relay in front of it, is restarting or being replaced. Nothing was
@@ -2478,11 +2506,11 @@ mod continuation_link_tests;
 mod delegation_tests;
 #[cfg(test)]
 mod delivery_tests;
-#[cfg(test)]
-mod owner_lapse_tests;
 pub(crate) mod knowledge_bundle;
 pub mod minion;
 pub mod oauth_vault;
+#[cfg(test)]
+mod owner_lapse_tests;
 pub mod workspace;
 
 /// The project's own names for what this work touches, for the delegation message:

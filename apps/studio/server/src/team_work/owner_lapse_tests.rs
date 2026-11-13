@@ -364,3 +364,63 @@ async fn postgres_a_connection_that_ended_names_no_retry() -> anyhow::Result<()>
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_member_retrying_for_an_inactive_owner_reads_why() -> anyhow::Result<()> {
+    probe("team_owner_inactive_retry", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let owner = f.owner_grant().await?;
+        // Another active member, the organization's admin, retries through their own client.
+        let project: Uuid =
+            sqlx::query_scalar("SELECT project_id FROM team_work WHERE thread_id=$1")
+                .bind(f.thread)
+                .fetch_one(&pool)
+                .await?;
+        let connection = Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Admin',$5,now()+interval '1 hour')")
+            .bind(connection).bind(f.admin).bind(f.org).bind(project).bind(Uuid::new_v4().to_string()).execute(&pool).await?;
+        let member = agent_access::home_grant(&f.state, connection).await?;
+        let owner_active = |active: bool| {
+            sqlx::query("UPDATE users SET active=$2 WHERE id=$1")
+                .bind(f.owner)
+                .bind(active)
+        };
+        owner_active(false).execute(&pool).await?;
+        reconcile_one(&f.state).await?;
+        let delivery = f.continuations().await?[0].0;
+        let retry = json!({"threadId":f.thread,"deliveryId":delivery,"operationId":"member-retry"});
+        let retries = || {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM team_delivery_retries WHERE thread_id=$1",
+            )
+            .bind(f.thread)
+        };
+
+        // The member's own sign-in is fine, so the owner's inactive account is the thread's
+        // state: a conflict that says so, not 401 "Sign in to continue.".
+        match f.call(&member, "team.retry", retry.clone()).await {
+            Err(error @ AppError::Conflict(_)) => {
+                assert_eq!(error.to_string(), OWNER_INACTIVE);
+                let response = axum::response::IntoResponse::into_response(error);
+                assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(f.continuations().await?[0].1, "blocked");
+        assert_eq!(retries().fetch_one(&pool).await?, 0);
+        // The owner's own client is the one whose sign-in failed: it keeps the 401.
+        assert!(matches!(
+            f.call(&owner, "team.retry", retry.clone()).await,
+            Err(AppError::Unauthorized)
+        ));
+
+        // With the owner's account active again, the same call proceeds as before.
+        owner_active(true).execute(&pool).await?;
+        f.call(&member, "team.retry", retry).await?;
+        assert_eq!(f.continuations().await?[0].1, "queued");
+        assert_eq!(retries().fetch_one(&pool).await?, 1);
+        Ok(())
+    })
+    .await
+}
