@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { createActivityFixture, elapse, evidence, settle, staleSuffix, threadId, threadSnapshot, title, until } from './thread-activity-fixture.mjs';
+import { createActivityFixture, elapse, evidence, evidenceDirectory, settle, staleSuffix, threadId, threadSnapshot, title, until } from './thread-activity-fixture.mjs';
 import { noToast } from './toasts.mjs';
 
 const fixture = await createActivityFixture();
@@ -103,7 +103,7 @@ try {
   await refresh(snapshot({ kind: 'terminal', reason: 'completed', state: 'completed', stage: 'Execution complete', progress: '' }));
   await expectActivity(false, 'Execution complete');
   await evidence(page, 'list-completed.png');
-  console.log('PASS list active -> completed; real App list poll and screenshot evidence.');
+  console.log(`PASS list active -> completed through the real App list poll${evidenceDirectory ? `; captures: ${evidenceDirectory}` : ''}.`);
 
   await refresh(snapshot());
   await expectActivity(false, 'Execution complete');
