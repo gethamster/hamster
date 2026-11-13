@@ -74,7 +74,7 @@ pub(crate) fn hold(state: &Path, catalog: &Value) -> Result<Option<String>> {
 }
 
 /// Delay an update that restarts Studio while a provider sign-in is pending in it,
-/// because the sign-in exists only in Studio's memory. A release waits at most
+/// because the sign-in exists only in Studio's memory. Each wait lasts at most
 /// `LONGEST_SIGN_IN_HOLD` seconds from the first hold it saw. A check without a
 /// hold ends that wait, so a later sign-in gets its own. `None` admits the update.
 pub(crate) fn sign_in_hold(
