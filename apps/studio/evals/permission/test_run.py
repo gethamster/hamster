@@ -415,6 +415,16 @@ class RegradeFinalizeTests(unittest.TestCase):
                 self.finalize(path)
             self.assertFalse((self.out / "final-report.json").exists())
 
+    def test_regrade_checks_must_each_be_an_object_with_a_name_and_ok(self):
+        original = self.saved_run()
+        for checks in ([1], [{}], [{"name": "mechanical predicate"}], [{"ok": True}], [{"name": "x", "ok": "yes"}]):
+            with self.subTest(checks=checks):
+                path = self.regrade_file(original, checks=checks)
+                with self.assertRaisesRegex(ValueError, "each with a name and an ok"):
+                    self.finalize(path)
+                self.assertFalse((self.out / "final-report.json").exists())
+                path.unlink()
+
     def test_a_case_without_offline_regrade_refuses_the_flag(self):
         original = self.saved_run(case="PERM-02")
         with self.assertRaisesRegex(ValueError, "no offline re-grade"):
