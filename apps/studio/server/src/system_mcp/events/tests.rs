@@ -51,7 +51,7 @@ fn params(event: &str, arguments: Value, url: &str, secret: &str) -> Value {
     json!({"name": event, "arguments": arguments, "delivery": {"mode": "webhook", "url": url, "secret": secret}})
 }
 
-/// A subscriber callback: echoes verification challenges (unless told not to), counting them,
+/// A subscriber callback: records and echoes verification challenges (unless told not to),
 /// records every event and answers it with the next scripted status (200 once the script ends).
 #[derive(Clone, Default)]
 pub(super) struct Callback {
@@ -59,6 +59,7 @@ pub(super) struct Callback {
     statuses: Arc<Mutex<Vec<u16>>>,
     seen: Seen,
     pub(super) challenges: Arc<std::sync::atomic::AtomicUsize>,
+    pub(super) verifications: Seen,
 }
 
 async fn callback(
@@ -71,6 +72,11 @@ async fn callback(
         callback
             .challenges
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        callback
+            .verifications
+            .lock()
+            .unwrap()
+            .push((headers, body.clone(), raw.to_vec()));
         let challenge = if callback.echo {
             body["challenge"].clone()
         } else {
@@ -966,12 +972,38 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
         view.last_delivery_error.as_deref(),
         Some("Not delivered after retries. The webhook answered with a client error status.")
     );
+    // A thread-only failure does not yet establish that message delivery failed.
+    let thread_only_help = settings::help(&state, &owner).await?;
+    assert_eq!(
+        thread_only_help["messageDelivery"],
+        json!({"connection": "receiving", "member": "receiving"}),
+        "{thread_only_help}"
+    );
+    assert!(
+        thread_only_help.get("suggestion").is_none(),
+        "a healthy message subscription ends the offer: {thread_only_help}"
+    );
+    // Record the same outcome for the message subscription before checking its repair offer.
+    sqlx::query(
+        "UPDATE mcp_event_subscriptions SET last_delivery_error=$3 WHERE grant_id=$1 AND event=$2",
+    )
+    .bind(owner.id)
+    .bind(MESSAGE_UPDATED)
+    .bind(&view.last_delivery_error)
+    .execute(&pool)
+    .await?;
     let help = settings::help(&state, &owner).await?;
     assert_eq!(help["webhooks"][0]["setIn"], "studio");
     assert_eq!(help["webhooks"][0]["host"], "127.0.0.1");
-    assert!(
-        help.get("suggestion").is_none(),
-        "a held webhook ends the offer"
+    assert_eq!(
+        help["messageDelivery"],
+        json!({"connection": "failing", "member": "failing"}),
+        "{help}"
+    );
+    assert_eq!(
+        help["suggestion"]["ask"],
+        "Supabuild has a last delivery error for this connection. Teammates' messages may wait until you next use this bot. Do you want me to help repair message delivery?",
+        "a failing webhook must offer repair: {help}"
     );
 
     // The connection's own agent sets the same webhook through the MCP.
@@ -1000,6 +1032,161 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     mcp(&state, &owner, "webhook.remove", json!({})).await?;
     assert!(store::held(&pool, owner.id).await?.is_empty());
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_studio_message_webhook_retest_repairs_without_duplication() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("studio_message_repair", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Studio repair").await?;
+        let setup = settings::help(&state, &owner).await?;
+        let expected_setup = serde_json::to_vec(&setup["suggestion"])?;
+        let (url, callback) = listen(false).await;
+        let input = json!({"url":url,"authorization":"Bearer existing-key","events":[MESSAGE_UPDATED]});
+        mcp(&state, &owner, "webhook.save", input.clone()).await?;
+        sqlx::query("UPDATE mcp_event_subscriptions SET last_delivery_error='private receiver error' WHERE grant_id=$1")
+            .bind(owner.id).execute(&pool).await?;
+        let failing = settings::help(&state, &owner).await?;
+        assert_repair_procedure(&failing, "repair_webhook");
+        let before = store::held(&pool, owner.id).await?;
+        let read = mcp(&state, &owner, "webhook.get", json!({})).await?;
+        assert!(read["webhook"].is_object(), "{read}");
+        mcp(&state, &owner, "webhook.save", input).await?;
+        let seen = received(&callback, 2).await;
+        assert_eq!(seen[1].1["name"], "webhook.test");
+        let signing_secret: String = sqlx::query_scalar("SELECT secret FROM mcp_event_subscriptions WHERE grant_id=$1 AND event=$2")
+            .bind(owner.id).bind(MESSAGE_UPDATED).fetch_one(&pool).await?;
+        let timestamp: i64 = seen[1].0["webhook-timestamp"].to_str()?.parse()?;
+        assert_eq!(
+            seen[1].0["webhook-signature"].to_str()?,
+            Secret::parse(&signing_secret)?.sign(seen[1].1["eventId"].as_str().unwrap(), timestamp, &seen[1].2)
+        );
+        assert_eq!(seen[1].0["authorization"], "Bearer existing-key");
+        assert_eq!(store::held(&pool, owner.id).await?, before);
+        let repaired = settings::help(&state, &owner).await?;
+        assert_eq!(repaired["messageDelivery"]["connection"], "receiving");
+        assert!(repaired.get("suggestion").is_none(), "{repaired}");
+        mcp(&state, &owner, "webhook.remove", json!({})).await?;
+        let none = settings::help(&state, &owner).await?;
+        assert_eq!(none["messageDelivery"]["connection"], "none");
+        assert_eq!(serde_json::to_vec(&none["suggestion"])?, expected_setup);
+        assert_eq!(none["steps"], setup["steps"]);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_client_message_subscription_rechallenge_repairs_without_duplication()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("client_message_repair", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Client repair").await?;
+        let (url, callback) = listen(true).await;
+        let input = params(MESSAGE_UPDATED, json!({}), &url, &secret());
+        let initial = subscribe(&state, &owner, &input, &Sender::loopback()).await?;
+        let before = store::held(&pool, owner.id).await?;
+        sqlx::query("UPDATE mcp_event_subscriptions SET last_delivery_error='private callback error' WHERE grant_id=$1")
+            .bind(owner.id).execute(&pool).await?;
+        assert!(store::verification(&pool, owner.id, &url).await?.is_some());
+        let failing = settings::help(&state, &owner).await?;
+        assert_repair_procedure(&failing, "repair_message_subscription");
+        let refreshed = subscribe(&state, &owner, &input, &Sender::loopback()).await?;
+        assert_eq!(refreshed["id"], initial["id"]);
+        assert_eq!(callback.challenges.load(std::sync::atomic::Ordering::SeqCst), 2);
+        {
+            let verifications = callback.verifications.lock().unwrap();
+            assert_eq!(verifications.len(), 2);
+            let (headers, body, raw) = &verifications[1];
+            assert_eq!(body["type"], "verification");
+            assert_ne!(body["challenge"], verifications[0].1["challenge"]);
+            assert_eq!(headers[SUBSCRIPTION_HEADER].to_str()?, initial["id"].as_str().unwrap());
+            let timestamp: i64 = headers["webhook-timestamp"].to_str()?.parse()?;
+            assert_eq!(
+                headers["webhook-signature"].to_str()?,
+                Secret::parse(&secret())?.sign(headers["webhook-id"].to_str()?, timestamp, raw)
+            );
+        }
+        assert_eq!(store::held(&pool, owner.id).await?, before);
+        let repaired = settings::help(&state, &owner).await?;
+        assert_eq!(repaired["messageDelivery"]["connection"], "receiving");
+        assert!(repaired.get("suggestion").is_none(), "{repaired}");
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_message_repair_ignores_unrelated_transport_ownership() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("message_repair_owner", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Mixed repair").await?;
+        let insert = "INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at,last_delivery_error) VALUES($1,$2,$3,'{}',$4,$5,$6,now()+interval '1 day','private delivery error')";
+        for (id, event, origin) in [
+            ("sub_00000000000000000000000000000001", THREAD_UPDATED, "client"),
+            ("sub_00000000000000000000000000000002", MESSAGE_UPDATED, "studio"),
+        ] {
+            sqlx::query(insert).bind(id).bind(owner.id).bind(event)
+                .bind(format!("https://{origin}.example/callback")).bind(secret()).bind(origin)
+                .execute(&pool).await?;
+        }
+        assert_repair_procedure(&settings::help(&state, &owner).await?, "repair_webhook");
+        sqlx::query(insert).bind("sub_00000000000000000000000000000003").bind(owner.id)
+            .bind(MESSAGE_UPDATED).bind("https://client.example/messages").bind(secret()).bind("client")
+            .execute(&pool).await?;
+        assert_repair_procedure(&settings::help(&state, &owner).await?, "repair_message_subscription");
+        sqlx::query("DELETE FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio'")
+            .bind(owner.id).execute(&pool).await?;
+        sqlx::query(insert).bind("sub_00000000000000000000000000000004").bind(owner.id)
+            .bind(THREAD_UPDATED).bind("https://studio.example/threads").bind(secret()).bind("studio")
+            .execute(&pool).await?;
+        assert_repair_procedure(&settings::help(&state, &owner).await?, "repair_message_subscription");
+        Ok(())
+    }).await
+}
+
+fn assert_repair_procedure(help: &Value, action: &str) {
+    let offer = &help["suggestion"];
+    assert_eq!(offer["action"], action, "{help}");
+    assert_eq!(help["steps"], offer["onYes"], "{help}");
+    assert!(offer.get("ifYouCannotCreateIt").is_none(), "{help}");
+    let steps: Vec<_> = offer["onYes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| step.as_str().unwrap())
+        .collect();
+    assert_eq!(steps.len(), 4, "{help}");
+    let procedure = steps.join(" ");
+    assert!(!procedure.contains("Create a "), "{help}");
+    assert!(!procedure.contains("RemoteTrigger"), "{help}");
+    assert!(!procedure.contains("private delivery error"), "{help}");
+    assert!(!procedure.contains(".example"), "{help}");
+    if action == "repair_webhook" {
+        assert!(steps[0].starts_with("Read webhook"), "{help}");
+        assert!(steps[1].contains("Call update webhook"), "{help}");
+        assert!(
+            steps[2].contains("signed test succeeds") && steps[2].contains("stop"),
+            "{help}"
+        );
+        assert!(steps[3].contains("consent before replacing"), "{help}");
+        assert!(!procedure.contains("events/subscribe"), "{help}");
+    } else {
+        assert!(steps[1].contains("events/subscribe"), "{help}");
+        assert!(
+            steps[1].contains("same message.updated subscription"),
+            "{help}"
+        );
+        assert!(!procedure.contains("read webhook"), "{help}");
+        assert!(!procedure.contains("update webhook"), "{help}");
+        assert!(
+            steps[2].contains("refresh succeeds") && steps[2].contains("stop"),
+            "{help}"
+        );
+        assert!(steps[3].contains("next time they use this bot"), "{help}");
+    }
 }
 
 /// One `webhook` call as the connection's agent makes it.
@@ -1266,6 +1453,25 @@ async fn decisions_seen(callback: &Callback, count: usize) -> Vec<(Value, Value)
         .collect()
 }
 
+/// A decision-only watch does not deliver a teammate's message.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_decision_only_subscription_still_offers_message_delivery() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("decision_only_offer", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Decision-only").await?;
+        sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,expires_at,last_delivery_at) VALUES('sub_00000000000000000000000000000001',$1,$2,'{}','https://receiver.example/decisions',$3,now()+interval '1 day',now())")
+            .bind(owner.id).bind(DECISION_REQUESTED).bind(secret()).execute(&pool).await?;
+        let help = settings::help(&state, &owner).await?;
+        assert!(
+            help["suggestion"]["ask"].is_string(),
+            "decision.requested does not deliver teammates' messages: {help}"
+        );
+        Ok(())
+    })
+    .await
+}
+
 async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     let state = state_for(pool.clone()).await?;
     let sender = Sender::loopback();
@@ -1283,9 +1489,11 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
 
     // ChatGPT with no subscription yet hears nothing, and help says so and offers to watch.
     let help = settings::help(&state, &decider).await?;
+    let message_delivery_offer = help["suggestion"].clone();
     assert_eq!(help["client"], "openai", "{help}");
     assert_eq!(
-        help["steps"][1], "Until then this connection hears no events.",
+        help["steps"][1],
+        "Until message delivery is set up, teammates' messages wait for the next time you use this bot.",
         "{help}"
     );
     let first_step = help["steps"][0].as_str().unwrap_or_default();
@@ -1332,10 +1540,19 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         help["steps"],
         json!([
-            "Nothing to set up: this client subscribed itself (events/subscribe) to decision.requested."
+            "This client subscribed itself (events/subscribe) to decision.requested. This alone does not establish teammate message delivery.",
+            "If this host supports neither MCP Events nor a webhook receiver, explain once that it cannot receive background updates. Teammates' messages wait for the next time the person uses this bot. Read messages?state=pending when they ask to see them, and read decisions for outstanding choices and requests for input. Do not invent a webhook, schedule or monitoring capability. Do not claim background delivery is active until the supported setup succeeds."
         ])
     );
-    assert!(help.get("suggestion").is_none(), "{help}");
+    assert_eq!(
+        help["messageDelivery"],
+        json!({"connection": "none", "member": "none"}),
+        "{help}"
+    );
+    assert_eq!(
+        help["suggestion"], message_delivery_offer,
+        "a decision-only subscription must preserve the complete message-delivery offer"
+    );
 
     // It was seeded at subscribe: no backfill burst.
     sweep_and_settle(&state).await?;
