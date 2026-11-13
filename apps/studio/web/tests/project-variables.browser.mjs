@@ -11,11 +11,12 @@ page.setDefaultTimeout(10000);
 const errors=[];
 page.on('pageerror',error=>errors.push(error.message));
 const reply=(route,json,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
+const toastWith=(page,text)=>page.locator('li[data-sonner-toast]').filter({hasText:text});
 const environments={'project-1':{name:'',revision:1},'project-2':{name:'',revision:1}};
 const records={'project-1':[],'project-2':[{id:'secret-1',name:'DEPLOY_KEY',environment:'',kind:'secret',consumers:['deployment'],revision:1}]};
 await page.route('**/auth/session',route=>reply(route,{
   user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],
-  projects:[{id:'project-1',orgId:'org-1',name:'First project'},{id:'project-2',orgId:'org-1',name:'Second project'}],
+  projects:[{id:'project-1',orgId:'org-1',name:'First project'},{id:'project-2',orgId:'org-1',name:'Second project',backendProjectId:'backend-2'}],
 }));
 await page.route('**/api/v1/admin/organizations/org-1/projects/*/variables**',route=>{
   const url=new URL(route.request().url());
@@ -43,21 +44,24 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/variables**',ro
   if(prior)list.splice(list.indexOf(prior),1,saved);else list.push(saved);
   return reply(route,saved);
 });
+await page.route('**/api/v1/organizations/org-1/projects/project-2/telemetry**',route=>{
+  if(route.request().method()==='GET')return reply(route,{items:[{id:'credential-1',name:'web',scope:'product',environment:'development'}],endpoint:'https://otel.example.test',grpc_endpoint:'https://otel-grpc.example.test'});
+  if(new URL(route.request().url()).pathname.endsWith('/revoke'))return reply(route,{error:'This credential changed. Reload the page.'},409);
+  return reply(route,{error:'Choose another application name.'},422);
+});
 try{
   const open=()=>page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
-  const toasts=page.locator('[data-sonner-toaster] [data-sonner-toast]');
   await open();
   await page.getByText('No variables configured').waitFor();
   assert.equal(await page.getByRole('button',{name:'Save environment',exact:true}).isDisabled(),true);
   await page.getByLabel('Delivery environment',{exact:true}).fill('preview');
   await page.getByRole('button',{name:'Save environment',exact:true}).click();
-  await toasts.filter({hasText:'Delivery environment saved.'}).waitFor();
+  await page.getByText('Delivery environment saved.',{exact:true}).waitFor();
   assert.deepEqual(environments['project-1'],{name:'preview',revision:2});
   await page.getByLabel('Delivery environment',{exact:true}).fill('early-access');
   environments['project-1'].revision++;
   await page.getByRole('button',{name:'Save environment',exact:true}).click();
-  await toasts.filter({hasText:'Reload the delivery environment.'}).waitFor();
-  assert.equal(await page.getByRole('alert').filter({hasText:'Reload the delivery environment.'}).count(),0,'a failed save toasts instead of an inline alert');
+  await page.getByRole('alert').waitFor();
   assert.equal(environments['project-1'].name,'preview');
   await page.getByRole('button',{name:'Add variable',exact:true}).click();
   await page.getByLabel('Name',{exact:true}).fill('API_ORIGIN');
@@ -77,8 +81,7 @@ try{
   await page.getByLabel('Value',{exact:true}).fill('https://second.example.test');
   records['project-1'][0].revision++;
   await page.getByRole('button',{name:'Save variable',exact:true}).click();
-  await toasts.filter({hasText:'Reload the changed variable.'}).waitFor();
-  assert.equal(await page.getByRole('alert').filter({hasText:'Reload the changed variable.'}).count(),0,'a failed save toasts instead of an inline alert');
+  await page.getByRole('alert').waitFor();
   assert.equal(records['project-1'][0].value,'https://first.example.test');
   await open();
   await page.getByText('API_ORIGIN',{exact:true}).waitFor();
@@ -97,6 +100,20 @@ try{
   await page.getByText('DEPLOY_KEY',{exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Edit',exact:true}).count(),0);
   assert.equal(await page.getByLabel('Delivery environment',{exact:true}).inputValue(),'');
+  // Telemetry: a failed revoke (a row action) toasts; the create form shows its rejection at the form.
+  await page.getByRole('button',{name:'Telemetry',exact:true}).click();
+  const telemetry=page.getByRole('region',{name:'Telemetry',exact:true});
+  await telemetry.getByText('web',{exact:true}).waitFor();
+  await telemetry.getByRole('button',{name:'Revoke',exact:true}).click();
+  await telemetry.getByRole('region',{name:'Revoke web',exact:true}).getByRole('button',{name:'Revoke',exact:true}).click();
+  await toastWith(page,'This credential changed. Reload the page.').waitFor();
+  assert.equal(await telemetry.getByRole('alert').count(),0,'a failed revoke is not an inline alert');
+  await telemetry.getByRole('button',{name:'Add application',exact:true}).click();
+  await telemetry.getByLabel('Application name',{exact:true}).fill('api');
+  await telemetry.getByRole('button',{name:'Create credential',exact:true}).click();
+  await telemetry.getByRole('alert').filter({hasText:'Choose another application name.'}).waitFor();
+  assert.equal(await toastWith(page,'Choose another application name.').count(),0,'a rejected create is not toasted');
+  await page.getByRole('button',{name:'Variables and secrets',exact:true}).click();
   await page.setViewportSize({width:390,height:844});
   await page.getByRole('heading',{name:'Variables and secrets',exact:true}).waitFor();
   if(process.env.VARIABLES_SCREENSHOT)await page.screenshot({path:process.env.VARIABLES_SCREENSHOT});

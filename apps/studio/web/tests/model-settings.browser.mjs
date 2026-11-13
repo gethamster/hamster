@@ -11,6 +11,7 @@ page.setDefaultTimeout(10000);
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
+const toastWith = (page, text) => page.locator('li[data-sonner-toast]').filter({ hasText: text });
 const installationDefault = { provider: 'vertex', modelId: 'gemini-4-argon', source: 'installation' };
 const complete = { defaults: [], connections: [], unusable: [], canManageInstance: false, installationDefault };
 const connection = { id: 'mine', libraryId: 'openrouter', name: 'OpenRouter', scope: 'personal', state: 'active', selected: true, usable: true };
@@ -104,7 +105,7 @@ try {
   saveFailure = 'Reload the changed model default.';
   await provider.click();
   await page.getByRole('option', { name: 'Use instance default · Vertex AI', exact: true }).click();
-  await page.locator('[data-sonner-toaster] [data-sonner-toast]').filter({ hasText: 'Reload the changed model default.' }).waitFor();
+  await toastWith(page, 'Reload the changed model default.').waitFor();
   await provider.filter({ hasText: 'OpenRouter' }).waitFor();
   assert.equal(await dialog.getByRole('alert').count(), 0, 'a failed save leaves no inline alert');
   assert.deepEqual(writes, []);
