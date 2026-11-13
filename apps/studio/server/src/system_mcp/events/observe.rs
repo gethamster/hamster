@@ -905,15 +905,19 @@ fn calls(
         ),
         "blocked" => (
             read,
-            retryable_delivery(data).map(|delivery| {
-                (
-                    "retryWith",
-                    call(
-                        "create",
-                        format!("threads/{thread}/deliveries/{delivery}/retries?key=<key>"),
-                    ),
-                )
-            }),
+            data["deliveries"]
+                .as_array()
+                .and_then(|deliveries| deliveries.first())
+                .and_then(|delivery| delivery["id"].as_str())
+                .map(|delivery| {
+                    (
+                        "retryWith",
+                        call(
+                            "create",
+                            format!("threads/{thread}/deliveries/{delivery}/retries?key=<key>"),
+                        ),
+                    )
+                }),
         ),
         // Open work can be asked to merge its base and resolve the conflict.
         "held" if conflicted(data) && !finished(data) => (
@@ -1161,11 +1165,6 @@ fn thread_notice(change: &str, data: &Value, actor: uuid::Uuid) -> (String, bool
         ),
         "progress" => progress_notice(title.as_deref(), progress.as_deref()),
         "ready" => ready_notice(title.as_deref(), progress.as_deref()),
-        "blocked" if retryable_delivery(data).is_none() && connection_ended(data) => named(
-            title.as_deref(),
-            "is blocked because the connection that started it ended",
-            "A delivery thread is blocked because the connection that started it ended.",
-        ),
         "blocked" => named(
             title.as_deref(),
             "is blocked on a delivery that needs a retry",
@@ -1434,30 +1433,6 @@ fn change_notice(change: &str, data: &Value, feature: Option<&str>) -> (String, 
     }
 }
 
-/// The first delivery in a thread payload that `team.retry` takes, by its own predicate.
-fn retryable_delivery(data: &Value) -> Option<&str> {
-    data["deliveries"]
-        .as_array()?
-        .iter()
-        .find(|delivery| {
-            crate::team_work::retryable(
-                delivery["state"].as_str().unwrap_or_default(),
-                delivery["failureCode"].as_str(),
-            )
-        })
-        .and_then(|delivery| delivery["id"].as_str())
-}
-
-/// Whether a thread payload holds a delivery blocked because the thread's starting connection
-/// ended, which no retry can send.
-fn connection_ended(data: &Value) -> bool {
-    data["deliveries"].as_array().is_some_and(|deliveries| {
-        deliveries
-            .iter()
-            .any(|delivery| delivery["failureCode"] == crate::team_work::CONNECTION_ENDED_CODE)
-    })
-}
-
 fn named(title: Option<&str>, verb: &str, fallback: &str) -> (String, bool) {
     match title {
         Some(title) => (punctuate(format!("{} {verb}", quoted(title))), true),
@@ -1652,19 +1627,11 @@ mod tests {
             "A delivery thread asked a teammate a question."
         );
         assert!(data.get("answerWith").is_none(), "{data}");
-        let mut data = json!({"threadId": thread, "deliveries": [{"id":"d1","state":"blocked","failureCode":"authority_or_session"}]});
+        let mut data = json!({"threadId": thread, "deliveries": [{"id":"d1"}]});
         describe(super::super::THREAD_UPDATED, "blocked", &mut data, me);
         assert_eq!(
             data["retryWith"],
             json!({"tool":"create","arguments":{"path":format!("threads/{thread}/deliveries/d1/retries?key=<key>")}})
-        );
-        // A connection that ended offers no retry, by the predicate `team.retry` uses.
-        let mut data = json!({"threadId": thread, "deliveries": [{"id":"d1","state":"blocked","failureCode":crate::team_work::CONNECTION_ENDED_CODE}]});
-        describe(super::super::THREAD_UPDATED, "blocked", &mut data, me);
-        assert!(data.get("retryWith").is_none(), "{data}");
-        assert_eq!(
-            data["summary"],
-            "A delivery thread is blocked because the connection that started it ended."
         );
         let mut data = json!({"threadId": thread});
         describe(super::super::THREAD_UPDATED, "ready", &mut data, me);
