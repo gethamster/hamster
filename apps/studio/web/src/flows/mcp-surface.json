@@ -4737,7 +4737,7 @@
                 "kind": "journey",
                 "file": "2-sign-up.json",
                 "step": "sign-in-to-tessera-and-connect-bot",
-                "quote": "she approves {bot} on the instance's consent page"
+                "quote": "she names Tessera's first project and approves {bot} on the instance's consent page"
               },
               {
                 "kind": "journey",
@@ -4785,7 +4785,7 @@
                     "kind": "journey",
                     "file": "2-sign-up.json",
                     "step": "sign-in-to-tessera-and-connect-bot",
-                    "quote": "she approves {bot} on the instance's consent page"
+                    "quote": "she names Tessera's first project and approves {bot} on the instance's consent page"
                   },
                   {
                     "kind": "source",
@@ -4807,7 +4807,7 @@
                     "kind": "journey",
                     "file": "2-sign-up.json",
                     "step": "sign-in-to-tessera-and-connect-bot",
-                    "quote": "she approves {bot} on the instance's consent page"
+                    "quote": "she names Tessera's first project and approves {bot} on the instance's consent page"
                   },
                   {
                     "kind": "source",
@@ -4843,7 +4843,7 @@
                       "kind": "journey",
                       "file": "2-sign-up.json",
                       "step": "sign-in-to-tessera-and-connect-bot",
-                      "quote": "she approves {bot} on the instance's consent page"
+                      "quote": "she names Tessera's first project and approves {bot} on the instance's consent page"
                     },
                     {
                       "kind": "source",
@@ -4863,7 +4863,7 @@
                       "kind": "journey",
                       "file": "2-sign-up.json",
                       "step": "sign-in-to-tessera-and-connect-bot",
-                      "quote": "she approves {bot} on the instance's consent page"
+                      "quote": "she names Tessera's first project and approves {bot} on the instance's consent page"
                     },
                     {
                       "kind": "source",
@@ -4891,7 +4891,7 @@
                         "kind": "journey",
                         "file": "2-sign-up.json",
                         "step": "sign-in-to-tessera-and-connect-bot",
-                        "quote": "she approves {bot} on the instance's consent page"
+                        "quote": "she names Tessera's first project and approves {bot} on the instance's consent page"
                       },
                       {
                         "kind": "source",
@@ -4917,7 +4917,7 @@
                         "kind": "journey",
                         "file": "2-sign-up.json",
                         "step": "sign-in-to-tessera-and-connect-bot",
-                        "quote": "she approves {bot} on the instance's consent page"
+                        "quote": "she names Tessera's first project and approves {bot} on the instance's consent page"
                       },
                       {
                         "kind": "source",

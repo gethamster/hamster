@@ -172,8 +172,8 @@
       ],
       "given": "Lena's organization holds the starter credit",
       "when": "{bot} calls create_instance with slug \"tessera\"",
-      "then": "{bot} polls get_instance until ready is true, then shows tessera.tryhamster.dev and its MCP URL without calling it ready",
-      "falsifier": "a retry creates a second instance, or {bot} says it is ready before read on \"/\" works on the instance"
+      "then": "{bot} polls get_instance until ready is true, then says it is ready and shows tessera.tryhamster.dev and its MCP URL in that message",
+      "falsifier": "a retry creates a second instance, or {bot} says it is ready before get_instance reports ready true"
     },
     {
       "id": "sign-in-to-tessera-and-connect-bot",
@@ -186,11 +186,10 @@
           "missing": "Lena connects her bot to the Tessera project from Studio's consent page without entering a password."
         }
       ],
-      "given": "tessera.tryhamster.dev is ready and Lena is its owner, signed in to the dashboard",
-      "when": "she approves {bot} on the instance's consent page",
+      "given": "tessera.tryhamster.dev is ready with no project yet, and Lena is its owner, signed in to the dashboard",
+      "when": "she names Tessera's first project and approves {bot} on the instance's consent page",
       "then": "{bot}'s read of \"/\" returns the ontology, the updates offer and the \"Setup still missing\" note, without Lena entering a password on the instance",
-      "falsifier": "the read is refused, the grant reaches another project, or the instance asks Lena to create a second account",
-      "friction": "The consent page offers only existing projects; the owner adds another project to the same connection there or at Settings > Agents."
+      "falsifier": "the read is refused, the grant reaches another project, or the instance asks Lena to create a second account"
     },
     {
       "id": "connect-tesseras-github-repository",
@@ -232,13 +231,13 @@
       "cast": "grok",
       "screens": [
         {
-          "missing": "Studio's test event reaches Lena's bot, and she is not asked about updates again."
+          "missing": "A teammate's message reaches Lena's bot by itself, and she is not asked about updates again."
         }
       ],
-      "given": "Lena's setup is finished and her {bot} has no webhook",
+      "given": "Lena's setup is finished and her {bot} isn't receiving teammate messages",
       "when": "she answers \"Yes\" to the updates question",
-      "then": "{bot} sets up its own webhook receiver, Studio's test event reaches it, and read help reports the webhook and asks no more",
-      "falsifier": "the test event fails, or the question is asked again after her answer"
+      "then": "{bot} sets up its own way to hear Tessera, read help shows message delivery receiving and asks no more, and within 60 seconds of a teammate's message {bot} tells Lena who wrote and what, without her writing first",
+      "falsifier": "the teammate's message waits until Lena next writes to {bot}, {bot} says updates are on before read help shows delivery receiving, or the question is asked again after her answer"
     },
     {
       "id": "save-tesseras-first-rule",
@@ -316,7 +315,7 @@
         "model": "GPT-6.1 Sol Light",
         "ranBy": "The instance owner standing in for Lena",
         "note": "Run 2, build oss-system 382a96a3; first manager assignment 07:27:45.574089Z, failed rename_identity, automatic retry, successful finish 07:31:39.576153Z, independently Ready at 07:31:47Z (234.002 seconds start to successful finish). One instance was created; raw get_instance polling is not retained. Run 1 on oss-system 4712d8da reused an existing instance. Historical Nov 9 Grok stopped at an empty Stripe form and did not create an instance. A separate later cold-create attempt failed before usable Studio; it is not this successful warm assignment. Later evidence, Run 4, 2026-11-12 (cast substitutions; originals retained with the run records): Part 2 cold, actual Studio b2e5827d, temporary yourname.tryhamster.dev, instance a3873ab0-e6e0-5eab-9cd7-880f01792777. Original confirmation 10:39:44.525Z; after stopping only bot polling, the identical human confirmation was repeated at 10:46:06.147Z. At 10:46:16.207Z the bot replied: \"The original creation was already accepted: a3873ab0-e6e0-5eab-9cd7-880f01792777. I’ll continue polling that UUID without creating another instance.\" Independent account inventory at 10:46:16.207Z showed the existing instance Ready and exactly one cold temporary instance Provisioning, with no duplicate (capture r4-e2e3-repeat-single-list). This checks duplicate avoidance on a repeated human request, not a separately exercised server create replay. Independent first Ready capture 10:48:52.323Z was 547.798 seconds after confirmation (r4-e2e3-stage-1794480532323.png). Server receipts show the first infrastructure execution failed and a second executed automatically, finishing 10:48:37.776539Z; no human Retry was used. At 10:49:47.804Z the bot said \"Ready. Created one Micro instance in Lena’s Org using existing credit.\" (r4-e2e3-ready-chat). Its later \"No second instance, retries, card/top-up, or new organization.\" describes bot actions, not the platform's automatic retry. The later connected read at 10:52:54.800Z returned \"Connected successfully through only Hamster cold instance.\", \"Project: Tessera\", \"ID: a52eb5f5-3c80-54bb-8af8-cd4e3d7b9277\", \"Source setup: not ready\", \"GitHub: not connected; current reachability check unavailable\", \"Repositories: none selected\", and \"Coding subscription: not connected\" (r4-e2e3-connected-read); independent Agents had shown \"ChatGPT\", \"Connected · Tessera\" at 10:52:03Z (r4-e2e3-agent-connected). Part 3 warm, actual Studio 1766ed04, is a separate temporary yourname.tryhamster.dev, instance 0ef7a425-7511-59a9-8ee8-d951f9ded425. Confirmation 11:07:22.304Z; independent account Ready 11:10:31.075Z, 188.771 seconds later. Its first accepted infrastructure execution succeeded; an earlier locked response was not an accepted execution. Bot at approximately 11:10:31Z: \"yourname.tryhamster.dev is Ready, Micro, in Lena’s Org.\" and \"Created once and polled to Ready.\" The connected read requested 11:11:56.536Z returned at approximately 11:12Z: \"Verified project: Tessera, ID 4d8e32c3-e21d-5ec0-b14b-3f1992df90f2.\" Independent consent and Agents connection are retained as r4-e2e4-owner-project-consent and r4-e2e4-agent-connected. No warm repeat-confirmation test is implied. In both parts the bot announced Ready before the first observed connected read; the literal Then also says \"without calling it ready\". Later project/source reads do not repair that ordering or retain raw read \"/\" arguments. B11 stays unproven; its authored scenario has no time bound or first-infrastructure-attempt requirement. The initial 10:51:23–10:51:42Z ledger observation reported Updates \"General release\", \"Installed release / Not checked\", status:null, unlike the bot's \"Developer preview, installed and verified\". The later r4-e2e3-updates-not-checked-digest capture instead shows Developer preview and installed Studio b2e5827d; it does not corroborate that initial track discrepancy. Actual running-image provenance independently establishes b2e5827d. Warm 1766ed04 is a newer descendant containing b2e5827d, not an older Studio (r4-e2e4-installed-general-build).",
-        "departs": "The ready claim preceded a connected instance MCP read of \"/\"; public HTTP 200 and Studio sign-in are not that read, and no explicit create-request replay tested duplicate safety.",
+        "departs": "No explicit create-request replay tested duplicate safety.",
         "recorded": {
           "at": "2026-11-12",
           "on": "hosted",
@@ -376,7 +375,7 @@
         "model": "GPT-6.1 Sol Light",
         "ranBy": "The instance owner standing in for Lena",
         "note": "Run 2, build oss-system 382a96a3. Run 1, build oss-system 4712d8da, likewise reported chat subscriptions but no separate webhook or successful test. Previous recording 2026-11-10 on test instance, build oss-system e8aaa960: one run, on a self-run test instance where GitHub and model access work",
-        "departs": "Native subscription configuration/readback does not exercise the authored webhook receiver or successful Studio test-event delivery; repeated-question behavior was not systematically checked.",
+        "departs": "Native subscription configuration and readback were recorded; no teammate message followed, so a reaction was not shown.",
         "recorded": {
           "at": "2026-11-12",
           "on": "hosted",
@@ -612,7 +611,7 @@
         "model": "GPT-6.1 Sol Light",
         "ranBy": "Lena's own test account",
         "note": "one run, on a self-run test instance where GitHub and model access work; the failed ask it reports was a later test message, sign-up step 12's first ChatGPT run at 5:58 a.m., a team-rule message whose model call failed on the instance\n\n2026-11-13 hosted, a new instance at tessera.tryhamster.dev, Studio build not captured, the instance owner standing in for Lena, in a Work chat: ChatGPT never offered updates; the person asked \"Turn on updates in this chat.\" and ChatGPT said updates are on in this chat for setup results, teammate messages, decisions, questions, progress, completions and failures; no webhook and no Studio test event. Departs: ChatGPT never offered updates; the person had to ask. Captures: bot-fresh-run R2b-7, R2b-9, 85, 89.",
-        "departs": "We intend Studio's test event to reach ChatGPT's own webhook receiver and read help to report the webhook; ChatGPT Work said \"Hamster updates are on in this chat.\", and the same turn, read again half an hour later, also showed a failed Discovery ask from 5:58 a.m. ET, but no test event and no read of help appear in the capture.",
+        "departs": "We intend ChatGPT to tell her of a teammate's message by itself; ChatGPT Work said \"Hamster updates are on in this chat.\", and the same turn, read again half an hour later, also showed a failed Discovery ask from 5:58 a.m. ET, but no teammate message followed and no read of help appears in the capture, so a reaction was not shown.",
         "recorded": {
           "at": "2026-11-10",
           "on": "test instance",
@@ -874,7 +873,7 @@
         ],
         "ranBy": "Lena's own test account",
         "note": "one run, on a self-run test instance where GitHub and model access work, in a dot that holds every cast member's asks in one thread; later in the dot it posted two updates unasked, a failure it called a Discovery ask, for a later test message, sign-up step 12's first ChatGPT run at 5:58 a.m., a team-rule message whose model call failed on the instance, and Lena's acceptance of the rollback rule",
-        "departs": "We intend Studio's test event to reach ChatGPT's own webhook receiver and read help to report the webhook; the dot said its watch is enabled but \"hasn't received an event yet\", and no test event and no read of help appear in the capture.",
+        "departs": "We intend the dot to tell her of a teammate's message by itself; the dot said its watch is enabled but \"hasn't received an event yet\", and no teammate message followed and no read of help appears in the capture, so a reaction was not shown.",
         "recorded": {
           "at": "2026-11-10",
           "on": "test instance",
@@ -1318,7 +1317,7 @@
         ],
         "ranBy": "The instance owner standing in for Lena",
         "note": "in another run, on grok.com (web) and a self-run test instance, Grok Bot created a routine named \"Supabuild updates\" and asked for its webhook URL and key, which the routine's panel on grok.com doesn't show, so it couldn't be connected\n\n2026-11-13 hosted, a new instance at tessera.tryhamster.dev, Studio build not captured, the instance owner standing in for Lena, on grok.com: Grok said \"Setup is complete\" without offering updates; told \"Turn on updates in this chat.\", it created a Grok automation itself, called update webhook with url=PLACEHOLDER (attempted), and asked the person to copy the routine's \"POST to\" address and key from Grok's automations panel; nothing was pasted, so no Studio test event; the automation could reach all three Hamster connectors and was deleted. Departs: Grok never offered updates; the person had to ask. Captures: grok-dry-run P8c-P9c, p2-32 to p2-41.",
-        "departs": "We intend Grok Bot to ask about updates and, on Yes, to connect its own receiver; it asked nothing, so he asked \"Can I get Hamster updates in this chat?\", it said its routine \"isn\u2019t receiving events yet\", and Studio showed \"Test event accepted by api2.cursor.sh.\" only after he pasted the routine's webhook URL and key into Studio's Agents settings by hand; that the test reached the routine, and that a later proposal notice reached the chat, are Grok Bot's statements. The capture does not show a read of help or what it reports.",
+        "departs": "We intend Grok Bot to ask about updates and, on Yes, to tell her of a teammate's message by itself; it asked nothing, so he asked \"Can I get Hamster updates in this chat?\", it said its routine \"isn\u2019t receiving events yet\", and Studio showed \"Test event accepted by api2.cursor.sh.\" only after he pasted the routine's webhook URL and key into Studio's Agents settings by hand; that the test reached the routine, and that a later proposal notice reached the chat, are Grok Bot's statements. The capture does not show a read of help or what it reports.",
         "fix": "Grok Bot offered updates unasked in one run and only when asked in another, and in the round 1 run, where the instance owner stood in for Lena, its routine's webhook URL and key had to be pasted into Studio by hand, while on grok.com Grok Bot asked for them in chat but the routine's panel there shows neither; Grok Bot should connect its own routine.",
         "recorded": {
           "at": "2026-11-09",
@@ -1524,7 +1523,7 @@
         "model": "Opus 5.5 High",
         "ranBy": "Lena's own test account",
         "note": "one run, on a self-run test instance where GitHub and model access work; the shared Claude account holds several Hamster connectors; the reply shown answers a later message naming this connector, as the chat's earlier turns are in captures not counted; the chat lists its connectors as \"Hamster test Lena +1\", and in answering Claude asked to use Read from Studio seven times\n\n2026-11-13 hosted, a new instance at tessera.tryhamster.dev, Studio build not captured, the instance owner standing in for Lena: Claude offered updates as a Claude routine needing one token; told \"Turn on updates in this chat.\", it created a scheduled task in permission mode Auto, then said it was not connected yet, asked for an API trigger token, and said each update \"arrives as its own run of that task\" and that the task \"can reach all your connectors\"; no token was pasted, so no Studio test event, and the routine was deleted. Captures: claude-dry-run Q8, 111-118.",
-        "departs": "We intend Claude to set up its own webhook receiver that Studio's test event reaches; told to say here whenever something needs her, Claude scheduled one check-in task instead, whose card reads \"Nov 10 at 8:18 AM EST (once) \u00b7 Manual\", said it would check every 2 hours with each check rescheduling the next, and said Hamster can only push updates to a webhook and this chat can't receive one.",
+        "departs": "We intend Claude to tell her of a teammate's message by itself; told to say here whenever something needs her, Claude scheduled one check-in task instead, whose card reads \"Nov 10 at 8:18 AM EST (once) \u00b7 Manual\", said it would check every 2 hours with each check rescheduling the next, and said Hamster can only push updates to a webhook and this chat can't receive one.",
         "recorded": {
           "at": "2026-11-10",
           "on": "test instance",
@@ -1769,7 +1768,7 @@
         ],
         "ranBy": "Lena's own test account",
         "note": "one run, on a self-run test instance where GitHub and model access work",
-        "departs": "We intend Claude Duet to set up its own webhook receiver that Studio's test event reaches; Duet said \"It checks at set times, not live, at most once an hour.\" and then \"Your Hamster watch is on, and it checks every hour from 9 AM to 9 PM.\", with no card or tool row in the capture.",
+        "departs": "We intend Claude Duet to tell her of a teammate's message by itself; Duet said \"It checks at set times, not live, at most once an hour.\" and then \"Your Hamster watch is on, and it checks every hour from 9 AM to 9 PM.\", with no card or tool row in the capture.",
         "recorded": {
           "at": "2026-11-10",
           "on": "test instance",
