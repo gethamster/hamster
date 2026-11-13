@@ -26,7 +26,6 @@ export function SignalMore({ hasMore, loadingMore, moreError, next }: {
 }) {
   if (!hasMore) return null;
   return <div className="signal-more">
-    {moreError && <p role="alert">{moreError}</p>}
     <Button size="sm" variant="outline" disabled={loadingMore} onClick={() => void next()}>
       {loadingMore ? "Loading…" : moreError ? "Retry" : "Load more"}
     </Button>

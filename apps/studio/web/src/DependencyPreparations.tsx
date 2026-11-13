@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { post, request } from "./api";
 import { Button } from "./components/ui/button";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { LoadingPulse } from "./components/LoadingPulse";
-import { userMessage } from "./api-errors.mjs";
+import { failedReadOutcome, userMessage } from "./api-errors.mjs";
+import { toast } from "./components/ui/sonner";
 
 type Preparation = {
   repositoryId: string;
@@ -19,8 +20,9 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
   const [listing, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState("");
   const [retrying, setRetrying] = useState(false);
-  const [notice, setNotice] = useState("");
   const base = `/api/v1/organizations/${orgId}/projects/${projectId}/dependency-preparations`;
+  // A ref, because the poll closure outlives this render.
+  const shown = useRef(listing); shown.current = listing;
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -29,7 +31,10 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
         const next = await request<Listing>(base, { signal: controller.signal });
         if (!controller.signal.aborted) { setListing(next); setError(""); }
       } catch (failure) {
-        if (!controller.signal.aborted) setError(userMessage(failure, "Couldn’t load preparation status. Refresh the page."));
+        if (controller.signal.aborted) return;
+        const outcome = failedReadOutcome(failure, { shown: !!shown.current, started: false });
+        if (outcome === "refused") { setListing(null); setError(userMessage(failure, "Couldn’t load preparation status. Refresh the page.")); }
+        else if (outcome === "in-place") setError(userMessage(failure, "Couldn’t load preparation status. Refresh the page."));
       } finally {
         if (!controller.signal.aborted) timer = setTimeout(refresh, 5000);
       }
@@ -39,16 +44,14 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
   }, [base]);
   async function retry() {
     setRetrying(true);
-    setError("");
-    try { await post(`${base}/retry`, {}); setNotice("Preparation requested."); }
-    catch (failure) { setError(userMessage(failure, "Couldn’t retry preparation. Refresh the page.")); }
+    try { await post(`${base}/retry`, {}); toast.success("Preparation requested.", { id: "preparation:retry" }); }
+    catch (failure) { toast.error(userMessage(failure, "Couldn’t retry preparation. Refresh the page."), { id: "preparation:retry" }); }
     finally { setRetrying(false); }
   }
   return <section className="grid gap-5" aria-label="Dependencies">
     <PanelContentHeader title="Dependencies" />
     <p className="text-sm text-muted-foreground">Dependencies are prepared automatically for new threads. Threads can install normally while preparation runs.</p>
     {error && <p role="alert">{error}</p>}
-    {notice && <p role="status">{notice}</p>}
     {!listing && !error && <LoadingPulse label="Loading dependencies…" />}
     {listing && !listing.available && <p>Preparation is unavailable. Threads install dependencies normally.</p>}
     {listing?.available && listing.preparations.length === 0 && <p>Waiting for a linked repository with supported dependency files.</p>}

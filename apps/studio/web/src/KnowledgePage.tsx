@@ -1,10 +1,11 @@
 import { useProjectSelection } from "./components/useProjectSelection";
 import { useMemo, useEffect, useState, useRef } from "react";
 import { QueryClient, QueryClientProvider, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, apiSession, request, post, operationId, isTransientError } from "./api";
+import { apiSession, request, post, operationId, isTransientError } from "./api";
 import { ListPanel } from "./components/ListPanel";
 import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
+import { toast } from "./components/ui/sonner";
 import { knowledgeRoute, knowledgeHash, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, STANDING_GROUPS, type KnowledgeFilters } from "./knowledge.mjs";
 import { Grid2X2, History, Plus, Table2, X } from "lucide-react";
 import { VocabularyChanges } from "./VocabularyChanges";
@@ -17,7 +18,7 @@ import { KnowledgeDocument } from "./KnowledgeDocument";
 import { KnowledgeEditor } from "./KnowledgeEditor";
 import type { Summary, DocumentView } from "./knowledge-types";
 import { withinTextLimit } from "./text-limit.mjs";
-import { userMessage } from "./api-errors.mjs";
+import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import "./knowledge.css";
 
 type Props = { orgId?: string; active?: boolean };
@@ -61,6 +62,8 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   const [projectError, setProjectError] = useState("");
   const [decisionError, setDecisionError] = useState("");
   const [pending, setPending] = useState(false);
+  const shownProjects = useRef(projects);
+  shownProjects.current = projects;
   const current = useRef({ active, route });
   current.current = { active, route };
   useEffect(() => () => { current.current = { ...current.current, active: false }; }, []);
@@ -82,8 +85,9 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
       .then(items => { if (!controller.signal.aborted) { setProjects(items); setProjectError(""); } })
       .catch(failure => {
         if (controller.signal.aborted) return;
-        if (failure instanceof ApiError && [401, 403].includes(failure.status)) { setProjects([]); client.clear(); }
-        setProjectError(userMessage(failure, "Projects are unavailable. Refresh the page."));
+        const outcome = failedReadOutcome(failure, { shown: shownProjects.current.length > 0, started: false });
+        if (outcome === "refused") { setProjects([]); client.clear(); setProjectError(userMessage(failure, "Projects are unavailable. Refresh the page.")); }
+        else if (outcome === "in-place") setProjectError(userMessage(failure, "Projects are unavailable. Refresh the page."));
       });
     return () => controller.abort();
   }, [orgId, active, client]);
@@ -108,35 +112,58 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     queryFn: ({ signal }: { signal: AbortSignal }) => request<DocumentView>(`/api/v1/projects/${route.project}/knowledge/documents/${id}${revision ? `?revision=${revision}` : ""}`, { signal }),
   });
   const document = useQuery({ ...documentOptions(route.doc || "", route.revision), enabled: active && allowed && !!route.doc });
-  const view = allowed && !document.error ? document.data : undefined;
-  const results = allowed && !list.error ? list.data?.pages.flatMap(page => page.documents ?? page.results ?? []) ?? [] : [];
+  const documentOutcome = document.error ? failedReadOutcome(document.error, { shown: !!document.data, started: false }) : "silent";
+  const listOutcome = list.error ? failedReadOutcome(list.error, { shown: !!list.data, started: false }) : "silent";
+  const documentFailed = documentOutcome === "refused" || documentOutcome === "in-place";
+  const listFailed = listOutcome === "refused" || listOutcome === "in-place";
+  const view = allowed && !documentFailed ? document.data : undefined;
+  const results = allowed && !listFailed ? list.data?.pages.flatMap(page => page.documents ?? page.results ?? []) ?? [] : [];
   const types = list.data?.pages[0]?.types ?? [];
-  const listError = projectError || (list.error ? userMessage(list.error, "Knowledge is unavailable. Refresh the page.") : "");
-  const docError = decisionError || (document.error ? userMessage(document.error, "The document is unavailable. Refresh the page.") : "");
+  const listError = projectError || (listFailed ? userMessage(list.error, "Knowledge is unavailable. Refresh the page.") : "");
+  const docError = documentFailed ? userMessage(document.error, "The document is unavailable. Refresh the page.") : "";
   useEffect(() => {
-    if ([list.error, document.error].some(error => error instanceof ApiError && [401, 403].includes(error.status))) {
+    if (documentOutcome === "refused" || listOutcome === "refused") {
       // Discard inactive protected content too; an error must not reveal a stale cached document.
       client.removeQueries({ type: "inactive" });
     }
-  }, [list.error, document.error, client]);
+  }, [documentOutcome, listOutcome, list.error, document.error, client]);
   function changeFilters(next: KnowledgeFilters) {
     setFilters(next);
     // Read the route from the address: a document opened just before has not reached `route` until its hashchange.
     window.history.replaceState(null, "", `#${knowledgeHash({ ...knowledgeRoute(window.location.hash), filters: next })}`);
   }
-  const open = (doc: string, revision?: string) => {
-    if (!current.current.active || current.current.route !== route || !isKnowledgeHash(window.location.hash)) return;
+  const show = (doc: string, revision?: string) => {
+    if (!current.current.active || current.current.route !== route || !isKnowledgeHash(window.location.hash)) return false;
     setCreating(false); window.location.hash = knowledgeHash({ project: route.project, doc, revision, filters });
+    return true;
   };
-  const refresh = () => client.invalidateQueries({ queryKey: scope });
+  const open = (doc: string, revision?: string) => {
+    if (!show(doc, revision)) return;
+    // Opening is the person's read: a stale cached document shows at once while this refetch runs.
+    const options = documentOptions(doc, revision);
+    void client.fetchQuery(options).catch(failure => {
+      const outcome = failedReadOutcome(failure, { shown: client.getQueryData(options.queryKey) !== undefined, started: true });
+      if (outcome === "toast") toast.error(userMessage(failure, "The document is unavailable. Refresh the page."), { id: "knowledge:document" });
+    });
+  };
+  // Every refresh follows the person's own change: when it fails, the change stands and the screen may be out of date.
+  const refresh = () => client.invalidateQueries({ queryKey: scope }, { throwOnError: true }).catch(failure => {
+    const outcome = failedReadOutcome(failure, { shown: true, started: true });
+    if (outcome === "toast") toast.warning("Changes saved, but the latest knowledge could not be loaded. Refresh to see it.", { id: "knowledge:reload", description: userMessage(failure, "Knowledge is unavailable. Refresh the page.") });
+  });
   async function decide(action: "accept" | "reject" | "retire") {
     if (!view || !route.project) return;
     if (!withinTextLimit(rationale)) { setDecisionError("Keep the reason to 4,000 bytes or fewer."); return; }
     setPending(true); setDecisionError("");
     try {
-      await post(`/api/v1/projects/${route.project}/knowledge/decisions`, { operationId: operationId(), fileId: view.document.id, revision: view.revision, action, rationale });
+      const decided = await post<{ revision: string | null }>(`/api/v1/projects/${route.project}/knowledge/decisions`, { operationId: operationId(), fileId: view.document.id, revision: view.revision, action, rationale });
       setRationale("");
-      if (current.current.active && current.current.route === route) open(view.document.id);
+      // The server's standing for a decision (okf.rs `standing`): rejected and retired documents are historical.
+      const revision = decided.revision ?? view.revision;
+      // The action is the decision the server just confirmed, so this standing is the one it accepted.
+      client.setQueryData(documentOptions(view.document.id).queryKey, { ...view, revision, head: revision, document: { ...view.document, revision, standing: action === "accept" ? "accepted" as const : "historical" as const } });
+      // The refresh below rereads the document; a read of its own here would report the same failure beside the refresh warning.
+      show(view.document.id);
       await refresh();
     } catch (failure) { setDecisionError(userMessage(failure, "The decision was not recorded. Refresh the page.")); }
     finally { setPending(false); }
@@ -165,7 +192,10 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
             <p className="knowledge-result-count" role="status">{list.data?.pages[0]?.total ?? 0} {list.data?.pages[0]?.total === 1 ? "document" : "documents"}{list.isFetching && !list.isFetchingNextPage ? " · Updating…" : ""}</p>
             {!results.length ? <p className="knowledge-empty">{filters.query || filters.standings.length || filters.types.length ? "No matching knowledge. Change or clear the filters." : "No knowledge here yet. Add a document to get started."}</p>
               : <KnowledgeList items={results} layout={layout === "grid" ? "grid" : "table"} selectedId={route.doc} onOpen={open} onPrefetch={id => { if (active) void client.prefetchQuery(documentOptions(id)); }} />}
-            {list.hasNextPage && <Button className="knowledge-load-more" variant="outline" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>{list.isFetchingNextPage ? "Loading…" : "Load more"}</Button>}
+            {list.hasNextPage && <Button className="knowledge-load-more" variant="outline" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage({ throwOnError: true }).catch(failure => {
+              const outcome = failedReadOutcome(failure, { shown: true, started: true });
+              if (outcome === "toast") toast.error(userMessage(failure, "Knowledge is unavailable. Refresh the page."), { id: "knowledge:load-more" });
+            })}>{list.isFetchingNextPage ? "Loading…" : "Load more"}</Button>}
           </>}
         </>}
       </ListPanel>
@@ -175,10 +205,9 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     </Panel>
     <Panel id="document" label={creating ? "New knowledge" : "Knowledge document"} hidden={!creating && !route.doc} minWidth={480}>
       {creating && allowed && route.project ? <KnowledgeEditor key={route.project} projectId={route.project} onClose={close} onCreated={id => { void refresh(); open(id); }} />
-        : view && view.document.id === route.doc && route.project ? <><KnowledgeDocument active={active} key={`${route.project}:${route.doc}:${route.revision || "current"}`} projectId={route.project} view={view} onClose={close}
+        : view && view.document.id === route.doc && route.project ? <KnowledgeDocument active={active} key={`${route.project}:${route.doc}:${route.revision || "current"}`} projectId={route.project} view={view} onClose={close}
           onSaved={updated => { client.setQueryData(documentOptions(updated.document.id).queryKey, updated); void refresh(); }}
-          rationale={rationale} setRationale={setRationale} pending={pending} open={open} decide={decide} />
-          {docError && <p role="alert">{docError}</p>}</>
+          rationale={rationale} setRationale={setRationale} decisionError={decisionError} pending={pending} open={open} decide={decide} />
         : route.doc ? <><div className="docked-page-heading"><div /><Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={close}><X size={16} /></Button></div>
           {docError || projectError ? <p role="alert">{docError || projectError}</p> : !allowed ? <p role="alert">This project is unavailable. Select another project.</p> : <LoadingPulse label="Loading…" />}</> : null}
     </Panel>
