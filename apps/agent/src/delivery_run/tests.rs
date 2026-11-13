@@ -22,6 +22,8 @@ struct Fake {
     refusal: Option<&'static str>,
     /// What Studio answers `team.delivery_screenshot` with, instead of storing the image.
     screenshot_refusal: Option<&'static str>,
+    /// Where the session saves screenshots; `/sandbox/.coding/screenshots` when unset.
+    screenshots: Option<PathBuf>,
     /// Steers the session takes and System does not record, answered before `sessions`.
     unrecorded: Mutex<u32>,
     /// What the supervisor answers every steer after `unrecorded` with instead of taking it.
@@ -168,6 +170,12 @@ impl Effects for Fake {
     }
 
     fn clear_report(&self) {}
+
+    fn screenshots(&self) -> PathBuf {
+        self.screenshots
+            .clone()
+            .unwrap_or_else(|| "/sandbox/.coding/screenshots".into())
+    }
 
     async fn validate(&self, run: Run) -> anyhow::Result<Value> {
         self.log(format!(
@@ -1263,6 +1271,7 @@ async fn the_sessions_screenshots_reach_the_thread_without_a_pull_request() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake {
         offered: one_repository(),
+        screenshots: Some(dir.path().into()),
         ..Fake::default()
     }
     .with_sessions(&["idle"])
@@ -1304,6 +1313,7 @@ async fn the_same_screenshots_reach_the_thread_of_a_github_repository() {
     let dir = tempfile::tempdir().unwrap();
     let fake = Fake {
         offered: one_repository(),
+        screenshots: Some(dir.path().into()),
         ..Fake::default()
     }
     .with_sessions(&["idle"])
@@ -1338,6 +1348,7 @@ async fn a_screenshot_that_is_not_attached_is_reported_with_its_file() {
     std::fs::remove_file(dir.path().join("after.png")).unwrap();
     let fake = Fake {
         offered: one_repository(),
+        screenshots: Some(dir.path().into()),
         screenshot_refusal: Some("Send a PNG image."),
         ..Fake::default()
     }
@@ -1389,6 +1400,41 @@ fn a_report_names_each_screenshot_by_absolute_path_with_a_caption() {
     ] {
         let error = report(refused.clone()).unwrap_err();
         assert!(error.contains("screenshots"), "{refused}: {error}");
+    }
+}
+
+#[test]
+fn a_screenshot_is_read_only_from_a_regular_file_in_the_screenshot_directory() {
+    // The report is the session's text: a path to a device or a pipe would fill memory or
+    // hold the call, and a file anywhere else is not a screenshot the session saved.
+    use std::os::unix::ffi::OsStrExt;
+    let sandbox = tempfile::tempdir().unwrap();
+    let dir = sandbox.path().join("screenshots");
+    std::fs::create_dir(&dir).unwrap();
+    let mut saved = b"\x89PNG\r\n\x1a\n".to_vec();
+    saved.resize(64, 1);
+    std::fs::write(dir.join("after.png"), &saved).unwrap();
+    assert_eq!(png(&dir, &dir.join("after.png")).unwrap(), saved);
+    let elsewhere = sandbox.path().join("elsewhere.png");
+    std::fs::write(&elsewhere, &saved).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.join("link.png")).unwrap();
+    let pipe = dir.join("pipe.png");
+    let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let large = dir.join("large.png");
+    std::fs::File::create(&large)
+        .unwrap()
+        .set_len(SCREENSHOT_BYTES + 1)
+        .unwrap();
+    for (path, reason) in [
+        (elsewhere, "it is not in"),
+        (dir.join("../elsewhere.png"), "it is not in"),
+        (dir.join("link.png"), "it is not in"),
+        (pipe, "it is not a regular file"),
+        (large, "it is larger than 1 MiB"),
+    ] {
+        let error = format!("{:#}", png(&dir, &path).unwrap_err());
+        assert!(error.starts_with(reason), "{}: {error}", path.display());
     }
 }
 

@@ -58,7 +58,9 @@ const SUMMARY_CHARS: usize = 4000;
 /// Most screenshots a thread shows for one sandbox generation (Studio's indexes 0 to 7).
 const SCREENSHOTS: usize = 8;
 /// The largest screenshot Studio stores.
-const SCREENSHOT_BYTES: usize = 1024 * 1024;
+const SCREENSHOT_BYTES: u64 = 1024 * 1024;
+/// The directory under `/sandbox/.coding` a session saves screenshots in.
+const SCREENSHOT_DIR: &str = "screenshots";
 
 /// Deliver this thread's accepted scope.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -251,6 +253,8 @@ pub(crate) trait Effects: Send + Sync {
     fn report(&self) -> Result<Report, String>;
     /// Removes the report, so the next turn's result is never an earlier turn's.
     fn clear_report(&self);
+    /// The directory a session saves screenshots in; nothing outside it is attached.
+    fn screenshots(&self) -> PathBuf;
     async fn validate(&self, run: Run) -> anyhow::Result<Value>;
     /// Whether the passing runs are of the current revisions and every repository the work
     /// changed is published.
@@ -575,9 +579,7 @@ async fn attach<E: Effects>(effects: &E, input: &Input, report: &Report) -> Vec<
     let mut unattached = Vec::new();
     for (index, shot) in report.screenshots.iter().enumerate() {
         let sent = async {
-            let png = std::fs::read(&shot.path)
-                .with_context(|| format!("could not read {}", shot.path.display()))?;
-            ensure!(png.len() <= SCREENSHOT_BYTES, "it is larger than 1 MiB");
+            let png = png(&effects.screenshots(), &shot.path)?;
             let mut arguments = json!({
                 "operationId": format!("{}:screenshot:{index}", input.operation_id),
                 "index": index, "kind": "image", "caption": shot.caption,
@@ -593,6 +595,43 @@ async fn attach<E: Effects>(effects: &E, input: &Input, report: &Report) -> Vec<
         }
     }
     unattached
+}
+
+/// The PNG a session saved at `path`: a regular file inside `dir`, after links are resolved,
+/// of at most [`SCREENSHOT_BYTES`]. It is checked and read through one open file, which
+/// never follows a link and never waits for a writer.
+fn png(dir: &Path, path: &Path) -> anyhow::Result<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let resolved = path
+        .canonicalize()
+        .with_context(|| format!("could not read {}", path.display()))?;
+    ensure!(
+        dir.canonicalize()
+            .is_ok_and(|dir| resolved.starts_with(dir)),
+        "it is not in {}",
+        dir.display()
+    );
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&resolved)
+        .with_context(|| format!("could not read {}", path.display()))?;
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "it is not a regular file");
+    ensure!(
+        metadata.len() <= SCREENSHOT_BYTES,
+        "it is larger than 1 MiB"
+    );
+    let mut png = Vec::with_capacity(metadata.len() as usize);
+    file.take(SCREENSHOT_BYTES + 1)
+        .read_to_end(&mut png)
+        .with_context(|| format!("could not read {}", path.display()))?;
+    ensure!(
+        png.len() as u64 <= SCREENSHOT_BYTES,
+        "it is larger than 1 MiB"
+    );
+    Ok(png)
 }
 
 /// Asks the session to fix `problem`, or gives up after [`FIX_ROUNDS`]. `what` tells the
@@ -1165,6 +1204,10 @@ impl Effects for Sandbox {
 
     fn clear_report(&self) {
         let _ = std::fs::remove_file(self.root.join(REPORT_FILE));
+    }
+
+    fn screenshots(&self) -> PathBuf {
+        self.root.join(SCREENSHOT_DIR)
     }
 
     async fn validate(&self, run: Run) -> anyhow::Result<Value> {
