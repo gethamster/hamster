@@ -43,11 +43,10 @@ including a direct OpenRouter call, reserves by this rule as before. A hosted Op
 call (one that runs through the hosted broker) reserves its framed need, 16 KiB plus
 1,024 bytes per token (an allowance for its per-event reasoning metadata, not a measured
 figure), but at most the larger of a third of the conversation's `max_output_bytes` and
-the Vertex rule. The broker stops a stream that outgrows its reservation. With a
-reservation of `r` bytes, `⌊max_output_bytes / r⌋` such calls fit at once: at least three
-when the Vertex rule is at most a third of the window (exactly three when the framed
-need is at least a third, more when it is smaller), fewer when the Vertex rule is above
-a third, and one when it reaches the window, which is how Vertex calls behave too. Where
+the Vertex rule. The broker stops a stream that outgrows its reservation.
+`⌊max_output_bytes / r⌋` calls of reservation `r` fit at once; that is at least three
+when the Vertex rule for the call is at most a third of the window, fewer when the Vertex
+rule is above a third, and one when it reaches the window, as for Vertex itself. Where
 the Vertex rule binds, a hosted OpenRouter call gets exactly the Vertex allowance, which
 can cut a reasoning stream before its answer.
 
