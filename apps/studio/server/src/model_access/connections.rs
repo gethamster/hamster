@@ -13,17 +13,16 @@ fn platform_label(provider: &str) -> &'static str {
     }
 }
 
-/// The id of the platform connection Studio adds from its configured binding. The broker's
-/// entry for a hosted tenant names the same id at revision 1, computed from the same
-/// values, so neither side has to tell the other. The formula is published to the broker
-/// side; changing it orphans every existing broker entry.
+/// The id of the platform connection Studio adds from its configured binding. A hosted
+/// production tenant's broker entry names the same id at revision 1, computed from the
+/// same values, so neither side has to tell the other. The formula is published to the
+/// broker side; changing it orphans every existing broker entry. No input can contain
+/// `/`: the tenant is letters, digits and `-` (`Config::new`), the organization is
+/// printed as a canonical UUID, and providers are fixed dotted names.
 pub(super) fn platform_connection_id(tenant: &str, org: Uuid, provider: &str) -> Uuid {
     Uuid::new_v5(
         &Uuid::NAMESPACE_URL,
-        format!(
-            "https://horde.sh/tenants/{tenant}/organizations/{org}/model-connections/{provider}"
-        )
-        .as_bytes(),
+        format!("model-connection/{provider}/{tenant}/{org}").as_bytes(),
     )
 }
 

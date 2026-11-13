@@ -63,27 +63,27 @@ fn derived_connection_id_matches_the_published_vectors() {
         (
             "pcbdc1bcb6d8d4f2803",
             "6f1c2a3e-8b4d-4e5f-9a6b-7c8d9e0f1a2b",
-            "ba3e8a2d-de8f-5d28-a828-3bf43d0ba694",
+            "1d44a810-eca8-5ae4-93f5-419815c3d5bd",
         ),
         (
             "tenant-fixture",
             "00000000-0000-4000-8000-000000000001",
-            "a1736bde-6989-55c8-a3f0-abd5ea66eaa2",
+            "f7c55f9f-b954-5a78-b546-d8bd324b5fc1",
         ),
         (
             "p52d0a1b2c3d4e5f6a7",
             "d3b07384-d9a0-4c9b-8f6e-1a2b3c4d5e6f",
-            "a12af08c-d2cf-59d4-aa96-aa6bd36b17a2",
+            "5f7c2146-5599-5e9d-a706-bf9d5d5a70b8",
         ),
         (
             "A-Mixed-Case-Tenant",
             "FFFFFFFF-FFFF-4FFF-BFFF-FFFFFFFFFFFF",
-            "1b54bbb9-c764-59d4-8980-e00b8d255d29",
+            "c5d53560-956a-5c09-855e-103fcf343007",
         ),
         (
             "release-0123456789ab",
             "12345678-1234-4123-8123-123456789abc",
-            "dcb42a0f-d8ba-5b04-b6a3-3c2eca65c2db",
+            "a2628150-b3f6-5cf7-8675-9995c765ff28",
         ),
     ] {
         let organization: Uuid = organization.parse().unwrap();
