@@ -174,6 +174,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let messages = view["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0]["text"], text);
+    assert_eq!(
+        messages[0]["operationId"], operation,
+        "the stored message names the command that created it"
+    );
     let retry = messages[0]["undelivered"].clone();
     assert_eq!(
         retry,
@@ -200,6 +204,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let messages = delivered["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 1, "a retry must not add a second message");
     assert!(messages[0].get("undelivered").is_none());
+    assert_eq!(messages[0]["operationId"], operation);
     agent_task.abort();
     Ok(())
 }
