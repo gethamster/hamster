@@ -1,0 +1,75 @@
+   &binding,
+                    template,
+                    guard,
+                )
+                .await?
+            }
+            None => {
+                crate::templates::converge_owner_placement(&runtime_app, &binding, template).await?
+            }
+        }
+    }
+    // Member credential writes need Workspace Admin; Studio never holds that authority.
+    let downstream_token = if provider_write {
+        app.identity.policy_token().await?
+    } else if method == "UpdateConfig" {
+        if operation.update_profile.is_none() {
+            return Err(ApiError(StatusCode::FORBIDDEN, "network_update_denied"));
+        }
+        app.identity.policy_token().await?
+    } else {
+        token.clone()
+    };
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let lifetime = cancellation.clone().drop_guard();
+    // The watchdog presents the stream's current token. A ForwardTcp caller replaces it
+    // with a newer one before it expires (`stream_token`); every other call keeps the
+    // token that opened it.
+    let stream_token = crate::stream_token::Current::new(token.clone(), token_expires);
+    let mut renewal = (method == "ForwardTcp").then(|| crate::stream_token::Renewal {
+        app: app.clone(),
+        binding: binding.clone(),
+        context: context.clone(),
+        operation: operation.clone(),
+        principal,
+        current: stream_token.clone(),
+        attempted: None,
+    });
+    let ended = crate::recheck::Ended::default();
+    tokio::spawn(
+        crate::recheck::Watch {
+            app: app.clone(),
+            binding: binding.clone(),
+            context: context.clone(),
+            operation: operation.clone(),
+            token: stream_token,
+            ended: ended.clone(),
+        }
+        .run(cancellation.clone()),
+    );
+    let input_cancel = cancellation.clone();
+    let stream = async_stream::try_stream! {
+        if input_cancel.is_cancelled(){Err(io::Error::other("authorization revoked"))?;}
+        yield first;
+        loop {
+            let message=tokio::select!{
+                _=input_cancel.cancelled()=>Err(io::Error::other("authorization revoked")),
+                message=framed.message()=>message,
+            }?;
+            let Some(message)=message else{break};
+            // A renewal frame is for sandbox access alone: it never reaches the gateway.
+            if let Some(renewal)=renewal.as_mut() && let Some(offered)=crate::stream_token::offered(&message[5..]){
+                let open=tokio::select!{
+                    _=input_cancel.cancelled()=>false,
+                    open=renewal.offer(offered)=>open,
+                };
+                // Studio's refusal of the newer token is a revocation: both directions end.
+                if !open{input_cancel.cancel();Err(io::Error::other("authorization revoked"))?;}
+                continue;
+            }
+            if let Err(error)=policy.accept(&message[5..]){input_cancel.cancel();Err(io::Error::other(error))?;}
+            yield message;
+        }
+    };
+    // The caller's frames are read only once a connection to the gateway exists, so an
+    // attempt that found no gateway has consumed none of them and the

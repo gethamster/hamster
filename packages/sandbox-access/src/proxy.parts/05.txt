@@ -1,0 +1,73 @@
+ next one can
+    // send the same call.
+    let input = std::sync::Arc::new(tokio::sync::Mutex::new(Box::pin(stream)
+        as std::pin::Pin<Box<dyn futures::Stream<Item = Result<Bytes, io::Error>> + Send>>));
+    let uri: hyper::Uri = format!(
+        "{}/openshell.v1.OpenShell/{method}",
+        app.config
+            .gateway_for(runtime)
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?
+            .trim_end_matches('/')
+    )
+    .parse()
+    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "upstream_unavailable"))?;
+    let authorization: axum::http::HeaderValue = format!("Bearer {downstream_token}")
+        .parse()
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "upstream_unavailable"))?;
+    let upstream = || {
+        let input = input.clone();
+        let mut request = Request::new(Body::from_stream(async_stream::stream! {
+            use futures::StreamExt;
+            let mut input = input.lock_owned().await;
+            while let Some(frame) = input.next().await {
+                yield frame;
+            }
+        }));
+        *request.method_mut() = axum::http::Method::POST;
+        *request.uri_mut() = uri.clone();
+        let headers = request.headers_mut();
+        headers.insert(
+            "content-type",
+            axum::http::HeaderValue::from_static("application/grpc"),
+        );
+        headers.insert("te", axum::http::HeaderValue::from_static("trailers"));
+        headers.insert("authorization", authorization.clone());
+        request
+    };
+    // The gateway is a single instance that a release restarts. A call that found no
+    // connection to it waits here, inside the deadline below and inside the caller's
+    // own request timeout; a call the gateway may have received is sent once.
+    let sent = wait::ride_through(Wait::RELAY, Call::Plain, || async {
+        app.upstream
+            .request(upstream())
+            .await
+            .map_err(|error| Failed {
+                reach: if error.is_connect() {
+                    Reach::Unreached
+                } else {
+                    Reach::Answered
+                },
+                error,
+            })
+    });
+    let response = match receive_upstream_headers(&method, &cancellation, sent).await {
+        // The watchdog ended the wait for the gateway's answer. Only Studio's refusal
+        // is a revocation, which a lifecycle owner does not retry. A call that ended
+        // because Studio gave no decision before its token expired is retried.
+        Err(ApiError(StatusCode::FORBIDDEN, "authorization_revoked"))
+            if ended.without_decision() =>
+        {
+            return Err(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "authorization_unavailable",
+            ));
+        }
+        response => response?,
+    };
+    let (mut parts, mut body) = response.into_parts();
+    if let Some(value) = start_image.and_then(|start| start.header_value()) {
+        parts.headers.insert(crate::start_image::HEADER, value);
+    }
+    if method == "ForwardTcp" {
+        // Tells the caller that this stream takes a renewal frame. A caller that does
+        // not read 
