@@ -94,9 +94,29 @@ pub(super) fn waiting(error: &anyhow::Error) -> Option<Duration> {
     waiting_with(error, jitter())
 }
 
+/// What the owner reports for a sandbox that exists and waits for a node.
+pub(super) const NO_CAPACITY: &str = "sandbox has no schedulable capacity";
+
+/// How soon a sandbox that waits for a node is looked at again. The provider is
+/// adding a node, which takes about a minute, so the wait is steady, not doubled:
+/// a doubled wait slept through the node's arrival (edwin-org-3, 2026-11-13: ready
+/// 20 s into a 60 s wait). CAPACITY_WINDOW in `mod.rs` bounds a serving sandbox.
+/// ponytail: one lookup per waiting sandbox every 5 s; lengthen it if a cluster
+/// that stays full makes these lookups a load on Access.
+const CAPACITY_POLL: Duration = Duration::from_secs(5);
+
+fn awaiting_capacity(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.to_string().contains(NO_CAPACITY))
+}
+
 fn waiting_with(error: &anyhow::Error, unit: f64) -> Option<Duration> {
     if let Some(waiting) = error.downcast_ref::<Waiting>() {
         return Some(waiting.delay);
+    }
+    if awaiting_capacity(error) {
+        return Some(CAPACITY_POLL);
     }
     crate::openshell::rpc::rate_limited(error)
         .then(|| RATE_LIMITED.mul_f64(0.5 + 0.5 * unit.clamp(0.0, 1.0)))
@@ -218,6 +238,16 @@ mod tests {
         // The next real failure is the second, not the ninth.
         assert_eq!(backoff.failed_with("p", now, 1.0), Duration::from_secs(10));
         assert!(super::waiting(&anyhow::anyhow!("sandbox command exited 74: ")).is_none());
+        // A sandbox that waits for a node is looked at again at a steady pace.
+        let capacity = crate::openshell::rpc::status_error(
+            "OpenShell workspace placement returned",
+            &tonic::Status::resource_exhausted(NO_CAPACITY),
+        );
+        assert_eq!(failure_class(&capacity), "capacity");
+        for _ in 0..6 {
+            let delay = super::waiting(&capacity).unwrap();
+            assert_eq!(backoff.wait("p", now, delay), CAPACITY_POLL);
+        }
     }
 
     /// Foundry, 2026-11-11: an owner restart spent the tenant's 120 calls in 20 s.

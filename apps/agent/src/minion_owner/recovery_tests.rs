@@ -950,6 +950,40 @@ async fn workspace_capacity_refusal_retains_identity_without_create_or_start_chu
     assert!(h.placement.calls().is_empty());
 }
 
+/// edwin-org-3, 2026-11-13: a new workspace waited 87 s for a node. When it was
+/// ready the owner stopped and started it, 83 s more, before its first boot.
+#[tokio::test]
+async fn a_workspace_that_waited_for_a_node_has_its_first_boot_without_a_reboot() {
+    for booted in [false, true] {
+        // Activation is where the eval stops: booting needs a real agent.
+        let mocks = vec![lifecycle("workspace_activate", 409)];
+        let mut h = Harness::thread(Some(Phase::Ready), mocks).await;
+        let key = standard_workspace(&mut h);
+        if !booted {
+            h.owner
+                .store
+                .update(&key, |r| Record {
+                    generation: None,
+                    ..r
+                })
+                .unwrap();
+        }
+        let mut env = active_workspace();
+        env["phase"] = json!("lost");
+        // The node has arrived and the sandbox is ready.
+        let _ = h.owner.converge(&env).await;
+        let activations = h.sent("workspace_activate").await;
+        if booted {
+            // Its entry consumed a boot: the reboot step comes first.
+            assert!(activations.is_empty(), "{activations:?}");
+        } else {
+            assert_eq!(activations.len(), 1, "boots at once");
+            assert_eq!(activations[0]["sandboxId"], SANDBOX);
+            assert!(h.placement.calls().is_empty(), "no stop and no start");
+        }
+    }
+}
+
 #[tokio::test]
 async fn workspace_failure_is_cleared_only_when_backoff_allows_a_real_attempt() {
     let h = Harness::holding(

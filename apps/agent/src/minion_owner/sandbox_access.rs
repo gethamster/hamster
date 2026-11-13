@@ -250,7 +250,7 @@ impl SandboxAccess {
         if sandbox.unschedulable {
             return Err(crate::openshell::rpc::status_error(
                 "OpenShell readiness wait returned",
-                &tonic::Status::resource_exhausted("sandbox has no schedulable capacity"),
+                &tonic::Status::resource_exhausted(super::backoff::NO_CAPACITY),
             ));
         }
         ensure!(
