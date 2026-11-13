@@ -329,6 +329,13 @@ limit per session (1M input or 100k output tokens). System approves each new win
 session has used 10M input or 1M output tokens. At that point the thread is `blocked` and its
 progress says where the agent stopped.
 
+When the access of the member who started a thread lapses while its work runs, the thread
+is `blocked` with that reason as its progress and a System continuation blocked on
+authority. Once their access is back, a member retries that delivery and the agent
+continues; nothing resumes on its own. When their connection itself ended (revoked,
+expired, or its home project archived), no retry can continue the thread: its progress says
+so, and new work starts as a new ask.
+
 `message threads/<threadId>?key=<key>` steers the thread's delivery agent with
 the guidance in `body`. Finished, failed or blocked work takes no message: the call is
 refused as `conflict`, and its `recovery` names the next call, a retry only when the
