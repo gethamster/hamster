@@ -1,0 +1,106 @@
+onger matches.
+        for status in [403, 404, 429] {
+            let studio = reqwest::StatusCode::from_u16(status).expect("an HTTP status");
+            assert_eq!(
+                refusal(Denied(studio).into()),
+                (403, "authorization_denied"),
+                "Studio answered {status}"
+            );
+        }
+        assert_eq!(
+            refusal(anyhow::anyhow!("authorization denied")),
+            (403, "authorization_denied")
+        );
+        assert_eq!(
+            refusal(anyhow::anyhow!("tenant no longer enrolled")),
+            (403, "authorization_denied")
+        );
+    }
+}
+
+#[cfg(test)]
+mod refusal_reason_tests {
+    use super::*;
+    use axum::response::IntoResponse;
+
+    #[tokio::test]
+    async fn gateway_lookup_causes_keep_their_original_public_response_bytes() {
+        use tonic::Code;
+        for (code, reason, status, public_code) in [
+            (Code::Ok, "gateway_ok", 409, "sandbox_identity_unavailable"),
+            (
+                Code::Cancelled,
+                "gateway_cancelled",
+                502,
+                "gateway_unavailable",
+            ),
+            (Code::Unknown, "gateway_unknown", 502, "gateway_unavailable"),
+            (
+                Code::InvalidArgument,
+                "gateway_invalid_argument",
+                409,
+                "sandbox_identity_unavailable",
+            ),
+            (
+                Code::DeadlineExceeded,
+                "gateway_deadline_exceeded",
+                502,
+                "gateway_unavailable",
+            ),
+            (
+                Code::NotFound,
+                "gateway_not_found",
+                409,
+                "sandbox_identity_unavailable",
+            ),
+            (
+                Code::AlreadyExists,
+                "gateway_already_exists",
+                409,
+                "sandbox_identity_unavailable",
+            ),
+            (
+                Code::PermissionDenied,
+                "gateway_permission_denied",
+                409,
+                "sandbox_identity_unavailable",
+            ),
+            (
+                Code::FailedPrecondition,
+                "gateway_failed_precondition",
+                409,
+                "sandbox_identity_unavailable",
+            ),
+            (Code::Aborted, "gateway_aborted", 502, "gateway_unavailable"),
+            (
+                Code::OutOfRange,
+                "gateway_out_of_range",
+                409,
+                "sandbox_identity_unavailable",
+            ),
+            (
+                Code::Unimplemented,
+                "gateway_unimplemented",
+                409,
+                "sandbox_identity_unavailable",
+            ),
+            (
+                Code::Internal,
+                "gateway_internal",
+                502,
+                "gateway_unavailable",
+            ),
+            (
+                Code::Unavailable,
+                "gateway_unavailable",
+                502,
+                "gateway_unavailable",
+            ),
+            (
+                Code::DataLoss,
+                "gateway_data_loss",
+                409,
+                "sandbox_identity_unavailable",
+            ),
+            (
+      

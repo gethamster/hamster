@@ -1,0 +1,87 @@
+          Code::Unauthenticated,
+                "gateway_unauthenticated",
+                409,
+                "sandbox_identity_unavailable",
+            ),
+        ] {
+            assert_eq!(lookup_reason(code), reason);
+            let LookupRefusal::Access(error) =
+                lookup_refusal(&tonic::Status::new(code, "private gateway detail"))
+            else {
+                panic!("expected access response for {code:?}");
+            };
+            let response = error.into_response();
+            assert_eq!(response.status().as_u16(), status, "{code:?}");
+            let expected =
+                format!(r#"{{"error":{{"code":"{public_code}","message":"{public_code}"}}}}"#);
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .expect("body")
+                    .as_ref(),
+                expected.as_bytes(),
+                "{code:?}",
+            );
+        }
+        assert_eq!(
+            lookup_reason(Code::ResourceExhausted),
+            "gateway_resource_exhausted"
+        );
+        let LookupRefusal::Gateway(status) =
+            lookup_refusal(&tonic::Status::resource_exhausted("private gateway detail"))
+        else {
+            panic!("rate limit must remain a gateway response");
+        };
+        let response = status.into_http::<Body>();
+        let expected =
+            tonic::Status::resource_exhausted("the gateway declined the sandbox identity lookup")
+                .into_http::<Body>();
+        assert_eq!(response.status(), expected.status());
+        assert_eq!(response.headers(), expected.headers());
+        assert_eq!(
+            axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .expect("body"),
+            axum::body::to_bytes(expected.into_body(), 1024)
+                .await
+                .expect("body"),
+        );
+    }
+
+    #[tokio::test]
+    async fn studio_authorization_refusals_are_warn_and_keep_their_public_response_bytes() {
+        for (error, reason, status, public_code) in [
+            (
+                anyhow::anyhow!("private transport detail").context(Unavailable),
+                "studio_unavailable",
+                503,
+                "authorization_unavailable",
+            ),
+            (
+                anyhow::Error::new(Denied(reqwest::StatusCode::SERVICE_UNAVAILABLE))
+                    .context(Unavailable),
+                "studio_unavailable",
+                503,
+                "authorization_unavailable",
+            ),
+            (
+                Denied(reqwest::StatusCode::UNAUTHORIZED).into(),
+                "studio_unauthorized",
+                401,
+                "invalid_identity",
+            ),
+            (
+                Denied(reqwest::StatusCode::FORBIDDEN).into(),
+                "studio_http_denied",
+                403,
+                "authorization_denied",
+            ),
+            (
+                anyhow::anyhow!("private enrollment detail"),
+                "authorization_failed",
+                403,
+                "authorization_denied",
+            ),
+        ] {
+            assert_eq!(
+                authorizat
