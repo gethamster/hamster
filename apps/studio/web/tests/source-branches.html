@@ -3,10 +3,15 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { AuthBoundary } from '/src/auth/AuthBoundary.tsx';
 import { SettingsPanel, settingsPageFromHash, settingsProjectFromHash } from '/src/SettingsPanel.tsx';
+import { GitHubOrganization } from '/src/GitHubSettings.tsx';
 import { Toaster } from '/src/components/ui/sonner.tsx';
 import '/src/index.css';
 import '/src/components/nav-row.css';
-const projectId = new URLSearchParams(location.search).get('projectId') ?? 'project-1';
-createRoot(document.getElementById('root')).render(React.createElement(React.Fragment, null, React.createElement(AuthBoundary, null,
-  React.createElement(SettingsPanel, {orgId:'org-1',projectId,open:true,onOpenChange:()=>{},initialPage:settingsPageFromHash()||'source',initialProjectId:settingsProjectFromHash()||undefined})), React.createElement(Toaster)));
+const params = new URLSearchParams(location.search);
+const projectId = params.get('projectId') ?? 'project-1';
+// `harness=github-organization`: the GitHub organization settings alone, with the header Settings hides.
+const content = params.get('harness') === 'github-organization'
+  ? React.createElement(GitHubOrganization, {orgId:'org-1'})
+  : React.createElement(SettingsPanel, {orgId:'org-1',projectId,open:true,onOpenChange:()=>{},initialPage:settingsPageFromHash()||'source',initialProjectId:settingsProjectFromHash()||undefined});
+createRoot(document.getElementById('root')).render(React.createElement(React.Fragment, null, React.createElement(AuthBoundary, null, content), React.createElement(Toaster)));
 </script></body></html>

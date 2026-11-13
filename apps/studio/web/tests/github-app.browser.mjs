@@ -10,6 +10,7 @@ await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const base = server.resolvedUrls.local[0];
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+const toastWith = (page, text) => page.locator('li[data-sonner-toast]').filter({ hasText: text });
 const session = { user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance: true, organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }], projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project' }] };
 const callbackUrl = 'https://studio.example.test/api/v1/github/callback';
 const githubWeb = 'https://github.example.test';
@@ -100,7 +101,6 @@ async function run(theme) {
     return reply(route, []);
   });
   const section = page.getByRole('region', { name: 'GitHub App', exact: true });
-  const toastWith = text => page.locator('[data-sonner-toaster] [data-sonner-toast]').filter({ hasText: text });
   // Returns focus to the window and waits until the failed read it starts has been handled.
   const failedFocusReload = async path => {
     const failed = page.waitForResponse(response => new URL(response.url()).pathname === path && response.status() >= 400);
@@ -360,14 +360,14 @@ async function run(theme) {
     await failedFocusReload('/api/v1/admin/organizations/org-1/github');
     assert.equal(await initialConnections.getByText('acme', { exact: true }).count(), 1, 'A failed focus reload keeps the last installations');
     assert.equal(await page.getByText(organizationFailure.error, { exact: true }).count(), 0, 'A failed focus reload shows no inline message');
-    assert.equal(await toastWith(organizationFailure.error).count(), 0, 'A failed focus reload shows no toast');
+    assert.equal(await toastWith(page, organizationFailure.error).count(), 0, 'A failed focus reload shows no toast');
     // A focus reload that loses access shows the server's refusal in place of the installations.
     organizationFailure = { status: 403, error: 'You no longer have access to this organization.' };
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await initialConnections.getByRole('alert').filter({ hasText: organizationFailure.error }).waitFor();
     assert.equal(await initialConnections.getByText('acme', { exact: true }).count(), 0, 'A refused reload drops the stale installations');
-    assert.equal(await section.count(), 0, 'A refused reload drops the stale App');
-    assert.equal(await toastWith(organizationFailure.error).count(), 0, 'A refusal stays in place, not in a toast');
+    assert.equal(await section.count(), 1, 'An organization refusal leaves the App, whose own read succeeded');
+    assert.equal(await toastWith(page, organizationFailure.error).count(), 0, 'A refusal stays in place, not in a toast');
     organizationFailure = null;
     await open();
     await section.getByText('Hamster App', { exact: true }).waitFor();
@@ -391,7 +391,7 @@ async function run(theme) {
     failNextOrganizationLoad = true;
     await confirm.getByRole('button', { name: 'Disconnect GitHub for everyone', exact: true }).click();
     await section.getByText(thread, { exact: true }).waitFor();
-    await toastWith('Could not refresh GitHub installations.').waitFor();
+    await toastWith(page, 'Could not refresh GitHub installations.').waitFor();
     assert.equal(await page.getByRole('alert').filter({ hasText: 'Could not refresh GitHub installations.' }).count(), 0, 'A failed refresh after an App action is a toast, not an inline alert');
     assert.equal(await section.getByRole('status').textContent(), thread, 'Disconnect remains survives a failed organization refresh');
     await disconnectedFact('1 member is still connected.');
@@ -402,7 +402,7 @@ async function run(theme) {
     await button('Disconnect GitHub for everyone').click();
     await confirm.getByRole('button', { name: 'Disconnect GitHub for everyone', exact: true }).click();
     const success = 'GitHub is disconnected for everyone.';
-    await toastWith(success).waitFor();
+    await toastWith(page, success).waitFor();
     assert.equal(await section.getByRole('status').filter({ hasText: success }).count(), 0, 'Disconnect success is a toast, not an inline status');
     assert.equal(await button('Disconnect GitHub for everyone').count(), 0);
     await open(false);
@@ -439,9 +439,11 @@ async function run(theme) {
     });
     assert.equal(createRequests, 1, 'A pending create cannot submit twice');
     releaseCreate();
-    await toastWith('GitHub could not create this App. Try again.').waitFor();
-    assert.equal(await createForm.getByRole('alert').count(), 0, 'A failed create is a toast, not an inline alert');
-    assert.equal(await createForm.getAttribute('aria-describedby'), null, 'The form no longer points at an inline error');
+    const createError = createForm.getByRole('alert');
+    await createError.waitFor();
+    assert.equal(await createError.textContent(), 'GitHub could not create this App. Try again.');
+    await page.waitForFunction(() => document.activeElement?.id === 'github-app-create-error');
+    assert.equal(await createForm.getAttribute('aria-describedby'), await createError.getAttribute('id'));
     await capture('09-server-form-error');
     await createForm.getByRole('button', { name: 'Cancel', exact: true }).click();
     assert.ok(await button('Manage App').evaluate(element => element === document.activeElement), 'Create Cancel restores Manage App focus');
@@ -551,7 +553,7 @@ async function run(theme) {
     await form.getByRole('button', { name: 'Save App', exact: true }).click();
     await section.getByText('Sign in again to change the GitHub App.', { exact: true }).waitFor();
     assert.equal(await section.getByText('identity security', { exact: false }).count(), 0);
-    assert.equal(await toastWith('identity security').count(), 0, 'A reauthentication refusal is not toasted in the server’s words');
+    assert.equal(await toastWith(page, 'identity security').count(), 0, 'A reauthentication refusal is not toasted in the server’s words');
     recent = true;
 
     // Nothing is connected: return to the Hamster App.
@@ -591,11 +593,11 @@ async function run(theme) {
       ['failed', 'Studio could not confirm the App setup. Reload this page to see which App is in use.'],
     ]) {
       await page.goto(`${base}?githubAppError=${code}`);
-      await toastWith(message).waitFor();
+      await toastWith(page, message).waitFor();
       await section.waitFor();
-      assert.equal(await toastWith(message).count(), 1, 'A return code is shown once');
+      assert.equal(await toastWith(page, message).count(), 1, 'A return code is shown once');
       assert.equal(await section.getByText(message, { exact: true }).count(), 0, 'A return code is a toast, not an inline alert');
-      assert.equal(await toastWith('delete').count(), 0);
+      assert.equal(await toastWith(page, 'delete').count(), 0);
     }
     assert.match(page.url(), /#settings\/integrations$/);
     assert.equal(new URL(page.url()).search, '');
@@ -630,13 +632,13 @@ async function run(theme) {
     await failedFocusReload('/api/v1/github/account');
     assert.equal(await account.getByText('Not connected', { exact: true }).count(), 1, 'A failed focus reload keeps the account row');
     assert.equal(await page.getByText(accountFailure.error, { exact: true }).count(), 0, 'A failed focus reload shows no inline message');
-    assert.equal(await toastWith(accountFailure.error).count(), 0, 'A failed focus reload shows no toast');
+    assert.equal(await toastWith(page, accountFailure.error).count(), 0, 'A failed focus reload shows no toast');
     // A focus reload that loses access shows the server's refusal in place of the account section.
     accountFailure = { status: 403, error: 'You no longer have access to GitHub settings.' };
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await account.getByRole('alert').filter({ hasText: accountFailure.error }).waitFor();
     assert.equal(await account.getByText('Not connected', { exact: true }).count(), 0, 'A refused reload drops the stale account row');
-    assert.equal(await toastWith(accountFailure.error).count(), 0, 'A refusal stays in place, not in a toast');
+    assert.equal(await toastWith(page, accountFailure.error).count(), 0, 'A refusal stays in place, not in a toast');
     accountFailure = null;
     assert.deepEqual(errors, []);
   } finally {
