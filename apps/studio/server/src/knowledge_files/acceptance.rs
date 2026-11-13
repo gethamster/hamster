@@ -304,35 +304,23 @@ pub(crate) async fn decide_tx(
     )
 }
 
-/// Acceptance is the member's own human authority, never the grant's: decide on their
-/// unscoped policy, and only when they hold approve and are present.
-pub(crate) async fn member_approval(
+/// The member's own human authority for `action` in the grant's project, never the grant's:
+/// their unscoped policy, when they hold the action and are present. Acceptance needs
+/// `approve`; a capture needs `edit`, because Chief publishes its proposal as them
+/// (`super::publish`). Returns the member's state to act in.
+pub(crate) async fn member_may(
     state: &AppState,
     grant: &Grant,
+    action: &str,
 ) -> AppResult<Option<AppState>> {
     let member = crate::member_state(state).await?;
     match member
         .authz
-        .check(grant.actor_id, grant.org_id, grant.project_id, "approve")
+        .check(grant.actor_id, grant.org_id, grant.project_id, action)
         .await
     {
         Ok(()) => Ok(Some(member)),
         Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-/// Whether the member may publish knowledge in the grant's project now: Chief publishes a
-/// capture's proposal as them, under the same `edit` check (`super::publish`).
-pub(crate) async fn member_edits(state: &AppState, grant: &Grant) -> AppResult<bool> {
-    let member = crate::member_state(state).await?;
-    match member
-        .authz
-        .check(grant.actor_id, grant.org_id, grant.project_id, "edit")
-        .await
-    {
-        Ok(()) => Ok(true),
-        Err(AppError::Forbidden | AppError::NotFound) => Ok(false),
         Err(error) => Err(error),
     }
 }
@@ -345,7 +333,7 @@ pub(crate) async fn decide_as_member(
     input: Decide,
     channel: Channel,
 ) -> AppResult<Value> {
-    let member = member_approval(state, grant)
+    let member = member_may(state, grant, "approve")
         .await?
         .ok_or(AppError::Forbidden)?;
     decide_approved(&member, grant, operation, input, channel).await
@@ -425,7 +413,7 @@ pub(super) async fn decide_native(
 }
 
 /// One decision in its own transaction by a member whose approve authority
-/// [`member_approval`] confirmed; `member` is the state it returned.
+/// [`member_may`] confirmed; `member` is the state it returned.
 pub(crate) async fn decide_approved(
     member: &AppState,
     grant: &Grant,

@@ -1962,6 +1962,42 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
     ));
     assert!(recovery(&reply, unavailable()).contains("repeating it has no further effect"));
     assert!(recovery(&ask, AppError::Forbidden).contains("reconnect"));
+    // A call refused on the thread owner's side is the thread's state: a conflict that names
+    // the lapse, or unavailable to retry, never the caller's sign-in and its reconnect step.
+    let retry = call(
+        Verb::Create,
+        &format!("threads/{T}/deliveries/{D}/retries?key=r-1"),
+        None,
+    );
+    let answer = call(
+        Verb::Update,
+        &format!("threads/{T}/questions/{Q}?key=a-1"),
+        Some("CSV"),
+    );
+    for route in [&retry, &answer, &steer] {
+        for (refused, code, retryable) in [
+            (crate::team_work::OWNER_INACTIVE, "conflict", false),
+            (crate::team_work::CONNECTION_ENDED, "conflict", false),
+            (crate::team_work::OWNER_ACCESS_LAPSED, "conflict", false),
+            (crate::team_work::OWNER_UNCONFIRMED, "unavailable", true),
+        ] {
+            let error = if code == "conflict" {
+                AppError::Conflict(refused.into())
+            } else {
+                AppError::Unavailable(refused.into())
+            };
+            let result = outcome(route, Err(error));
+            let error = &result["structuredContent"]["error"];
+            assert_eq!(
+                (&error["code"], &error["message"], &error["retryable"]),
+                (&json!(code), &json!(refused), &json!(retryable)),
+                "{error}"
+            );
+            let next = error["recovery"].as_str().unwrap().to_lowercase();
+            assert!(!next.contains("reconnect"), "{error}");
+        }
+    }
+    assert!(recovery(&retry, AppError::Unauthorized).contains("Reconnect"));
     assert!(
         recovery(
             &steer,

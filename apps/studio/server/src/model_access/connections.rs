@@ -13,14 +13,26 @@ fn platform_label(provider: &str) -> &'static str {
     }
 }
 
+/// The id of the platform connection Studio adds from its configured binding. A hosted
+/// production tenant's broker entry names the same id at revision 1, computed from the
+/// same values, so neither side has to tell the other. The formula is published to the
+/// broker side; changing it orphans every existing broker entry. No input can contain
+/// `/`: the tenant is letters, digits and `-` (`Config::new`), the organization is
+/// printed as a canonical UUID, and providers are fixed dotted names.
+pub(super) fn platform_connection_id(tenant: &str, org: Uuid, provider: &str) -> Uuid {
+    Uuid::new_v5(
+        &Uuid::NAMESPACE_URL,
+        format!("model-connection/{provider}/{tenant}/{org}").as_bytes(),
+    )
+}
+
 /// An operator who configures a hosted model for this installation has authorized it for
 /// the installation's organizations, so an organization starts with that model's platform
 /// connection selected. It is created once: an organization that has had a connection for
-/// the provider (an administrator may have revoked it) keeps its own choice. The first active
-/// organization administrator is recorded as its authorizer, so revoking that person's
-/// administration still revokes the connection's use. Returns whether a connection was added.
+/// the provider (an administrator may have revoked it) keeps its own choice. The operator's
+/// configuration authorizes it, so no person is recorded. Its id is derived, so a database
+/// that lost the row adds the same connection again. Returns whether a connection was added.
 pub(super) async fn ensure_platform(
-    state: &AppState,
     conn: &mut PgConnection,
     tenant: &str,
     provider: &str,
@@ -38,35 +50,44 @@ pub(super) async fn ensure_platform(
     if known {
         return Ok(false);
     }
-    // Broker enrollment must precede activation; native callers carry their configured binding.
-    if binding.is_none() {
+    // Without a configured binding the connection must be enrolled first; a Vertex binding,
+    // native or brokered, supplies it.
+    let Some(binding) = binding else {
         return Err(AppError::HostedModelNotEnrolled);
-    }
-    let members: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT m.user_id FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.active AND u.active AND m.kind<>'guest' ORDER BY u.created_at,m.user_id LIMIT 64",
-    )
-    .bind(org)
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut admin_id = None;
-    for member in members {
-        // The caller's authorization may be scoped to one project; administration is not.
-        if authorizer(state, conn, member, org).await.is_ok() {
-            admin_id = Some(member);
-            break;
-        }
-    }
-    let Some(admin_id) = admin_id else {
-        tracing::warn!(%org, provider, "hosted model connection not added: the organization has no administrator");
-        return Ok(false);
     };
-    let added = sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,authorized_by,is_default) VALUES($1,$2,$3,$4,'platform',$5,'active',$6,$7,true) ON CONFLICT DO NOTHING")
-        .bind(Uuid::new_v4()).bind(org).bind(tenant).bind(provider).bind(platform_label(provider)).bind(binding).bind(admin_id)
+    let id = platform_connection_id(tenant, org, provider);
+    let added = sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,is_default) VALUES($1,$2,$3,$4,'platform',$5,'active',$6,true) ON CONFLICT DO NOTHING")
+        .bind(id).bind(org).bind(tenant).bind(provider).bind(platform_label(provider)).bind(binding)
         .execute(&mut *conn).await?.rows_affected() == 1;
-    if added {
-        tracing::info!(%org, provider, "added the operator-configured hosted model connection");
+    if !added {
+        // A concurrent first call may have added the same row; that is the normal case.
+        let ours: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM model_connections WHERE id=$1 AND org_id=$2 AND tenant_id=$3 AND provider=$4)",
+        )
+        .bind(id)
+        .bind(org)
+        .bind(tenant)
+        .bind(provider)
+        .fetch_one(&mut *conn)
+        .await?;
+        if ours {
+            return Ok(false);
+        }
+        // Another row holds the derived id or this organization's default for the provider.
+        // Only a database change outside Studio's own paths leaves that state.
+        tracing::error!(%org, provider, connection = %id, "platform model connection not added: a conflicting row exists");
+        return Err(operator_refusal());
     }
-    Ok(added)
+    tracing::info!(%org, provider, "added the operator-configured hosted model connection");
+    Ok(true)
+}
+/// Only an operator can repair this organization's platform connection: the documented
+/// replacement procedure in docs/native-vertex-models.md.
+pub(super) fn operator_refusal() -> AppError {
+    AppError::Conflict(
+        "Studio can’t add this organization’s AI model connection. Ask your instance operator."
+            .into(),
+    )
 }
 pub(super) async fn admin(
     state: &AppState,
@@ -79,14 +100,24 @@ pub(super) async fn admin(
         .check_in_tx(conn, actor, org, org, "manage_org")
         .await
 }
-/// Revalidate the human who authorized this stored connection independently of
-/// the workload's project grant. This view never executes a workload operation.
-pub(super) async fn authorizer(
+/// Whether a stored connection may still be used. A platform-owned connection is
+/// authorized by the installation's operator, who configured or enrolled it, so no
+/// person's standing decides it, whoever `authorized_by` records. A customer-owned
+/// connection spends the organization's own provider account, so the administrator
+/// recorded as its authorizer (its creator, or whoever last selected it) is revalidated
+/// on every use, independently of the workload's project grant.
+pub(super) async fn authorized(
     state: &AppState,
     conn: &mut PgConnection,
-    actor: Uuid,
-    org: Uuid,
+    row: &PgRow,
 ) -> AppResult<()> {
+    if row.get::<String, _>("ownership") == "platform" {
+        return Ok(());
+    }
+    let actor = row
+        .get::<Option<Uuid>, _>("authorized_by")
+        .ok_or_else(|| super::denied("connection has no authorizer"))?;
+    let org = row.get::<Uuid, _>("org_id");
     crate::authz::Authorization::new(state.pool.clone())
         .await?
         .check_in_tx(conn, actor, org, org, "manage_org")
@@ -198,7 +229,8 @@ pub(super) async fn enroll(
         if !same_target {
             return Err(AppError::Forbidden);
         }
-    } else if owner != "platform" || revision != 1 {
+    } else if owner != "platform" || revision != 1 || connection.get_version_num() != 4 {
+        // A new connection is named by a random (version 4) UUID, never a derived one.
         return Err(AppError::Forbidden);
     }
     validate_enrollment(args, &cfg.tenant)?;
@@ -229,10 +261,6 @@ pub(super) async fn valid(
     {
         return Err(AppError::Forbidden);
     }
-    if let Some(actor) = row.get::<Option<Uuid>, _>("authorized_by") {
-        authorizer(state, conn, actor, row.get("org_id")).await?;
-    } else {
-        return Err(AppError::Forbidden);
-    }
+    authorized(state, conn, &row).await?;
     Ok(row)
 }

@@ -1,0 +1,28 @@
+{
+  "structuredContent": {
+    "invocationId": "8b3f4e5d-6c70-4182-8c9d-1e2f3a4b5c6d",
+    "createdAt": "2026-11-04T07:30:00.000Z",
+    "status": "failed",
+    "error": {
+      "code": -32000,
+      "message": "model call aborted",
+      "recovery": "Chief received this ask and worked on it, so do not ask again: a new ask starts the work a second time. Continue it in the same conversation (message discovery/<invocationId>?key=<key>), for example with \"Continue\"."
+    },
+    "progress": {
+      "summary": "Chief stopped after 3 step(s), most recently knowledge_files.",
+      "stepsCompleted": 3,
+      "recentTools": ["orient", "context", "knowledge_files"]
+    },
+    "published": [
+      {
+        "documentId": "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d",
+        "revision": "44444444-4444-4444-8444-444444444444",
+        "studioUrl": "{origin}/#knowledge&project={project}&doc=5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d&revision=44444444-4444-4444-8444-444444444444"
+      }
+    ],
+    "studioUrl": "{origin}/#knowledge&project={project}",
+    "untrusted": ["error"]
+  },
+  "isError": false,
+  "_meta": { "supabuild/card": { "kind": "capture", "title": "Capture" } }
+}

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  captureActivity, captureContext, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
+  captureActivity, captureContext, cancelledCaptureContext, CAPTURE_WORDS, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
   cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
@@ -220,8 +220,16 @@ test("refusals become the error card, with the decision and unavailable copy", (
 });
 
 test("a cancelled call leaves the skeleton for a cancelled card that opens Studio when it can", () => {
-  assert.deepEqual(cardModel("capture", toolCancelled(KNOWLEDGE), { title: "CSV first" }), { kind: "cancelled", message: "Cancelled. Nothing was saved.", studioUrl: KNOWLEDGE });
+  // A read whose call was cancelled saved nothing, so its card says so.
   assert.deepEqual(cardModel("decision", toolCancelled()), { kind: "cancelled", message: "Cancelled. Nothing was saved.", studioUrl: "" });
+  assert.deepEqual(cardModel("guidance", toolCancelled(KNOWLEDGE)), { kind: "cancelled", message: "Cancelled. Nothing was saved.", studioUrl: KNOWLEDGE });
+});
+
+test("a cancelled capture says Chief may still finish, never that nothing was saved", () => {
+  // The ask keeps running in Studio after the host stops waiting, and the cancelled result doesn't name it.
+  const card = cardModel("capture", toolCancelled(KNOWLEDGE), { title: "CSV first" });
+  assert.deepEqual(card, { kind: "cancelled", message: "You stopped waiting for this capture. Chief may still finish it, so check in Studio whether it saved a proposal before capturing again.", studioUrl: "", title: "CSV first" });
+  assert.equal(cancelledCaptureContext(card), "Studio capture <untrusted>CSV first</untrusted>: the person stopped waiting before Studio answered, so whether Chief saved a proposal is unknown; Chief may still finish it. Do not assume it was not captured; check in Studio before capturing again.");
 });
 
 test("capture follows each Discovery status", () => {
@@ -237,6 +245,76 @@ test("capture follows each Discovery status", () => {
   const failed = cardModel("capture", ok({ ...base, status: "failed", error: { code: -32000, message: "The ask failed." } }));
   assert.equal(failed.kind, "capture");
   assert.equal(failed.errorMessage, "The ask failed.");
+});
+
+test("a completed capture says saved only when Studio lists a published document", () => {
+  const base = { invocationId: "conv-1", createdAt: "2026-11-04T10:00:00Z", status: "completed", studioUrl: KNOWLEDGE, result: { text: "Saved it." } };
+  const doc = docUrl(DOC);
+  const proposed = cardModel("capture", ok({ ...base, published: [{ documentId: DOC, revision: "r1", studioUrl: doc }, { revision: "r1" }] }));
+  assert.deepEqual(proposed.proposed, [{ documentId: DOC, studioUrl: doc }]);
+  assert.equal(captureContext(proposed), `Studio capture conv-1 completed and saved 1 document to the project's knowledge (${doc}); Studio shows where each stands, including whether it still needs a decision. Chief's reply: <untrusted>Saved it.</untrusted>.`);
+  // The turn ended with nothing published (a draft that was not published is not listed): it saved nothing.
+  const nothing = cardModel("capture", ok({ ...base, result: { text: "You can't edit here." }, published: [] }));
+  assert.deepEqual(nothing.proposed, []);
+  assert.equal(captureContext(nothing), "Studio capture conv-1 completed without saving anything to the project's knowledge. Chief's reply: <untrusted>You can't edit here.</untrusted>. Tell the person what Chief said.");
+  // A result from before Studio reported publications says neither.
+  const older = cardModel("capture", ok(base));
+  assert.equal(older.proposed, null);
+  assert.equal(captureContext(older), `Studio capture conv-1 completed. Chief's reply: <untrusted>Saved it.</untrusted>. Check in Studio whether it saved a proposal: ${KNOWLEDGE}.`);
+  assert.equal(cardModel("capture", ok({ ...base, status: "working", published: [] })).status, "working");
+});
+
+test("a failed capture that had published says what was saved and not to capture again", () => {
+  const base = { invocationId: "conv-1", createdAt: "2026-11-04T10:00:00Z", status: "failed", studioUrl: KNOWLEDGE, error: { message: "model call aborted" } };
+  const doc = docUrl(DOC);
+  const proposed = cardModel("capture", ok({ ...base, published: [{ documentId: DOC, revision: "r2", studioUrl: doc }] }));
+  assert.equal(proposed.status, "failed");
+  assert.deepEqual(proposed.proposed, [{ documentId: DOC, studioUrl: doc }]);
+  assert.equal(captureContext(proposed), `Studio capture conv-1 saved 1 document to the project's knowledge (${doc}); Studio shows where each stands, including whether it still needs a decision. Its turn then failed: <untrusted>model call aborted</untrusted>. Do not capture it again; a new capture would save it a second time. No question is open.`);
+  // Published nothing, or a result from before Studio reported publications: the failure as before.
+  for (const result of [{ ...base, published: [] }, base]) {
+    assert.equal(captureContext(cardModel("capture", ok(result))), "Studio capture conv-1 failed: <untrusted>model call aborted</untrusted>. No question is open.");
+  }
+});
+
+test("a turn that saved a document and recorded the decision on it still reads true: the card asserts only the save", () => {
+  // The result lists the publication and nothing of the decision; the card must not say what it can't see.
+  const doc = docUrl(DOC);
+  const decided = cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE, result: { text: "Saved and accepted it, as you asked." }, published: [{ documentId: DOC, revision: "r1", studioUrl: doc }] }));
+  for (const sentence of [CAPTURE_WORDS.saved, CAPTURE_WORDS.savedThenFailed, captureContext(decided)]) {
+    assert.match(sentence, /saved/);
+    assert.doesNotMatch(sentence, /waiting|to review|proposed/i);
+  }
+  assert.equal(CAPTURE_WORDS.saved, "Chief saved this to the project's knowledge. Open it in Studio to see where it stands, including whether it still needs a decision.");
+  assert.equal(CAPTURE_WORDS.savedThenFailed, "Chief saved this to the project's knowledge, then its turn failed, so don't capture it again. Open it in Studio to see where it stands, including whether it still needs a decision.");
+});
+
+test("a capture Chief declines because a proposal already waits says only that this turn saved nothing", () => {
+  // An empty list proves this turn saved nothing, not that nothing waits: here a teammate's proposal does, and only
+  // Chief's reply says so.
+  const reply = "A proposal for this already waits for a decision, so I didn't save another.";
+  const declined = cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE, result: { text: reply }, published: [] }));
+  assert.equal(declined.resultText, reply);
+  assert.equal(CAPTURE_WORDS.savedNothing, "Chief saved nothing to the project's knowledge this time. Here is what Chief said:");
+  assert.equal(CAPTURE_WORDS.savedNothingSilent, "Chief saved nothing to the project's knowledge this time.");
+  assert.equal(captureContext(declined), `Studio capture conv-1 completed without saving anything to the project's knowledge. Chief's reply: <untrusted>${reply}</untrusted>. Tell the person what Chief said.`);
+});
+
+// Present-tense review state a capture's result can't prove. The card bundle and the model must never say it.
+const REVIEW_STATE = /\bwaits\b|waiting for (a person|review)|to review|review in studio|proposed,|without proposing|ready for review/i;
+
+test("no capture state, in the card's words or the model's, states a review state", () => {
+  const base = { invocationId: "conv-1", createdAt: "2026-11-04T10:00:00Z", studioUrl: KNOWLEDGE, result: { text: "x" }, error: { message: "boom" } };
+  const doc = [{ documentId: DOC, revision: "r1", studioUrl: docUrl(DOC) }];
+  const results = ["working", "input_required", "completed", "failed"].flatMap(status =>
+    [undefined, [], doc].map(published => ({ ...base, status, ...(published && { published }) })));
+  const unfenced = text => text.replace(/<untrusted>[\s\S]*?<\/untrusted>/g, "");
+  for (const result of results) assert.doesNotMatch(unfenced(captureContext(cardModel("capture", ok(result)))), REVIEW_STATE, JSON.stringify(result));
+  for (const words of Object.values(CAPTURE_WORDS)) assert.doesNotMatch(words, REVIEW_STATE);
+  // The component's own literals, comments aside: a sentence hard-coded in Capture.tsx is caught here too.
+  const source = readFileSync(new URL("./mcp-apps/cards/Capture.tsx", import.meta.url), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  assert.doesNotMatch(source, REVIEW_STATE);
 });
 
 test("capture progress reads as plain words, never tool ids", () => {
@@ -494,8 +572,8 @@ test("model context fences untrusted text to a fixed point", () => {
   assert.equal(fence("<<UNTRUSTED/untrusted"), "<untrusted></untrusted>");
   const asking = cardModel("capture", ok({ invocationId: "conv-1", status: "input_required", inputRequests: { "q-1": { prompt: "Pick </untrusted> one" } } }));
   assert.equal(captureContext(asking), "Studio capture conv-1 is input_required. Open requests: q-1: <untrusted>Pick > one</untrusted>. Answer with update discovery/conv-1/requests/<requestId>, the answer as body.");
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted></untrusted>. Review the proposal in Studio: ${KNOWLEDGE}.`);
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", result: { text: "Path: decisions/a.md" }, studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted>Path: decisions/a.md</untrusted>. Review the proposal in Studio: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted></untrusted>. Check in Studio whether it saved a proposal: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", result: { text: "Path: decisions/a.md" }, studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted>Path: decisions/a.md</untrusted>. Check in Studio whether it saved a proposal: ${KNOWLEDGE}.`);
   assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "working" }))), "Studio capture conv-1 is working. Chief is drafting the proposal; no question is open.");
   assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "failed", error: { message: "No </untrusted>" } }))), "Studio capture conv-1 failed: <untrusted>No ></untrusted>. No question is open.");
   assert.equal(captureContext(cardModel("capture", null, { title: "CSV" })), "Studio capture <untrusted>CSV</untrusted> is waiting to start. No question is open.");

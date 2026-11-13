@@ -374,7 +374,7 @@ pub(super) enum Approval {
 impl Approval {
     async fn decider(&mut self, state: &AppState, grant: &Grant) -> Option<bool> {
         if matches!(self, Approval::Unknown) {
-            *self = match acceptance::member_approval(state, grant).await {
+            *self = match acceptance::member_may(state, grant, "approve").await {
                 Ok(member) => Approval::Known(member.is_some()),
                 Err(error) => {
                     tracing::warn!(grant = %grant.id, project = %grant.project_id, %error, "MCP Events approval check pending; decision subscriptions wait");
@@ -916,7 +916,9 @@ pub(super) async fn seen(
             continue;
         }
         let scope = Scope::new(&super::unscoped(state), grant, project);
-        let can_approve = acceptance::member_approval(state, grant).await?.is_some();
+        let can_approve = acceptance::member_may(state, grant, "approve")
+            .await?
+            .is_some();
         for (resource, mut status) in current(&scope.state, grant, only).await? {
             status["decider"] = json!(can_approve && named(&status, grant));
             status["awaited"] = json!(asks_by_name(&status, grant));

@@ -287,6 +287,113 @@ async fn postgres_google_broker_connection_uses_verified_enrollment() -> anyhow:
     outcome
 }
 
+/// The administrator's selected customer connection, used once so a reserve is known to
+/// pass before the case under test changes one thing.
+async fn selected_customer_connection(
+    pool: &PgPool,
+    state: &AppState,
+    app: &Router,
+    cookie: &str,
+    session: &Value,
+) -> anyhow::Result<(Uuid, Value)> {
+    let actor = id(&session["user"], "id")?;
+    let org = id(&session["organizations"][0], "id")?;
+    let csrf = text(session, "csrfToken", 128)?;
+    let connection = Uuid::new_v4();
+    let path = format!("/api/v1/organizations/{org}/model-connections");
+    let created = http(
+        app,
+        &path,
+        json!({"operationId":connection,"provider":"openai.responses","label":"Customer"}),
+        None,
+        cookie,
+        csrf,
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    connections::enroll(state, &config(), &enrollment(org, connection, "customer")).await?;
+    let selected = http(
+        app,
+        &format!("{path}/{connection}"),
+        json!({"action":"select","revision":1}),
+        None,
+        cookie,
+        csrf,
+    )
+    .await;
+    assert_eq!(selected.status(), StatusCode::OK);
+    let scope = conversation(state, actor, org).await?;
+    let permit = permits::reserve(state, &config(), &reserve(&scope)).await?;
+    assert_eq!(permit["connectionId"], connection.to_string());
+    sqlx::query("UPDATE model_call_permits SET permit_expires_at=now() WHERE claimed_at IS NULL")
+        .execute(pool)
+        .await?;
+    Ok((connection, scope))
+}
+
+/// A customer connection spends the organization's own provider account, so it is usable
+/// only while the administrator recorded on it still administers the organization.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_customer_connection_needs_a_current_authorizer() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("customer_authorizer", 2).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, app, cookie, session) = seed(pool.clone()).await?;
+        let actor = id(&session["user"], "id")?;
+        let org = id(&session["organizations"][0], "id")?;
+        let (_, scope) = selected_customer_connection(&pool, &state, &app, &cookie, &session).await?;
+        sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND r.name='Organization administrator'")
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        assert!(
+            state
+                .authz
+                .check(actor, org, org, "manage_org")
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            permits::reserve(&state, &config(), &reserve(&scope)).await,
+            Err(AppError::Forbidden)
+        ));
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// A customer connection that records no authorizer is never usable.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_customer_connection_without_authorizer_is_refused() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("customer_no_authorizer", 2).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, app, cookie, session) = seed(pool.clone()).await?;
+        let (connection, scope) =
+            selected_customer_connection(&pool, &state, &app, &cookie, &session).await?;
+        sqlx::query("UPDATE model_connections SET authorized_by=NULL WHERE id=$1")
+            .bind(connection)
+            .execute(&pool)
+            .await?;
+        assert!(matches!(
+            permits::reserve(&state, &config(), &reserve(&scope)).await,
+            Err(AppError::Forbidden)
+        ));
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
 async fn enrollment_rows(pool: &PgPool) -> anyhow::Result<String> {
     Ok(sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.id),'[]'::jsonb)::text FROM model_connections c",

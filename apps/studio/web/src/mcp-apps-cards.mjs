@@ -377,6 +377,12 @@ export function captureCard(data, input) {
     activity: captureActivity(source.progress),
     pollAfterMs: typeof source.pollAfterMs === "number" ? source.pollAfterMs : 0,
     studioUrl: text(source.studioUrl),
+    // What a completed or failed turn published (Studio's receipt): a list, empty when it published nothing,
+    // or null for a result from before Studio reported it, which says neither.
+    proposed: Array.isArray(source.published)
+      ? source.published.map(object).filter(item => text(item.documentId))
+        .map(item => ({ documentId: text(item.documentId), studioUrl: text(item.studioUrl) }))
+      : null,
   };
 }
 
@@ -800,7 +806,7 @@ export function withStructuredContent(result) {
 /** The card model for a result of the given kind. `input` is the tool's arguments, when known. */
 export function cardModel(kind, result, input) {
   if (!result) return kind === "capture" ? captureCard({}, input) : { kind: "loading" };
-  if (result.isError && object(object(result.structuredContent).error).code === CANCELLED) return cancelledCard(result);
+  if (result.isError && object(object(result.structuredContent).error).code === CANCELLED) return cancelledCard(result, kind, input);
   if (result.isError) return refusal(result, kind);
   const data = result.structuredContent;
   switch (kind) {
@@ -859,8 +865,22 @@ export function toolCancelled(studioUrl = "") {
   return { isError: true, structuredContent: { error: { code: CANCELLED }, studioUrl } };
 }
 
-function cancelledCard(result) {
+/** Cards whose tool starts a Chief ask (`capture` creates `discovery`). The host stops waiting, but the ask keeps
+ * running in Studio, and a cancelled call returns nothing that names it, so the card can't tell what it did. Every
+ * other card's tool only reads (or, for `get_guidance`, searches without a model), so nothing was saved. */
+const STARTS_AN_ASK = new Set(["capture"]);
+
+function cancelledCard(result, kind, input) {
+  if (STARTS_AN_ASK.has(kind)) {
+    // The cancelled result holds only Studio's origin, no project or document to review, so the card links nothing.
+    return { kind: "cancelled", message: "You stopped waiting for this capture. Chief may still finish it, so check in Studio whether it saved a proposal before capturing again.", studioUrl: "", title: text(object(input).title) };
+  }
   return { kind: "cancelled", message: "Cancelled. Nothing was saved.", studioUrl: text(object(result.structuredContent).studioUrl) };
+}
+
+/** The model's view of a cancelled capture: unknown, so it must not be taken for one that saved nothing. */
+export function cancelledCaptureContext(card) {
+  return `Studio capture ${fence(card.title)}: the person stopped waiting before Studio answered, so whether Chief saved a proposal is unknown; Chief may still finish it. Do not assume it was not captured; check in Studio before capturing again.`;
 }
 
 /** A decision's result. Studio words a decide refusal itself (`recovery`, the sentence the card shows; the card links
@@ -970,6 +990,23 @@ export function fence(value) {
   return `<untrusted>${content}</untrusted>`;
 }
 
+/** The capture card's words for what Studio's receipt says this turn saved. They assert only that: the turn may also
+ * have recorded a decision on a saved document, and a person may decide later, so Studio shows where it stands. An
+ * empty list proves only that this turn saved nothing, not that nothing waits: Chief may have found one already. */
+export const CAPTURE_WORDS = {
+  savedTitle: "Saved to the project's knowledge",
+  saved: "Chief saved this to the project's knowledge. Open it in Studio to see where it stands, including whether it still needs a decision.",
+  savedThenFailed: "Chief saved this to the project's knowledge, then its turn failed, so don't capture it again. Open it in Studio to see where it stands, including whether it still needs a decision.",
+  savedNothing: "Chief saved nothing to the project's knowledge this time. Here is what Chief said:",
+  savedNothingSilent: "Chief saved nothing to the project's knowledge this time.",
+};
+
+/** What a capture's turn saved, for the model: how many documents and where Studio shows them. */
+function savedDocuments(saved) {
+  const where = saved.map(item => item.studioUrl || item.documentId).join(", ");
+  return `saved ${saved.length === 1 ? "1 document" : `${saved.length} documents`} to the project's knowledge (${where}); Studio shows where each stands, including whether it still needs a decision`;
+}
+
 /** The model's view of a capture. Every state replaces the last, so an answered question is never asked again. */
 export function captureContext(card) {
   const capture = `Studio capture ${card.invocationId || fence(card.title)}`;
@@ -978,8 +1015,15 @@ export function captureContext(card) {
       const open = card.requests.map(request => `${request.requestId}: ${fence(request.prompt)}`).join("; ");
       return `${capture} is input_required. Open requests: ${open}. Answer with update discovery/${card.invocationId}/requests/<requestId>, the answer as body.`;
     }
-    case "completed": return `${capture} completed. Chief's reply: ${fence(card.resultText)}. Review the proposal in Studio: ${card.studioUrl}.`;
-    case "failed": return `${capture} failed: ${fence(card.errorMessage)}. No question is open.`;
+    case "completed": {
+      const reply = `Chief's reply: ${fence(card.resultText)}.`;
+      if (card.proposed === null) return `${capture} completed. ${reply} Check in Studio whether it saved a proposal: ${card.studioUrl}.`;
+      if (!card.proposed.length) return `${capture} completed without saving anything to the project's knowledge. ${reply} Tell the person what Chief said.`;
+      return `${capture} completed and ${savedDocuments(card.proposed)}. ${reply}`;
+    }
+    case "failed":
+      if (!card.proposed?.length) return `${capture} failed: ${fence(card.errorMessage)}. No question is open.`;
+      return `${capture} ${savedDocuments(card.proposed)}. Its turn then failed: ${fence(card.errorMessage)}. Do not capture it again; a new capture would save it a second time. No question is open.`;
     case "working": return `${capture} is working. Chief is drafting the proposal; no question is open.`;
     default: return `${capture} is waiting to start. No question is open.`;
   }

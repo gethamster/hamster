@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { answerOutcome, answerPath, captureCard, captureStoppedContext, elapsed, keepPolling, nextPollDelay, POLL_CEILING_MS, pollStep, refusal, type CaptureCard } from "../../mcp-apps-cards.mjs";
+import { answerOutcome, answerPath, CAPTURE_WORDS, captureCard, captureStoppedContext, elapsed, keepPolling, nextPollDelay, POLL_CEILING_MS, pollStep, refusal, type CaptureCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { Actions, CardFrame, Heading, studioAction, useCardAction } from "./shared";
 
@@ -98,16 +98,41 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
         <h2 className="mcp-apps-title">Chief has a question</h2>
         <Answer key={card.requests[0]?.requestId} card={card} />
       </>;
-    // Chief's reply names paths and revisions; it reaches only the model context.
+    // A listed document is one Studio's receipt says Chief saved. The card says only that: the turn may
+    // also have recorded a decision on it, and a person may decide later, so Studio shows where it stands.
+    // An empty list proves only that this turn saved nothing, not that nothing waits: Chief may have found
+    // an existing proposal. Chief's reply names paths and revisions, so it reaches only the model context,
+    // unless nothing was saved: then it is the answer, and it says why.
     case "completed":
+      if (card.proposed?.length) return <>
+        <div className="mcp-apps-stack-tight">
+          <h2 className="mcp-apps-title" dir="auto">{card.title || CAPTURE_WORDS.savedTitle}</h2>
+          <p className="mcp-apps-muted">{CAPTURE_WORDS.saved}</p>
+        </div>
+        {!full && <Actions actions={[studioAction(card.proposed[0].studioUrl || card.studioUrl)]} />}
+      </>;
+      if (card.proposed) return <div className="mcp-apps-stack-tight">
+        <h2 className="mcp-apps-title" dir="auto">{card.title || "Capture"}</h2>
+        <p className="mcp-apps-muted">{card.resultText ? CAPTURE_WORDS.savedNothing : CAPTURE_WORDS.savedNothingSilent}</p>
+        {card.resultText && <p className="mcp-apps-prose" dir="auto">{card.resultText}</p>}
+      </div>;
       return <>
         <div className="mcp-apps-stack-tight">
-          <h2 className="mcp-apps-title" dir="auto">{card.title || "Proposal ready for review"}</h2>
-          <p className="mcp-apps-muted">Proposed, waiting for a person to review</p>
+          <h2 className="mcp-apps-title" dir="auto">{card.title || "Capture finished"}</h2>
+          <p className="mcp-apps-muted">Chief finished. Open Studio to see whether it saved a proposal.</p>
         </div>
-        {!full && <Actions actions={[studioAction(card.studioUrl, "Review in Studio")]} />}
+        {!full && <Actions actions={[studioAction(card.studioUrl)]} />}
       </>;
+    // A turn that saved a document and then failed: capturing again would save it a second time.
     case "failed":
+      if (card.proposed?.length) return <>
+        <div className="mcp-apps-stack-tight">
+          <h2 className="mcp-apps-title" dir="auto">{card.title || CAPTURE_WORDS.savedTitle}</h2>
+          <p className="mcp-apps-muted">{CAPTURE_WORDS.savedThenFailed}</p>
+          {card.errorMessage && <p className="mcp-apps-muted" dir="auto">{card.errorMessage}</p>}
+        </div>
+        {!full && <Actions actions={[studioAction(card.proposed[0].studioUrl || card.studioUrl)]} />}
+      </>;
       return <div role="alert" className="mcp-apps-stack-tight">
         <h2 className="mcp-apps-title">Capture failed</h2>
         {card.errorMessage && <p className="mcp-apps-prose" dir="auto">{card.errorMessage}</p>}
@@ -117,5 +142,6 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
 }
 
 export function Capture({ card, full }: { card: CaptureCard; full: boolean }) {
-  return <CardFrame full={full} studioUrl={card.studioUrl} studioLabel="Review in Studio"><Body card={card} full={full} /></CardFrame>;
+  // Nothing on a capture card asks for a review: Studio shows where its document stands.
+  return <CardFrame full={full} studioUrl={card.studioUrl}><Body card={card} full={full} /></CardFrame>;
 }

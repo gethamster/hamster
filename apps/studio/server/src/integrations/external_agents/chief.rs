@@ -399,6 +399,92 @@ fn started_threads(turn: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+/// Documents a turn published, from the results of its `knowledge_files` calls that published.
+/// A saved draft (`published: false`) has no `publication` and is not one. One entry per
+/// document, from the turn's latest publication of it, in the order the turn first published
+/// them: a later revision supersedes the earlier one. The IDs, revisions and links are Studio's
+/// own receipt, not agent-written text; the agent-chosen paths stay out.
+fn published(turn: &[Value]) -> Vec<Value> {
+    let mut documents: Vec<Value> = Vec::new();
+    for event in turn.iter().filter(|e| {
+        e["type"] == "action.result" && e["data"]["result"]["toolName"] == "knowledge_files"
+    }) {
+        let receipt = &event["data"]["result"]["output"]["publication"];
+        for document in receipt["changed"].as_array().into_iter().flatten() {
+            let Some(id) = document["id"].as_str() else {
+                continue;
+            };
+            let entry = json!({
+                "documentId": id,
+                "revision": receipt["revision"],
+                "studioUrl": document["studioUrl"],
+            });
+            match documents.iter_mut().find(|known| known["documentId"] == id) {
+                Some(known) => *known = entry,
+                None => documents.push(entry),
+            }
+        }
+    }
+    documents
+}
+
+/// A failed ask's fields: its error with the recovery that fits what the turn had done, what it
+/// had done (`progress`), what it published, and the delivery threads it started.
+fn failure(turn: &[Value], error: Option<Value>) -> serde_json::Map<String, Value> {
+    let (report, started) = stopped(turn);
+    let mut fields = serde_json::Map::new();
+    fields.insert("status".into(), json!("failed"));
+    fields.insert(
+        "error".into(),
+        error.unwrap_or_else(|| json!({"code":-32000,"message":"Chief's turn failed."})),
+    );
+    fields.insert("progress".into(), report);
+    fields.insert("published".into(), json!(published(turn)));
+    if !started.is_empty() {
+        fields.insert("startedThreads".into(), json!(started));
+    }
+    let recovery = done_recovery(&Value::Object(fields.clone()), "its turn failed")
+        .unwrap_or_else(|| ASK_AGAIN.to_owned());
+    fields["error"]["recovery"] = json!(recovery);
+    fields
+}
+
+/// An ask the liveness rules declared failed (`error` from `liveness::verdict`), with what its
+/// turn had published. Its own recovery stands unless the turn did work that must not be
+/// repeated.
+fn lost(turn: &[Value], mut error: Value) -> serde_json::Map<String, Value> {
+    let mut fields = serde_json::Map::new();
+    fields.insert("status".into(), json!("failed"));
+    fields.insert("published".into(), json!(published(turn)));
+    if let Some(recovery) = done_recovery(
+        &Value::Object(fields.clone()),
+        "the ask stopped before Chief answered (error.message says why)",
+    ) {
+        error["recovery"] = json!(recovery);
+    }
+    fields.insert("error".into(), error);
+    fields
+}
+
+/// The recovery for a failed ask that did work that must not be repeated, decided by the one
+/// predicate the `discovery.updated` event uses (`observe::worked`); `None` when it did none.
+/// A saved document is named first: a new ask would save it a second time.
+fn done_recovery(ask: &Value, how: &str) -> Option<String> {
+    if !crate::system_mcp::events::observe::worked(ask) {
+        return None;
+    }
+    let saved = ask["published"]
+        .as_array()
+        .is_some_and(|documents| !documents.is_empty());
+    Some(if saved {
+        format!(
+            "Chief saved the documents listed in published, then {how}. Do not ask again with a new key: a new ask would save them a second time. Check them in Studio (each studioUrl) before asking again. To go on with this ask, follow up in the same conversation (message discovery/<invocationId>?key=<key>)."
+        )
+    } else {
+        CONTINUE.to_owned()
+    })
+}
+
 /// For a turn that failed after Chief had worked on the ask.
 const CONTINUE: &str = r#"Chief received this ask and worked on it, so do not ask again: a new ask starts the work a second time. Continue it in the same conversation (message discovery/<invocationId>?key=<key>), for example with "Continue"."#;
 /// For a turn that failed before Chief did anything.
@@ -462,16 +548,8 @@ pub(crate) async fn invocation(
     });
     match status(events, &requests) {
         ("failed", error) => {
-            let (report, started) = stopped(events);
-            let worked = report["stepsCompleted"].as_u64().unwrap_or(0) > 0 || !started.is_empty();
-            let mut error =
-                error.unwrap_or_else(|| json!({"code":-32000,"message":"Chief's turn failed."}));
-            error["recovery"] = json!(if worked { CONTINUE } else { ASK_AGAIN });
-            value["status"] = json!("failed");
-            value["error"] = error;
-            value["progress"] = report;
-            if !started.is_empty() {
-                value["startedThreads"] = json!(started);
+            for (field, content) in failure(events, error) {
+                value[field] = content;
             }
         }
         ("input_required", _) => {
@@ -486,14 +564,16 @@ pub(crate) async fn invocation(
         ("completed", reply) => {
             value["status"] = json!("completed");
             value["result"] = result(reply.unwrap_or(Value::Null));
+            value["published"] = json!(published(events));
         }
         _ => {
             let facts =
                 liveness::facts(state, id, &deliveries, ask, range.is_some(), created).await?;
             match liveness::verdict(&facts, chrono::Utc::now()) {
                 liveness::Verdict::Failed(error) => {
-                    value["status"] = json!("failed");
-                    value["error"] = error;
+                    for (field, content) in lost(events, error) {
+                        value[field] = content;
+                    }
                 }
                 liveness::Verdict::Working {
                     last_activity,
@@ -811,6 +891,113 @@ mod tests {
         );
         assert!(started.is_empty());
         assert!(CONTINUE.contains("do not ask again") && ASK_AGAIN.contains("Ask again"));
+    }
+
+    /// A capture's card says "proposed" only from what the turn published: each changed document
+    /// of a `knowledge_files` publication, with Studio's revision and link. A saved draft
+    /// (`published: false`), another tool's result, or a turn with no call publishes nothing.
+    #[test]
+    fn a_turn_reports_only_the_documents_it_published() {
+        let document = "7b3a0c1e-2f4d-4a6b-8c9d-0e1f2a3b4c5d";
+        let draft = json!({"type":"action.result","data":{"result":{"toolName":"knowledge_files","output":{"draftCheckpoint":{"checkpointId":"c"},"published":false,"baseRevision":"r0"}}}});
+        let publication = json!({"type":"action.result","data":{"result":{"toolName":"knowledge_files","output":{"publication":{"revision":"r1","manifest":{},"studioUrl":"https://s/#knowledge","changed":[{"id":document,"path":"decisions/csv.md","studioUrl":"https://s/#knowledge&doc=d"}]},"accepted":false}}}});
+        let other = json!({"type":"action.result","data":{"result":{"toolName":"team_status","output":{"publication":{"revision":"r2","changed":[{"id":"x","studioUrl":"u"}]}}}}});
+        assert_eq!(
+            published(&[draft.clone(), publication, other.clone()]),
+            vec![
+                json!({"documentId":document,"revision":"r1","studioUrl":"https://s/#knowledge&doc=d"})
+            ]
+        );
+        assert!(published(&[draft, other]).is_empty());
+        assert!(published(&[json!({"type":"message.received"})]).is_empty());
+    }
+
+    /// A `knowledge_files` publication receipt changing the given documents.
+    fn publication(revision: &str, documents: &[&str]) -> Value {
+        let changed: Vec<Value> = documents
+            .iter()
+            .map(|id| json!({"id":id,"path":"p.md","studioUrl":format!("https://s/#knowledge&doc={id}&rev={revision}")}))
+            .collect();
+        json!({"type":"action.result","data":{"result":{"toolName":"knowledge_files","output":{"publication":{"revision":revision,"changed":changed},"accepted":false}}}})
+    }
+
+    #[test]
+    fn a_document_published_twice_is_listed_once_at_its_latest_revision() {
+        let turn = [
+            publication("r1", &["a"]),
+            publication("r2", &["b"]),
+            publication("r3", &["a"]),
+        ];
+        assert_eq!(
+            published(&turn),
+            vec![
+                json!({"documentId":"a","revision":"r3","studioUrl":"https://s/#knowledge&doc=a&rev=r3"}),
+                json!({"documentId":"b","revision":"r2","studioUrl":"https://s/#knowledge&doc=b&rev=r2"}),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_ask_says_what_its_turn_published() {
+        let failed = json!({"type":"turn.failed","data":{"message":"model call aborted"}});
+        let error = || Some(json!({"code":-32000,"message":"model call aborted"}));
+        // Published, then failed before any step completed.
+        let after_publishing = failure(
+            &[
+                json!({"type":"message.received"}),
+                publication("r1", &["a"]),
+                failed.clone(),
+            ],
+            error(),
+        );
+        assert_eq!(after_publishing["status"], "failed");
+        assert_eq!(after_publishing["progress"]["stepsCompleted"], 0);
+        assert_eq!(
+            after_publishing["published"],
+            json!([{"documentId":"a","revision":"r1","studioUrl":"https://s/#knowledge&doc=a&rev=r1"}])
+        );
+        // The document is saved, so the recovery says so and never says to ask again with a new key.
+        assert_eq!(
+            after_publishing["error"]["recovery"],
+            "Chief saved the documents listed in published, then its turn failed. Do not ask again with a new key: a new ask would save them a second time. Check them in Studio (each studioUrl) before asking again. To go on with this ask, follow up in the same conversation (message discovery/<invocationId>?key=<key>)."
+        );
+        // Worked without saving anything: continue, as before.
+        let worked = failure(
+            &[
+                json!({"type":"message.received"}),
+                json!({"type":"step.completed"}),
+                failed.clone(),
+            ],
+            error(),
+        );
+        assert_eq!(worked["error"]["recovery"], CONTINUE);
+        let before_anything = failure(&[json!({"type":"message.received"}), failed], error());
+        assert_eq!(before_anything["published"], json!([]));
+        assert_eq!(before_anything["error"]["recovery"], ASK_AGAIN);
+    }
+
+    #[test]
+    fn an_ask_whose_session_ended_after_publishing_says_not_to_ask_again() {
+        // What `liveness::verdict` returns for a session that ended.
+        let ended = || json!({"code":-32000,"reason":"session_ended","message":"Chief's session ended (gone) before it answered.","recovery":"Ask again (create discovery?key=<key>) with a new key; to keep this conversation's context, follow up instead (message discovery/<invocationId>?key=<key>)."});
+        let saved = lost(
+            &[
+                json!({"type":"message.received"}),
+                publication("r1", &["a"]),
+            ],
+            ended(),
+        );
+        assert_eq!(saved["status"], "failed");
+        assert_eq!(saved["published"][0]["documentId"], "a");
+        assert_eq!(saved["error"]["reason"], "session_ended");
+        assert_eq!(
+            saved["error"]["recovery"],
+            "Chief saved the documents listed in published, then the ask stopped before Chief answered (error.message says why). Do not ask again with a new key: a new ask would save them a second time. Check them in Studio (each studioUrl) before asking again. To go on with this ask, follow up in the same conversation (message discovery/<invocationId>?key=<key>)."
+        );
+        // Without a publication the liveness recovery stands as it was.
+        let nothing = lost(&[json!({"type":"message.received"})], ended());
+        assert_eq!(nothing["published"], json!([]));
+        assert_eq!(nothing["error"], ended());
     }
 
     #[test]
