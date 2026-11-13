@@ -513,17 +513,8 @@ pub(crate) async fn external(
                 return Err(AppError::Conflict("This retry no longer matches the original request. Reload the page and try again.".into()));
             }
         } else {
-            let owner_id: Uuid =
-                sqlx::query_scalar("SELECT grant_id FROM team_work WHERE thread_id=$1")
-                    .bind(thread)
-                    .fetch_one(&mut *tx)
-                    .await?;
-            // Reconciling an authority block is exactly these checks: the retrying member
-            // may execute the thread, and the owner's grant is active and still authorized.
-            // Delivery re-checks both on every attempt, so a block that is still real recurs.
-            owner_can_run(state, owner_id, thread).await?;
             let work = sqlx::query(
-                "SELECT state,conversation_id FROM team_work WHERE thread_id=$1 FOR UPDATE",
+                "SELECT state,conversation_id,grant_id FROM team_work WHERE thread_id=$1 FOR UPDATE",
             )
             .bind(thread)
             .fetch_one(&mut *tx)
@@ -539,6 +530,11 @@ pub(crate) async fn external(
                     }
                 )));
             }
+            // Reconciling an authority block is exactly these checks: the retrying member
+            // may execute the thread, and the owner's grant is active and still authorized.
+            // Delivery re-checks both on every attempt, so a block that is still real recurs.
+            // Work that cannot be retried says so first, whatever the owner's state.
+            owner_can_run(state, work.get("grant_id"), thread).await?;
             let changed = if lifecycle == "failed" {
                 // A failed session is terminal. End it so the next delivery goes to a new
                 // session, which is seeded with the thread's earlier turns.
@@ -594,19 +590,14 @@ pub(crate) async fn external(
                 .await?;
         }
     } else if operation == "team.answer" {
-        let owner_id: Uuid =
-            sqlx::query_scalar("SELECT grant_id FROM team_work WHERE thread_id=$1")
-                .bind(thread)
-                .fetch_one(&mut *tx)
-                .await?;
-        owner_can_run(state, owner_id, thread).await?;
         let question = id(args, "questionId")?;
         let answer = text(args, "answer", 10000)?;
-        let lifecycle: String =
-            sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
+        let work =
+            sqlx::query("SELECT state,grant_id FROM team_work WHERE thread_id=$1 FOR UPDATE")
                 .bind(thread)
                 .fetch_one(&mut *tx)
                 .await?;
+        let lifecycle: String = work.get("state");
         let row =
             sqlx::query("SELECT * FROM team_questions WHERE id=$1 AND thread_id=$2 FOR UPDATE")
                 .bind(question)
@@ -632,6 +623,11 @@ pub(crate) async fn external(
                 return Err(AppError::Conflict(
                     "Finished work cannot take an answer.".into(),
                 ));
+            }
+            // The owner's state matters only when this answer queues work under their
+            // authority, so finished work and a late answer say what they say for any owner.
+            if !record_only {
+                owner_can_run(state, work.get("grant_id"), thread).await?;
             }
             sqlx::query("UPDATE team_questions SET answer=$2,answered_by=$3,answer_operation=$4,answered_at=now() WHERE id=$1").bind(question).bind(answer).bind(grant.actor_id).bind(op).execute(&mut *tx).await?;
             if record_only {
@@ -905,7 +901,8 @@ async fn wake_for_follow_up(
 }
 
 /// Queues follow-up work from `actor`, through their client grant when they have
-/// one, once the thread's owner may still execute it.
+/// one. A thread that takes no messages says so first; only then must its owner
+/// still be able to run it.
 #[allow(clippy::too_many_arguments)]
 async fn queue_follow_up(
     state: &AppState,
@@ -925,7 +922,6 @@ async fn queue_follow_up(
         .bind(thread)
         .fetch_one(&mut **tx)
         .await?;
-    owner_can_run(state, owner_id, thread).await?;
     if let Some(prior) = sqlx::query("SELECT text,origin_grant_id FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id=$2 AND operation_id=$3")
         .bind(thread).bind(actor).bind(op).fetch_optional(&mut **tx).await? {
         if prior.get::<String,_>("text") != message || prior.get::<Option<Uuid>,_>("origin_grant_id") != origin_grant { return Err(AppError::Conflict("This message no longer matches the original request. Reload the page and try again.".into())); }
@@ -934,6 +930,7 @@ async fn queue_follow_up(
     if let Some(untaken) = wake_for_follow_up(tx, thread).await? {
         return Err(untaken);
     }
+    owner_can_run(state, owner_id, thread).await?;
     sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,origin_actor_id,origin_grant_id,operation_id) VALUES($1,$2,$3,$4,$5,$6)")
         .bind(Uuid::new_v4()).bind(thread).bind(message).bind(actor).bind(origin_grant).bind(op).execute(&mut **tx).await?;
     Ok(())
@@ -1874,13 +1871,15 @@ pub(crate) const CONNECTION_ENDED: &str = "The connection that started this thre
 /// stays, but nothing it started runs until the account is active again.
 pub(crate) const OWNER_INACTIVE: &str = "The member who started this thread has an inactive account, so the thread cannot continue. Ask your instance operator to reactivate it.";
 /// Refusal for a thread whose starting member lost access it needs (membership, read, execute
-/// or their connection's coverage of the project). Once restored, work that was not blocked
-/// continues, and blocked work waits for a member's `team.retry` (`record_owner_lapse`).
-pub(crate) const OWNER_ACCESS_LAPSED: &str = "The member who started this thread no longer has the access it needs, so the thread cannot continue. Once their access is restored, the thread continues, or a member who can run it retries it if it is blocked.";
+/// or their connection's coverage of the project). It is reached only for work that could
+/// otherwise proceed: once access is restored, work that was not blocked continues, and
+/// blocked or failed work waits for a member's `team.retry` (`record_owner_lapse`).
+pub(crate) const OWNER_ACCESS_LAPSED: &str = "The member who started this thread no longer has the access it needs, so the thread cannot continue. Once their access is restored, the thread continues, or a member who can run it retries it if it is blocked or failed.";
 /// The owner check failed although the owner's connection, account and access all hold when
-/// read again: the identity provider refused the role check, or their access changed between
-/// the two reads. Neither is the thread's state, and the same call can succeed later.
-pub(crate) const OWNER_UNCONFIRMED: &str = "Studio could not confirm the access of the member who started this thread. Try again in a few minutes.";
+/// read again: the identity provider refused the role check (temporary until it answers
+/// again, or persistent for an installation fault such as a rejected service credential or
+/// missing role-sync configuration), or their access changed between the two reads.
+pub(crate) const OWNER_UNCONFIRMED: &str = "Studio could not confirm the access of the member who started this thread. Try again in a few minutes; if it keeps failing, ask your instance operator.";
 /// A connection `c`, with its home project `p`, that can still come back under its id: it
 /// was not revoked, has not expired and its home project is not archived.
 const CONNECTION_LIVE: &str =

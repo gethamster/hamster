@@ -126,6 +126,14 @@ impl Fixture {
             .await
             .map(drop)
     }
+
+    /// A question the work asked the admin, still waiting for an answer.
+    async fn question(&self) -> sqlx::Result<Uuid> {
+        let question = Uuid::new_v4();
+        sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-1','Which format?',$3)")
+            .bind(question).bind(self.thread).bind(self.admin).execute(&self.pool).await?;
+        Ok(question)
+    }
 }
 
 /// Runs `exercise` on a fresh schema and drops it whatever the outcome.
@@ -625,16 +633,8 @@ async fn owner_state_case(state_of: OwnerState) -> anyhow::Result<()> {
                 .bind(f.thread)
                 .fetch_one(&pool)
                 .await?;
-        let calls = [
-            ("team.retry", json!({"threadId":f.thread,"deliveryId":delivery,"operationId":"member-retry"})),
-            ("team.answer", json!({"threadId":f.thread,"questionId":Uuid::new_v4(),"operationId":"member-answer","answer":"CSV"})),
-            ("team.message", json!({"threadId":f.thread,"operationId":"member-message","message":"Carry on."})),
-        ];
-        let mut answers = Vec::new();
-        for (operation, args) in calls {
-            answers.push((operation, f.call(&member, operation, args).await));
-        }
-        answers.push((
+        // The composer first: a pending question would send its message to Chief.
+        let mut answers = vec![(
             "composer",
             crate::team_work::takes_composer_message(
                 &f.state,
@@ -647,7 +647,16 @@ async fn owner_state_case(state_of: OwnerState) -> anyhow::Result<()> {
             )
             .await
             .map(|_| Value::Null),
-        ));
+        )];
+        let question = f.question().await?;
+        let calls = [
+            ("team.retry", json!({"threadId":f.thread,"deliveryId":delivery,"operationId":"member-retry"})),
+            ("team.answer", json!({"threadId":f.thread,"questionId":question,"operationId":"member-answer","answer":"CSV"})),
+            ("team.message", json!({"threadId":f.thread,"operationId":"member-message","message":"Carry on."})),
+        ];
+        for (operation, args) in calls {
+            answers.push((operation, f.call(&member, operation, args).await));
+        }
         for (operation, answer) in answers {
             let error = answer.expect_err(operation);
             assert!(
@@ -731,4 +740,157 @@ async fn postgres_owner_check_coverage_lost() -> anyhow::Result<()> {
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
 async fn postgres_owner_check_recheck_refused() -> anyhow::Result<()> {
     owner_state_case(OwnerState::RecheckRefused).await
+}
+
+/// Another member's retry, answer and message on work in `lifecycle` whose owner is in
+/// `state_of` (inactive or membership lost). Work that could not proceed for any owner
+/// answers with its lifecycle refusal; only work that could proceed names the owner. Once
+/// the owner is restored, the same calls read the same, except the retry of blocked or
+/// failed work, which then proceeds.
+async fn lifecycle_case(lifecycle: &str, state_of: OwnerState) -> anyhow::Result<()> {
+    probe("team_owner_lifecycle", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let member = member_grant(&f).await?;
+        let question = f.question().await?;
+        let owner_active = |active: bool| {
+            sqlx::query("UPDATE users SET active=$2 WHERE id=$1")
+                .bind(f.owner)
+                .bind(active)
+        };
+        let owner_sentence = match state_of {
+            OwnerState::Inactive => {
+                owner_active(false).execute(&pool).await?;
+                OWNER_INACTIVE
+            }
+            OwnerState::MembershipLost => {
+                f.member(false).await?;
+                OWNER_ACCESS_LAPSED
+            }
+            other => panic!("not a lifecycle case: {other:?}"),
+        };
+        let delivery = if lifecycle == "blocked" {
+            // The reconcile pass blocks running work whose owner lapsed, with a continuation.
+            reconcile_one(&f.state).await?;
+            assert_eq!(f.work().await?.0, "blocked");
+            f.continuations().await?[0].0
+        } else {
+            sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")
+                .bind(f.thread)
+                .bind(lifecycle)
+                .execute(&pool)
+                .await?;
+            sqlx::query_scalar("SELECT id FROM team_deliveries WHERE thread_id=$1")
+                .bind(f.thread)
+                .fetch_one(&pool)
+                .await?
+        };
+        let retry_sentence = match lifecycle {
+            "completed" => "Completed work cannot be retried.",
+            "stopped" => "Stopped work cannot be retried.",
+            _ => owner_sentence,
+        };
+        let answer_sentence = match lifecycle {
+            "blocked" => owner_sentence,
+            _ => "Finished work cannot take an answer.",
+        };
+        let message_sentence = match lifecycle {
+            "failed" => "This thread has failed, so it takes no new messages.",
+            "blocked" => "This thread is blocked, so it takes no new messages.",
+            _ => "This thread has finished, so it takes no new messages.",
+        };
+        let calls = [
+            ("team.retry", json!({"threadId":f.thread,"deliveryId":delivery,"operationId":"member-retry"}), retry_sentence),
+            ("team.answer", json!({"threadId":f.thread,"questionId":question,"operationId":"member-answer","answer":"CSV"}), answer_sentence),
+            ("team.message", json!({"threadId":f.thread,"operationId":"member-message","message":"Carry on."}), message_sentence),
+        ];
+        for (operation, args, sentence) in &calls {
+            let error = f
+                .call(&member, operation, args.clone())
+                .await
+                .expect_err(operation);
+            assert!(
+                matches!(
+                    error,
+                    AppError::Conflict(_) | AppError::ConflictWithRecovery { .. }
+                ),
+                "{lifecycle} {state_of:?} {operation}: {error:?}"
+            );
+            assert_eq!(
+                error.to_string(),
+                *sentence,
+                "{lifecycle} {state_of:?} {operation}"
+            );
+            let response = axum::response::IntoResponse::into_response(error);
+            assert_eq!(
+                response.status(),
+                axum::http::StatusCode::CONFLICT,
+                "{lifecycle} {state_of:?} {operation}"
+            );
+        }
+
+        if matches!(state_of, OwnerState::Inactive) {
+            owner_active(true).execute(&pool).await?;
+        } else {
+            f.member(true).await?;
+        }
+        let (operation, args, sentence) = &calls[0];
+        let retried = f.call(&member, operation, args.clone()).await;
+        if matches!(lifecycle, "blocked" | "failed") {
+            // The owner sentence's promise: a member's retry now proceeds.
+            retried?;
+            assert_eq!(f.work().await?.0, "queued");
+        } else {
+            assert_eq!(retried.expect_err(operation).to_string(), *sentence);
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_completed_work_with_an_inactive_owner_reads_completed() -> anyhow::Result<()> {
+    lifecycle_case("completed", OwnerState::Inactive).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_completed_work_with_an_owner_who_left_reads_completed() -> anyhow::Result<()> {
+    lifecycle_case("completed", OwnerState::MembershipLost).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_stopped_work_with_an_inactive_owner_reads_stopped() -> anyhow::Result<()> {
+    lifecycle_case("stopped", OwnerState::Inactive).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_stopped_work_with_an_owner_who_left_reads_stopped() -> anyhow::Result<()> {
+    lifecycle_case("stopped", OwnerState::MembershipLost).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_failed_work_with_an_inactive_owner_reads_failed() -> anyhow::Result<()> {
+    lifecycle_case("failed", OwnerState::Inactive).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_failed_work_with_an_owner_who_left_reads_failed() -> anyhow::Result<()> {
+    lifecycle_case("failed", OwnerState::MembershipLost).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_blocked_work_with_an_inactive_owner_names_the_owner() -> anyhow::Result<()> {
+    lifecycle_case("blocked", OwnerState::Inactive).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_blocked_work_with_an_owner_who_left_names_the_owner() -> anyhow::Result<()> {
+    lifecycle_case("blocked", OwnerState::MembershipLost).await
 }
