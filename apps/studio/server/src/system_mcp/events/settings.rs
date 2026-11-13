@@ -483,12 +483,12 @@ fn suggestion(receiver: &str, agents: &str, claude: bool) -> Value {
         return json!({
             "ask": format!("Teammates' messages wait until you next use this bot. Do you want {routine}? Once delivery is set up, I can tell you when teammates message you. I also tell you when Chief or a delivery thread needs your answer, reports progress, completes or fails. I make a Claude routine named \"{routine}\"; each update opens as its own run of that routine, not in this chat, and you copy one token for it."),
             "onYes": [
-                format!("Create the routine yourself with RemoteTrigger (action create), named as the person said or \"{routine}\", with these instructions: {ROUTINE_INSTRUCTIONS} Attach no connectors other than this {PRODUCT} instance, if the person has it as a claude.ai connector; otherwise send clear_mcp_connections: true. A routine that runs on events needs no access to their other tools. If you cannot set that yourself, ask the person to open https://claude.ai/code/routines/<routine id>, choose the menu next to its name, then Edit, and remove every other connector on the Connectors tab; wait for them to confirm before you ask for the token."),
+                format!("Create the routine yourself with RemoteTrigger (action create), named as the person said or \"{routine}\", with these instructions: {ROUTINE_INSTRUCTIONS} Attach no connectors other than this {PRODUCT} instance, if the person has it as a claude.ai connector; otherwise send clear_mcp_connections: true. A routine that runs on events needs no access to their other tools. If you cannot set that yourself, ask the person to open https://claude.ai/code/routines/<routine id>, choose the menu next to its name, then Edit, and remove every other connector on the Connectors tab under Advanced settings; wait for them to confirm before you ask for the token."),
                 format!("Its webhook URL is {CLAUDE_ROUTINE_URL}: build it yourself from the routine's id. Do not ask the person for it."),
                 "Its API token is shown only to the person. In your next message, say the routine exists but is not connected yet, and ask for one thing: open https://claude.ai/code/routines/<routine id>, choose the menu next to its name, then Edit, Add trigger, API, and copy the token here. Then call update with path webhook?url=<the webhook URL> and the token as body, as they pasted it.".to_string(),
                 format!("Only after update webhook succeeds, tell the person that {routine} now come to them, and name the host from the result."),
             ],
-            "ifYouCannotCreateIt": format!("If Claude routines are supported but RemoteTrigger is unavailable, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {ROUTINE_INSTRUCTIONS} Then they remove every connector other than this {PRODUCT} instance on its Connectors tab, add an API trigger (Edit, Add trigger, API) and paste its URL and token here, and you call update webhook. Or they can add it in {PRODUCT}: Settings > Agents > Webhook, at {agents}. If routines are unsupported, follow ifUnsupported instead."),
+            "ifYouCannotCreateIt": format!("If Claude routines are supported but RemoteTrigger is unavailable, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {ROUTINE_INSTRUCTIONS} Then they remove every connector other than this {PRODUCT} instance on its Connectors tab under Advanced settings, add an API trigger (in the Trigger row, click + and select API) and paste its URL and token here, and you call update webhook. Or they can add it in {PRODUCT}: Settings > Agents > Webhook, at {agents}. If routines are unsupported, follow ifUnsupported instead."),
             "onNo": format!("Tell the person that teammates' messages wait until the next time they use this bot. Do not ask again in this conversation. The person can ask for {routine} at any time."),
         });
     }
@@ -562,12 +562,12 @@ mod repair_tests {
         let expected = json!({
             "ask": "Teammates' messages wait until you next use this bot. Do you want Supabuild updates? Once delivery is set up, I can tell you when teammates message you. I also tell you when Chief or a delivery thread needs your answer, reports progress, completes or fails. I make a Claude routine named \"Supabuild updates\"; each update opens as its own run of that routine, not in this chat, and you copy one token for it.",
             "onYes": [
-                format!("Create the routine yourself with RemoteTrigger (action create), named as the person said or \"Supabuild updates\", with these instructions: {ROUTINE_INSTRUCTIONS} Attach no connectors other than this Supabuild instance, if the person has it as a claude.ai connector; otherwise send clear_mcp_connections: true. A routine that runs on events needs no access to their other tools. If you cannot set that yourself, ask the person to open https://claude.ai/code/routines/<routine id>, choose the menu next to its name, then Edit, and remove every other connector on the Connectors tab; wait for them to confirm before you ask for the token."),
+                format!("Create the routine yourself with RemoteTrigger (action create), named as the person said or \"Supabuild updates\", with these instructions: {ROUTINE_INSTRUCTIONS} Attach no connectors other than this Supabuild instance, if the person has it as a claude.ai connector; otherwise send clear_mcp_connections: true. A routine that runs on events needs no access to their other tools. If you cannot set that yourself, ask the person to open https://claude.ai/code/routines/<routine id>, choose the menu next to its name, then Edit, and remove every other connector on the Connectors tab under Advanced settings; wait for them to confirm before you ask for the token."),
                 "Its webhook URL is https://api.anthropic.com/v1/claude_code/routines/<routine id>/fire: build it yourself from the routine's id. Do not ask the person for it.",
                 "Its API token is shown only to the person. In your next message, say the routine exists but is not connected yet, and ask for one thing: open https://claude.ai/code/routines/<routine id>, choose the menu next to its name, then Edit, Add trigger, API, and copy the token here. Then call update with path webhook?url=<the webhook URL> and the token as body, as they pasted it.",
                 "Only after update webhook succeeds, tell the person that Supabuild updates now come to them, and name the host from the result.",
             ],
-            "ifYouCannotCreateIt": format!("If Claude routines are supported but RemoteTrigger is unavailable, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {ROUTINE_INSTRUCTIONS} Then they remove every connector other than this Supabuild instance on its Connectors tab, add an API trigger (Edit, Add trigger, API) and paste its URL and token here, and you call update webhook. Or they can add it in Supabuild: Settings > Agents > Webhook, at http://localhost/#settings/agents. If routines are unsupported, follow ifUnsupported instead."),
+            "ifYouCannotCreateIt": format!("If Claude routines are supported but RemoteTrigger is unavailable, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {ROUTINE_INSTRUCTIONS} Then they remove every connector other than this Supabuild instance on its Connectors tab under Advanced settings, add an API trigger (in the Trigger row, click + and select API) and paste its URL and token here, and you call update webhook. Or they can add it in Supabuild: Settings > Agents > Webhook, at http://localhost/#settings/agents. If routines are unsupported, follow ifUnsupported instead."),
             "onNo": "Tell the person that teammates' messages wait until the next time they use this bot. Do not ask again in this conversation. The person can ask for Supabuild updates at any time.",
         });
         let actual = suggestion("Claude routine", "http://localhost/#settings/agents", true);
@@ -618,8 +618,9 @@ mod repair_tests {
             .position(|step| step.contains("copy the token here"))
             .unwrap();
         let narrow = steps.iter().position(|step| {
-            step.contains("remove every other connector on the Connectors tab")
-                && step.contains("wait for them to confirm before you ask for the token")
+            step.contains(
+                "remove every other connector on the Connectors tab under Advanced settings",
+            ) && step.contains("wait for them to confirm before you ask for the token")
         });
         assert!(narrow.is_some_and(|narrow| narrow < token), "{steps:?}");
     }
@@ -632,7 +633,7 @@ mod repair_tests {
         let manual = actual["ifYouCannotCreateIt"].as_str().unwrap();
         let token = manual.find("token here").unwrap();
         let narrow = manual.find(
-            "remove every connector other than this Supabuild instance on its Connectors tab",
+            "remove every connector other than this Supabuild instance on its Connectors tab under Advanced settings",
         );
         assert!(narrow.is_some_and(|narrow| narrow < token), "{manual}");
     }
