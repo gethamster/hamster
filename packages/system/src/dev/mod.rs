@@ -4,7 +4,6 @@
 //! directory outside the checkout; see apps/cli/README.md.
 mod access;
 mod build;
-mod claude;
 mod gateway;
 mod github_app;
 mod identity;

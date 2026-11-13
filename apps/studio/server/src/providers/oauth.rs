@@ -242,7 +242,8 @@ pub(crate) async fn status_for_member(actor: Uuid, attempt: Uuid) -> AppResult<V
     })
 }
 
-/// Hands the agent the code the person pasted from Claude's or Codex's page.
+/// Hands a code the member pasted from the provider's page, via their agent, to the attempt's
+/// sign-in client. Only an attempt with code entry takes one.
 pub(crate) async fn submit_for_member(actor: Uuid, attempt: Uuid, code: &str) -> AppResult<Value> {
     let user = CurrentUser {
         user_id: actor,
@@ -269,15 +270,6 @@ pub(crate) async fn submit_for_member(actor: Uuid, attempt: Uuid, code: &str) ->
             "message":message,
         }),
     })
-}
-
-/// `STUDIO_PROVIDER_SIGNIN=hosted` makes a loopback installation use the hosted
-/// sign-in (Claude shows a code the member pastes back) instead of a loopback
-/// listener, so a local stack can exercise the path hosted members take.
-const SIGNIN_SETTING: &str = "STUDIO_PROVIDER_SIGNIN";
-
-fn forced_hosted() -> bool {
-    std::env::var(SIGNIN_SETTING).is_ok_and(|value| value == "hosted")
 }
 
 async fn open(state: AppState, user: CurrentUser, request: Start) -> AppResult<Value> {
@@ -355,8 +347,7 @@ async fn open(state: AppState, user: CurrentUser, request: Start) -> AppResult<V
     } else {
         let login = match attempt.request.library_id.as_str() {
             "codex" | "claude-code" => {
-                super::oauth_native::start(&attempt.request.library_id, !local || forced_hosted())
-                    .await
+                super::oauth_native::start(&attempt.request.library_id).await
             }
             "cursor" => super::oauth_cursor::start().await,
             _ => Err(AppError::NotFound),

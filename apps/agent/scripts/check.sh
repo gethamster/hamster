@@ -9,6 +9,8 @@ cargo test --manifest-path Cargo.toml --package system-sandbox-network-profile -
 cargo clippy --manifest-path Cargo.toml --package system-sandbox-network-profile --target-dir "${CARGO_TARGET_DIR:-target}" --locked --all-targets -- -D warnings
 cargo test --manifest-path extensions/model-federation/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-target}" --locked
 cargo clippy --manifest-path extensions/model-federation/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-target}" --locked --all-targets -- -D warnings
+cargo test --manifest-path extensions/service-lifecycle/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-target}" --locked
+cargo clippy --manifest-path extensions/service-lifecycle/Cargo.toml --target-dir "${CARGO_TARGET_DIR:-target}" --locked --all-targets -- -D warnings
 cargo test --locked
 # These signed HTTP fixtures own process environment and must run in isolation.
 cargo test --locked --lib budgets::smoke::native_byte_receipts_bound_streams_and_reconcile_lost_replies -- --ignored --exact --test-threads=1

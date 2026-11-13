@@ -155,6 +155,27 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .bind(independent)
         .execute(pool)
         .await?;
+    // An agent that is restarting did not receive the message. However long that lasts,
+    // the delivery keeps its whole retry budget and the thread is not blocked.
+    for _ in 0..=DELIVERY_ATTEMPTS {
+        let mut tx = pool.begin().await?;
+        hold_for_unreachable_agent(&mut tx, first).await?;
+        tx.commit().await?;
+    }
+    let held = sqlx::query(
+        "SELECT d.state,d.attempts,d.failure_code,d.next_attempt_at>now() AS waiting,w.state AS work FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id WHERE d.id=$1",
+    )
+    .bind(first)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(held.get::<String, _>("state"), "queued");
+    assert_eq!(held.get::<i32, _>("attempts"), 0);
+    assert_eq!(
+        held.get::<Option<String>, _>("failure_code").as_deref(),
+        Some("agent_unreachable")
+    );
+    assert!(held.get::<bool, _>("waiting"));
+    assert_ne!(held.get::<String, _>("work"), "blocked");
     for attempt in 1..=DELIVERY_ATTEMPTS {
         let mut tx = pool.begin().await?;
         record_transient_failure(&mut tx, first, threads[0]).await?;

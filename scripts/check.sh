@@ -20,6 +20,8 @@ cargo clippy --locked --all-targets -- -D warnings
 ./tests/installed-resources.sh "${CARGO_TARGET_DIR:-$repo_root/target}/debug/system"
 node --test signals/tests/native_listeners.test.mjs
 python3 distribution/check_modules.py
+python3 contracts/check_interfaces_test.py
+python3 contracts/check_interfaces.py
 python3 -W error distribution/runtime/test_runtime.py
 python3 scripts/portable-native-release-test.py
 python3 scripts/native-local-darwin-build-test.py
