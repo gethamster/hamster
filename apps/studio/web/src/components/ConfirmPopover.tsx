@@ -4,8 +4,8 @@ import { overlayPositioning } from "./overlay";
 import "./overlay.css";
 
 /**
- * A destructive confirmation (a `ConfirmInline`) in the app's popover surface, opened by an
- * existing button that is not a `Popover.Trigger`: the button keeps its own identity (the
+ * A destructive confirmation (a `ConfirmInline`) in the app's popover surface, opened by a
+ * button that is not a `Popover.Trigger`: the button keeps its own identity (the
  * composer's send button turns into stop and back). Escape and an outside press close it, focus
  * returns to the button, and the confirmation focuses its own safe choice. Give the button
  * `confirmButtonProps`.

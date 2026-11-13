@@ -1,6 +1,45 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
+
+/**
+ * Where a person asked for screenshots: `--evidence-dir=<dir>` or `THREAD_ACTIVITY_EVIDENCE_DIR`.
+ * Without either, the suites take none, so a run writes nothing into the checkout.
+ */
+export const evidenceDirectory = (() => {
+  const flag = process.argv.find(argument => argument.startsWith('--evidence-dir='))?.slice('--evidence-dir='.length);
+  const directory = flag || process.env.THREAD_ACTIVITY_EVIDENCE_DIR;
+  return directory ? resolve(directory) : null;
+})();
+
+/** A full-page screenshot named `name`, only when evidence was asked for. */
+export async function evidence(page, name) {
+  if (!evidenceDirectory) return;
+  await mkdir(evidenceDirectory, { recursive: true });
+  await page.screenshot({ path: resolve(evidenceDirectory, name), fullPage: true });
+}
+
+/** Two animation frames: every render a just-dispatched event caused has painted. */
+export const settle = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+/**
+ * Lets `ms` of browser time pass on the page's installed clock (`page.clock.install()`), without
+ * waiting that long. With `answeredPath`, it goes one 3-second poll at a time and waits for each
+ * poll of that path to be answered, as real time would; without it, timers due in the span fire
+ * in order and nothing waits for the network (for a hidden tab or a held read).
+ */
+export async function elapse(page, ms, answeredPath) {
+  if (!answeredPath) return page.clock.runFor(ms);
+  for (let left = ms; left > 0; left -= 3000) {
+    const answered = page.waitForResponse(response => new URL(response.url()).pathname === answeredPath);
+    await page.clock.runFor(Math.min(3000, left));
+    if (left >= 3000) await answered;
+    else answered.catch(() => {});
+    await settle(page);
+  }
+}
 
 const at = '2026-11-12T12:00:00.000Z';
 export const threadId = 'activity-thread';
