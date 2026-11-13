@@ -743,7 +743,10 @@ def launch(args):
             "Selected native deployment identity disagrees with package")
     execution = manifest["build"]["execution"]
     for key, value in execution_environment(execution).items():
-        require(key not in env or env[key] == value, "Runtime execution configuration disagrees: " + key)
+        # The package selects the startup model, including after a model upgrade.
+        # An installation's previous model must not prevent that package launching.
+        if key != "SYSTEM_AGENT_MODEL_ID":
+            require(key not in env or env[key] == value, "Runtime execution configuration disagrees: " + key)
         env[key] = value
     if "sandboxBackend" in execution:
         backend = execution["sandboxBackend"]
