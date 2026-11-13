@@ -558,7 +558,7 @@ mod repair_tests {
     use super::*;
 
     #[test]
-    fn none_claude_setup_suggestion_matches_saved_expected() {
+    fn claude_setup_suggestion_matches_expected() {
         let expected = json!({
             "ask": "Teammates' messages wait until you next use this bot. Do you want Supabuild updates in this chat? Once delivery is set up, I can tell you when teammates message you. I also tell you when Chief or a delivery thread needs your answer, reports progress, completes or fails. I make a Claude routine named \"Supabuild updates\"; you copy one token for it.",
             "onYes": [
