@@ -1,6 +1,6 @@
 //! PostgreSQL contract probe: `message threads/<threadId>` to a thread whose work is over.
-//! Work that runs takes the message. Completed or stopped work refuses it as ended, and
-//! blocked or failed work refuses it until a retry; none of them asks the sender to wait.
+//! Work that runs takes the message. Completed work refuses it as ended, and blocked or
+//! failed work as a conflict; none of them asks the sender to wait.
 use super::*;
 use axum::{http::StatusCode, response::IntoResponse};
 use sqlx::PgPool;
@@ -72,10 +72,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .execute(pool)
             .await
     };
-    let refusal = |error: AppError| {
-        let message = error.to_string();
-        (error.into_response().status(), message)
-    };
+    let status = |error: AppError| error.into_response().status();
 
     // While the agent works, a message is taken and wakes it for its next turn.
     send("while-working").await?;
@@ -86,9 +83,9 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .await?;
     assert_eq!(work, "queued");
 
-    // The thread then finishes as Foundry's thread 78749e9f did: its messages delivered,
-    // its coding attempt idle with exit 0, its workspace suspended, its work completed.
-    // Nothing of an earlier message stays open.
+    // The thread then finishes normally: its messages delivered, its coding attempt idle
+    // with exit 0, its workspace suspended, its work completed. Nothing of an earlier
+    // message stays open.
     sqlx::query("UPDATE team_deliveries SET state='delivered',attempts=1 WHERE thread_id=$1")
         .bind(thread)
         .execute(pool)
@@ -109,11 +106,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         let ended = send("after-completion")
             .await
             .expect_err("completed work takes no message");
-        let (status, message) = refusal(ended);
-        assert_eq!(status, StatusCode::GONE, "{message}");
-        assert!(message.contains("complete"), "{message}");
-        assert!(message.contains("Chief"), "{message}");
-        assert!(!message.contains("Wait a moment"), "{message}");
+        assert!(
+            matches!(ended, AppError::ThreadEnded { stopped: false }),
+            "{ended:?}"
+        );
+        assert_eq!(status(ended), StatusCode::GONE);
     }
     assert_eq!(queued().await?, 0, "a refused message queues nothing");
     let work: String = sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
@@ -126,21 +123,15 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     );
     // The message taken while the agent worked still replays as taken.
     send("while-working").await?;
-
-    // Stopped work is ended for good too.
-    lifecycle("stopped").await?;
-    let (status, message) = refusal(send("after-stop").await.unwrap_err());
-    assert_eq!(status, StatusCode::GONE, "{message}");
-    assert!(message.contains("stopped"), "{message}");
-
-    // Blocked or failed work continues after a retry, so it refuses with a conflict that
-    // names the retry, not a wait.
+    // Blocked or failed work refuses the message as a conflict until it moves on.
     for (work, key) in [("blocked", "while-blocked"), ("failed", "after-failure")] {
         lifecycle(work).await?;
-        let (status, message) = refusal(send(key).await.unwrap_err());
-        assert_eq!(status, StatusCode::CONFLICT, "{work}: {message}");
-        assert!(message.contains("Retry"), "{work}: {message}");
-        assert!(!message.contains("Wait a moment"), "{work}: {message}");
+        let refused = send(key).await.unwrap_err();
+        assert!(
+            matches!(refused, AppError::Conflict(_)),
+            "{work}: {refused:?}"
+        );
+        assert_eq!(status(refused), StatusCode::CONFLICT, "{work}");
     }
     assert_eq!(queued().await?, 0);
     Ok(())

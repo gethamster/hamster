@@ -2481,7 +2481,7 @@ async fn stopped_thread(
     let message = json!({"threadId":thread,"operationId":"message-stopped","message":"go on"});
     assert!(matches!(
         external(state, &owner, "team.message", &message).await,
-        Err(AppError::ThreadEnded(_))
+        Err(AppError::ThreadEnded { stopped: true })
     ));
     assert_eq!(
         external(state, &owner, "team.stop", &stop).await?["progress"],

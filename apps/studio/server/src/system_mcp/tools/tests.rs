@@ -1815,7 +1815,7 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
         .contains("read threads/<threadId>")
     );
     assert!(recovery(&ask, AppError::AgentSessionEnded).contains("create discovery?key=<new key>"));
-    let ended = outcome(&steer, Err(AppError::ThreadEnded("Complete.".into())));
+    let ended = outcome(&steer, Err(AppError::ThreadEnded { stopped: false }));
     let ended = &ended["structuredContent"]["error"];
     assert_eq!(
         (ended["code"].as_str(), ended["retryable"].as_bool()),
@@ -1827,6 +1827,16 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
             .unwrap()
             .contains("create discovery?key=<new key>"),
         "{ended}"
+    );
+    // Blocked or failed work is a conflict the caller cannot retry its way out of.
+    let blocked = outcome(
+        &steer,
+        Err(AppError::Conflict("This thread is blocked.".into())),
+    );
+    let blocked = &blocked["structuredContent"]["error"];
+    assert_eq!(
+        (blocked["code"].as_str(), blocked["retryable"].as_bool()),
+        (Some("conflict"), Some(false))
     );
     let correct = call(
         Verb::Update,

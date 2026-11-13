@@ -86,9 +86,9 @@ pub enum AppError {
     MustLinkGitHub,
     #[error("This conversation has ended. Start a new conversation to continue.")]
     AgentSessionEnded,
-    /// A thread's work is completed or stopped, so it takes no more messages.
-    #[error("{0}")]
-    ThreadEnded(String),
+    /// A thread's work is completed, or stopped, so it takes no more messages.
+    #[error("{}", if *stopped { "This thread was stopped, so it takes no more messages." } else { "This thread's work is complete, so it takes no more messages." })]
+    ThreadEnded { stopped: bool },
     /// The agent has not yet made a new session ready; the message was not delivered.
     #[error("The agent session is starting. Retry with the same operation ID.")]
     AgentSessionStarting,
@@ -135,7 +135,7 @@ impl IntoResponse for AppError {
                 (StatusCode::CONFLICT, self.to_string())
             }
             Self::AgentSessionEnded => (StatusCode::GONE, self.to_string()),
-            Self::ThreadEnded(message) => (StatusCode::GONE, message.clone()),
+            Self::ThreadEnded { .. } => (StatusCode::GONE, self.to_string()),
             Self::AgentSessionStarting | Self::AgentUnreachable => {
                 (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
             }
@@ -181,7 +181,7 @@ impl IntoResponse for AppError {
         if matches!(self, Self::AgentSessionEnded) {
             body["code"] = json!("agent_session_ended");
         }
-        if matches!(self, Self::ThreadEnded(_)) {
+        if matches!(self, Self::ThreadEnded { .. }) {
             body["code"] = json!("thread_ended");
         }
         if matches!(self, Self::WorkspaceStartFailed(_)) {

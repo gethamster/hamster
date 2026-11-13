@@ -372,7 +372,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     changed["operationId"] = json!("after-completion");
     assert!(matches!(
         message_native(&state, &chief, &changed).await,
-        Err(AppError::ThreadEnded(_))
+        Err(AppError::ThreadEnded { stopped: false })
     ));
     // An identical retry remains a receipt even when the original work has ended.
     assert_eq!(message_native(&state, &chief, &adjustment).await?, receipt);

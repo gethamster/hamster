@@ -331,8 +331,9 @@ progress says where the agent stopped.
 
 `message threads/<threadId>?key=<key>` steers the thread's delivery agent with
 the guidance in `body`. Completed or stopped work takes no message: the call is refused
-as `gone`, and follow-up work starts as a new ask (`create discovery?key=<key>`). Blocked
-or failed work refuses it as `conflict` until it is retried.
+as `gone`, and further changes need a follow-up thread, asked for with
+`create discovery?key=<key>`. Blocked or failed work refuses it as `conflict` until
+the work moves on; the thread's `attention.waitingFor` says what it waits for.
 `update threads/<threadId>/questions/<questionId>?key=<key>`
 answers the agent's question with the answer in `body`; only the asked respondent can
 answer. `create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>`, with no

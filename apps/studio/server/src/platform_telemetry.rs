@@ -156,13 +156,14 @@ pub(crate) fn result<T>(
         }
         Err(
             AppError::Conflict(_)
-            | AppError::ThreadEnded(_)
             | AppError::BinderWaiting(_)
             | AppError::MustLinkGitHub
             | AppError::LoginExpired,
         ) => ("rejected", "conflict"),
         Err(AppError::TooMany(_)) => ("rejected", "rate_limited"),
-        Err(AppError::NotFound | AppError::AgentSessionEnded) => ("rejected", "not_found"),
+        Err(AppError::NotFound | AppError::AgentSessionEnded | AppError::ThreadEnded { .. }) => {
+            ("rejected", "not_found")
+        }
         Err(AppError::Database(_)) => ("platform_error", "database"),
         Err(
             AppError::Unavailable(_) | AppError::AgentSessionStarting | AppError::AgentUnreachable,
