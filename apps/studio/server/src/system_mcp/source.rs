@@ -1127,7 +1127,7 @@ mod tests {
                     GitHubApp::with_authority(
                         &api,
                         crate::github::authority::Authority::Access(
-                            crate::github::access::Client::new(holder.offline()),
+                            crate::github::access::Client::new(holder.unavailable().await?),
                         ),
                     )
                 } else {
@@ -1401,7 +1401,7 @@ mod tests {
             let offline = GitHubApp::with_authority(
                 &api,
                 crate::github::authority::Authority::Access(
-                    crate::github::access::Client::new(holder.offline()),
+                    crate::github::access::Client::new(holder.unavailable().await?),
                 ),
             );
             let failed = execute_with(&state, Ok(&offline), &grant, LIST_OPERATION, &Value::Null).await?;
