@@ -11,7 +11,7 @@ import { Field, FormSection } from './AdminControls';
 import { useIdentitySettings } from './useIdentitySettings';
 
 export function SignInSettings({ orgId }: { orgId: string }) {
-  const { base, data, error, busy, reauthenticate, act, refresh, alive } = useIdentitySettings(orgId, 'sign-in-settings:action');
+  const { base, data, error, refused, busy, reauthenticate, act, refresh, alive } = useIdentitySettings(orgId, 'sign-in-settings');
   function addProvider(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
     void act(async () => {
@@ -24,7 +24,7 @@ export function SignInSettings({ orgId }: { orgId: string }) {
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {reauthenticate && <Reauthenticate />}
     {!data && !error && <LoadingPulse label="Loading sign-in settings…" />}
-    {!data && error && <Button variant="secondary" className="justify-self-start" onClick={() => void act(refresh)}>Try again</Button>}
+    {!data && error && !refused && <Button variant="secondary" className="justify-self-start" onClick={() => void act(refresh)}>Try again</Button>}
     {data && <>
       <p className="break-all text-sm text-muted-foreground">Identity provider: {data.issuer}</p>
       <section className="grid gap-3" aria-labelledby="identity-providers-heading"><h3 id="identity-providers-heading" className="text-sm font-medium">Single sign-on providers</h3>

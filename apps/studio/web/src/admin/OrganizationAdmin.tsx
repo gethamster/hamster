@@ -11,7 +11,7 @@ import { GroupsPage, RolesPage } from './GroupsRolesPages';
 import { AccessPage } from './AccessPage';
 import { ActivityPage } from './ActivityPage';
 import { pageTitles, type AccessData, type AdminData, type OrganizationPage, type ProjectAccessOptions } from './admin-types';
-import { userMessage } from "../api-errors.mjs";
+import { failedReadOutcome, userMessage } from "../api-errors.mjs";
 export type { OrganizationPage } from './admin-types';
 
 type LoadedData = { kind: 'organization'; data: AdminData } | { kind: 'access'; data: AccessData };
@@ -38,10 +38,11 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     }
     if (mounted.current && !signal?.aborted) setData(next);
   }, [base, page, projectId, canManageOrganization]);
+  // Only runs with nothing loaded: the first load (automatic) and Try again (started).
   const load = useCallback((signal?: AbortSignal) => refresh(signal).catch(failure => {
     if (signal?.aborted || !mounted.current) return;
     setError(userMessage(failure, 'Organization settings could not be loaded. Refresh the page.'));
-    setRetryable(isTransientError(failure));
+    setRetryable(failedReadOutcome(failure, { shown: false, started: !signal }) === 'in-place' && isTransientError(failure));
   }), [refresh]);
   useEffect(() => {
     mounted.current = true;
@@ -51,17 +52,32 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     void load(abort.signal);
     return () => { mounted.current = false; abort.abort(); };
   }, [load]);
-  async function mutate(path: string, body: unknown, method = 'POST') {
+  // After a saved change: a failed reload only means the page may be out of date, unless access itself was refused.
+  async function reloadAfterChange() {
+    try { await refresh(); }
+    catch (failure) {
+      if (!mounted.current) return;
+      const message = userMessage(failure, 'Organization settings could not be loaded. Refresh the page.');
+      if (failedReadOutcome(failure, { shown: true, started: true }) === 'refused') { setData(null); setError(message); setRetryable(false); }
+      else toast.warning(message, { id: 'admin:reload' });
+    }
+  }
+  async function mutate(path: string, body: unknown, method = 'POST', source: 'form' | 'button' = 'form') {
     setBusy(true);
+    setError('');
     try {
-      await request(path, { method, body: JSON.stringify(body) });
+      try { await request(path, { method, body: JSON.stringify(body) }); }
+      catch (failure) {
+        const message = userMessage(failure, 'The change could not be saved. Refresh the page.');
+        if (source === 'button') toast.error(message, { id: 'admin:save' });
+        else if (mounted.current) setError(message);
+        return false;
+      }
       await refreshSession();
       if (!mounted.current) return false;
-      await refresh();
+      // The change was saved, so the caller still closes its form.
+      await reloadAfterChange();
       return mounted.current;
-    } catch (failure) {
-      toast.error(userMessage(failure, 'The change could not be saved. Refresh the page.'), { id: 'admin:save' });
-      return false;
     } finally { if (mounted.current) setBusy(false); }
   }
   const props = data?.kind === 'organization' ? { data: data.data, base, busy, mutate } : null;
@@ -73,7 +89,7 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     </div>}
     {!data && !error && <LoadingPulse label={`Loading ${pageTitles[page].toLowerCase()}…`} />}
     {props && <>
-      {page === 'people' && <PeopleSettings {...props} orgId={orgId} onChanged={refresh} />}
+      {page === 'people' && <PeopleSettings {...props} orgId={orgId} onChanged={reloadAfterChange} />}
       {(page === 'units' || page === 'projects') && <BasicPages {...props} page={page} />}
       {page === 'groups' && <GroupsPage {...props} />}
       {page === 'roles' && <RolesPage {...props} />}

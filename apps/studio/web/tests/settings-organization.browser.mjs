@@ -13,7 +13,7 @@ const errors = [], writes = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 let canManageOrganization = true, canManageIdentity = true, canInviteNewIdentity = true, identityUnavailable = false, identityMode = 'local';
-let invitationPolicyError = null, identityActionFailure = null;
+let invitationPolicyError = null, identityActionFailure = null, identityReloadFailsAfterWrite = false;
 const members = [{ id: 'owner', name: 'Owner', email: 'owner@example.test', active: true, kind: 'person' }, { id: 'member', name: 'Morgan Member', email: 'morgan@example.test', active: true, kind: 'person' }];
 const invitations = [{ id: 'invite', subject: 'invited@example.test', expiresAt: '2026-12-01T00:00:00Z' }];
 const providers = [{ id: 'sso', name: 'Company sign-in' }];
@@ -24,7 +24,8 @@ await page.route('**/api/**', route => {
   const path = new URL(route.request().url()).pathname;
   const method = route.request().method();
   if (method !== 'GET') writes.push({ path, method, body: route.request().postDataJSON() });
-  if (identityActionFailure && method !== 'GET' && path.startsWith('/api/v1/identity/org-1/')) return reply(route, { error: identityActionFailure }, 409);
+  if (identityActionFailure && method !== 'GET' && path.startsWith('/api/v1/identity/org-1/')) return reply(route, identityActionFailure, identityActionFailure.code ? 403 : 409);
+  if (identityReloadFailsAfterWrite && method !== 'GET' && path.startsWith('/api/v1/identity/org-1/')) identityUnavailable = true;
   if (path === '/api/v1/admin/organizations/org-1') return reply(route, { members, projects: [], units: [], groups: [], roles: [], resources: [], actions: [], audit: [] });
   if (path === '/api/v1/admin/organizations/org-1/members/member') {
     members[1].active = route.request().postDataJSON().active;
@@ -49,7 +50,8 @@ const open = async destination => {
   await page.goto(`${server.resolvedUrls.local[0]}#settings/${destination}`);
   await page.reload();
 };
-const toastWith = text => page.locator('[data-sonner-toaster] [data-sonner-toast]').filter({ hasText: text });
+const toastWith = (page, text) => page.locator('li[data-sonner-toast]').filter({ hasText: text });
+const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 const accountCreated = 'Account created. The user can sign in with their initial password.';
 const screenshots = process.env.SETTINGS_ORGANIZATION_SCREENSHOTS;
 async function capture(name) {
@@ -87,12 +89,12 @@ try {
   await invite.getByLabel('Identity user ID', { exact: true }).fill('existing-subject');
   await invite.getByRole('button', { name: 'Create', exact: true }).click();
   await page.getByLabel('Invitation link', { exact: true }).waitFor();
-  identityActionFailure = 'An invitation for this identity is already pending.';
+  identityActionFailure = { error: 'An invitation for this identity is already pending.' };
   await invite.getByLabel('Name', { exact: true }).fill('Invited again');
   await invite.getByLabel('Identity user ID', { exact: true }).fill('existing-subject');
   await invite.getByRole('button', { name: 'Create', exact: true }).click();
-  await toastWith(identityActionFailure).waitFor();
-  assert.equal(await page.getByRole('alert').filter({ hasText: identityActionFailure }).count(), 0, 'A failed People action is not repeated inline');
+  await page.getByRole('alert').getByText(identityActionFailure.error, { exact: true }).waitFor();
+  assert.equal(await toastWith(page, identityActionFailure.error).count(), 0, 'A rejected invitation shows at the form, not in a toast');
   identityActionFailure = null;
   const revokeInvitation = page.getByRole('button', { name: 'Revoke invitation', exact: true });
   await revokeInvitation.click();
@@ -112,7 +114,7 @@ try {
   await account.getByLabel('Initial password', { exact: true }).fill('Fixture-only-password1!');
   await capture('people-accounts');
   await account.getByRole('button', { name: 'Create', exact: true }).click();
-  await toastWith(accountCreated).waitFor();
+  await toastWith(page, accountCreated).waitFor();
   assert.equal(await page.getByRole('status').filter({ hasText: accountCreated }).count(), 0, 'Account creation is confirmed in a toast only');
   await page.getByRole('tab', { name: 'Members', exact: true }).click();
   await page.getByText('Created account', { exact: true }).waitFor();
@@ -125,15 +127,41 @@ try {
   await capture('sign-in');
   await signIn.getByRole('button', { name: 'Add provider', exact: true }).click();
   await page.getByText('New company SSO', { exact: true }).waitFor();
-  identityActionFailure = 'A provider with this issuer already exists.';
+  identityActionFailure = { error: 'A provider with this issuer already exists.' };
   await signIn.getByLabel('Name', { exact: true }).fill('Duplicate SSO');
   await signIn.getByLabel('OIDC issuer', { exact: true }).fill('https://sso.example.test');
   await signIn.getByLabel('OIDC client ID', { exact: true }).fill('fixture-client');
   await signIn.getByLabel('OIDC client secret', { exact: true }).fill('fixture-only-secret');
   await signIn.getByRole('button', { name: 'Add provider', exact: true }).click();
-  await toastWith(identityActionFailure).waitFor();
-  assert.equal(await page.getByRole('alert').filter({ hasText: identityActionFailure }).count(), 0, 'A failed Sign-in action is not repeated inline');
+  await page.getByRole('alert').getByText(identityActionFailure.error, { exact: true }).waitFor();
+  assert.equal(await toastWith(page, identityActionFailure.error).count(), 0, 'A rejected provider shows at the form, not in a toast');
   assert.equal(await page.getByText('Duplicate SSO', { exact: true }).count(), 0);
+  identityActionFailure = null;
+  // A reload that fails after a provider was added warns with its own sentence; the form still resets.
+  identityReloadFailsAfterWrite = true;
+  await signIn.getByLabel('Name', { exact: true }).fill('Second company SSO');
+  await signIn.getByLabel('OIDC issuer', { exact: true }).fill('https://sso2.example.test');
+  await signIn.getByLabel('OIDC client ID', { exact: true }).fill('fixture-client');
+  await signIn.getByLabel('OIDC client secret', { exact: true }).fill('fixture-only-secret');
+  await signIn.getByRole('button', { name: 'Add provider', exact: true }).click();
+  await toastWith(page, 'Identity service unavailable.').waitFor();
+  assert.equal(await signIn.getByLabel('Name', { exact: true }).inputValue(), '', 'The added provider still resets its form');
+  assert.equal(await page.getByRole('alert').filter({ hasText: 'Identity service unavailable.' }).count(), 0, 'A failed reload is not shown inline');
+  await page.getByText('New company SSO', { exact: true }).waitFor();
+  identityReloadFailsAfterWrite = false; identityUnavailable = false;
+  // A write that needs a fresh sign-in shows the sign-in-again prompt only.
+  identityActionFailure = { error: 'Sign in again to continue.', code: 'reauthentication_required' };
+  await signIn.getByLabel('Name', { exact: true }).fill('Reauth SSO');
+  await signIn.getByLabel('OIDC issuer', { exact: true }).fill('https://sso3.example.test');
+  await signIn.getByLabel('OIDC client ID', { exact: true }).fill('fixture-client');
+  await signIn.getByLabel('OIDC client secret', { exact: true }).fill('fixture-only-secret');
+  const reauthResponse = page.waitForResponse(response => response.url().endsWith('/api/v1/identity/org-1/providers') && response.request().method() === 'POST');
+  await signIn.getByRole('button', { name: 'Add provider', exact: true }).click();
+  await reauthResponse;
+  await page.getByText('Sign in again to continue managing identity security.', { exact: true }).waitFor();
+  await settle();
+  assert.equal(await toastWith(page, identityActionFailure.error).count(), 0, 'A sign-in-again rejection is not toasted');
+  assert.equal(await page.getByRole('alert').filter({ hasText: identityActionFailure.error }).count(), 0, 'A sign-in-again rejection is not repeated inline');
   identityActionFailure = null;
   assert.equal(await page.getByRole('tab', { name: 'Members', exact: true }).count(), 0);
   await open('github-organization');
@@ -166,7 +194,7 @@ try {
   await account.getByLabel('Email', { exact: true }).fill('recovery@example.test');
   await account.getByLabel('Initial password', { exact: true }).fill('Fixture-only-password1!');
   await account.getByRole('button', { name: 'Create', exact: true }).click();
-  await toastWith(accountCreated).waitFor();
+  await toastWith(page, accountCreated).waitFor();
   assert.equal(writes.filter(write => write.path.endsWith('/users')).at(-1).body.recovery, true);
   canInviteNewIdentity = false;
   await open('people');
@@ -216,7 +244,7 @@ try {
   await page.getByRole('button', { name: 'Suspend Morgan Member', exact: true }).waitFor();
   await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
   await page.getByRole('alert').getByText('Identity service unavailable.').waitFor();
-  assert.equal(await toastWith('Identity service unavailable.').count(), 0, 'A first-load failure stays in place, not in a toast');
+  assert.equal(await toastWith(page, 'Identity service unavailable.').count(), 0, 'A first-load failure stays in place, not in a toast');
   identityUnavailable = false;
   await page.getByRole('button', { name: 'Try again', exact: true }).click();
   await invite.getByLabel('Identity user ID', { exact: true }).waitFor();

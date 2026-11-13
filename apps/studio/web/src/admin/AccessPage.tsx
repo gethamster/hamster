@@ -13,7 +13,7 @@ import { SettingsRow, SettingsStatus } from '@/components/SettingsSection';
 import { LoadingPulse } from '@/components/LoadingPulse';
 import { Choice, Field, FormActions, formClass, formValue } from './AdminControls';
 import { kindLabels, personLabel, permissions, type Access, type AccessPageProps, type Resource } from './admin-types';
-import { userMessage } from "../api-errors.mjs";
+import { failedReadOutcome, userMessage } from "../api-errors.mjs";
 
 const roleLabel = (name: string) => name.startsWith('Owner:') ? 'Owner' : name;
 // Access is granted only on the project selected in Settings; finer-grained resources are not offered here.
@@ -44,7 +44,7 @@ export function useResourceAccess(base: string, resourceId: string) {
     void request<Access>(`${base}/resources/${resourceId}/access`, { signal: controller.signal }).then(value => {
       if (version === generation.current && alive.current) setAccess(value);
     }).catch(failure => {
-      if (!controller.signal.aborted && version === generation.current && alive.current) { setError(userMessage(failure)); setRetryable(isTransientError(failure)); }
+      if (!controller.signal.aborted && version === generation.current && alive.current) { setError(userMessage(failure)); setRetryable(failedReadOutcome(failure, { shown: false, started: false }) === 'in-place' && isTransientError(failure)); }
     }).finally(() => {
       if (version === generation.current && alive.current) setLoading(false);
     });
@@ -58,9 +58,10 @@ export function useResourceAccess(base: string, resourceId: string) {
     } catch (failure) {
       if (version !== generation.current || !alive.current) return;
       const message = userMessage(failure, 'Access could not be loaded. Refresh the page.');
-      // The grants already on screen stay; only Try again after a failed first load keeps its failure in place.
-      if (access) toast.error(message, { id: 'access:reload' });
-      else { setError(message); setRetryable(isTransientError(failure)); }
+      // Try again runs with nothing loaded; a reload after a saved change runs with the grants on screen.
+      const outcome = failedReadOutcome(failure, { shown: !!access, started: true });
+      if (outcome === 'toast') toast.warning(message, { id: 'access:reload' });
+      else { setAccess(null); setError(message); setRetryable(outcome === 'in-place' && isTransientError(failure)); }
     }
   }
   return { access, loading, error, retryable, reload };
@@ -106,7 +107,7 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
     if (success) { setAdding(false); await reload(); }
   }
   async function changeInheritance() {
-    if (current?.canChangeInheritance && await mutate(`${base}/resources/${selected}/access`, { private: !current.resource.private })) {
+    if (current?.canChangeInheritance && await mutate(`${base}/resources/${selected}/access`, { private: !current.resource.private }, 'POST', 'button')) {
       setInheritance(false); await reload();
     }
   }
@@ -159,7 +160,7 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
           meta={<>{grant.effect === 'deny' ? 'Denied' : 'Allowed'}{grant.depth > 0 ? ` · Inherited from ${scope}` : ' · Direct access'}{grant.delegable && ' · May share'}{grant.expires_at && ` · ${new Date(grant.expires_at).getTime() <= Date.now() ? 'Expired' : 'Expires'} ${new Date(grant.expires_at).toLocaleString()}`}</>}
           actions={grant.depth === 0 && grant.canRevoke && <Button size="sm" variant="secondary" disabled={busy} aria-label={`Revoke ${roleLabel(grant.roleName)} for ${subject}`} aria-expanded={revoking === grant.id} onClick={() => setRevoking(revoking === grant.id ? null : grant.id)}>Revoke</Button>}
           panel={grant.depth === 0 && grant.canRevoke && revoking === grant.id && <ConfirmInline label={`Revoke ${roleLabel(grant.roleName)} for ${subject}`} message={`Revoke ${roleLabel(grant.roleName)} for ${subject}? You cannot undo this.`} confirmLabel="Revoke" busy={busy}
-            onConfirm={async () => { if (grant.canRevoke && grant.depth === 0 && await mutate(`${base}/grants/${grant.id}`, {}, 'DELETE')) { setRevoking(null); await reload(); } }} onCancel={() => setRevoking(null)} />} />;
+            onConfirm={async () => { if (grant.canRevoke && grant.depth === 0 && await mutate(`${base}/grants/${grant.id}`, {}, 'DELETE', 'button')) { setRevoking(null); await reload(); } }} onCancel={() => setRevoking(null)} />} />;
       })}</DividedList>
     </>}
   </>;

@@ -20,7 +20,7 @@ import type { PageProps } from './admin-types';
 /** Membership remains available even when the optional identity service is unavailable. */
 export function PeopleSettings({ data: organization, base: organizationBase, busy: membershipBusy, mutate, orgId, onChanged }: PageProps & { orgId: string; onChanged: () => Promise<void> }) {
   const { session } = useAuth();
-  const { base, data, error, notice, busy: identityBusy, reauthenticate, act, refresh, setNotice, alive } = useIdentitySettings(orgId, 'people:action', onChanged);
+  const { base, data, error, refused, notice, busy: identityBusy, reauthenticate, act, refresh, setNotice, alive } = useIdentitySettings(orgId, 'people', onChanged);
   const busy = identityBusy || membershipBusy;
   const [tab, setTab] = useState<'members' | 'invitations' | 'accounts'>('members');
   const [confirmSuspend, setConfirmSuspend] = useState<string | null>(null);
@@ -47,7 +47,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
   }
   return <section className="grid w-full min-w-0 gap-6">
     <PanelContentHeader title="People" />
-    {error && tab !== 'members' && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {error && (tab !== 'members' || data) && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {data?.invitationPolicyError && <p role="alert" className="text-sm text-destructive">{data.invitationPolicyError}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {reauthenticate && <Reauthenticate />}
@@ -71,19 +71,19 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
               setPrivateLink(null); void act(async () => {
                 const result = await request<{ recoveryUrl: string }>(`${base}/users/${encodeURIComponent(person.id)}/recovery`, { method: 'POST', body: '{}' });
                 if (alive.current) setPrivateLink({ label: `Recovery link for ${person.name}`, url: result.recoveryUrl });
-              });
+              }, 'button');
             }}>Issue recovery link</Button>}
             {person.id !== session.user.id && <Button variant="secondary" size="sm" disabled={busy} aria-label={`${person.active ? 'Suspend' : 'Restore'} ${person.name}`} aria-expanded={person.active ? confirmSuspend === person.id : undefined} onClick={() => {
               if (person.active) { setConfirmSuspend(confirmSuspend === person.id ? null : person.id); return; }
-              void mutate(`${organizationBase}/members/${person.id}`, { active: true });
+              void mutate(`${organizationBase}/members/${person.id}`, { active: true }, 'POST', 'button');
             }}>{person.active ? 'Suspend' : 'Restore'}</Button>}
           </>}
           panel={confirmSuspend === person.id && <ConfirmInline label={`Suspend ${person.name}`} message={`Suspend ${person.name}’s access to this organization?`} confirmLabel="Suspend access" busy={busy}
-            onConfirm={async () => { if (await mutate(`${organizationBase}/members/${person.id}`, { active: false })) setConfirmSuspend(null); }} onCancel={() => setConfirmSuspend(null)} />} />;
+            onConfirm={async () => { if (await mutate(`${organizationBase}/members/${person.id}`, { active: false }, 'POST', 'button')) setConfirmSuspend(null); }} onCancel={() => setConfirmSuspend(null)} />} />;
       })}</DividedList>
     </section>}
     {tab !== 'members' && !data && !error && <LoadingPulse label="Loading account settings…" />}
-    {tab !== 'members' && !data && error && <Button variant="secondary" className="justify-self-start" onClick={() => void act(refresh)}>Try again</Button>}
+    {tab !== 'members' && !data && error && !refused && <Button variant="secondary" className="justify-self-start" onClick={() => void act(refresh)}>Try again</Button>}
       {tab === 'invitations' && data && <>
       <FormSection label="Invite a member" onSubmit={invite} aria-label="Invite a member">
         <fieldset className="grid min-w-0 gap-3" disabled={busy}>
@@ -98,7 +98,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
         <DividedList card>{data.invitations?.map(invitation => <DetailRow key={invitation.id} icon={null} title={invitation.subject} meta={invitation.expiresAt && `Expires ${new Date(invitation.expiresAt).toLocaleString()}`}
           actions={<Button variant="secondary" disabled={busy} aria-expanded={confirmRevoke === invitation.id} onClick={() => setConfirmRevoke(confirmRevoke === invitation.id ? null : invitation.id)}>Revoke invitation</Button>}
           panel={confirmRevoke === invitation.id && <ConfirmInline label={`Revoke invitation for ${invitation.subject}`} message={`Revoke the invitation for ${invitation.subject}? You cannot undo this.`} confirmLabel="Revoke" busy={busy}
-            onConfirm={() => void act(async () => { await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' }); if (alive.current) setConfirmRevoke(null); })} onCancel={() => setConfirmRevoke(null)} />} />)}</DividedList>
+            onConfirm={() => void act(async () => { await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' }); if (alive.current) setConfirmRevoke(null); }, 'button')} onCancel={() => setConfirmRevoke(null)} />} />)}</DividedList>
       </section>
       </>}
       {tab === 'accounts' && data && manageIdentity && <FormSection label={data.mode === 'hosted' ? 'Create a recovery account' : 'Create an account'} onSubmit={createAccount} aria-label="Create identity account">
