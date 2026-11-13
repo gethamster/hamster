@@ -18,10 +18,34 @@ pub(crate) async fn command(
     user: CurrentUser,
     Path(id): Path<Uuid>,
     Json(input): Json<Command>,
-) -> AppResult<Json<Value>> {
-    Ok(Json(
-        execute_as(&state, user.user_id, id, input, CommandOrigin::BrowserHuman).await?,
-    ))
+) -> Result<Json<Value>, CommandFailure> {
+    let (result, stored) =
+        execute_reporting(&state, user.user_id, id, input, CommandOrigin::BrowserHuman).await;
+    result
+        .map(Json)
+        .map_err(|error| CommandFailure { error, stored })
+}
+
+/// A browser command's error answer. When a message or forward is in the thread, its
+/// body also carries `"stored": true`, so the sender's browser never guesses that the
+/// server kept its message from the status.
+pub(crate) struct CommandFailure {
+    error: AppError,
+    stored: bool,
+}
+impl axum::response::IntoResponse for CommandFailure {
+    fn into_response(self) -> axum::response::Response {
+        let (status, mut body) = self.error.answer();
+        if self.stored {
+            body["stored"] = json!(true);
+        }
+        (status, Json(body)).into_response()
+    }
+}
+impl From<CommandFailure> for AppError {
+    fn from(failure: CommandFailure) -> Self {
+        failure.error
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,6 +107,18 @@ async fn execute_as(
     input: Command,
     origin: CommandOrigin,
 ) -> AppResult<Value> {
+    execute_reporting(state, actor, id, input, origin).await.0
+}
+
+/// The command's result and, when it failed, whether its message is in the thread: this
+/// request committed it, or an earlier request with the same operation ID did.
+async fn execute_reporting(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    input: Command,
+    origin: CommandOrigin,
+) -> (AppResult<Value>, bool) {
     let mut message_committed = false;
     let result = async {
         if (origin == CommandOrigin::Agent || state.authz.external_grant_id().is_some())
@@ -278,7 +314,41 @@ async fn execute_as(
         project_thread(state, actor, id).await
     }
     .await;
-    result.map_err(|error| committed_message_error(error, message_committed))
+    let mut stored = false;
+    let result = match result {
+        Err(error)
+            if matches!(input.action.as_str(), "message" | "forward_message")
+                && !message_committed =>
+        {
+            match message_stored(state, actor, id, &input.operation_id).await {
+                Ok(found) => {
+                    stored = found;
+                    Err(error)
+                }
+                // Without the answer the outcome is unknown, which a server error says.
+                Err(unknown) => Err(unknown),
+            }
+        }
+        Err(error) => {
+            stored = message_committed;
+            Err(error)
+        }
+        ok => ok,
+    };
+    (
+        result.map_err(|error| committed_message_error(error, message_committed)),
+        stored,
+    )
+}
+
+async fn message_stored(
+    state: &AppState,
+    actor: Uuid,
+    thread: Uuid,
+    operation: &str,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_messages WHERE thread_id=$1 AND author_id=$2 AND operation_id=$3)")
+        .bind(thread).bind(actor).bind(operation).fetch_one(&state.pool).await?)
 }
 
 // Only the command owner's successful commit (or completed message receipt) sets

@@ -7,6 +7,8 @@ pub use commands::{Command, execute as execute_command};
 mod list;
 #[cfg(test)]
 mod list_smoke;
+#[cfg(test)]
+mod message_stored_smoke;
 mod projection;
 mod reviews;
 #[cfg(test)]

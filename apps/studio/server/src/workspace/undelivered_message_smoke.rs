@@ -162,6 +162,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         refused["error"],
         "Chief's workspace is starting. Retry your message in a minute."
     );
+    assert_eq!(
+        refused["stored"], true,
+        "the answer says the message is in the thread"
+    );
     assert!(received.lock().unwrap().is_empty());
 
     // The message stays in the thread, and the thread says that Chief did not receive it.
@@ -217,7 +221,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let forward = json!({"operationId":forward_operation,"action":"forward_message","payload":{"sourceId":source,"destinationId":thread,"text":"CSV is enough."}});
     let (status, forwarded) = call(&app, "POST", &commands, &token, Some(&forward)).await?;
     assert_eq!(status, StatusCode::OK, "{forwarded}");
-    let last = forwarded["messages"].as_array().unwrap().last().unwrap().clone();
+    let last = forwarded["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
     assert_eq!(last["text"], "CSV is enough.");
     assert_eq!(last["sourceId"], source);
     assert_eq!(last["operationId"], forward_operation);
@@ -233,7 +242,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn call(
+/// A browser request with the smoke session; a body that is not JSON (a layer before the
+/// handler answered) is returned as a string.
+pub(super) async fn call(
     app: &Router,
     method: &str,
     uri: &str,
@@ -261,8 +272,10 @@ async fn call(
         )
         .await?;
     let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
     Ok((
         status,
-        serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1 << 20).await?)?,
+        serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into())),
     ))
 }
