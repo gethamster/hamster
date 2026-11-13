@@ -141,8 +141,8 @@ export function standingIcon(standing: string) {
 
 /** A list row: the title, then a proposal's "Awaiting your decision · Jordan Kim" when the person can decide here
  * (`canDecide`, the list's) or its proposer and date, and for any other row its type and why it holds; its standing
- * on the right. */
-export function DecisionListRow({ decision, canDecide, onOpen }: { decision: DecisionRow; canDecide: boolean; onOpen?: (decision: DecisionRow) => void }) {
+ * on the right, unless the row sits under a section already named for it (`grouped`). */
+export function DecisionListRow({ decision, canDecide, grouped, onOpen }: { decision: DecisionRow; canDecide: boolean; grouped?: boolean; onOpen?: (decision: DecisionRow) => void }) {
   const meta = rowMeta(decision, canDecide, bridge.locale());
   return <ListRow
     icon={standingIcon(decision.standing)}
@@ -150,7 +150,7 @@ export function DecisionListRow({ decision, canDecide, onOpen }: { decision: Dec
     subtitle={meta.text || undefined}
     subtitleName={meta.name !== meta.text ? meta.name : undefined}
     subtitleLead={meta.person && <PersonAvatar name={meta.person.actor} className="mcp-apps-avatar" />}
-    trailing={<StatusPill>{standingLabel(decision.standing)}</StatusPill>}
+    trailing={!grouped && <StatusPill>{standingLabel(decision.standing)}</StatusPill>}
     onClick={() => onOpen ? onOpen(decision) : void bridge.open(decision.studioUrl)}
   />;
 }

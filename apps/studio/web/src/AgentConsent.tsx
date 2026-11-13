@@ -94,11 +94,11 @@ export function AgentConsent() {
   return <PageShell screenKey="agent-consent"><PageContent spacing="responsive">
     <div className="mx-auto grid w-full max-w-2xl gap-5">
       {view ? <AgentConsentForm view={view} busy={busy} error={error} onDecide={(approve, projectId, alsoProjectIds) => void decide(approve, projectId, alsoProjectIds)} onCreateProject={createProject} /> : <>
-        <PageHeader title="Connect your agent" />
+        {!loading && <PageHeader title="Connect your agent" />}
         {loading && <LoadingPulse label="Loading connection request…" />}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         {signedOut && <>
-          <p>Sign in to Studio to continue.</p>
+          <p>Sign in to continue.</p>
           <Button nativeButton={false} className="justify-self-start" render={<a href={authorizationUrl} />}>Sign in</Button>
         </>}
       </>}
@@ -114,7 +114,7 @@ export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject 
   onDecide: (approve: boolean, projectId: string, alsoProjectIds: string[]) => void;
   onCreateProject: (orgId: string, name: string) => Promise<string>;
 }) {
-  const [project, setProject] = useState('');
+  const [project, setProject] = useState(() => view.projects.length === 1 ? view.projects[0].id : '');
   const [also, setAlso] = useState<string[]>([]);
   const chosen = view.projects.find(item => item.id === project);
   // A connection stays in one organization: only its first project's organization is offered.
@@ -139,7 +139,7 @@ export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject 
     {view.client.verified && view.client.publisher && <p>This agent’s name comes from <strong>{view.client.publisher}</strong>. After you connect, you return to <strong>{view.client.redirectHost}</strong>.</p>}
     {!view.client.verified && <p><strong>Unverified agent.</strong> This app registered itself; this installation has not verified its name. After you connect, you return to <strong>{view.client.redirectHost}</strong>. Continue only if you started this connection there.</p>}
     <p>This agent will act with your current permissions in each project you select. It can read and update shared work, submit builds, and make decisions you are authorized to make. Content of the selected projects will be sent to the agent’s provider.</p>
-    <p>The connection expires in 30 days. You can revoke it at any time in Settings → Agents.</p>
+    <p>The connection expires in 30 days. You can revoke it at any time in <a href="/#settings/agents" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Settings → Agents</a>.</p>
     {!view.projects.length && !!view.createProjectIn?.length && <form onSubmit={createProject} className="grid gap-4" aria-busy={busy}>
       <p>You don’t have a project yet. Create one for this agent to work in. Afterwards, connect GitHub and choose its repositories so it can deliver code.</p>
       {view.createProjectIn.length > 1 && <Field label="Organization"><PillPicker variant="field" ariaLabel="Organization" name="organization" required

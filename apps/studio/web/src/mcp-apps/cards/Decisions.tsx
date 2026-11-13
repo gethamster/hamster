@@ -20,9 +20,9 @@ function groups(decisions: DecisionRow[]) {
 
 function List({ card, rows, onOpen }: { card: DecisionsCard; rows: DecisionRow[]; onOpen?: (decision: DecisionRow) => void }) {
   if (!rows.length) return <EmptyList message={card.mode === "find" ? `No decisions mention "${card.query}".` : "No decisions yet. Ask to capture one from this chat."} />;
-  const row = (decision: DecisionRow) => <DecisionListRow key={decision.id || decision.title} decision={decision} canDecide={card.canDecide} onOpen={onOpen} />;
-  if (card.mode === "find") return <Rows>{rows.map(row)}</Rows>;
-  return <>{groups(rows).map(group => <Section key={group.label} label={group.label}><Rows>{group.rows.map(row)}</Rows></Section>)}</>;
+  const row = (decision: DecisionRow, grouped = false) => <DecisionListRow key={decision.id || decision.title} decision={decision} canDecide={card.canDecide} grouped={grouped} onOpen={onOpen} />;
+  if (card.mode === "find") return <Rows>{rows.map(decision => row(decision))}</Rows>;
+  return <>{groups(rows).map(group => <Section key={group.label} label={group.label}><Rows>{group.rows.map(decision => row(decision, true))}</Rows></Section>)}</>;
 }
 
 /** Fullscreen home: the decisions the server sent (capped, with the total), a selected decision in place, and the delivery threads.
@@ -64,7 +64,7 @@ function DecisionsHome({ card }: { card: DecisionsCard }) {
       {!threads || threads.kind === "loading" ? <Skeleton lines={2} />
         : threads.kind === "error" ? <ErrorState card={threads} />
         : threads.kind === "threads" && threads.threads.length ? <ThreadRows card={threads} limit={THREAD_ROWS} />
-        : <EmptyList message="No delivery threads yet." />}
+        : <EmptyList message="No delivery threads yet. Ask for a change in this chat to start one." />}
     </Section>
   </CardFrame>;
 }

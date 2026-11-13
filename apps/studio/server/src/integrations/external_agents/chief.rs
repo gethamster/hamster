@@ -311,7 +311,7 @@ pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Optio
         .find(|e| matches!(e["type"].as_str(), Some("session.failed" | "turn.failed")))
     {
         let text = crate::error::ModelRefusal::failed_turn_sentence(&failed["data"])
-            .unwrap_or("Chief's turn failed.");
+            .unwrap_or("Chief couldn't finish this request.");
         return ("failed", Some(json!({"code":-32000,"message":text})));
     }
     if !requests.is_empty() {
@@ -436,7 +436,9 @@ fn failure(turn: &[Value], error: Option<Value>) -> serde_json::Map<String, Valu
     fields.insert("status".into(), json!("failed"));
     fields.insert(
         "error".into(),
-        error.unwrap_or_else(|| json!({"code":-32000,"message":"Chief's turn failed."})),
+        error.unwrap_or_else(
+            || json!({"code":-32000,"message":"Chief couldn't finish this request."}),
+        ),
     );
     fields.insert("progress".into(), report);
     fields.insert("published".into(), json!(published(turn)));
@@ -1047,7 +1049,7 @@ mod tests {
                 "message":"Upstream 429 from api.provider.example: org-7f3a quota exceeded"})),
             (
                 "failed",
-                Some(json!({"code":-32000,"message":"Chief's turn failed."}))
+                Some(json!({"code":-32000,"message":"Chief couldn't finish this request."}))
             )
         );
         let refused = crate::error::ModelRefusal::ConversationModelBudgetUsed;
@@ -1193,7 +1195,10 @@ mod tests {
         let (start, end) = turn_range(&events, Some(received[1]), &[], 2).unwrap();
         let (state, error) = status(&events[start..end], &[]);
         assert_eq!(state, "failed");
-        assert_eq!(error.unwrap()["message"], "Chief's turn failed.");
+        assert_eq!(
+            error.unwrap()["message"],
+            "Chief couldn't finish this request."
+        );
     }
 
     #[test]
@@ -1223,7 +1228,7 @@ mod tests {
         ];
         assert_eq!(
             status(&failed, &[]).1.unwrap()["message"],
-            "Chief's turn failed."
+            "Chief couldn't finish this request."
         );
     }
 

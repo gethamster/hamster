@@ -718,8 +718,8 @@ const WHY = {
   link: () => "Required by a linked decision",
   replacement: () => "Replaces an earlier decision",
   general: () => "Applies to all project work",
-  unscopedRelevant: () => "Matches the request",
-  seed: () => "Matches the request",
+  unscopedRelevant: () => "Related to what you asked about",
+  seed: () => "Related to what you asked about",
 };
 
 /** Why a piece of guidance applies: its rationale, else the first reason Studio selected it for. */
