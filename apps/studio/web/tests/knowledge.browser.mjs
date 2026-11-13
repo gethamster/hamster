@@ -162,7 +162,9 @@ try{
   listStatus=503;
   await page.getByRole('button',{name:'Use as guidance',exact:true}).click();
   await page.getByRole('button',{name:'Guidance',exact:true}).waitFor();
-  await toastWith('Studio is temporarily unavailable (503). Try again in a few minutes.').waitFor();
+  const knowledgeReload=toastWith('Changes saved, but the latest knowledge could not be loaded. Refresh to see it.');
+  await knowledgeReload.waitFor();
+  assert.equal(await knowledgeReload.locator('[data-description]').innerText(),'Studio is temporarily unavailable (503). Try again in a few minutes.');
   assert.equal(await decisionAlert.count(),0,'a recorded decision clears the earlier failure');
   listStatus=200;
   await page.getByRole('button',{name:'Knowledge',exact:true}).click();
@@ -243,7 +245,9 @@ try{
   const failedReload=page.waitForResponse(response=>response.url().includes('/vocabulary/changes')&&response.status()===503);
   await notATerm.click();
   await failedReload;
-  await toastWith('Studio is temporarily unavailable (503). Try again in a few minutes.').waitFor();
+  const vocabularyReload=toastWith('Change saved, but the latest vocabulary changes could not be loaded. Refresh to see them.');
+  await vocabularyReload.waitFor();
+  assert.equal(await vocabularyReload.locator('[data-description]').innerText(),'Studio is temporarily unavailable (503). Try again in a few minutes.');
   assert.equal(await feed.getByRole('listitem').count(),entriesBefore,'a failed reload adds no entry the server did not return');
   assert.equal(await feed.getByRole('button',{name:'Owner marked as not a term Project',exact:true}).count(),0,'the client makes no feed entry of its own');
   assert.ok(await feedItem.isVisible(),'a failed reload keeps the feed on screen');

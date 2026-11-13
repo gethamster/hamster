@@ -23,6 +23,13 @@ import './releases.css';
 import { failedReadOutcome, isTransientError, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
 
+const reloadAfter = {
+  review: 'Accepted, but the latest changes could not be loaded. Refresh to see them.',
+  approve: 'Approved and merged, but the latest changes could not be loaded. Refresh to see them.',
+  reject: 'Rejected, but the latest changes could not be loaded. Refresh to see them.',
+};
+type ChangeAction = keyof typeof reloadAfter;
+
 export function ManagedReleases(props: ProjectSettingsProps & { active?: boolean }) {
   const { session } = useAuth();
   const active = props.active ?? true;
@@ -76,9 +83,9 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   shown.current = { changes: !loading && !loadError, detail };
   const failedReview = useRef('');
   // A person's reload that finds a poll in flight hands its report to that poll.
-  const startedRead = useRef(false);
-  async function refresh(started: boolean, signal?: AbortSignal) {
-    if (pending.current) { if (started) startedRead.current = true; return; }
+  const startedRead = useRef<boolean | ChangeAction>(false);
+  async function refresh(started: boolean | ChangeAction, signal?: AbortSignal) {
+    if (pending.current) { if (started) startedRead.current = started; return; }
     pending.current = true;
     startedRead.current = started;
     const current = generation.current;
@@ -96,7 +103,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
       }
     } catch (failure) {
       if (!signal?.aborted && alive.current && current === generation.current) {
-        const outcome = failedReadOutcome(failure, { shown: shown.current.changes, started: startedRead.current });
+        const outcome = failedReadOutcome(failure, { shown: shown.current.changes, started: !!startedRead.current });
         if (outcome === 'refused') {
           receivedChanges.current = true;
           setChanges([]);
@@ -106,7 +113,11 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           setDetail(null);
           setLoadError(userMessage(failure));
         } else if (outcome === 'in-place') setLoadError(userMessage(failure));
-        else if (outcome === 'toast') toast.error(userMessage(failure), { id: 'releases:changes' });
+        else if (outcome === 'toast') {
+          const after = startedRead.current;
+          if (typeof after === 'string') toast.warning(reloadAfter[after], { id: 'releases:changes', description: userMessage(failure) });
+          else toast.error(userMessage(failure), { id: 'releases:changes' });
+        }
       }
     }
     finally { if (alive.current && current === generation.current) setLoading(false); if (current === generation.current) pending.current = false; }
@@ -166,7 +177,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
     });
     return () => controller.abort();
   }, [orgId, projectId, selected, detailCycle, active]);
-  async function act(action: 'review' | 'approve' | 'reject') {
+  async function act(action: ChangeAction) {
     if (!detail || busy) return;
     setBusy(true); setUncertain('');
     try {
@@ -175,7 +186,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
       if (currentReview.current.active && currentReview.current.selected === detail.id && releasesRoute(window.location.hash)) {
         frozen.current = value; setDetail(value);
         if (value.id !== selected) navigateReleases(projectId, { change: value.id, file: null });
-        await refresh(true);
+        await refresh(action);
       } else {
         refreshedAt.current = 0;
       }

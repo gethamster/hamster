@@ -145,7 +145,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   // Every refresh follows the person's own change: when it fails, the change stands and the screen may be out of date.
   const refresh = () => client.invalidateQueries({ queryKey: scope }, { throwOnError: true }).catch(failure => {
     const outcome = failedReadOutcome(failure, { shown: true, started: true });
-    if (outcome === "toast") toast.error(userMessage(failure, "Knowledge is unavailable. Refresh the page."), { id: "knowledge:reload" });
+    if (outcome === "toast") toast.warning("Changes saved, but the latest knowledge could not be loaded. Refresh to see it.", { id: "knowledge:reload", description: userMessage(failure, "Knowledge is unavailable. Refresh the page.") });
   });
   async function decide(action: "accept" | "reject" | "retire") {
     if (!view || !route.project) return;

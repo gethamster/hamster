@@ -303,7 +303,11 @@ try {
   ].map(matches => page.waitForResponse(response => matches(response) && response.status() === 500));
   await detailPanel.getByRole("button", { name: "Close incident", exact: true }).click();
   await Promise.all(failedReloads);
-  await toastWith("Incidents could not reload.").waitFor();
+  const closedReload = toastWith("Incident closed, but the latest incident could not be loaded. Refresh to see it.");
+  await closedReload.waitFor();
+  assert.equal(await toastWith("Incident closed, but").count(), 1, "the failed reloads after a close make one toast");
+  assert.equal(await closedReload.getAttribute("data-type"), "warning", "a failed reload after a close warns rather than errors");
+  assert.match(await closedReload.locator("[data-description]").innerText(), /Incidents could not reload\./, "the reload warning keeps the server's reason");
   await painted();
   assert.equal(await detailPanel.getByText("Closed", { exact: true }).count(), 1, "a close whose reload failed still shows the incident closed");
   assert.equal(await detailPanel.getByRole("button", { name: "Close incident", exact: true }).count(), 0, "a close whose reload failed does not offer Close incident again");

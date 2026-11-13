@@ -48,7 +48,7 @@ export function SignalSuggestions({ base, project, queued, onClose, onFocus }: {
     <SignalResults loading={data.loading && !visible.length} error={data.error} refresh={data.refresh}
       empty={data.data && !visible.length ? "No suggested Threads yet." : undefined}>
       {visible.length > 0 && <ul className="signal-suggestions" aria-label="Thread suggestions">
-        {visible.map(item => <Suggestion key={item.id} item={item} project={project} base={base} onChanged={data.refresh} />)}
+        {visible.map(item => <Suggestion key={item.id} item={item} project={project} base={base} onChanged={() => data.refreshAfter("Thread started, but the latest suggestions could not be loaded. Refresh to see them.")} />)}
       </ul>}
     </SignalResults>
   </section>;

@@ -235,7 +235,7 @@ function ProjectSignals({ orgId, project, route, configured, accessible, active 
           : configured && metric ? <SignalMetricDetail key={detailKey} base={base} metric={metric} window={metricWindow}
             service={route.service ?? serviceQuery.trim()} initialFilters={route} onClose={close} onInvestigate={input => void investigate(input)} />
             : configured && record ? <RecordDetail key={`${route.view}:${route.signal}`} base={base} project={project} route={route} item={selectedIncident} close={close}
-              onChanged={async () => incidents.refresh()} onInvestigate={input => void investigate(input)} onTrace={openHistoricalTrace} onIncident={id => navigate("incidents", id)} />
+              onChanged={async after => incidents.refreshAfter(after)} onInvestigate={input => void investigate(input)} onTrace={openHistoricalTrace} onIncident={id => navigate("incidents", id)} />
               : route.signal && <UnavailableDetail message={unconfigured || "This signal is unavailable for this project."} close={close} />}
     </Panel>
   </ReorderablePanels>;
@@ -251,7 +251,7 @@ function UnavailableDetail({ message, close, loading = false, retry = () => {} }
 }
 
 function RecordDetail({ base, project, route, item, close, onChanged, onTrace, onIncident, onInvestigate }: {
-  base: string; project: string; route: Route; item?: SignalRecord; close: () => void; onChanged: () => Promise<void>;
+  base: string; project: string; route: Route; item?: SignalRecord; close: () => void; onChanged: (after: string) => Promise<void>;
   onTrace: (key: string, record?: SignalRecord) => void; onIncident: (id: string) => void;
   onInvestigate: (input: SignalInvestigation) => void;
 }) {
@@ -270,6 +270,6 @@ function RecordDetail({ base, project, route, item, close, onChanged, onTrace, o
   }
   return record
     ? <SignalDetail item={record} view={route.view as LegacySignalView} base={base} project={project} initialDetail={issue.data}
-      onClose={close} onInference={onTrace} onIncident={onIncident} onChanged={async () => { incident.refresh(); await onChanged(); }} />
+      onClose={close} onInference={onTrace} onIncident={onIncident} onChanged={async after => { incident.refreshAfter(after); await onChanged(after); }} />
     : <UnavailableDetail close={close} loading={status.loading} message={status.error || (status.loading ? undefined : "This signal is unavailable for this project.")} retry={status.refresh} />;
 }

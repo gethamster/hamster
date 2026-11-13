@@ -9,7 +9,7 @@ export function useSignalRead<T>(url: string | null, pollMs = 0) {
   const active = useContext(SignalActivity);
   const [result, setResult] = useState<{ url: string; data: T | null; error: string; refused: boolean } | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const asked = useRef(false);
+  const asked = useRef<boolean | string>(false);
   const data = result?.url === url ? result.data : null;
   // A ref, because the load closure outlives this render.
   const shown = useRef(data);
@@ -21,15 +21,17 @@ export function useSignalRead<T>(url: string | null, pollMs = 0) {
     const person = asked.current;
     asked.current = false;
     let timer: ReturnType<typeof setTimeout>;
-    async function load(path: string, started: boolean) {
+    async function load(path: string, started: boolean | string) {
       try {
         const next = await request<T>(path, { signal: controller.signal });
         if (!controller.signal.aborted) setResult({ url: path, data: next, error: "", refused: false });
       } catch (cause) {
         if (controller.signal.aborted) return;
-        const outcome = failedReadOutcome(cause, { shown: !!shown.current, started });
-        if (outcome === "toast") toast.error(userMessage(cause), { id: "signals:refresh" });
-        else if (outcome !== "silent") setResult({ url: path, data: null, error: userMessage(cause), refused: outcome === "refused" });
+        const outcome = failedReadOutcome(cause, { shown: !!shown.current, started: !!started });
+        if (outcome === "toast") {
+          if (typeof started === "string") toast.warning(started, { id: "signals:refresh", description: userMessage(cause) });
+          else toast.error(userMessage(cause), { id: "signals:refresh" });
+        } else if (outcome !== "silent") setResult({ url: path, data: null, error: userMessage(cause), refused: outcome === "refused" });
       } finally {
         if (!controller.signal.aborted && pollMs) timer = setTimeout(() => void load(path, false), pollMs);
       }
@@ -41,7 +43,8 @@ export function useSignalRead<T>(url: string | null, pollMs = 0) {
   const error = result?.url === url ? result.error : "";
   const refused = result?.url === url && result.refused;
   const refresh = () => { asked.current = true; setAttempt(value => value + 1); };
-  return { data, error, refused, loading: !!url && !data && !error, refresh };
+  const refreshAfter = (sentence: string) => { asked.current = sentence; setAttempt(value => value + 1); };
+  return { data, error, refused, loading: !!url && !data && !error, refresh, refreshAfter };
 }
 
 type Collection = "items" | "spans";
