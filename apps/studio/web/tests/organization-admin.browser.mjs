@@ -174,6 +174,20 @@ try {
   assert.equal(await page.getByText(pageReloadFailure).count(), 0, 'The page reload failure is the saved-change warning only');
   await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
 
+  // When both the page reload and the access reload fail after one change, one warning shows.
+  accessWrite = route => {
+    accessRead = innerRoute => reply(innerRoute, { error: unreachable }, 503);
+    return reply(route, {});
+  };
+  const accessReloaded = page.waitForResponse(response => response.url().endsWith('/resources/project-1/access') && response.request().method() === 'GET');
+  await changeInheritance.click();
+  await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).click();
+  await accessReloaded;
+  await toastWith(page, 'Changes saved, but the latest access could not be loaded. Refresh the page.').waitFor();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await toastWith(page, 'Changes saved, but').count(), 1, 'One change shows one reload warning');
+  accessRead = route => reply(route, projectAccess);
+
   // Removing your own access: the reload after the change is refused, and the refusal replaces the access.
   accessOptions = route => reply(route, { project: catalog.projects[0], members: catalog.members, groups: catalog.groups, roles: catalog.roles });
   accessWrite = route => {

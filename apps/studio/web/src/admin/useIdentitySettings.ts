@@ -12,8 +12,8 @@ export type IdentityData = {
 };
 
 /** Existing identity API shared by People account actions and organization sign-in configuration.
- * A form's rejection shows in `error`, as does a failed first load or Try again; a button's failure toasts. */
-export function useIdentitySettings(orgId: string, onChanged?: () => Promise<void>) {
+ * A form's rejection shows in `error`, as does a failed first load or Try again; a button passes its own `toastId`, as `Mutate` does. */
+export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boolean>) {
   const [data, setData] = useState<IdentityData | null>(null);
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false);
   const [reauthenticate, setReauthenticate] = useState(false), [refused, setRefused] = useState(false);
@@ -26,7 +26,8 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<voi
   const readFailed = useCallback((e: unknown, shown: boolean, started: boolean) => {
     if (!alive.current) return;
     const outcome = failedReadOutcome(e, { shown, started });
-    if (outcome === 'toast') toast.warning('Changes saved, but the latest identity settings could not be loaded. Refresh the page.', { id: 'identity:reload' });
+    // `admin:reload`, as OrganizationAdmin's: People reloads both after one change, and the change shows one warning.
+    if (outcome === 'toast') toast.warning('Changes saved, but the latest identity settings could not be loaded. Refresh the page.', { id: 'admin:reload' });
     else { setData(null); setError(userMessage(e, 'Identity settings could not be loaded. Refresh the page.')); setRefused(outcome === 'refused'); }
   }, []);
   useEffect(() => {
@@ -35,8 +36,8 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<voi
     void refresh().catch(e => readFailed(e, false, false));
     return () => { alive.current = false; };
   }, [refresh, readFailed]);
-  /** `work` may return its success sentence; it is toasted once the reload shows the change. */
-  async function act(work: () => Promise<string | void>, { source = 'form' }: { source?: 'form' | 'button' } = {}) {
+  /** `work` may return its success sentence; it is toasted only once every reload after the change has loaded. */
+  async function act(work: () => Promise<string | void>, { toastId }: { toastId?: string } = {}) {
     if (operating.current) return;
     operating.current = true; setBusy(true); setError(''); setNotice('');
     try {
@@ -45,13 +46,13 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<voi
       catch (e) {
         if (e instanceof ApiError && e.code === 'reauthentication_required') { if (alive.current) setReauthenticate(true); return; }
         const message = userMessage(e, 'The change could not be completed. Refresh the page.');
-        if (source === 'button') toast.error(message, { id: 'identity:action' });
+        if (toastId) toast.error(message, { id: toastId });
         else if (alive.current) setError(message);
         return;
       }
-      toast.dismiss('identity:action');
-      await refresh().then(() => { if (saved) toast.success(saved, { id: 'identity:saved' }); }, e => readFailed(e, true, true));
-      await onChanged?.();
+      if (toastId) toast.dismiss(toastId);
+      const loaded = await refresh().then(() => true, e => { readFailed(e, true, true); return false; });
+      if (await onChanged?.() !== false && loaded && saved) toast.success(saved, { id: 'identity:saved' });
     } finally { operating.current = false; if (alive.current) setBusy(false); }
   }
   const retry = () => void refresh().catch(e => readFailed(e, false, true));

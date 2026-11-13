@@ -58,7 +58,8 @@ export function useResourceAccess(base: string, resourceId: string) {
     } catch (failure) {
       if (version !== generation.current || !alive.current) return;
       // Try again runs with nothing loaded; a reload after a saved change runs with the grants on screen.
-      if (failedReadOutcome(failure, { shown: !!access, started: true }) === 'toast') toast.warning('Changes saved, but the latest access could not be loaded. Refresh the page.', { id: 'access:reload' });
+      // `admin:reload`, as `mutate`'s organization reload: one change shows one warning.
+      if (failedReadOutcome(failure, { shown: !!access, started: true }) === 'toast') toast.warning('Changes saved, but the latest access could not be loaded. Refresh the page.', { id: 'admin:reload' });
       else { setAccess(null); setError(userMessage(failure, 'Access could not be loaded. Refresh the page.')); setRetryable(isTransientError(failure)); }
     }
   }
@@ -105,7 +106,7 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
     if (success) { setAdding(false); await reload(); }
   }
   async function changeInheritance() {
-    if (current?.canChangeInheritance && await mutate(`${base}/resources/${selected}/access`, { private: !current.resource.private }, { source: 'button' })) {
+    if (current?.canChangeInheritance && await mutate(`${base}/resources/${selected}/access`, { private: !current.resource.private }, { toastId: 'admin:inheritance' })) {
       setInheritance(false); await reload();
     }
   }
@@ -158,7 +159,7 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
           meta={<>{grant.effect === 'deny' ? 'Denied' : 'Allowed'}{grant.depth > 0 ? ` · Inherited from ${scope}` : ' · Direct access'}{grant.delegable && ' · May share'}{grant.expires_at && ` · ${new Date(grant.expires_at).getTime() <= Date.now() ? 'Expired' : 'Expires'} ${new Date(grant.expires_at).toLocaleString()}`}</>}
           actions={grant.depth === 0 && grant.canRevoke && <Button size="sm" variant="secondary" disabled={busy} aria-label={`Revoke ${roleLabel(grant.roleName)} for ${subject}`} aria-expanded={revoking === grant.id} onClick={() => setRevoking(revoking === grant.id ? null : grant.id)}>Revoke</Button>}
           panel={grant.depth === 0 && grant.canRevoke && revoking === grant.id && <ConfirmInline label={`Revoke ${roleLabel(grant.roleName)} for ${subject}`} message={`Revoke ${roleLabel(grant.roleName)} for ${subject}? You cannot undo this.`} confirmLabel="Revoke" busy={busy}
-            onConfirm={async () => { if (grant.canRevoke && grant.depth === 0 && await mutate(`${base}/grants/${grant.id}`, {}, { method: 'DELETE', source: 'button' })) { setRevoking(null); await reload(); } }} onCancel={() => setRevoking(null)} />} />;
+            onConfirm={async () => { if (grant.canRevoke && grant.depth === 0 && await mutate(`${base}/grants/${grant.id}`, {}, { method: 'DELETE', toastId: 'admin:revoke-grant' })) { setRevoking(null); await reload(); } }} onCancel={() => setRevoking(null)} />} />;
       })}</DividedList>
     </>}
   </>;

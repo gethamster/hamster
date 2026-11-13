@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import { request } from '@/api';
 import { Reauthenticate } from '@/auth/Reauthenticate';
 import { useAuth } from '@/auth/AuthBoundary';
@@ -12,19 +12,20 @@ import { DetailRow } from '@/components/DetailRow';
 import { ConfirmInline } from '@/components/ConfirmInline';
 import { LoadingPulse } from '@/components/LoadingPulse';
 import { UserRound } from 'lucide-react';
-import { Choice, Field, FormSection, formClass } from './AdminControls';
+import { Choice, Field, FormSection } from './AdminControls';
 import { useIdentitySettings } from './useIdentitySettings';
 import type { PageProps } from './admin-types';
 
 /** Membership remains available even when the optional identity service is unavailable. */
-export function PeopleSettings({ data: organization, base: organizationBase, busy: membershipBusy, mutate, orgId, onChanged }: PageProps & { orgId: string; onChanged: () => Promise<void> }) {
+export function PeopleSettings({ data: organization, base: organizationBase, busy: membershipBusy, mutate, orgId, onChanged, linkPanel, setPrivateLink }: PageProps & {
+  orgId: string; onChanged: () => Promise<boolean>; linkPanel: ReactNode; setPrivateLink: (link: { label: string; url: string } | null) => void;
+}) {
   const { session } = useAuth();
   const { base, data, error, refused, notice, busy: identityBusy, reauthenticate, act, retry, setNotice, alive } = useIdentitySettings(orgId, onChanged);
   const busy = identityBusy || membershipBusy;
   const [tab, setTab] = useState<'members' | 'invitations' | 'accounts'>('members');
   const [confirmSuspend, setConfirmSuspend] = useState<string | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
-  const [privateLink, setPrivateLink] = useState<{ label: string; url: string } | null>(null);
   const [invitationKind, setInvitationKind] = useState<'existing' | 'new'>('existing');
   const recoveryId = useId();
   const manageIdentity = data?.capabilities?.manageIdentity === true;
@@ -41,7 +42,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
     setPrivateLink(null); void act(async () => {
       const result = await request<{ signInUrl: string }>(`${base}/invitations`, { method: 'POST', body: JSON.stringify({ name: values.get('name'), subject: createNewIdentity ? undefined : values.get('subject'), email: createNewIdentity ? values.get('email') : undefined }) });
-      form.reset(); if (alive.current) { setPrivateLink({ label: 'Invitation link', url: result.signInUrl }); setNotice('Invitation created. Share the link privately with the invited member.'); }
+      form.reset(); setPrivateLink({ label: 'Invitation link', url: result.signInUrl }); if (alive.current) setNotice('Invitation created. Share the link privately with the invited member.');
     });
   }
   return <section className="grid w-full min-w-0 gap-6">
@@ -50,11 +51,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
     {data?.invitationPolicyError && <p role="alert" className="text-sm text-destructive">{data.invitationPolicyError}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {reauthenticate && <Reauthenticate />}
-    {privateLink && <div className={formClass}>
-      <Field label={privateLink.label}><Input readOnly value={privateLink.url} onFocus={e => e.currentTarget.select()} autoComplete="off" /></Field>
-      <p className="text-sm text-muted-foreground">This link grants account access. Share it only with its intended recipient.</p>
-      <Button variant="ghost" className="justify-self-start" onClick={() => setPrivateLink(null)}>Hide link</Button>
-    </div>}
+    {linkPanel}
     <PageTabs variant="tabs" ariaLabel="People sections" value={tab} onChange={value => { setTab(value); setPrivateLink(null); }} items={[
       { value: 'members', label: 'Members' }, { value: 'invitations', label: 'Invitations' },
       ...(manageIdentity ? [{ value: 'accounts' as const, label: 'Accounts' }] : []),
@@ -69,16 +66,16 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
             {manageIdentity && identity?.subject && person.active && <Button variant="secondary" size="sm" disabled={busy} onClick={() => {
               setPrivateLink(null); void act(async () => {
                 const result = await request<{ recoveryUrl: string }>(`${base}/users/${encodeURIComponent(person.id)}/recovery`, { method: 'POST', body: '{}' });
-                if (alive.current) setPrivateLink({ label: `Recovery link for ${person.name}`, url: result.recoveryUrl });
-              }, { source: 'button' });
+                setPrivateLink({ label: `Recovery link for ${person.name}`, url: result.recoveryUrl });
+              }, { toastId: 'identity:recovery-link' });
             }}>Issue recovery link</Button>}
             {person.id !== session.user.id && <Button variant="secondary" size="sm" disabled={busy} aria-label={`${person.active ? 'Suspend' : 'Restore'} ${person.name}`} aria-expanded={person.active ? confirmSuspend === person.id : undefined} onClick={() => {
               if (person.active) { setConfirmSuspend(confirmSuspend === person.id ? null : person.id); return; }
-              void mutate(`${organizationBase}/members/${person.id}`, { active: true }, { source: 'button' });
+              void mutate(`${organizationBase}/members/${person.id}`, { active: true }, { toastId: 'admin:restore-member' });
             }}>{person.active ? 'Suspend' : 'Restore'}</Button>}
           </>}
           panel={confirmSuspend === person.id && <ConfirmInline label={`Suspend ${person.name}`} message={`Suspend ${person.name}’s access to this organization?`} confirmLabel="Suspend access" busy={busy}
-            onConfirm={async () => { if (await mutate(`${organizationBase}/members/${person.id}`, { active: false }, { source: 'button' })) setConfirmSuspend(null); }} onCancel={() => setConfirmSuspend(null)} />} />;
+            onConfirm={async () => { if (await mutate(`${organizationBase}/members/${person.id}`, { active: false }, { toastId: 'admin:suspend-member' })) setConfirmSuspend(null); }} onCancel={() => setConfirmSuspend(null)} />} />;
       })}</DividedList>
     </section>}
     {tab !== 'members' && !data && !error && <LoadingPulse label="Loading account settings…" />}
@@ -97,7 +94,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
         <DividedList card>{data.invitations?.map(invitation => <DetailRow key={invitation.id} icon={null} title={invitation.subject} meta={invitation.expiresAt && `Expires ${new Date(invitation.expiresAt).toLocaleString()}`}
           actions={<Button variant="secondary" disabled={busy} aria-expanded={confirmRevoke === invitation.id} onClick={() => setConfirmRevoke(confirmRevoke === invitation.id ? null : invitation.id)}>Revoke invitation</Button>}
           panel={confirmRevoke === invitation.id && <ConfirmInline label={`Revoke invitation for ${invitation.subject}`} message={`Revoke the invitation for ${invitation.subject}? You cannot undo this.`} confirmLabel="Revoke" busy={busy}
-            onConfirm={() => void act(async () => { await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' }); if (alive.current) setConfirmRevoke(null); }, { source: 'button' })} onCancel={() => setConfirmRevoke(null)} />} />)}</DividedList>
+            onConfirm={() => void act(async () => { await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' }); if (alive.current) setConfirmRevoke(null); }, { toastId: 'identity:revoke-invitation' })} onCancel={() => setConfirmRevoke(null)} />} />)}</DividedList>
       </section>
       </>}
       {tab === 'accounts' && data && manageIdentity && <FormSection label={data.mode === 'hosted' ? 'Create a recovery account' : 'Create an account'} onSubmit={createAccount} aria-label="Create identity account">

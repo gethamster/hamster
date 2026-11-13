@@ -3,6 +3,7 @@ import { isTransientError, request } from '@/api';
 import { useAuth } from '@/auth/AuthBoundary';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/components/ui/sonner';
+import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { LoadingPulse } from '@/components/LoadingPulse';
 import { PeopleSettings } from './PeopleSettings';
@@ -10,6 +11,7 @@ import { BasicPages } from './BasicPages';
 import { GroupsPage, RolesPage } from './GroupsRolesPages';
 import { AccessPage } from './AccessPage';
 import { ActivityPage } from './ActivityPage';
+import { Field, formClass } from './AdminControls';
 import { pageTitles, type AccessData, type AdminData, type Mutate, type OrganizationPage, type ProjectAccessOptions } from './admin-types';
 import { isAccessRefusal, userMessage } from "../api-errors.mjs";
 export type { OrganizationPage } from './admin-types';
@@ -24,6 +26,8 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
   const [error, setError] = useState('');
   const [retryable, setRetryable] = useState(false);
   const [busy, setBusy] = useState(false);
+  // A once-shown invitation or recovery link stays until hidden or the page is left, whatever a reload does.
+  const [privateLink, setPrivateLink] = useState<{ label: string; url: string } | null>(null);
   const base = `/api/v1/admin/organizations/${encodeURIComponent(orgId)}`;
   const refresh = useCallback(async (signal?: AbortSignal) => {
     let next: LoadedData;
@@ -51,27 +55,28 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     void load(abort.signal);
     return () => { mounted.current = false; abort.abort(); };
   }, [load]);
-  // After a saved change: a failed reload only means the page may be out of date, unless access itself was refused.
+  // After a saved change: a failed reload only means the page may be out of date, unless access itself was refused. Resolves whether it loaded.
   async function reloadAfterChange() {
-    try { await refresh(); }
+    try { await refresh(); return true; }
     catch (failure) {
-      if (!mounted.current) return;
+      if (!mounted.current) return false;
       if (isAccessRefusal(failure)) { setData(null); setError(userMessage(failure)); setRetryable(false); }
       else toast.warning('Changes saved, but the latest organization settings could not be loaded. Refresh the page.', { id: 'admin:reload' });
+      return false;
     }
   }
-  const mutate: Mutate = async (path, body, { method = 'POST', source = 'form' } = {}) => {
+  const mutate: Mutate = async (path, body, { method = 'POST', toastId } = {}) => {
     setBusy(true);
     setError('');
     try {
       try { await request(path, { method, body: JSON.stringify(body) }); }
       catch (failure) {
         const message = userMessage(failure, 'The change could not be saved. Refresh the page.');
-        if (source === 'button') toast.error(message, { id: 'admin:save' });
+        if (toastId) toast.error(message, { id: toastId });
         else if (mounted.current) setError(message);
         return false;
       }
-      toast.dismiss('admin:save');
+      if (toastId) toast.dismiss(toastId);
       await refreshSession();
       if (!mounted.current) return false;
       // The change was saved, so the caller still closes its form.
@@ -80,15 +85,21 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     } finally { if (mounted.current) setBusy(false); }
   };
   const props = data?.kind === 'organization' ? { data: data.data, base, busy, mutate } : null;
+  const linkPanel = privateLink && <div className={formClass}>
+    <Field label={privateLink.label}><Input readOnly value={privateLink.url} onFocus={e => e.currentTarget.select()} autoComplete="off" /></Field>
+    <p className="text-sm text-muted-foreground">This link grants account access. Share it only with its intended recipient.</p>
+    <Button variant="ghost" className="justify-self-start" onClick={() => setPrivateLink(null)}>Hide link</Button>
+  </div>;
   return <section aria-label={`${pageTitles[page]} settings`} className="grid gap-5">
     {!data && <PanelContentHeader title={pageTitles[page]} />}
     {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">
       <p>{error}</p>
       {!data && retryable && <Button variant="secondary" onClick={() => { setError(''); void load(); }}>Try again</Button>}
     </div>}
+    {!props && linkPanel}
     {!data && !error && <LoadingPulse label={`Loading ${pageTitles[page].toLowerCase()}…`} />}
     {props && <>
-      {page === 'people' && <PeopleSettings {...props} orgId={orgId} onChanged={reloadAfterChange} />}
+      {page === 'people' && <PeopleSettings {...props} orgId={orgId} onChanged={reloadAfterChange} linkPanel={linkPanel} setPrivateLink={setPrivateLink} />}
       {(page === 'units' || page === 'projects') && <BasicPages {...props} page={page} />}
       {page === 'groups' && <GroupsPage {...props} />}
       {page === 'roles' && <RolesPage {...props} />}

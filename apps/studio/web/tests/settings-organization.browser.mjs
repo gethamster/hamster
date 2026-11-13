@@ -14,6 +14,8 @@ page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 let canManageOrganization = true, canManageIdentity = true, canInviteNewIdentity = true, identityUnavailable = false, identityMode = 'local';
 let invitationPolicyError = null, identityActionFailure = null, identityReloadFailsAfterWrite = false;
+let failOrganizationAfterIdentityWrite = 0, organizationFailure = 0;
+const organizationRefusal = 'You no longer manage this organization.';
 const members = [{ id: 'owner', name: 'Owner', email: 'owner@example.test', active: true, kind: 'person' }, { id: 'member', name: 'Morgan Member', email: 'morgan@example.test', active: true, kind: 'person' }];
 const invitations = [{ id: 'invite', subject: 'invited@example.test', expiresAt: '2026-12-01T00:00:00Z' }];
 const providers = [{ id: 'sso', name: 'Company sign-in' }];
@@ -26,7 +28,8 @@ await page.route('**/api/**', route => {
   if (method !== 'GET') writes.push({ path, method, body: route.request().postDataJSON() });
   if (identityActionFailure && method !== 'GET' && path.startsWith('/api/v1/identity/org-1/')) return reply(route, identityActionFailure, identityActionFailure.code ? 403 : 409);
   if (identityReloadFailsAfterWrite && method !== 'GET' && path.startsWith('/api/v1/identity/org-1/')) identityUnavailable = true;
-  if (path === '/api/v1/admin/organizations/org-1') return reply(route, { members, projects: [], units: [], groups: [], roles: [], resources: [], actions: [], audit: [] });
+  if (failOrganizationAfterIdentityWrite && method !== 'GET' && path.startsWith('/api/v1/identity/org-1/')) organizationFailure = failOrganizationAfterIdentityWrite;
+  if (path === '/api/v1/admin/organizations/org-1') return organizationFailure ? reply(route, { error: organizationFailure === 403 ? organizationRefusal : 'Organization settings unavailable.' }, organizationFailure) : reply(route, { members, projects: [], units: [], groups: [], roles: [], resources: [], actions: [], audit: [] });
   if (path === '/api/v1/admin/organizations/org-1/members/member') {
     members[1].active = route.request().postDataJSON().active;
     return reply(route, {});
@@ -249,6 +252,42 @@ try {
   await page.getByRole('button', { name: 'Try again', exact: true }).click();
   await invite.getByLabel('Identity user ID', { exact: true }).waitFor();
   assert.equal(await page.getByRole('alert').filter({ hasText: 'Identity service unavailable.' }).count(), 0, 'A good retry clears the load failure');
+  // A once-shown link stays, beside the refusal, when the organization reload after issuing it is refused.
+  canManageIdentity = true;
+  for (const [issue, label, url] of [
+    [async () => page.getByRole('button', { name: 'Issue recovery link', exact: true }).first().click(), 'Recovery link for Owner', 'https://identity.example.test/recovery/fixture-only'],
+    [async () => {
+      await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
+      await invite.getByLabel('Name', { exact: true }).fill('Invited before refusal');
+      await invite.getByLabel('Identity user ID', { exact: true }).fill('refusal-subject');
+      await invite.getByRole('button', { name: 'Create', exact: true }).click();
+    }, 'Invitation link', 'https://identity.example.test/invitation/fixture-only'],
+  ]) {
+    organizationFailure = 0;
+    await open('people');
+    await page.getByRole('button', { name: 'Issue recovery link', exact: true }).first().waitFor();
+    failOrganizationAfterIdentityWrite = 403;
+    await issue();
+    await page.getByRole('alert').getByText(organizationRefusal, { exact: true }).waitFor();
+    assert.equal(await page.getByLabel(label, { exact: true }).inputValue(), url, `${label} stays on screen beside the refusal`);
+    assert.equal(await page.getByRole('button', { name: 'Suspend Morgan Member', exact: true }).count(), 0, 'The refusal replaces the members');
+    await page.getByRole('button', { name: 'Hide link', exact: true }).click();
+    await page.getByLabel(label, { exact: true }).waitFor({ state: 'detached' });
+    failOrganizationAfterIdentityWrite = 0;
+  }
+  // An account created while the organization reload fails shows the one warning, not the success beside it.
+  organizationFailure = 0;
+  await open('people');
+  await page.getByRole('tab', { name: 'Accounts', exact: true }).click();
+  await account.getByLabel('Name', { exact: true }).fill('Created before outage');
+  await account.getByLabel('Email', { exact: true }).fill('outage@example.test');
+  await account.getByLabel('Initial password', { exact: true }).fill('Fixture-only-password1!');
+  failOrganizationAfterIdentityWrite = 503;
+  await account.getByRole('button', { name: 'Create', exact: true }).click();
+  await toastWith(page, 'Changes saved, but the latest organization settings could not be loaded. Refresh the page.').waitFor();
+  await settle();
+  assert.equal(await toastWith(page, accountCreated).count(), 0, 'No success toast beside the reload warning');
+  failOrganizationAfterIdentityWrite = 0; organizationFailure = 0;
   canManageOrganization = false;
   await open('identity');
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
