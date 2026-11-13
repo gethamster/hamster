@@ -1188,6 +1188,123 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         abort.cancel();
         assert!(source.resolve(None, Some(&abort)).await.is_err());
     }
+    /// End to end within the agent: Studio's coded 409 on a reservation, through the real
+    /// client on the host route and Adam's real conversation loop, becomes the
+    /// `turn.failed` event Studio stores and the web app reads. Studio is a stub that
+    /// answers with the body Studio's own test pins
+    /// (`model_refusals_answer_their_code_and_sentence`).
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "mutates isolated process environment; run this HTTP smoke alone"]
+    async fn a_coded_reservation_refusal_becomes_the_failed_turns_reason() {
+        use adam::model::LanguageModel;
+        use adam_harness::{
+            CompactionConfig, HarnessEmitFn, HarnessSession, SessionAgent, ToolLoopHarness,
+            ToolLoopHarnessConfig,
+        };
+        const SENTENCE: &str = "This conversation has used its model allowance for now. Start a new conversation to continue.";
+        /// A hosted model that reserves through Studio before each call, as `stream` does.
+        struct Reserving {
+            descriptor: SharedModel,
+            config: Config,
+        }
+        impl LanguageModel for Reserving {
+            fn provider(&self) -> &str {
+                self.descriptor.provider()
+            }
+            fn model_id(&self) -> &str {
+                self.descriptor.model_id()
+            }
+            fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
+                Box::pin(async move {
+                    let scope = json!({});
+                    wait_out_unavailability(None, || {
+                        reserve_and_send(&self.config, &self.descriptor, &request, &scope, b"{}")
+                    })
+                    .await
+                })
+            }
+        }
+        let studio = MockServer::start().await;
+        let provider = MockServer::start().await;
+        let _environment = studio_environment(&studio).await;
+        Mock::given(path(Route::Host.path()))
+            .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+                "error": SENTENCE, "code": "conversation_model_budget_used", "retryable": false,
+            })))
+            .expect(1)
+            .mount(&studio)
+            .await;
+        let model: SharedModel = Arc::new(Reserving {
+            descriptor: Arc::new(
+                AnthropicModel::new("claude-test", ModelAuth::ApiKey("fixture".into()))
+                    .with_base_url(format!("{}/anthropic/v1", provider.uri())),
+            ),
+            config: Config::plain(provider.uri(), String::new()),
+        });
+        let mut config = ToolLoopHarnessConfig::new(
+            RunMode::Conversation,
+            Default::default(),
+            Arc::new(move |_, _| {
+                let model = model.clone();
+                Box::pin(async move { Ok(model) })
+            }),
+        );
+        let events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let emitted = events.clone();
+        let emit: HarnessEmitFn = Arc::new(move |event, _| {
+            emitted
+                .lock()
+                .unwrap()
+                .push(serde_json::to_value(&event).unwrap());
+            Box::pin(async { Ok(()) })
+        });
+        config.handle_event = Some(emit);
+        let harness = ToolLoopHarness::new(config);
+        let mut context = adam::context::ContextContainer::new();
+        context.set(&MODE_KEY, RunMode::Conversation);
+        let session = HarnessSession {
+            session_id: "conversation".into(),
+            continuation_token: "conversation".into(),
+            agent: SessionAgent {
+                model_reference: Some(adam::model::reference_for_id("anthropic/claude-test")),
+                ..Default::default()
+            },
+            compaction: CompactionConfig {
+                threshold: 100_000,
+                recent_window_size: 10,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let input = adam_protocol::StepInput {
+            message: Some(adam_protocol::UserContent::Text("hi".into())),
+            ..Default::default()
+        };
+        adam::context::scoped(
+            adam::context::share(context),
+            harness.run_step(session, Some(input)),
+        )
+        .await
+        .unwrap();
+        studio.verify().await;
+        assert!(provider.received_requests().await.unwrap().is_empty());
+        let events = events.lock().unwrap();
+        let failed = events
+            .iter()
+            .find(|event| event["type"] == "turn.failed")
+            .unwrap_or_else(|| panic!("no failed turn: {events:?}"));
+        assert_eq!(failed["data"]["code"], "MODEL_CALL_FAILED", "{failed}");
+        assert_eq!(
+            failed["data"]["details"]["personFacingReason"], "conversation_model_budget_used",
+            "{failed}"
+        );
+        assert_eq!(failed["data"]["details"]["retryable"], false, "{failed}");
+        assert_eq!(
+            events.last().unwrap()["type"],
+            "session.waiting",
+            "{events:?}"
+        );
+    }
     /// Before, an uncoded 409 passed Studio's text to the person as the agent's error
     /// ("The hosted model budget is exhausted."). Only a coded one reaches the person now.
     #[test]
