@@ -185,7 +185,8 @@ async fn reload_during_a_call(
     let provider = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    only_tenant(&mut f.broker).connections[0].endpoint = format!("http://{address}/v1/responses");
+    only_tenant(&mut f.broker).binding.connections[0].endpoint =
+        format!("http://{address}/v1/responses");
     let response = f
         .broker
         .clone()
@@ -355,10 +356,7 @@ async fn a_kept_tenant_keeps_its_runtime_and_a_changed_one_keeps_its_limits() {
     let kept = broker.table().tenants[0].clone();
     assert!(Arc::ptr_eq(&before, &kept));
     assert!(Arc::ptr_eq(&before.limits, &kept.limits));
-    assert!(Arc::ptr_eq(
-        &before.connections[0].source,
-        &kept.connections[0].source
-    ));
+    assert!(Arc::ptr_eq(&before.sources[0], &kept.sources[0]));
     assert_eq!(
         status(&broker, request_as("one")).await,
         StatusCode::TOO_MANY_REQUESTS
@@ -368,10 +366,7 @@ async fn a_kept_tenant_keeps_its_runtime_and_a_changed_one_keeps_its_limits() {
     write_config(directory.path(), &config);
     watcher.tick();
     let changed = broker.table().tenants[0].clone();
-    assert!(!Arc::ptr_eq(
-        &before.connections[0].source,
-        &changed.connections[0].source
-    ));
+    assert!(!Arc::ptr_eq(&before.sources[0], &changed.sources[0]));
     assert!(Arc::ptr_eq(&before.limits, &changed.limits));
     assert!(Arc::ptr_eq(
         before.completions.as_ref().unwrap(),
@@ -390,19 +385,30 @@ async fn a_kept_tenant_keeps_its_runtime_and_a_changed_one_keeps_its_limits() {
 /// One configuration in a sequence: each tenant's id and billing outbox directory.
 type Step<'a> = &'a [(&'a str, &'a str)];
 
-/// A call in progress holds the tenant it was admitted with, and so its outboxes. Each
-/// sequence here once gave that call and the new table two outboxes on one directory,
-/// each with its own lock, so both could send one receipt.
+/// The billing configuration of each tenant in `tenants` (id, outbox directory).
+fn billed(directory: &Path, tenants: &[(&str, &str)]) -> serde_json::Value {
+    let ids: Vec<&str> = tenants.iter().map(|(id, _)| *id).collect();
+    let mut config = tenants_config(directory, &ids);
+    for (tenant, (_, outbox)) in config["tenants"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(tenants)
+    {
+        bill(directory, tenant, outbox);
+    }
+    config
+}
+
+/// A call in progress holds the tenant it was admitted with, and so its outboxes. A
+/// tenant that names its directory again gets the same outbox, so the call and the new
+/// table share one lock and send a receipt once.
 #[tokio::test]
-async fn an_outbox_directory_has_one_outbox_and_one_delivery_whatever_reloads_do() {
-    let cases: [(&str, &[Step]); 3] = [
+async fn a_tenant_naming_its_directory_again_gets_the_same_outbox_and_one_delivery() {
+    let cases: [(&str, &[Step]); 2] = [
         (
             "removed and added again",
             &[&[("one", "one-billing")], &[], &[("one", "one-billing")]],
-        ),
-        (
-            "renamed, same directory",
-            &[&[("one", "shared")], &[("three", "shared")]],
         ),
         (
             "moved away and back",
@@ -411,25 +417,12 @@ async fn an_outbox_directory_has_one_outbox_and_one_delivery_whatever_reloads_do
     ];
     for (case, steps) in cases {
         let directory = tempfile::tempdir().unwrap();
-        let config_of = |tenants: &[(&str, &str)]| {
-            let ids: Vec<&str> = tenants.iter().map(|(id, _)| *id).collect();
-            let mut config = tenants_config(directory.path(), &ids);
-            for (tenant, (_, outbox)) in config["tenants"]
-                .as_array_mut()
-                .unwrap()
-                .iter_mut()
-                .zip(tenants)
-            {
-                bill(directory.path(), tenant, outbox);
-            }
-            config
-        };
-        let path = write_config(directory.path(), &config_of(steps[0]));
+        let path = write_config(directory.path(), &billed(directory.path(), steps[0]));
         let broker = Broker::load(&path).unwrap();
         let mut watcher = broker.watcher(path.clone());
         let held = broker.table().tenants[0].clone();
         for step in &steps[1..] {
-            write_config(directory.path(), &config_of(step));
+            write_config(directory.path(), &billed(directory.path(), step));
             watcher.tick();
             assert_eq!(broker.table().inputs.sha256, digest(&path), "{case}");
         }
@@ -441,7 +434,7 @@ async fn an_outbox_directory_has_one_outbox_and_one_delivery_whatever_reloads_do
         // A pending receipt that the call and the new table flush at once is sent once.
         std::fs::write(
             directory.path().join(steps[0][0].1).join("receipt.json"),
-            b"{}",
+            json!({"resourceId":"one"}).to_string(),
         )
         .unwrap();
         let delivered = AtomicUsize::new(0);
@@ -450,7 +443,11 @@ async fn an_outbox_directory_has_one_outbox_and_one_delivery_whatever_reloads_do
             tokio::time::sleep(Duration::from_millis(20)).await;
             Ok(())
         };
-        let _ = tokio::join!(held_billing.flush(&deliver), now_billing.flush(&deliver));
+        let until = Instant::now() + ROUND;
+        let _ = tokio::join!(
+            held_billing.flush(|_| true, &deliver, until),
+            now_billing.flush(|_| true, &deliver, until)
+        );
         assert_eq!(delivered.load(Ordering::SeqCst), 1, "{case}");
         assert!(Arc::ptr_eq(held_billing, now_billing), "{case}");
         assert!(
@@ -461,6 +458,101 @@ async fn an_outbox_directory_has_one_outbox_and_one_delivery_whatever_reloads_do
             "{case}"
         );
     }
+}
+
+/// A directory belongs to the first tenant that opens it in this process. Another tenant
+/// that names it later, while the first still runs or after it was removed, is left out,
+/// so it never sends receipts the first one wrote.
+#[tokio::test]
+async fn a_directory_owned_by_another_tenant_is_refused_and_counted() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = write_config(
+        directory.path(),
+        &billed(directory.path(), &[("one", "shared")]),
+    );
+    let broker = Broker::load(&path).unwrap();
+    let mut watcher = broker.watcher(path.clone());
+    let logs = Logs::capture();
+    write_config(
+        directory.path(),
+        &billed(directory.path(), &[("three", "shared")]),
+    );
+    watcher.tick();
+    assert_eq!(broker.table().inputs.sha256, digest(&path));
+    assert!(served(&broker).is_empty());
+    assert_eq!(readiness(&broker).await, ready(&digest(&path), 1, None));
+    let skipped = logs.lines("tenant_skipped");
+    assert_eq!(skipped.len(), 1, "{skipped:#?}");
+    assert!(
+        skipped[0].contains("tenant=three")
+            && skipped[0].contains("outbox directory belongs to another tenant"),
+        "{skipped:#?}"
+    );
+}
+
+/// One tenant whose authority stalls cannot hold a delivery round: its share stops at its
+/// first failed delivery, and another tenant's pending receipt goes out in the same
+/// round.
+#[tokio::test]
+async fn a_stalled_tenant_does_not_hold_another_tenant_s_receipts() {
+    let directory = tempfile::tempdir().unwrap();
+    // A Studio that accepts connections and never answers.
+    let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = stalled.local_addr().unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counter = accepted.clone();
+    let listener = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = stalled.accept().await {
+            counter.fetch_add(1, Ordering::SeqCst);
+            held.push(socket);
+        }
+    });
+    let studio = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::path("/internal/models/complete"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&studio)
+        .await;
+    let tenant = |id: &str, base: String, receipts: usize| {
+        let mut tenant = Tenant::fixture(id, base);
+        let outbox =
+            crate::outbox::Outbox::open(directory.path().join(id), crate::outbox::Settled::Remove)
+                .unwrap();
+        for n in 0..receipts {
+            std::fs::write(
+                directory.path().join(id).join(format!("{n}.json")),
+                json!({"receipt":{"tenant_id":id},"errorCode":null}).to_string(),
+            )
+            .unwrap();
+        }
+        tenant.completions = Some(Arc::new(outbox));
+        Arc::new(tenant)
+    };
+    let table = Table {
+        inputs: Inputs::default(),
+        tenants: vec![
+            tenant("one", format!("http://{address}"), 3),
+            tenant("two", studio.uri(), 1),
+        ],
+        skipped: Vec::new(),
+    };
+    deliver_pending(&table).await;
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        std::fs::read_dir(directory.path().join("one"))
+            .unwrap()
+            .count(),
+        3
+    );
+    assert_eq!(
+        std::fs::read_dir(directory.path().join("two"))
+            .unwrap()
+            .count(),
+        0
+    );
+    studio.verify().await;
+    listener.abort();
 }
 
 /// A delivery round sends what the loaded tenants hold. A tenant a reload removed is not
@@ -479,7 +571,7 @@ async fn a_delivery_round_sends_only_what_loaded_tenants_hold() {
                 .path()
                 .join(format!("{id}-billing"))
                 .join("receipt.json"),
-            b"{}",
+            json!({"resourceId":id}).to_string(),
         )
         .unwrap();
     }
@@ -556,7 +648,11 @@ async fn a_file_rewritten_while_it_is_read_loads_whole_or_not_at_all() {
     ];
     let loaded = |broker: &Broker| {
         let table = broker.table();
-        let ids: Vec<_> = table.tenants.iter().map(|t| t.id.as_str()).collect();
+        let ids: Vec<_> = table
+            .tenants
+            .iter()
+            .map(|t| t.binding.id.as_str())
+            .collect();
         tables
             .iter()
             .position(|(sha256, tenants)| *sha256 == table.inputs.sha256 && *tenants == ids)
@@ -608,7 +704,7 @@ fn served(broker: &Broker) -> Vec<String> {
         .table()
         .tenants
         .iter()
-        .map(|tenant| tenant.id.clone())
+        .map(|tenant| tenant.binding.id.clone())
         .collect()
 }
 
@@ -696,7 +792,7 @@ async fn an_entry_failing_its_own_rules_is_skipped_alone() {
 #[tokio::test]
 async fn entries_in_a_conflict_are_all_skipped() {
     type Patch = fn(&Path, &mut serde_json::Value);
-    let cases: [(&str, Patch); 7] = [
+    let cases: [(&str, Patch); 8] = [
         ("duplicate tenant id", |_, config| {
             config["tenants"][2]["tenant_id"] = json!("two")
         }),
@@ -716,7 +812,11 @@ async fn entries_in_a_conflict_are_all_skipped() {
             customer(&mut config["tenants"][1], "222222222222222222");
             customer(&mut config["tenants"][2], "222222222222222222");
         }),
-        ("outbox directory of two kinds", |dir, config| {
+        ("one billing outbox for two tenants", |dir, config| {
+            bill(dir, &mut config["tenants"][1], "receipts");
+            bill(dir, &mut config["tenants"][2], "receipts");
+        }),
+        ("one directory for two kinds of receipt", |dir, config| {
             bill(dir, &mut config["tenants"][1], "receipts");
             bill(dir, &mut config["tenants"][2], "receipts/completions");
         }),
@@ -794,7 +894,7 @@ async fn an_entry_skipped_for_a_missing_authority_file_loads_when_the_file_appea
     watcher.tick();
     let skipped = logs.lines("tenant_skipped");
     assert_eq!(skipped.len(), 1, "{skipped:#?}");
-    assert!(skipped[0].contains("\"two\"") && skipped[0].contains("authority file"));
+    assert!(skipped[0].contains("tenant=two") && skipped[0].contains("authority file"));
     write_private(&authority, &token);
     watcher.tick();
     assert_eq!(digest(&path), loaded);
@@ -821,7 +921,8 @@ async fn an_entry_without_a_federation_key_loads_as_one_with_federation_null() {
     write_config(directory.path(), &config);
     let null = Broker::load(&path).unwrap();
     assert_eq!(served(&null), ["one", "two"]);
-    assert!(omitted.table().bindings["two"] == null.table().bindings["two"]);
+    let two = |broker: &Broker| broker.table().tenants[1].clone();
+    assert!(two(&omitted).binding == two(&null).binding);
 }
 
 /// What `model-broker-tenant-sync` reads from `/readyz`: a 200, `configuration_sha256` as
@@ -851,4 +952,62 @@ async fn the_readiness_body_has_the_types_the_tenant_sync_reads() {
     assert!(hex(&body["rejected_sha256"]), "{body}");
     assert_eq!(body["tenants_skipped"].as_u64(), Some(1), "{body}");
     assert_eq!(body.as_object().unwrap().len(), 3, "{body}");
+}
+
+/// An authority file rewritten in place, with the configuration unchanged, is read: its
+/// tenant gets a new binding and new clients, and the other tenant is kept whole.
+#[tokio::test]
+async fn an_authority_file_rewritten_in_place_rebinds_only_its_tenant() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = write_config(
+        directory.path(),
+        &tenants_config(directory.path(), &["one", "two"]),
+    );
+    let loaded = digest(&path);
+    let broker = Broker::load(&path).unwrap();
+    let mut watcher = broker.watcher(path.clone());
+    let (one, two) = (
+        broker.table().tenants[0].clone(),
+        broker.table().tenants[1].clone(),
+    );
+    let token = format!("two-rotated-authority-{}", "z".repeat(32));
+    write_private(&directory.path().join("two.authority"), token.as_bytes());
+    watcher.tick();
+    assert_eq!(readiness(&broker).await, ready(&loaded, 0, None));
+    let table = broker.table();
+    assert!(Arc::ptr_eq(&table.tenants[0], &one));
+    assert!(!Arc::ptr_eq(&table.tenants[1], &two));
+    assert_eq!(table.tenants[1].authority.token.as_str(), token);
+    assert!(Arc::ptr_eq(&table.tenants[1].limits, &two.limits));
+}
+
+/// A tenant whose binding is valid but which cannot start (here its outbox directory
+/// cannot be created) is left out and counted; the others load. It is not tried again
+/// while the inputs stay the same, even once the cause is gone, and is loaded when an
+/// input changes.
+#[tokio::test]
+async fn a_tenant_that_cannot_start_is_skipped_until_an_input_changes() {
+    let directory = tempfile::tempdir().unwrap();
+    let blocker = directory.path().join("blocker");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    let config = billed(
+        directory.path(),
+        &[("one", "one-billing"), ("two", "blocker")],
+    );
+    let path = write_config(directory.path(), &config);
+    let broker = Broker::load(&path).unwrap();
+    let mut watcher = broker.watcher(path.clone());
+    assert_eq!(served(&broker), ["one"]);
+    assert_eq!(broker.table().skipped[0].entry, "two");
+    assert_eq!(readiness(&broker).await, ready(&digest(&path), 1, None));
+    std::fs::remove_file(&blocker).unwrap();
+    watcher.tick();
+    assert_eq!(served(&broker), ["one"]);
+    // The same entries, one byte more: an input changed.
+    let mut bytes = serde_json::to_vec(&config).unwrap();
+    bytes.push(b'\n');
+    write_private(&path, &bytes);
+    watcher.tick();
+    assert_eq!(served(&broker), ["one", "two"]);
+    assert_eq!(readiness(&broker).await, ready(&digest(&path), 0, None));
 }

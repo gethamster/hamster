@@ -61,38 +61,34 @@ impl Fixture {
         let upstream = MockServer::start().await;
         let connection = Uuid::new_v4();
         let call = Uuid::new_v4();
-        let tenant = super::config::Tenant {
-            billing: None,
-            completions: None,
-            id: "one".to_owned(),
-            ingress_hash: hex::encode(sha2::Sha256::digest("a".repeat(64).as_bytes())),
-            authority: super::authority::Authority {
-                client: reqwest::Client::new(),
-                base: studio.uri(),
-                token: zeroize::Zeroizing::new("authority-only".to_owned()),
-            },
-            connections: vec![super::config::Connection {
+        let mut tenant = super::config::Tenant::fixture("one", studio.uri());
+        tenant
+            .binding
+            .connections
+            .push(super::config::ConnectionBinding {
                 platform_funded: false,
                 id: connection,
                 revision: 1,
                 route: "openai.responses",
                 models: vec!["gpt-test".to_owned()],
-                source: Arc::new(super::config::CredentialSource::Fixed),
                 endpoint: format!("{}/v1/responses", upstream.uri()),
-            }],
-            limits: Default::default(),
-        };
+                source: super::config::SourceBinding::Fixed,
+            });
+        tenant
+            .sources
+            .push(Arc::new(super::config::CredentialSource::Fixed));
         Self {
             broker: Broker {
                 telemetry: Default::default(),
                 state: Arc::new(std::sync::RwLock::new(Arc::new(super::reload::State {
                     table: Arc::new(super::config::Table {
+                        inputs: Default::default(),
                         tenants: vec![Arc::new(tenant)],
-                        ..Default::default()
+                        skipped: Vec::new(),
                     }),
                     rejected_sha256: None,
                 }))),
-                runtime: Default::default(),
+                runtime: Arc::new(super::reload::Runtime::new(None)),
                 client: reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
                     .build()
@@ -394,7 +390,7 @@ async fn billing_down_after_the_claim_is_unavailable_and_a_refusal_is_payment_re
         };
         let outbox = tempfile::tempdir().unwrap();
         let tenant = only_tenant(&mut f.broker);
-        tenant.connections[0].platform_funded = true;
+        tenant.binding.connections[0].platform_funded = true;
         tenant.billing = Some(Arc::new(super::billing::Billing {
             authority: super::authority::Authority {
                 client: reqwest::Client::new(),
@@ -405,6 +401,7 @@ async fn billing_down_after_the_claim_is_unavailable_and_a_refusal_is_payment_re
                 outbox.path().to_path_buf(),
                 super::outbox::Settled::Archive,
             )),
+            tenant: "one".to_owned(),
         }));
         f.claim(f.lease()).await;
         Mock::given(path("/internal/models/complete"))
@@ -520,11 +517,11 @@ async fn only_a_send_the_provider_may_have_received_is_marked_outcome_unknown() 
                 "provider answers 200 without an event stream".to_owned()
             }
             Provider::DropsTheRequest => {
-                only_tenant(&mut f.broker).connections[0].endpoint = silent.clone();
+                only_tenant(&mut f.broker).binding.connections[0].endpoint = silent.clone();
                 "provider drops the request".to_owned()
             }
             Provider::RefusesConnection => {
-                only_tenant(&mut f.broker).connections[0].endpoint =
+                only_tenant(&mut f.broker).binding.connections[0].endpoint =
                     format!("http://{REFUSED}/v1/responses");
                 "provider refuses the connection".to_owned()
             }
@@ -900,7 +897,8 @@ async fn revocation_closes_a_stalled_established_stream() {
     let task = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    only_tenant(&mut f.broker).connections[0].endpoint = format!("http://{address}/v1/responses");
+    only_tenant(&mut f.broker).binding.connections[0].endpoint =
+        format!("http://{address}/v1/responses");
     let response = f
         .broker
         .clone()
@@ -938,7 +936,8 @@ async fn dropping_an_unread_backpressured_body_cancels_and_settles() {
     let task = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    only_tenant(&mut f.broker).connections[0].endpoint = format!("http://{address}/v1/responses");
+    only_tenant(&mut f.broker).binding.connections[0].endpoint =
+        format!("http://{address}/v1/responses");
     let response = f
         .broker
         .clone()
@@ -978,9 +977,9 @@ async fn google_stream_uses_tenant_permit_and_settles_every_finish_with_its_usag
     ] {
         let mut f = Fixture::new().await;
         let tenant = only_tenant(&mut f.broker);
-        tenant.connections[0].route = "google.vertex.chat";
-        tenant.connections[0].models = vec!["gemini-4-argon".into()];
-        tenant.connections[0].endpoint = f.upstream.uri();
+        tenant.binding.connections[0].route = "google.vertex.chat";
+        tenant.binding.connections[0].models = vec!["gemini-4-argon".into()];
+        tenant.binding.connections[0].endpoint = f.upstream.uri();
         let mut lease = f.lease();
         lease["provider"] = json!("google.vertex.chat");
         lease["model_id"] = json!("gemini-4-argon");
@@ -1095,10 +1094,15 @@ async fn local_dashboard_records_only_verified_platform_usage() {
         .into();
         let binding = config.validate(&authorities).unwrap();
         let tenant = only_tenant(&mut f.broker);
-        tenant.id = resource.clone();
-        tenant.connections[0].platform_funded = platform_funded;
+        tenant.binding.id = resource.clone();
+        tenant.binding.connections[0].platform_funded = platform_funded;
         tenant.billing = Some(
-            super::billing::Billing::start(&binding, &super::outbox::Outboxes::default()).unwrap(),
+            super::billing::Billing::start(
+                &binding,
+                &resource,
+                &super::outbox::Outboxes::default(),
+            )
+            .unwrap(),
         );
         let mut lease = f.lease();
         lease["tenant_id"] = json!(resource);
@@ -1156,14 +1160,13 @@ fn selected_provider_uses_only_fixed_endpoints_and_one_usable_key() {
         "provider_credential":"private-fixture-key"});
     let lease: contract::Lease = serde_json::from_value(value).unwrap();
     let credential = lease.provider_credential.as_ref().unwrap();
-    let connection = proxy::selected_connection(&lease, "openrouter.chat", credential).unwrap();
+    let connection = proxy::selected_connection("openrouter.chat", credential).unwrap();
     assert_eq!(
         connection.endpoint,
         "https://openrouter.ai/api/v1/chat/completions"
     );
-    assert_eq!(connection.id, lease.connection_id);
     assert!(!connection.platform_funded);
-    assert!(proxy::selected_connection(&lease, "google.vertex.chat", credential).is_err());
+    assert!(proxy::selected_connection("google.vertex.chat", credential).is_err());
 }
 
 #[test]
@@ -1213,10 +1216,10 @@ fn chat_requests_are_stateless_capped_and_meter_terminal_usage() {
 async fn chat_route_forwards_the_host_credential_and_settles_usage() {
     let mut fixture = Fixture::new().await;
     let tenant = only_tenant(&mut fixture.broker);
-    let connection = &mut tenant.connections[0];
+    let connection = &mut tenant.binding.connections[0];
     connection.route = "openrouter.chat";
     connection.models = vec!["particle-ai/particle-1".into()];
-    connection.source = Arc::new(config::CredentialSource::Selected(
+    tenant.sources[0] = Arc::new(config::CredentialSource::Selected(
         contract::ProviderCredential("test-provider-token".into()),
     ));
     let mut lease = fixture.lease();
@@ -1249,7 +1252,7 @@ async fn chat_route_forwards_the_host_credential_and_settles_usage() {
 #[tokio::test]
 async fn selected_credential_owner_does_not_bill_colliding_platform_uuid() {
     let mut fixture = Fixture::new().await;
-    only_tenant(&mut fixture.broker).connections[0].platform_funded = true;
+    only_tenant(&mut fixture.broker).binding.connections[0].platform_funded = true;
     let tenant = fixture.broker.table().tenants[0].clone();
     let mut lease: contract::Lease = serde_json::from_value(fixture.lease()).unwrap();
     assert!(stream::platform_funded(&tenant, &lease));
@@ -1261,10 +1264,10 @@ async fn selected_credential_owner_does_not_bill_colliding_platform_uuid() {
 async fn selected_anthropic_key_uses_api_key_header() {
     let mut fixture = Fixture::new().await;
     let tenant = only_tenant(&mut fixture.broker);
-    let connection = &mut tenant.connections[0];
+    let connection = &mut tenant.binding.connections[0];
     connection.route = "anthropic.messages";
     connection.models = vec!["claude-test".into()];
-    connection.source = Arc::new(config::CredentialSource::Selected(
+    tenant.sources[0] = Arc::new(config::CredentialSource::Selected(
         contract::ProviderCredential("selected-key".into()),
     ));
     let mut lease = fixture.lease();

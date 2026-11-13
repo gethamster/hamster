@@ -6,7 +6,7 @@
 //! broker's [`Runtime`] and in the running tenants, which a reload keeps when a tenant's
 //! binding is unchanged.
 use crate::{
-    config::{self, Authorities, Config, Limits, Skipped, Table, Tenant, Validated},
+    config::{self, Authorities, Config, Limits, Skipped, Table, Tenant},
     outbox::Outboxes,
     proxy::Broker,
 };
@@ -17,18 +17,30 @@ use std::{
     sync::{Arc, Mutex, PoisonError, RwLock},
     time::Duration,
 };
+use tokio::time::Instant;
 
-/// How often the broker reads its configuration and delivers pending receipts.
+/// How often the broker reads its configuration and starts a delivery round.
 const TICK: Duration = Duration::from_secs(5);
+/// How long one tenant's share of a delivery round, or a call's own settlement, takes
+/// new receipts: none is started after it, and the rest goes out on the next round.
+pub(crate) const ROUND: Duration = Duration::from_secs(10);
 
 /// What the broker keeps for its whole life, whatever its configuration says: each
-/// tenant id's limits, and one outbox per directory.
-#[derive(Default)]
+/// tenant id's limits, the outbox directories and their owners, and the completion
+/// outbox root (`MODEL_BROKER_OUTBOX_DIR`), read once at start.
 pub(crate) struct Runtime {
     limits: Mutex<HashMap<String, Arc<Limits>>>,
     pub outboxes: Outboxes,
+    outbox_root: Option<PathBuf>,
 }
 impl Runtime {
+    pub(crate) fn new(outbox_root: Option<PathBuf>) -> Self {
+        Self {
+            limits: Default::default(),
+            outboxes: Default::default(),
+            outbox_root,
+        }
+    }
     /// The limits of tenant `id`, the same for every binding the tenant has.
     pub(crate) fn limits(&self, id: &str) -> Arc<Limits> {
         self.limits
@@ -38,42 +50,56 @@ impl Runtime {
             .or_default()
             .clone()
     }
-    /// The table of `validated`: a tenant whose binding is unchanged from `current` is the
-    /// running tenant itself; any other starts anew. A tenant that cannot start (its
-    /// outbox directory cannot be opened, a client cannot be built) is left out alone.
-    fn start(&self, inputs: Inputs, validated: Validated, current: &Table) -> Table {
-        let running: HashMap<&str, &Arc<Tenant>> = current
-            .tenants
-            .iter()
-            .map(|tenant| (tenant.id.as_str(), tenant))
-            .collect();
+    /// Loads the configuration `files` against the running `current` tenants: the table,
+    /// or the reason the file is refused as a whole. A tenant whose binding is unchanged
+    /// is the running tenant itself; any other starts anew, and one that cannot start
+    /// (an outbox directory it cannot open or does not own, a client it cannot build) is
+    /// left out alone. Start and reload both load through here.
+    fn load(&self, files: Files, current: &[Arc<Tenant>]) -> Result<Table, Refused> {
+        let inputs = files.inputs.clone();
+        let validated = files
+            .validate(self.outbox_root.as_deref())
+            .map_err(|error| Refused {
+                sha256: inputs.sha256.clone(),
+                reason: format!("{error:#}"),
+            })?;
         let mut table = Table {
             inputs,
+            tenants: Vec::new(),
             skipped: validated.skipped,
-            ..Table::default()
         };
         for binding in validated.bindings {
-            let tenant = match (
-                current.bindings.get(&binding.id),
-                running.get(binding.id.as_str()),
-            ) {
-                (Some(old), Some(tenant)) if *old == binding => Arc::clone(tenant),
-                _ => match Tenant::start(&binding, self) {
-                    Ok(tenant) => Arc::new(tenant),
-                    Err(error) => {
-                        table.skipped.push(Skipped {
-                            entry: binding.id,
-                            rule: format!("{error:#}"),
-                        });
-                        continue;
+            let running = current
+                .iter()
+                .find(|tenant| tenant.binding.id == binding.id)
+                .filter(|tenant| tenant.binding == binding)
+                .cloned();
+            let tenant = match running {
+                Some(tenant) => tenant,
+                None => {
+                    let id = binding.id.clone();
+                    match Tenant::start(binding, self) {
+                        Ok(tenant) => Arc::new(tenant),
+                        Err(error) => {
+                            table.skipped.push(Skipped {
+                                entry: id,
+                                rule: format!("{error:#}"),
+                            });
+                            continue;
+                        }
                     }
-                },
+                }
             };
             table.tenants.push(tenant);
-            table.bindings.insert(binding.id.clone(), binding);
         }
-        table
+        Ok(table)
     }
+}
+
+/// A file refused as a whole: its digest, and why.
+struct Refused {
+    sha256: String,
+    reason: String,
 }
 
 /// Everything validation reads: the SHA-256 of the configuration's bytes and, for each
@@ -85,25 +111,6 @@ pub(crate) struct Inputs {
     authorities: Vec<(PathBuf, Result<String, String>)>,
 }
 
-/// What the last look at the configuration found.
-#[derive(PartialEq)]
-enum Seen {
-    Unreadable(String),
-    Read(Inputs),
-}
-
-/// The verdict on a configuration whose inputs changed.
-enum Judged {
-    /// Not a private regular file within the bound, so it has no digest.
-    Unreadable,
-    /// Refused as a whole: its shape or its header.
-    Refused { sha256: String },
-    Valid {
-        inputs: Inputs,
-        validated: Validated,
-    },
-}
-
 /// A configuration file and every authority file it names, each read once.
 struct Files {
     inputs: Inputs,
@@ -111,7 +118,8 @@ struct Files {
     authorities: Authorities,
 }
 impl Files {
-    /// Reads the configuration at `path` with the private, bounded read.
+    /// Reads the configuration at `path` with the private, bounded read. A file that
+    /// breaks the read rules has no digest: the error is why.
     fn read(path: &Path) -> anyhow::Result<Self> {
         let raw = config::private_file(path, 1024 * 1024)?;
         let config = Config::parse(&raw);
@@ -146,45 +154,9 @@ impl Files {
             authorities,
         })
     }
-    fn validate(self) -> anyhow::Result<Validated> {
-        self.config?.validate(&self.authorities)
+    fn validate(self, root: Option<&Path>) -> anyhow::Result<config::Validated> {
+        self.config?.validate(&self.authorities, root)
     }
-}
-
-/// Reads the configuration at `path` and judges it when what validation reads changed
-/// since `last`; `None` when nothing changed. A refusal is logged once, when first seen.
-fn observe(path: &Path, last: &mut Seen) -> Option<Judged> {
-    let files = match Files::read(path) {
-        Ok(files) => files,
-        Err(error) => {
-            let reason = format!("{error:#}");
-            if matches!(last, Seen::Unreadable(seen) if *seen == reason) {
-                return None;
-            }
-            tracing::warn!(%reason, "configuration_rejected");
-            *last = Seen::Unreadable(reason);
-            return Some(Judged::Unreadable);
-        }
-    };
-    let seen = Seen::Read(files.inputs.clone());
-    if seen == *last {
-        return None;
-    }
-    *last = seen;
-    let inputs = files.inputs.clone();
-    Some(match files.validate() {
-        Ok(validated) => Judged::Valid { inputs, validated },
-        Err(error) => {
-            tracing::warn!(
-                sha256 = %inputs.sha256,
-                reason = %format!("{error:#}"),
-                "configuration_rejected"
-            );
-            Judged::Refused {
-                sha256: inputs.sha256,
-            }
-        }
-    })
 }
 
 /// Logs a loaded table: one line for the file, one per entry it left out.
@@ -198,7 +170,7 @@ fn loaded(table: &Table) {
     for skipped in &table.skipped {
         tracing::warn!(
             sha256 = %table.inputs.sha256,
-            tenant = ?skipped.entry,
+            tenant = %skipped.entry,
             rule = %skipped.rule,
             "tenant_skipped"
         );
@@ -223,13 +195,15 @@ impl State {
 
 impl Broker {
     /// Loads the private configuration file at `path`, leaving out the entries that fail.
-    /// A file refused as a whole refuses start.
+    /// A file refused as a whole refuses start. `MODEL_BROKER_OUTBOX_DIR` is read here,
+    /// once, for the life of the process.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
-        let files = Files::read(path)?;
-        let inputs = files.inputs.clone();
-        let validated = files.validate()?;
-        let runtime = Arc::new(Runtime::default());
-        let table = runtime.start(inputs, validated, &Table::default());
+        let runtime = Arc::new(Runtime::new(
+            std::env::var_os("MODEL_BROKER_OUTBOX_DIR").map(PathBuf::from),
+        ));
+        let table = runtime
+            .load(Files::read(path)?, &[])
+            .map_err(|refused| anyhow::anyhow!(refused.reason))?;
         loaded(&table);
         Ok(Self {
             state: Arc::new(RwLock::new(Arc::new(State {
@@ -242,8 +216,7 @@ impl Broker {
         })
     }
     /// Every 5 seconds for the life of the process: loads the configuration file at
-    /// `path` when what it reads changed, and delivers the receipts the loaded tenants
-    /// hold.
+    /// `path` when what it reads changed, and runs a delivery round.
     pub fn watch(&self, path: PathBuf) {
         let mut watcher = self.watcher(path);
         tokio::spawn(async move {
@@ -262,7 +235,7 @@ impl Broker {
     }
     pub(crate) fn watcher(&self, path: PathBuf) -> Watcher {
         Watcher {
-            seen: Seen::Read(self.table().inputs.clone()),
+            seen: Ok(self.table().inputs.clone()),
             path,
             broker: self.clone(),
         }
@@ -282,28 +255,44 @@ impl Broker {
 pub(crate) struct Watcher {
     broker: Broker,
     path: PathBuf,
-    seen: Seen,
+    /// What the last read found: the inputs read, or why the file could not be read.
+    seen: Result<Inputs, String>,
 }
 impl Watcher {
     /// Loads the configuration when what it reads changed. A file refused as a whole
-    /// keeps the running table. A call in progress keeps the tenant it was admitted with.
+    /// keeps the running table; each refusal is logged once. A call in progress keeps the
+    /// tenant it was admitted with.
     pub(crate) fn tick(&mut self) {
-        let Some(judged) = observe(&self.path, &mut self.seen) else {
+        let read = Files::read(&self.path).map_err(|error| format!("{error:#}"));
+        let now = read
+            .as_ref()
+            .map(|files| files.inputs.clone())
+            .map_err(Clone::clone);
+        if now == self.seen {
             return;
+        }
+        self.seen = now;
+        let files = match read {
+            Ok(files) => files,
+            Err(reason) => {
+                tracing::warn!(%reason, "configuration_rejected");
+                return;
+            }
         };
         let current = self.broker.state();
-        let state = match judged {
-            Judged::Unreadable => return,
-            Judged::Refused { sha256 } => State {
-                table: current.table.clone(),
-                rejected_sha256: Some(sha256),
-            },
-            Judged::Valid { inputs, validated } => {
-                let table = self.broker.runtime.start(inputs, validated, &current.table);
+        let state = match self.broker.runtime.load(files, &current.table.tenants) {
+            Ok(table) => {
                 loaded(&table);
                 State {
                     table: Arc::new(table),
                     rejected_sha256: current.rejected_sha256.clone(),
+                }
+            }
+            Err(Refused { sha256, reason }) => {
+                tracing::warn!(%sha256, %reason, "configuration_rejected");
+                State {
+                    table: current.table.clone(),
+                    rejected_sha256: Some(sha256),
                 }
             }
         };
@@ -315,16 +304,19 @@ impl Watcher {
     }
 }
 
-/// One delivery round: each tenant of `table` sends what its outboxes hold. A tenant a
-/// reload removed is not in it; its receipts stay in its directories.
+/// One delivery round: each tenant of `table` sends what its outboxes hold, all at once.
+/// A tenant's share stops at its first failed delivery and takes no new receipt after
+/// `ROUND`, so one stalled authority cannot hold the round for long. A tenant a reload
+/// removed is not in it; its receipts stay in its directories.
 pub(crate) async fn deliver_pending(table: &Table) {
+    let until = Instant::now() + ROUND;
     futures::future::join_all(table.tenants.iter().map(|tenant| async move {
         let billing = async {
             if let Some(billing) = &tenant.billing {
-                billing.deliver_pending().await;
+                billing.deliver_pending(until).await;
             }
         };
-        futures::join!(crate::completions::deliver_pending(tenant), billing);
+        futures::join!(crate::completions::deliver_pending(tenant, until), billing);
     }))
     .await;
 }

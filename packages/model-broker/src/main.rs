@@ -33,8 +33,9 @@ async fn main() -> anyhow::Result<()> {
     let port: u16 = std::env::var("MODEL_BROKER_BIND_PORT")
         .unwrap_or_else(|_| "8080".to_owned())
         .parse()?;
-    // A rejected configuration refuses start. Once running, the broker loads a changed
-    // file without a restart and keeps the last good one when a file is rejected.
+    // A configuration refused as a whole refuses start; an invalid entry is left out.
+    // Once running, the broker loads a changed configuration without a restart, and its
+    // reload and delivery tasks run until the process exits, through any handover time.
     let broker = Broker::load(&path)?;
     broker.watch(path);
     let app = broker.router().merge(version::route(version::Version::of(

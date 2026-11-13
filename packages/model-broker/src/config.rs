@@ -1,13 +1,17 @@
 //! What a configuration says, checked, and the tenants the broker runs from it.
 //!
-//! Validation is pure: it reads the configuration and the authority files it names, and
-//! returns the bindings of the valid entries and the entries it leaves out. It creates no
-//! directory, starts no task, builds no client and shares nothing with the running
-//! broker. [`Tenant::start`] turns a binding into the running tenant, taking its limits
-//! and outboxes from the broker's [`Runtime`].
-use crate::reload::Runtime;
+//! Validation is pure: it reads only what it is given (the configuration, the authority
+//! files it names as already read, and the completion outbox root) and returns the
+//! bindings of the valid entries and the entries it leaves out. It creates no directory,
+//! starts no task, builds no client and shares nothing with the running broker.
+//! [`Tenant::start`] turns a binding into the running tenant, taking its limits and
+//! outboxes from the broker's [`Runtime`].
+use crate::{
+    outbox::{Outbox, Settled},
+    reload::Runtime,
+};
 use anyhow::ensure;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -26,9 +30,12 @@ use zeroize::Zeroizing;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
-    pub(crate) google_subject: String,
-    pub(crate) google_email: String,
-    pub(crate) tenants: Vec<Value>,
+    google_subject: String,
+    google_email: String,
+    tenants: Vec<Value>,
+    /// What the rules between entries read from each entry, read once at parse.
+    #[serde(skip)]
+    keys: Vec<EntryKeys>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,6 +60,109 @@ pub(crate) struct ConnectionConfig {
     pub models: Vec<String>,
 }
 
+/// The fields of an entry that the rules between entries read, under the names of
+/// [`TenantConfig`], [`ConnectionConfig`] and their parts. Every field is read as far as
+/// it can be: a missing or malformed field is empty, never an error, so an entry that
+/// fails its own rules still shows the collisions it takes part in.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct EntryKeys {
+    #[serde(deserialize_with = "lenient")]
+    tenant_id: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    ingress_token_sha256: Option<String>,
+    #[serde(deserialize_with = "lenient")]
+    studio_authority_file: Option<PathBuf>,
+    #[serde(deserialize_with = "lenient")]
+    billing: Option<BillingKeys>,
+    #[serde(deserialize_with = "lenient_list")]
+    connections: Vec<ConnectionKeys>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct BillingKeys {
+    #[serde(deserialize_with = "lenient")]
+    authority_file: Option<PathBuf>,
+    #[serde(deserialize_with = "lenient")]
+    outbox_dir: Option<PathBuf>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct ConnectionKeys {
+    #[serde(deserialize_with = "lenient")]
+    verified: Option<bool>,
+    #[serde(deserialize_with = "lenient")]
+    federation: Option<FederationKeys>,
+}
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct FederationKeys {
+    #[serde(deserialize_with = "lenient")]
+    owner: Option<Owner>,
+    #[serde(deserialize_with = "lenient")]
+    google_subject: Option<String>,
+}
+fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(deserializer)?).ok())
+}
+fn lenient_list<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    deserializer: D,
+) -> Result<Vec<T>, D::Error> {
+    Ok(match Value::deserialize(deserializer)? {
+        Value::Array(items) => items
+            .into_iter()
+            .filter_map(|item| serde_json::from_value(item).ok())
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+impl EntryKeys {
+    fn of(entry: &Value) -> Self {
+        Self::deserialize(entry).unwrap_or_default()
+    }
+    /// The SHA-256 of the entry's trimmed authority token, when its file was read.
+    fn authority_hash(&self, authorities: &Authorities) -> Option<String> {
+        let file = self.studio_authority_file.as_ref()?;
+        let token = authorities.get(file)?.as_ref().ok()?;
+        Some(hex::encode(Sha256::digest(token.trim().as_bytes())))
+    }
+    /// The customers' own Google identities the entry's connections name.
+    fn customer_subjects(&self) -> impl Iterator<Item = &str> {
+        self.connections.iter().filter_map(|connection| {
+            let federation = connection.federation.as_ref()?;
+            customer_identity(connection.verified?, federation.owner.as_ref()?)?;
+            federation.google_subject.as_deref()
+        })
+    }
+    /// The outbox directories the entry names, each with its kind of receipt.
+    fn outboxes(&self, root: Option<&Path>) -> Vec<(PathBuf, Settled)> {
+        let billing = self
+            .billing
+            .as_ref()
+            .and_then(|billing| billing.outbox_dir.as_deref());
+        let completions = self
+            .tenant_id
+            .as_deref()
+            .and_then(|id| crate::completions::directory(id, billing, root));
+        billing
+            .map(|dir| (dir.to_path_buf(), Settled::Archive))
+            .into_iter()
+            .chain(completions.map(|dir| (dir, Settled::Remove)))
+            .collect()
+    }
+}
+
+/// The tenant whose own Google identity a connection uses: set for a verified connection
+/// owned by a customer, `None` for a platform connection.
+fn customer_identity(verified: bool, owner: &Owner) -> Option<&str> {
+    match owner {
+        Owner::Tenant(tenant) if verified => Some(tenant),
+        _ => None,
+    }
+}
+
 /// The authority files a configuration names, as read: each file's content, or why it
 /// could not be read.
 pub(crate) type Authorities = BTreeMap<PathBuf, Result<Zeroizing<String>, String>>;
@@ -71,24 +181,24 @@ pub(crate) fn authority<'a>(authorities: &'a Authorities, path: &Path) -> anyhow
 #[derive(PartialEq)]
 pub(crate) struct Binding {
     pub id: String,
-    ingress_hash: String,
-    studio: crate::authority::Binding,
-    connections: Vec<ConnectionBinding>,
-    billing: Option<crate::billing::Binding>,
-    completions: Option<PathBuf>,
+    pub ingress_hash: String,
+    pub studio: crate::authority::Binding,
+    pub connections: Vec<ConnectionBinding>,
+    pub billing: Option<crate::billing::Binding>,
+    pub completions: Option<PathBuf>,
 }
 #[derive(PartialEq)]
-struct ConnectionBinding {
-    platform_funded: bool,
-    id: Uuid,
-    revision: u64,
-    route: &'static str,
-    models: Vec<String>,
-    endpoint: String,
-    source: SourceBinding,
+pub(crate) struct ConnectionBinding {
+    pub platform_funded: bool,
+    pub id: Uuid,
+    pub revision: u64,
+    pub route: &'static str,
+    pub models: Vec<String>,
+    pub endpoint: String,
+    pub source: SourceBinding,
 }
 #[derive(PartialEq)]
-enum SourceBinding {
+pub(crate) enum SourceBinding {
     /// Exchanges a Google identity; `impersonate` names a customer's own identity.
     Federated {
         config: FederationConfig,
@@ -97,6 +207,8 @@ enum SourceBinding {
     Google {
         email: String,
     },
+    #[cfg(test)]
+    Fixed,
 }
 
 /// An entry the loader left out, and the rule it failed. Never a value from the file
@@ -117,36 +229,42 @@ impl Config {
     /// Parses a configuration. The error names the kind and the place of the fault, never
     /// a value from the file: the reason is logged when the broker refuses the file.
     pub(crate) fn parse(raw: &str) -> anyhow::Result<Self> {
-        serde_json::from_str(raw).map_err(|error| {
+        let mut config: Self = serde_json::from_str(raw).map_err(|error| {
             anyhow::anyhow!(
                 "invalid broker configuration: {:?} error at line {} column {}",
                 error.classify(),
                 error.line(),
                 error.column()
             )
-        })
+        })?;
+        config.keys = config.tenants.iter().map(EntryKeys::of).collect();
+        Ok(config)
     }
     /// Every authority file the entries name, read from each entry as far as it can be.
     pub(crate) fn authority_files(&self) -> BTreeSet<PathBuf> {
-        self.tenants
+        self.keys
             .iter()
-            .flat_map(|entry| {
+            .flat_map(|keys| {
                 [
-                    entry.get("studio_authority_file"),
-                    entry
-                        .get("billing")
-                        .and_then(|billing| billing.get("authority_file")),
+                    keys.studio_authority_file.clone(),
+                    keys.billing
+                        .as_ref()
+                        .and_then(|billing| billing.authority_file.clone()),
                 ]
             })
-            .filter_map(|file| file.and_then(Value::as_str).map(PathBuf::from))
+            .flatten()
             .collect()
     }
-    /// Checks the configuration against the authority files already read. A fault in the
-    /// file as a whole (its bound or its header) refuses it. Otherwise every valid entry is
-    /// enrolled and every entry involved in a failure is left out: an entry that fails
-    /// its own rules alone, and every entry of a conflict between entries, so the result
-    /// never depends on order. Pure: nothing is opened, created or started.
-    pub(crate) fn validate(self, authorities: &Authorities) -> anyhow::Result<Validated> {
+    /// Checks the configuration against the authority files already read, with `root`
+    /// as the completion outbox root. A fault in the file as a whole (its bound or its
+    /// header) refuses it. Otherwise every valid entry is enrolled and every entry
+    /// involved in a failure is left out: an entry that fails its own rules alone, and
+    /// every entry of a conflict between entries, so the result never depends on order.
+    pub(crate) fn validate(
+        self,
+        authorities: &Authorities,
+        root: Option<&Path>,
+    ) -> anyhow::Result<Validated> {
         ensure!(self.tenants.len() <= 1000, "invalid tenant capacity");
         ensure!(
             (15..=30).contains(&self.google_subject.len())
@@ -154,23 +272,31 @@ impl Config {
                 && self.google_email.ends_with(".iam.gserviceaccount.com"),
             "invalid platform identity"
         );
-        let conflicts = conflicts(&self.tenants, authorities);
+        let conflicts = conflicts(&self.keys, authorities, root);
         let mut validated = Validated {
             bindings: Vec::new(),
             skipped: Vec::new(),
         };
-        for (index, (entry, conflict)) in self.tenants.iter().zip(conflicts).enumerate() {
+        for (index, ((entry, keys), conflict)) in self
+            .tenants
+            .iter()
+            .zip(&self.keys)
+            .zip(conflicts)
+            .enumerate()
+        {
             let checked = match conflict {
                 Some(rule) => Err(anyhow::anyhow!(rule)),
                 None => TenantConfig::deserialize(entry)
                     .map_err(|_| anyhow::anyhow!("invalid tenant entry"))
-                    .and_then(|tenant| self.tenant(tenant, authorities)),
+                    .and_then(|tenant| self.tenant(tenant, authorities, root)),
             };
             match checked {
                 Ok(binding) => validated.bindings.push(binding),
                 Err(error) => validated.skipped.push(Skipped {
-                    entry: text(entry, "tenant_id")
-                        .map_or_else(|| format!("#{index}"), str::to_owned),
+                    entry: keys
+                        .tenant_id
+                        .clone()
+                        .unwrap_or_else(|| format!("#{index}")),
                     rule: format!("{error:#}"),
                 }),
             }
@@ -178,7 +304,12 @@ impl Config {
         Ok(validated)
     }
     /// The rules of one entry on its own, and against the header.
-    fn tenant(&self, tenant: TenantConfig, authorities: &Authorities) -> anyhow::Result<Binding> {
+    fn tenant(
+        &self,
+        tenant: TenantConfig,
+        authorities: &Authorities,
+        root: Option<&Path>,
+    ) -> anyhow::Result<Binding> {
         ensure!(
             tenant.ingress_token_sha256.len() == 64
                 && tenant
@@ -198,7 +329,7 @@ impl Config {
                 continue;
             }
             ensure!(
-                connection.verified && !connection.id.is_nil() && connection.revision > 0,
+                !connection.id.is_nil() && connection.revision > 0,
                 "unverified connection"
             );
             ensure!(connection_ids.insert(connection.id), "duplicate connection");
@@ -221,12 +352,10 @@ impl Config {
                     federation.validate_for(&tenant.tenant_id)?;
                     let same_identity = federation.google_subject == self.google_subject
                         && federation.google_email == self.google_email;
-                    match &federation.owner {
-                        Owner::Platform => {
-                            ensure!(same_identity, "platform connection identity mismatch")
-                        }
-                        Owner::Tenant(owner) => ensure!(
-                            owner == &tenant.tenant_id && !same_identity,
+                    match customer_identity(connection.verified, &federation.owner) {
+                        None => ensure!(same_identity, "platform connection identity mismatch"),
+                        Some(owner) => ensure!(
+                            owner == tenant.tenant_id && !same_identity,
                             "customer requires dedicated identity"
                         ),
                     }
@@ -286,6 +415,7 @@ impl Config {
         let completions = crate::completions::directory(
             &tenant.tenant_id,
             billing.as_ref().map(|billing| &*billing.outbox_dir),
+            root,
         );
         ensure!(
             completions.as_deref().is_none_or(Path::is_absolute),
@@ -302,130 +432,103 @@ impl Config {
     }
 }
 
-/// The string at `key` of a raw entry, if it has one.
-fn text<'a>(entry: &'a Value, key: &str) -> Option<&'a str> {
-    entry.get(key).and_then(Value::as_str)
-}
-
-/// For each declared entry, the rule between entries it breaks, if any. The keys are read
-/// from every entry as far as they can be, including entries that fail their own rules,
-/// so a malformed entry cannot hide the collision that makes its partner unsafe. Every
-/// entry of a conflict is marked.
-fn conflicts(entries: &[Value], authorities: &Authorities) -> Vec<Option<&'static str>> {
-    fn groups<K: Ord>(keys: impl Iterator<Item = (K, usize)>) -> BTreeMap<K, Vec<usize>> {
-        let mut groups = BTreeMap::<K, Vec<usize>>::new();
-        for (key, index) in keys {
-            groups.entry(key).or_default().push(index);
-        }
-        groups
-    }
-    let mut marked = vec![None; entries.len()];
-    let mut mark = |indices: &[usize], rule| {
-        for &index in indices {
-            marked[index].get_or_insert(rule);
-        }
-    };
-    let keyed = |key: &'static str| {
-        groups(
-            entries
-                .iter()
-                .enumerate()
-                .filter_map(move |(index, entry)| text(entry, key).map(|value| (value, index))),
-        )
-    };
-    for indices in keyed("tenant_id").values().filter(|i| i.len() > 1) {
-        mark(indices, "duplicate tenant");
-    }
-    let ingress = keyed("ingress_token_sha256");
-    for indices in ingress.values().filter(|i| i.len() > 1) {
-        mark(indices, "shared ingress credential");
-    }
-    let authority_hashes = groups(entries.iter().enumerate().filter_map(|(index, entry)| {
-        let file = text(entry, "studio_authority_file")?;
-        let token = authorities.get(Path::new(file))?.as_ref().ok()?;
-        Some((hex::encode(Sha256::digest(token.trim().as_bytes())), index))
-    }));
-    for (hash, indices) in &authority_hashes {
-        if let Some(holders) = ingress.get(hash.as_str()) {
-            mark(indices, "authority credential overlaps ingress credential");
-            mark(holders, "authority credential overlaps ingress credential");
-        }
-        if indices.len() > 1 {
-            mark(indices, "authority credential shared across tenants");
-        }
-    }
-    // A customer's own Google identity belongs to one tenant: entries of two tenants (or
-    // of an entry without a readable id) that name one are all left out.
-    let subjects = groups(entries.iter().enumerate().flat_map(|(index, entry)| {
-        entry
-            .get("connections")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|connection| connection.get("verified") == Some(&Value::Bool(true)))
-            .filter_map(|connection| connection.get("federation"))
-            .filter(|federation| {
-                federation
-                    .get("owner")
-                    .and_then(|owner| text(owner, "kind"))
-                    == Some("tenant")
-            })
-            .filter_map(move |federation| text(federation, "google_subject").map(|s| (s, index)))
-    }));
-    for indices in subjects.values() {
-        let owners: BTreeSet<_> = indices
+/// For each declared entry, the rule between entries it breaks, if any. Every entry of a
+/// conflict is marked, so the result never depends on order.
+fn conflicts(
+    keys: &[EntryKeys],
+    authorities: &Authorities,
+    root: Option<&Path>,
+) -> Vec<Option<&'static str>> {
+    let mut marked = vec![None; keys.len()];
+    let entries = || keys.iter().enumerate();
+    shared(
+        &mut marked,
+        "duplicate tenant",
+        entries().filter_map(|(index, keys)| Some((keys.tenant_id.as_deref()?, index, index))),
+    );
+    shared(
+        &mut marked,
+        "shared ingress credential",
+        entries().filter_map(|(index, keys)| {
+            Some((keys.ingress_token_sha256.as_deref()?, index, index))
+        }),
+    );
+    let authority: Vec<_> = keys
+        .iter()
+        .map(|keys| keys.authority_hash(authorities))
+        .collect();
+    shared(
+        &mut marked,
+        "authority credential shared across tenants",
+        authority
             .iter()
-            .map(|&index| text(&entries[index], "tenant_id").ok_or(index))
-            .collect();
-        if owners.len() > 1 {
-            mark(indices, "customer identity shared across tenants");
+            .enumerate()
+            .filter_map(|(index, hash)| Some((hash.as_deref()?, index, index))),
+    );
+    // An authority whose hash is an entry's ingress digest: that entry's Studio would know
+    // the other entry's ingress credential. Both are left out.
+    let mut ingress = BTreeMap::<&str, Vec<usize>>::new();
+    for (index, keys) in entries() {
+        if let Some(digest) = keys.ingress_token_sha256.as_deref() {
+            ingress.entry(digest).or_default().push(index);
         }
     }
-    // One directory holds one kind of receipt: billing receipts are archived, completion
-    // receipts removed.
-    #[derive(Default)]
-    struct Directory {
-        archive: bool,
-        remove: bool,
-        entries: Vec<usize>,
-    }
-    let mut directories = BTreeMap::<PathBuf, Directory>::new();
-    for (index, entry) in entries.iter().enumerate() {
-        let billing = entry
-            .get("billing")
-            .and_then(|billing| text(billing, "outbox_dir"))
-            .map(Path::new);
-        if let Some(dir) = billing {
-            let directory = directories.entry(dir.to_path_buf()).or_default();
-            directory.archive = true;
-            directory.entries.push(index);
-        }
-        if let Some(dir) =
-            text(entry, "tenant_id").and_then(|id| crate::completions::directory(id, billing))
-        {
-            let directory = directories.entry(dir).or_default();
-            directory.remove = true;
-            directory.entries.push(index);
+    for (index, hash) in authority.iter().enumerate() {
+        if let Some(holders) = hash.as_deref().and_then(|hash| ingress.get(hash)) {
+            for &entry in holders.iter().chain([&index]) {
+                marked[entry].get_or_insert("authority credential overlaps ingress credential");
+            }
         }
     }
-    for directory in directories.values() {
-        if directory.archive && directory.remove {
-            mark(
-                &directory.entries,
-                "outbox directory holds two kinds of receipts",
-            );
-        }
-    }
+    // A customer's own Google identity belongs to one tenant (an entry without a readable
+    // id counts as its own owner).
+    shared(
+        &mut marked,
+        "customer identity shared across tenants",
+        entries().flat_map(|(index, keys)| {
+            let owner = keys.tenant_id.as_deref().ok_or(index);
+            keys.customer_subjects()
+                .map(move |subject| (subject, owner, index))
+        }),
+    );
+    // An outbox directory has one owner: one entry, for one kind of receipt.
+    shared(
+        &mut marked,
+        "outbox directory named twice",
+        entries().flat_map(|(index, keys)| {
+            keys.outboxes(root)
+                .into_iter()
+                .map(move |(dir, kind)| (dir, (index, kind), index))
+        }),
+    );
     marked
 }
 
-/// One configuration as loaded: what was read, the binding of each tenant by id, the
-/// running tenants and the entries left out. A reload replaces the whole table; a call
-/// in progress keeps its own tenant.
-#[derive(Default)]
+/// Marks every entry of each key that more than one owner names, with `rule`.
+fn shared<K: Ord, O: Ord>(
+    marked: &mut [Option<&'static str>],
+    rule: &'static str,
+    items: impl IntoIterator<Item = (K, O, usize)>,
+) {
+    let mut groups = BTreeMap::<K, (BTreeSet<O>, Vec<usize>)>::new();
+    for (key, owner, index) in items {
+        let (owners, entries) = groups.entry(key).or_default();
+        owners.insert(owner);
+        entries.push(index);
+    }
+    for (owners, entries) in groups.values() {
+        if owners.len() > 1 {
+            for &index in entries {
+                marked[index].get_or_insert(rule);
+            }
+        }
+    }
+}
+
+/// One configuration as loaded: what was read, the running tenants and the entries left
+/// out. A reload replaces the whole table; a call in progress keeps its own tenant.
 pub(crate) struct Table {
     pub inputs: crate::reload::Inputs,
-    pub bindings: BTreeMap<String, Binding>,
     pub tenants: Vec<Arc<Tenant>>,
     pub skipped: Vec<Skipped>,
 }
@@ -445,57 +548,104 @@ impl Default for Limits {
     }
 }
 
+/// A running tenant: its binding, and what runs from it.
 pub(crate) struct Tenant {
+    pub binding: Binding,
+    pub authority: crate::authority::Authority,
+    /// The started credential source of each of `binding.connections`, in order.
+    pub sources: Vec<Arc<CredentialSource>>,
     pub billing: Option<Arc<crate::billing::Billing>>,
     /// Where completion receipts wait for Studio; `None` when the tenant has no directory.
-    pub completions: Option<Arc<crate::outbox::Outbox>>,
-    pub id: String,
-    pub ingress_hash: String,
-    pub authority: crate::authority::Authority,
-    pub connections: Vec<Connection>,
+    pub completions: Option<Arc<Outbox>>,
     pub limits: Arc<Limits>,
 }
 impl Tenant {
     /// Runs `binding`: new clients and credential sources, with the limits and outboxes
-    /// the broker already holds for its id and directories.
-    pub(crate) fn start(binding: &Binding, runtime: &Runtime) -> anyhow::Result<Self> {
+    /// the broker holds for its id and directories.
+    pub(crate) fn start(binding: Binding, runtime: &Runtime) -> anyhow::Result<Self> {
         Ok(Self {
             billing: binding
                 .billing
                 .as_ref()
-                .map(|billing| crate::billing::Billing::start(billing, &runtime.outboxes))
+                .map(|billing| {
+                    crate::billing::Billing::start(billing, &binding.id, &runtime.outboxes)
+                })
                 .transpose()?,
             completions: binding
                 .completions
                 .as_deref()
-                .map(|dir| runtime.outboxes.get(dir, crate::outbox::Settled::Remove))
+                .map(|dir| runtime.outboxes.get(dir, &binding.id, Settled::Remove))
                 .transpose()?,
-            id: binding.id.clone(),
-            ingress_hash: binding.ingress_hash.clone(),
             authority: crate::authority::Authority::new(&binding.studio)?,
-            connections: binding
+            sources: binding
                 .connections
                 .iter()
-                .map(|connection| Connection::start(connection, &binding.id))
+                .map(|connection| connection.source.start(&binding.id).map(Arc::new))
                 .collect::<anyhow::Result<_>>()?,
             limits: runtime.limits(&binding.id),
+            binding,
         })
     }
+    /// The connection `connection_id` at `revision` that serves `model` on `route`.
+    pub(crate) fn connection(
+        &self,
+        connection_id: Uuid,
+        revision: u64,
+        route: &str,
+        model: &str,
+    ) -> Option<Connection> {
+        self.binding
+            .connections
+            .iter()
+            .zip(&self.sources)
+            .find(|(connection, _)| {
+                connection.id == connection_id
+                    && connection.revision == revision
+                    && connection.route == route
+                    && connection.models.iter().any(|m| m == model)
+            })
+            .map(|(connection, source)| Connection {
+                platform_funded: connection.platform_funded,
+                endpoint: connection.endpoint.clone(),
+                source: source.clone(),
+            })
+    }
 }
-#[derive(Clone)]
-pub(crate) struct Connection {
-    pub platform_funded: bool,
-    pub id: Uuid,
-    pub revision: u64,
-    pub route: &'static str,
-    pub models: Vec<String>,
-    pub source: Arc<CredentialSource>,
-    pub endpoint: String,
+#[cfg(test)]
+impl Tenant {
+    /// A running tenant `id` whose Studio is `studio` (any URL), with the ingress credential
+    /// `crate::tests::ingress(id)` and no connection, billing or outbox.
+    pub(crate) fn fixture(id: &str, studio: String) -> Self {
+        let token = Zeroizing::new("authority-only".to_owned());
+        Self {
+            binding: Binding {
+                id: id.to_owned(),
+                ingress_hash: hex::encode(Sha256::digest(crate::tests::ingress(id).as_bytes())),
+                studio: crate::authority::Binding {
+                    base: studio.clone(),
+                    ca_pem: String::new(),
+                    token: token.clone(),
+                },
+                connections: Vec::new(),
+                billing: None,
+                completions: None,
+            },
+            authority: crate::authority::Authority {
+                client: reqwest::Client::new(),
+                base: studio,
+                token,
+            },
+            sources: Vec::new(),
+            billing: None,
+            completions: None,
+            limits: Default::default(),
+        }
+    }
 }
-impl Connection {
-    fn start(binding: &ConnectionBinding, tenant_id: &str) -> anyhow::Result<Self> {
-        let source = match &binding.source {
-            SourceBinding::Federated {
+impl SourceBinding {
+    fn start(&self, tenant_id: &str) -> anyhow::Result<CredentialSource> {
+        Ok(match self {
+            Self::Federated {
                 config,
                 impersonate,
             } => CredentialSource::Federated(Arc::new(Federation::new(
@@ -503,20 +653,20 @@ impl Connection {
                 tenant_id,
                 Arc::new(crate::identity::GoogleIdentity::new(impersonate.clone())?),
             )?)),
-            SourceBinding::Google { email } => {
+            Self::Google { email } => {
                 CredentialSource::Google(Arc::new(crate::google::Source::new(email.clone())?))
             }
-        };
-        Ok(Self {
-            platform_funded: binding.platform_funded,
-            id: binding.id,
-            revision: binding.revision,
-            route: binding.route,
-            models: binding.models.clone(),
-            source: Arc::new(source),
-            endpoint: binding.endpoint.clone(),
+            #[cfg(test)]
+            Self::Fixed => CredentialSource::Fixed,
         })
     }
+}
+/// The connection a call goes out on: from the tenant's binding, or a provider credential
+/// the caller selected.
+pub(crate) struct Connection {
+    pub platform_funded: bool,
+    pub endpoint: String,
+    pub source: Arc<CredentialSource>,
 }
 pub(crate) fn client() -> anyhow::Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
@@ -571,5 +721,47 @@ impl CredentialSource {
             #[cfg(test)]
             Self::Fixed => Ok(Zeroizing::new("test-provider-token".to_owned())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The rules between entries read an entry through `EntryKeys`, the rules of an entry
+    /// through `TenantConfig`. One fully populated entry is accepted by the typed structs
+    /// (which refuse unknown keys) and gives every key the projection reads, so a field
+    /// renamed in one and not the other fails here.
+    #[test]
+    fn entry_keys_read_the_names_the_typed_entry_uses() {
+        let mut config = crate::tests::config_value(Path::new("/run/one.authority"));
+        let mut entry = config["tenants"][0].take();
+        entry["connections"][0]["federation"] = json!({"tenant":"one","owner":{"kind":"tenant","tenant":"one"},"google_subject":"222222222222222222","google_email":"one@project.iam.gserviceaccount.com","provider":{"kind":"openai","identity_provider_id":"idp_test","service_account_id":"sa_test"}});
+        entry["billing"] = json!({"url":"https://billing.test/","ca_pem":"","authority_file":"/run/one.billing","outbox_dir":"/run/billing"});
+        assert!(TenantConfig::deserialize(&entry).is_ok());
+        let keys = EntryKeys::of(&entry);
+        assert_eq!(keys.tenant_id.as_deref(), Some("one"));
+        assert_eq!(
+            keys.ingress_token_sha256.as_deref(),
+            entry["ingress_token_sha256"].as_str()
+        );
+        assert_eq!(
+            keys.studio_authority_file.as_deref(),
+            Some(Path::new("/run/one.authority"))
+        );
+        let billing = keys.billing.as_ref().unwrap();
+        assert_eq!(
+            billing.authority_file.as_deref(),
+            Some(Path::new("/run/one.billing"))
+        );
+        assert_eq!(
+            billing.outbox_dir.as_deref(),
+            Some(Path::new("/run/billing"))
+        );
+        assert_eq!(
+            keys.customer_subjects().collect::<Vec<_>>(),
+            ["222222222222222222"]
+        );
     }
 }

@@ -14,25 +14,28 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use system_service_lifecycle::wait::{Call, Failed, Reach, Wait, ride_through};
+use tokio::time::Instant;
 
 const PATH: &str = "/internal/models/complete";
 
-/// The directory of the tenant's completion outbox: one of its own under
-/// `MODEL_BROKER_OUTBOX_DIR`, else beside the tenant's billing receipts. A tenant with
-/// neither has no outbox, and its receipts are sent again in memory.
-pub(crate) fn directory(tenant_id: &str, billing: Option<&Path>) -> Option<PathBuf> {
-    match std::env::var_os("MODEL_BROKER_OUTBOX_DIR") {
-        Some(root) => {
-            Some(PathBuf::from(root).join(format!("{:x}", Sha256::digest(tenant_id.as_bytes()))))
-        }
+/// The directory of the tenant's completion outbox: one of its own under `root` (the
+/// broker's `MODEL_BROKER_OUTBOX_DIR`), else beside the tenant's billing receipts. A
+/// tenant with neither has no outbox, and its receipts are sent again in memory.
+pub(crate) fn directory(
+    tenant_id: &str,
+    billing: Option<&Path>,
+    root: Option<&Path>,
+) -> Option<PathBuf> {
+    match root {
+        Some(root) => Some(root.join(format!("{:x}", Sha256::digest(tenant_id.as_bytes())))),
         None => billing.map(|billing| billing.join("completions")),
     }
 }
 
-/// Delivers receipts a Studio restart or a broker restart left pending.
-pub(crate) async fn deliver_pending(tenant: &Tenant) {
+/// Delivers receipts a Studio restart or a broker restart left pending, until `until`.
+pub(crate) async fn deliver_pending(tenant: &Tenant, until: Instant) {
     if let Some(outbox) = &tenant.completions
-        && flush(tenant, outbox).await.is_err()
+        && flush(tenant, outbox, until).await.is_err()
     {
         tracing::warn!("Model completion receipt delivery requires retry");
     }
@@ -52,7 +55,7 @@ pub(crate) async fn settle(tenant: &Tenant, receipt: &Completion<'_>, error_code
     };
     let delivered = match stored {
         // The worker sends it again if this first attempt fails.
-        Ok(outbox) => flush(tenant, outbox).await,
+        Ok(outbox) => flush(tenant, outbox, Instant::now() + crate::reload::ROUND).await,
         // No outbox, or its disk refused the entry: this task waits for Studio instead.
         Err(_) => {
             ride_through(Wait::CALLER, Call::Identified, || async {
@@ -73,9 +76,14 @@ pub(crate) async fn settle(tenant: &Tenant, receipt: &Completion<'_>, error_code
     }
 }
 
-async fn flush(tenant: &Tenant, outbox: &Outbox) -> anyhow::Result<()> {
+/// Sends this tenant's pending receipts; a receipt that names another tenant stays.
+async fn flush(tenant: &Tenant, outbox: &Outbox, until: Instant) -> anyhow::Result<()> {
     outbox
-        .flush(|entry| async move { deliver(tenant, &entry).await })
+        .flush(
+            |entry| entry["receipt"]["tenant_id"] == tenant.binding.id.as_str(),
+            |entry| async move { deliver(tenant, &entry).await },
+            until,
+        )
         .await
 }
 
@@ -118,19 +126,13 @@ mod tests {
     };
 
     fn tenant(studio: &MockServer, outbox: Option<Outbox>) -> Tenant {
-        Tenant {
-            billing: None,
-            completions: outbox.map(Arc::new),
-            id: "one".to_owned(),
-            ingress_hash: String::new(),
-            authority: crate::authority::Authority {
-                client: reqwest::Client::new(),
-                base: studio.uri(),
-                token: zeroize::Zeroizing::new("authority-only".to_owned()),
-            },
-            connections: Vec::new(),
-            limits: Default::default(),
-        }
+        let mut tenant = Tenant::fixture("one", studio.uri());
+        tenant.completions = outbox.map(Arc::new);
+        tenant
+    }
+
+    fn later() -> Instant {
+        Instant::now() + std::time::Duration::from_secs(60)
     }
 
     fn receipt(call_id: uuid::Uuid) -> Completion<'static> {
@@ -177,8 +179,8 @@ mod tests {
             .await;
         let restarted = tenant(&studio, Some(open().unwrap()));
         let outbox = restarted.completions.as_ref().unwrap();
-        flush(&restarted, outbox).await.unwrap();
-        flush(&restarted, outbox).await.unwrap();
+        flush(&restarted, outbox, later()).await.unwrap();
+        flush(&restarted, outbox, later()).await.unwrap();
         assert_eq!(std::fs::read_dir(outbox.dir()).unwrap().count(), 0);
         let sent: Value = studio.received_requests().await.unwrap()[1]
             .body_json()
@@ -204,7 +206,7 @@ mod tests {
         let tenant = tenant(&studio, Some(outbox));
         settle(&tenant, &receipt(uuid::Uuid::new_v4()), None).await;
         let outbox = tenant.completions.as_ref().unwrap();
-        flush(&tenant, outbox).await.unwrap();
+        flush(&tenant, outbox, later()).await.unwrap();
         assert_eq!(std::fs::read_dir(outbox.dir()).unwrap().count(), 0);
         studio.verify().await;
     }

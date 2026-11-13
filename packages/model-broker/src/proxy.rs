@@ -149,7 +149,7 @@ async fn admit(
         .table()
         .tenants
         .iter()
-        .find(|t| bool::from(t.ingress_hash.as_bytes().ct_eq(hash.as_bytes())))
+        .find(|t| bool::from(t.binding.ingress_hash.as_bytes().ct_eq(hash.as_bytes())))
         .cloned()
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let capacity = tenant
@@ -178,7 +178,7 @@ async fn admit(
     }
     .map_err(|_| StatusCode::BAD_REQUEST)?;
     let claim = ClaimRequest {
-        tenant_id: &tenant.id,
+        tenant_id: &tenant.binding.id,
         permit,
         route,
         model_id: &request.model,
@@ -207,19 +207,16 @@ async fn admit(
         validate_lease(&lease, &tenant, route, &request, bytes.len())
             .map_err(|_| StatusCode::FORBIDDEN)?;
         let connection = if let Some(credential) = &lease.provider_credential {
-            selected_connection(&lease, route, credential)?
+            selected_connection(route, credential)?
         } else {
             tenant
-                .connections
-                .iter()
-                .find(|c| {
-                    c.id == lease.connection_id
-                        && c.revision == lease.connection_revision
-                        && c.route == route
-                        && c.models.contains(&lease.model_id)
-                })
+                .connection(
+                    lease.connection_id,
+                    lease.connection_revision,
+                    route,
+                    &lease.model_id,
+                )
                 .ok_or(StatusCode::FORBIDDEN)?
-                .clone()
         };
         // An unreachable billing authority is a 503, like an unreachable claim: the lease
         // settles as failed below and the caller may reserve a fresh call. A refusal or a
@@ -413,7 +410,7 @@ fn validate_lease(
     bytes: usize,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
-        lease.tenant_id == tenant.id
+        lease.tenant_id == tenant.binding.id
             && !lease.call_id.is_nil()
             && !lease.lease_id.is_nil()
             && !lease.organization_id.is_nil()
@@ -459,7 +456,6 @@ pub(crate) async fn authorized(tenant: &Tenant, lease: &Lease) -> bool {
 }
 
 pub(crate) fn selected_connection(
-    lease: &Lease,
     route: &'static str,
     credential: &crate::contract::ProviderCredential,
 ) -> Result<config::Connection, StatusCode> {
@@ -475,10 +471,6 @@ pub(crate) fn selected_connection(
     }
     Ok(config::Connection {
         platform_funded: false,
-        id: lease.connection_id,
-        revision: lease.connection_revision,
-        route,
-        models: vec![lease.model_id.clone()],
         source: Arc::new(config::CredentialSource::Selected(credential.clone())),
         endpoint: endpoint.into(),
     })

@@ -31,9 +31,9 @@ impl std::error::Error for Refused {}
 /// credential, each checked. Building one opens nothing.
 #[derive(PartialEq)]
 pub(crate) struct Binding {
-    base: String,
-    ca_pem: String,
-    token: Zeroizing<String>,
+    pub(crate) base: String,
+    pub(crate) ca_pem: String,
+    pub(crate) token: Zeroizing<String>,
 }
 impl Binding {
     pub fn new(base: &str, ca: &str, token: &str) -> anyhow::Result<Self> {
