@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { LIST_LAYOUT_KEY, readListLayout, saveListLayout } from "../list-preferences.mjs";
-import { useActionFeedback } from "./ActionFeedback";
+import { toast } from "./ui/sonner";
 type Layout = "grid" | "list" | "cloud" | "table";
 const eventName = "studio:list-layout";
 function storage() { try { return window.localStorage; } catch { return undefined; } }
@@ -13,9 +13,8 @@ function subscribe(key: string, notify: () => void) {
 }
 export function useListLayout(key = LIST_LAYOUT_KEY, fallback: Layout = "cloud") {
   const value = useSyncExternalStore(notify => subscribe(key, notify), () => readListLayout(storage(), key, fallback) as Layout, () => fallback);
-  const feedback = useActionFeedback();
   const setValue = (next: Layout) => {
-    if (!saveListLayout(storage(), next, key)) { feedback("Your display preference could not be saved."); return; }
+    if (!saveListLayout(storage(), next, key)) { toast.error("Your display preference could not be saved.", { id: "layout:save" }); return; }
     window.dispatchEvent(new Event(eventName));
   };
   return [value, setValue] as const;

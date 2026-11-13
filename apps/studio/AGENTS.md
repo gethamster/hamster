@@ -9,6 +9,7 @@ Casbin authorization. The Adam harness runs sessions inside sandboxes; Studio
 owns durable state. System runs the native Discovery and Delivery roles through Adam and OpenShell; Releases and Signals retain their separate domains. The retained Run bridge remains a distinct integration contract.
 Reuse existing React components and
 [interface-design](../../.agents/skills/interface-design/SKILL.md).
+Toasts go through `apps/studio/web/src/components/ui/sonner.tsx` (`toast` and `Toaster`); one `Toaster` is mounted in `apps/studio/web/src/main.tsx`, and call sites never style a toast.
 New or edited user-facing copy in `apps/studio/web/src` uses the typographic ellipsis `…` and the curly apostrophe `’`. Code, comments, identifiers, string delimiters and server messages keep a straight `'`.
 System MCP capabilities are routes under the five path verbs, never new tools: apply
 [system-mcp-routes](../../.agents/skills/system-mcp-routes/SKILL.md).
