@@ -4,6 +4,6 @@ import { createRoot } from 'react-dom/client';
 import { AuthBoundary } from '/src/auth/AuthBoundary.tsx';
 import { KnowledgePage } from '/src/KnowledgePage.tsx';
 import '/src/index.css';
-import { ActionFeedbackProvider } from '/src/components/ActionFeedback.tsx';
-createRoot(document.getElementById('root')).render(React.createElement(AuthBoundary, null, React.createElement(ActionFeedbackProvider, null, React.createElement(KnowledgePage, {orgId:'org-1'}))));
+import { Toaster } from '/src/components/ui/sonner.tsx';
+createRoot(document.getElementById('root')).render(React.createElement(React.Fragment, null, React.createElement(AuthBoundary, null, React.createElement(KnowledgePage, {orgId:'org-1'})), React.createElement(Toaster)));
 </script></body></html>

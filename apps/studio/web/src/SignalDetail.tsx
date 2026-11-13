@@ -3,7 +3,7 @@ import { Activity, ArrowUpRight, CircleAlert, Copy, GitPullRequest, History, Sea
 import { post } from "./api";
 import { DocumentToolbar } from "./components/DocumentToolbar";
 import { PanelContentHeader } from "./components/PanelContentHeader";
-import { useActionFeedback } from "./components/ActionFeedback";
+import { toast } from "./components/ui/sonner";
 import { Button, buttonVariants } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import { SignalStatus, SignalTime } from "./SignalList";
@@ -29,7 +29,6 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const operation = useRef("");
-  const feedback = useActionFeedback();
   const inference = view === "inference";
   const incident = view === "incidents";
   const issueId = item.issue_id || item.id;
@@ -39,8 +38,8 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
   const detail = initialDetail ?? issue.data;
 
   async function copyId() {
-    try { await navigator.clipboard.writeText(item.trace_id || item.id || ""); feedback("ID copied."); }
-    catch { feedback("The ID could not be copied."); }
+    try { await navigator.clipboard.writeText(item.trace_id || item.id || ""); toast.success("ID copied.", { id: "signals:copy-id" }); }
+    catch { toast.error("The ID could not be copied.", { id: "signals:copy-id" }); }
   }
 
   async function closeIncident() {

@@ -39,12 +39,17 @@ then withdraws it. System also asks for a generation a preview woke with no mess
 to run, and requests suspension of any thread whose runtime never asks, including
 failed or blocked threads that saved no draft, 70 minutes after its last message,
 completion and preview use or 60 minutes into a preview's hold. It also waits
-70 minutes after the generation's last code checkpoint. A live coding process
-renews its observation about once a minute through the existing supervisor watcher,
-independently of checkpoint capture. A coding run's protection is a lease that
-live reports and checkpoints renew for 70 minutes, not proof that the process
-has died. A live run whose reports and checkpoints both stop arriving for that
-long can be stopped; its files are kept and a retry wakes it.
+70 minutes after the generation's last change of checkpointed code. A live coding
+process reports about once a minute through the existing supervisor watcher,
+independently of checkpoint capture. Each report gives the size of the session's
+output, except for Cursor, which prints only at the end of its turn; each Cursor
+report counts as progress. So a hung Cursor session still holds its thread's slot
+until it exits, a member stops the thread, or the thread is archived. A coding run's protection is a lease that only progress renews for 70
+minutes: a new turn or state, output that grew, or a checkpoint of changed code.
+A report of a live process whose output did not grow, or a re-commit of unchanged
+code, says that the process is alive. It does not renew the lease. A live run that
+shows no progress for that long can be stopped; its files are kept and a retry
+wakes it.
 A missing terminal callback cannot block suspension forever. Failed terminal
 reports are retried, including attempts already ended when the watcher starts.
 System observes the finished turn from Adam history before allowing the stop;
@@ -52,8 +57,10 @@ validation within that turn must finish too. A thread whose history cannot be
 read is not stopped. A thread whose turn is still running is not stopped while
 it shows signs of work; a working turn is never stopped.
 A hung turn does not hold a thread. A thread is silent when it shows no sign of
-work for 45 minutes: no copied history event, no saved code and no coding report
-since the generation started. When work is running and its thread is silent,
+work for 45 minutes: no copied history event, no change of saved code and no coding
+progress since the generation started. While a coding session of the generation
+runs, history events do not count: the minion only waits on the session, so
+the session's progress decides. When work is running and its thread is silent,
 System records the generation lost. The owner then restarts the same sandbox with
 the installed agent and its files, and the thread continues from the recovery
 notice. After three such restarts in six hours System blocks the work for its

@@ -267,7 +267,7 @@ const CHANGE_READ: std::time::Duration = std::time::Duration::from_secs(12);
 /// Set on a `team.get` status whose source change could not be read this time.
 pub(crate) const CHANGE_UNAVAILABLE: &str = "sourceChangeUnavailable";
 /// Whether a pull request's head `branch` is `thread`'s own. The delivery agent names it
-/// `system/<first 8 characters of the thread id>-<slug>` (apps/agent/delivery/instructions.md);
+/// `system/<first 8 characters of the thread id>-<slug>` (apps/agent/delivery/session.md);
 /// a branch naming the whole thread id is its own too. Another thread's pull request linked
 /// in its summary isn't. Both the source-change card (which offers Approve and merge) and
 /// the walkthrough on the pull request decide by this one rule. A thread's attention states
@@ -861,9 +861,31 @@ async fn wake_for_follow_up(
     let queued = sqlx::query(&format!("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state<>'blocked' AND state NOT IN {ENDED}"))
         .bind(thread).execute(&mut **tx).await?;
     if queued.rows_affected() != 1 {
-        return Ok(Some(AppError::Conflict(
-            "The agent has not finished the last message. Wait a moment, then send again.".into(),
-        )));
+        // Every other state moves to `queued`, so a refusal is blocked or ended work
+        // (a missing row fails earlier, at the owner lookup): none is in flight.
+        let lifecycle: Option<String> =
+            sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+                .bind(thread)
+                .fetch_optional(&mut **tx)
+                .await?;
+        let (message, recovery) = match lifecycle.as_deref() {
+            Some("blocked") => (
+                "This thread is blocked, so it takes no new messages.",
+                "Read threads/<threadId> for the blocked delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>.",
+            ),
+            Some("failed") => (
+                "This thread has failed, so it takes no new messages.",
+                "Read threads/<threadId> for the latest delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>. Or start new work: create discovery?key=<key> with the request in body.",
+            ),
+            _ => (
+                "This thread has finished, so it takes no new messages.",
+                "Start new work: create discovery?key=<key> with the request in body.",
+            ),
+        };
+        return Ok(Some(AppError::ConflictWithRecovery {
+            message: message.into(),
+            recovery: recovery.into(),
+        }));
     }
     Ok(None)
 }
@@ -2226,17 +2248,17 @@ mod tests {
         ] {
             assert!(!delivery_branch(branch, thread), "{branch}");
         }
-        // The agent mints the branch from its instructions, so they name the same length.
+        // The coding session mints the branch from its guide, so they name the same length.
         // That file is in STUDIO_PINNED_AGENT_PATHS (scripts/check_scope.py), which runs
         // these tests when it changes: keep the two in step.
-        let instructions = std::fs::read_to_string(concat!(
+        let guide = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../agent/delivery/instructions.md"
+            "/../../agent/delivery/session.md"
         ))
         .unwrap();
         assert!(
-            instructions.contains("`system/<first 8 characters of the thread id>-<short slug>`"),
-            "the delivery instructions name the branch delivery_branch accepts"
+            guide.contains("`system/<first 8 characters of the thread id>-<short slug>`"),
+            "the coding session's guide names the branch delivery_branch accepts"
         );
     }
     #[test]

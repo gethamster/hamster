@@ -2584,6 +2584,7 @@ CREATE TABLE public.team_code_checkpoints (
     sandbox_id text NOT NULL,
     repositories jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    progressed_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT team_code_checkpoints_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT team_code_checkpoints_generation_check CHECK ((generation > 0)),
     CONSTRAINT team_code_checkpoints_parts_check CHECK (((parts >= 1) AND (parts <= 16))),
@@ -2607,6 +2608,8 @@ CREATE TABLE public.team_coding_attempts (
     member_id uuid NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    output_bytes bigint,
+    progressed_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT team_coding_attempts_turn_check CHECK ((turn > 0))
 );
 
