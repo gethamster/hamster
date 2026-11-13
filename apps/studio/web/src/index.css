@@ -364,13 +364,12 @@
    `translate` properties so each popup keeps its own positioning transform.
    Modal dialogs (Settings, the mobile drawer, the thread-message dialog) and
    their backdrops have no motion: they appear and disappear instantly. */
-.overlay-surface,
-.action-feedback {
+.overlay-surface {
   transition-property: opacity, scale, translate;
   transition-duration: var(--duration-base);
   transition-timing-function: var(--ease-out);
 }
-:is(.overlay-surface, .action-feedback)[data-ending-style] {
+.overlay-surface[data-ending-style] {
   transition-duration: var(--duration-fast);
   transition-timing-function: var(--ease-standard);
 }
@@ -381,11 +380,6 @@
   &[data-side="top"] { translate: 0 var(--space-1); }
   &[data-side="left"], &[data-side="inline-start"] { translate: var(--space-1) 0; }
   &[data-side="right"], &[data-side="inline-end"] { translate: calc(var(--space-1) * -1) 0; }
-}
-/* Toasts drop in from the top-centre viewport. */
-.action-feedback:is([data-starting-style], [data-ending-style]) {
-  opacity: 0;
-  translate: 0 calc(var(--space-2) * -1);
 }
 
 /* No focus outline or ring where a fill can render (Hamster Studio base.css). Keyboard focus
