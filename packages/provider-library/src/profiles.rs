@@ -157,7 +157,7 @@ pub fn resolve_for_scope(
         }
         "cursor" => {
             hosts.push("api2.cursor.sh".into());
-            binaries = vec!["/opt/cursor-agent/node"];
+            binaries = vec!["/usr/local/toolchains/cursor-agent/node"];
             primary("CURSOR_AUTH_TOKEN", "bearer", "authorization");
             refresh = Some((
                 "CURSOR_AUTH_TOKEN",

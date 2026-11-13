@@ -115,7 +115,7 @@ RUN set -eu; \
     esac; \
     curl -fsSLo /tmp/cursor.tgz "https://downloads.cursor.com/lab/2026.03.18-f6873f7/linux/$cursor_arch/agent-cli-package.tar.gz"; \
     echo "$digest  /tmp/cursor.tgz" | sha256sum -c -; \
-    mkdir -p /tools/cursor-agent; tar -xzf /tmp/cursor.tgz --strip-components=1 -C /tools/cursor-agent; \
+    mkdir -p /tools/cursor-agent; tar --no-same-owner -xzf /tmp/cursor.tgz --strip-components=1 -C /tools/cursor-agent; \
     rm /tmp/cursor.tgz; \
     cd /tools && sha256sum cursor-agent/cursor-agent cursor-agent/node cursor-agent/index.js >> tools.sha256
 
@@ -355,8 +355,13 @@ RUN install -d -o 1000 -g 1000 /sandbox
 WORKDIR /sandbox
 CMD ["/bin/sleep", "infinity"]
 COPY --from=tools /tools/claude /tools/codex /tools/codex-code-mode-host /usr/local/bin/
-COPY --from=tools /tools/cursor-agent /opt/cursor-agent
-RUN ln -s /opt/cursor-agent/cursor-agent /usr/local/bin/cursor-agent
+# Under /usr like every other toolchain: the thread's Landlock read list is
+# standard_runtime::filesystem() (/bin, /etc, /lib, /usr, ...), so an executable
+# anywhere else fails to start with "Permission denied" (exit 126). The launcher finds
+# its node and index.js beside its real path; the cursor network rule and provider
+# recipe name that node.
+COPY --from=tools /tools/cursor-agent /usr/local/toolchains/cursor-agent
+RUN ln -s /usr/local/toolchains/cursor-agent/cursor-agent /usr/local/bin/cursor-agent
 
 FROM thread-minion-base AS thread-minion
 COPY --from=thread-minion-system / /

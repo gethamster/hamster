@@ -78,7 +78,7 @@ network_policies:
   cursor:
     name: cursor
     binaries:
-      - path: /opt/cursor-agent/node
+      - path: /usr/local/toolchains/cursor-agent/node
     endpoints:
       - host: api2.cursor.sh
         port: 443
