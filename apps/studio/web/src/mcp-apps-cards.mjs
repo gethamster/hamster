@@ -873,14 +873,14 @@ const STARTS_AN_ASK = new Set(["capture"]);
 function cancelledCard(result, kind, input) {
   if (STARTS_AN_ASK.has(kind)) {
     // The cancelled result holds only Studio's origin, no project or document to review, so the card links nothing.
-    return { kind: "cancelled", message: "You stopped waiting for this capture. Chief may still finish it, so check in Studio whether it saved a proposal before capturing again.", studioUrl: "", title: text(object(input).title) };
+    return { kind: "cancelled", message: "You stopped waiting for this capture. Chief may still finish it, so check in Studio whether it saved a document before capturing again.", studioUrl: "", title: text(object(input).title) };
   }
   return { kind: "cancelled", message: "Cancelled. Nothing was saved.", studioUrl: text(object(result.structuredContent).studioUrl) };
 }
 
 /** The model's view of a cancelled capture: unknown, so it must not be taken for one that saved nothing. */
 export function cancelledCaptureContext(card) {
-  return `Studio capture ${fence(card.title)}: the person stopped waiting before Studio answered, so whether Chief saved a proposal is unknown; Chief may still finish it. Do not assume it was not captured; check in Studio before capturing again.`;
+  return `Studio capture ${fence(card.title)}: the person stopped waiting before Studio answered, so whether Chief saved a document is unknown; Chief may still finish it. Do not assume it was not captured; check in Studio before capturing again.`;
 }
 
 /** A decision's result. Studio words a decide refusal itself (`recovery`, the sentence the card shows; the card links
@@ -1017,14 +1017,14 @@ export function captureContext(card) {
     }
     case "completed": {
       const reply = `Chief's reply: ${fence(card.resultText)}.`;
-      if (card.proposed === null) return `${capture} completed. ${reply} Check in Studio whether it saved a proposal: ${card.studioUrl}.`;
+      if (card.proposed === null) return `${capture} completed. ${reply} Check in Studio whether it saved a document: ${card.studioUrl}.`;
       if (!card.proposed.length) return `${capture} completed without saving anything to the project's knowledge. ${reply} Tell the person what Chief said.`;
       return `${capture} completed and ${savedDocuments(card.proposed)}. ${reply}`;
     }
     case "failed":
       if (!card.proposed?.length) return `${capture} failed: ${fence(card.errorMessage)}. No question is open.`;
       return `${capture} ${savedDocuments(card.proposed)}. Its turn then failed: ${fence(card.errorMessage)}. Do not capture it again; a new capture would save it a second time. No question is open.`;
-    case "working": return `${capture} is working. Chief is drafting the proposal; no question is open.`;
+    case "working": return `${capture} is working. Chief is drafting the document; no question is open.`;
     default: return `${capture} is waiting to start. No question is open.`;
   }
 }
