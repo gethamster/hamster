@@ -11,32 +11,7 @@ async fn postgres_model_defaults_respect_scope_and_current_provider() -> anyhow:
 }
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     studio_db::migrate(&pool).await?;
-    // The repository runs each database case in its own process.
-    unsafe {
-        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "model-settings-test");
-        // Direct-provider admission must not select the hosted broker transport.
-        std::env::set_var(
-            "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON",
-            serde_json::json!({
-                "max_calls": 20, "max_input_bytes": 4_194_304,
-                "max_output_bytes": 1_048_576, "max_output_tokens": 4096,
-                "duration_seconds": 3600,
-                "aggregate": {"max_calls": 200, "max_input_bytes": 67_108_864,
-                    "max_output_bytes": 16_777_216, "window_seconds": 3600}
-            })
-            .to_string(),
-        );
-        for name in [
-            "STUDIO_MODEL_TENANT_ID",
-            "STUDIO_MODEL_BROKER_AUTHORITY",
-            "STUDIO_MODEL_INTERACTIVE_POLICY_JSON",
-            "STUDIO_VERTEX_BINDING_JSON",
-            "STUDIO_VERTEX_POLICY_JSON",
-            "STUDIO_VERTEX_TRANSPORT",
-        ] {
-            std::env::remove_var(name);
-        }
-    }
+    direct_provider_env();
     let (state, app, cookie, session) = seed(pool.clone()).await?;
     let app = app.merge(router().with_state(state.clone()));
     let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
@@ -236,6 +211,242 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "installations without provider choices retain their existing model transport"
     );
     Ok(())
+}
+
+/// Model choices without the hosted broker transport, for a test running in its own process.
+fn direct_provider_env() {
+    // The repository runs each database case in its own process.
+    unsafe {
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "model-settings-test");
+        // Direct-provider admission must not select the hosted broker transport.
+        std::env::set_var(
+            "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON",
+            serde_json::json!({
+                "max_calls": 20, "max_input_bytes": 4_194_304,
+                "max_output_bytes": 1_048_576, "max_output_tokens": 4096,
+                "duration_seconds": 3600,
+                "aggregate": {"max_calls": 200, "max_input_bytes": 67_108_864,
+                    "max_output_bytes": 16_777_216, "window_seconds": 3600}
+            })
+            .to_string(),
+        );
+        for name in [
+            "STUDIO_MODEL_TENANT_ID",
+            "STUDIO_MODEL_BROKER_AUTHORITY",
+            "STUDIO_MODEL_INTERACTIVE_POLICY_JSON",
+            "STUDIO_VERTEX_BINDING_JSON",
+            "STUDIO_VERTEX_POLICY_JSON",
+            "STUDIO_VERTEX_TRANSPORT",
+        ] {
+            std::env::remove_var(name);
+        }
+    }
+}
+
+/// Chief's conversation, a delivery thread's conversation and a thread's work that has no
+/// thread environment, with one instance provider whose Models rows each case saves.
+struct Roles {
+    state: AppState,
+    actor: Uuid,
+    connection: Uuid,
+    chief: ExecutionContext,
+    delivery: ExecutionContext,
+    unplaced: ExecutionContext,
+}
+
+impl Roles {
+    async fn create(pool: sqlx::PgPool) -> anyhow::Result<Self> {
+        direct_provider_env();
+        let (state, _app, _cookie, session) = seed(pool.clone()).await?;
+        let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+        let connection = Uuid::new_v4();
+        let name = connection.simple().to_string();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'model-settings-test','codex','oauth','codex','instance',$2,'Instance',$3,$4,'active',true)")
+            .bind(connection).bind(actor).bind(system_provider_library::connection_name(&name)).bind(system_provider_library::profile_name(&name)).execute(&pool).await?;
+        let scope = crate::model_access::smoke::conversation(&state, actor, org).await?;
+        let conversation: Uuid = serde_json::from_value(scope["conversationId"].clone())?;
+        sqlx::query("UPDATE agent_conversations SET thread_id=NULL WHERE id=$1")
+            .bind(conversation)
+            .execute(&pool)
+            .await?;
+        let (_, chief) = crate::intelligence::budgets::scoped(&state, &scope).await?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Roles','roles')")
+            .bind(project)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(actor).execute(&pool).await?;
+        let thread_work = async |placed: bool| {
+            let (thread, conversation, grant) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
+                .bind(thread).bind(org).bind(project).bind(actor).bind(conversation).execute(&pool).await?;
+            sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Roles','Contract')")
+                .bind(thread).execute(&pool).await?;
+            sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,$4,$5,$6,'system-agent')")
+                .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).execute(&pool).await?;
+            sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Roles',$5,now()+interval '1 hour')")
+                .bind(grant).bind(actor).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&pool).await?;
+            sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
+                .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(&pool).await?;
+            if placed {
+                sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,$2,'tm-roles')")
+                    .bind(thread).bind(Uuid::new_v4().to_string()).execute(&pool).await?;
+            }
+            anyhow::Ok(ExecutionContext {
+                organization_id: org,
+                actor_id: actor,
+                initiating_actor_id: actor,
+                conversation_id: Some(conversation),
+                audience: vec![actor],
+                project_id: Some(project),
+                resource_id: Some(thread),
+                policy_revision: 0,
+                external_grant_id: Some(grant),
+                capabilities: vec![],
+            })
+        };
+        let delivery = thread_work(true).await?;
+        let unplaced = thread_work(false).await?;
+        Ok(Self {
+            state,
+            actor,
+            connection,
+            chief,
+            delivery,
+            unplaced,
+        })
+    }
+
+    /// Save the instance's Models row for `role`; Default is the role `system`.
+    async fn save(&self, role: &str, model: &str) -> anyhow::Result<()> {
+        sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,role,connection_id,model_id,updated_by) VALUES('model-settings-test','instance',$1,$2,$3,$4)")
+            .bind(role).bind(self.connection).bind(model).bind(self.actor).execute(&self.state.pool).await?;
+        Ok(())
+    }
+
+    async fn model(&self, context: &ExecutionContext) -> anyhow::Result<Option<String>> {
+        Ok(selection::selected(&self.state, context, None)
+            .await?
+            .map(|selection| selection.model_id))
+    }
+}
+
+async fn with_roles(
+    name: &str,
+    case: impl AsyncFnOnce(&Roles) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create(name, 4).await?;
+    let result = async { case(&Roles::create(scratch.pool()).await?).await }.await;
+    scratch.drop().await?;
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_chief_uses_the_saved_discovery_model() -> anyhow::Result<()> {
+    with_roles("chief_discovery_model", async |roles| {
+        roles.save("system", "default-model").await?;
+        roles.save("discovery", "discovery-model").await?;
+        assert_eq!(
+            roles.model(&roles.chief).await?.as_deref(),
+            Some("discovery-model")
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_chief_without_a_discovery_model_uses_the_default_model() -> anyhow::Result<()> {
+    with_roles("chief_default_model", async |roles| {
+        assert_eq!(
+            roles.model(&roles.chief).await?,
+            None,
+            "with no Models row Chief keeps the installation default"
+        );
+        roles.save("system", "default-model").await?;
+        assert_eq!(
+            roles.model(&roles.chief).await?.as_deref(),
+            Some("default-model")
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_a_discovery_model_does_not_change_a_delivery_thread() -> anyhow::Result<()> {
+    with_roles("discovery_not_delivery", async |roles| {
+        roles.save("system", "default-model").await?;
+        roles.save("discovery", "discovery-model").await?;
+        assert_eq!(
+            roles.model(&roles.delivery).await?.as_deref(),
+            Some("default-model")
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_a_delivery_model_does_not_change_chief() -> anyhow::Result<()> {
+    with_roles("delivery_not_chief", async |roles| {
+        roles.save("system", "default-model").await?;
+        roles.save("delivery", "delivery-model").await?;
+        assert_eq!(
+            roles.model(&roles.chief).await?.as_deref(),
+            Some("default-model")
+        );
+        assert_eq!(
+            roles.model(&roles.delivery).await?.as_deref(),
+            Some("delivery-model")
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_the_role_an_agent_sends_does_not_choose_chiefs_model() -> anyhow::Result<()> {
+    with_roles("agent_role_ignored", async |roles| {
+        roles.save("system", "default-model").await?;
+        roles.save("discovery", "discovery-model").await?;
+        roles.save("delivery", "delivery-model").await?;
+        for role in ["system", "discovery", "delivery"] {
+            let answer =
+                selection::native(&roles.state, &roles.chief, &json!({"role":role}), None).await?;
+            assert_eq!(
+                answer["selection"]["modelId"], "discovery-model",
+                "an agent sending {role}"
+            );
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_thread_work_without_an_environment_keeps_the_default_model() -> anyhow::Result<()>
+{
+    with_roles("unplaced_thread_default", async |roles| {
+        roles.save("system", "default-model").await?;
+        roles.save("discovery", "discovery-model").await?;
+        assert_eq!(
+            roles.model(&roles.unplaced).await?.as_deref(),
+            Some("default-model"),
+            "a thread's work is never Chief's, even before thread environments"
+        );
+        Ok(())
+    })
+    .await
 }
 
 const HOSTED_MISSING_TRANSPORT: &str = "hosted_provider_transport_not_configured";

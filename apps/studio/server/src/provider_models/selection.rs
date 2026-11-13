@@ -23,8 +23,10 @@ impl Selection {
         }
     }
 }
-async fn private_thread(state: &AppState, context: &ExecutionContext) -> AppResult<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work w JOIN team_delivery_environments e ON e.thread_id=w.thread_id WHERE w.conversation_id=$1 AND w.org_id=$2 AND w.actor_id=$3 AND w.grant_id=$4 AND e.phase IN ('starting','active','suspend_requested','quiesced'))")
+/// Whether this conversation is a thread's work (it has a `team_work` row), and whether that
+/// work runs in its thread's serving environment, which makes it a delivery.
+async fn thread_work(state: &AppState, context: &ExecutionContext) -> AppResult<(bool, bool)> {
+    Ok(sqlx::query_as("SELECT EXISTS(SELECT 1 FROM team_work w WHERE w.conversation_id=$1),EXISTS(SELECT 1 FROM team_work w JOIN team_delivery_environments e ON e.thread_id=w.thread_id WHERE w.conversation_id=$1 AND w.org_id=$2 AND w.actor_id=$3 AND w.grant_id=$4 AND e.phase IN ('starting','active','suspend_requested','quiesced'))")
         .bind(context.conversation_id).bind(context.organization_id).bind(context.actor_id).bind(context.external_grant_id).fetch_one(&state.pool).await?)
 }
 async fn personal_chief(state: &AppState, context: &ExecutionContext) -> AppResult<bool> {
@@ -107,12 +109,14 @@ pub(super) fn installation_default() -> AppResult<Option<Value>> {
     }))
 }
 
+/// Delivery is a thread's work, Discovery is all other agent work in a project (Chief), and
+/// each falls back to Default (`system`).
 pub(crate) async fn selected(
     state: &AppState,
     context: &ExecutionContext,
     specialist: Option<&str>,
 ) -> AppResult<Option<Selection>> {
-    let delivery = private_thread(state, context).await?;
+    let (thread, delivery) = thread_work(state, context).await?;
     // A personal provider reaches the owner's Chief only through the hosted transport,
     // which resolves its credential per call. Without it, Chief runs in the project's
     // shared workspace, which never carries personal credentials, so the choice could
@@ -128,8 +132,12 @@ pub(crate) async fn selected(
         }
     } else if delivery {
         "delivery"
-    } else {
+    } else if thread {
+        // A thread's work that is not a delivery here, such as work started before thread
+        // environments existed, is not Chief's: it keeps Default.
         "system"
+    } else {
+        "discovery"
     };
     for_scope(state, context, private, role).await
 }
