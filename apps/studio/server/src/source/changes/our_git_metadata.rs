@@ -105,7 +105,7 @@ impl Api {
     fn new(binding: &RepositoryBinding) -> AppResult<Self> {
         let base = api_base(
             binding,
-            studio_core::env::var("STUDIO_OUR_GIT_URL").ok().as_deref(),
+            crate::source::our_git::configured_base().as_deref(),
             studio_core::env::var("STUDIO_OUR_GIT_API_URL")
                 .ok()
                 .as_deref(),
