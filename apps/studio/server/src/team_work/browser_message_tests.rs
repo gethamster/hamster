@@ -252,6 +252,27 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         "{raced:?}"
     );
     assert_eq!(deliveries(pool, thread).await?.len(), 1);
+    // Ended work hands every later composer message to Chief too, never the delivery
+    // agent's refusal: nothing is queued and the work stays where it ended.
+    for (work, op) in [("completed", "after-completed"), ("stopped", "after-stopped")] {
+        sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")
+            .bind(thread)
+            .bind(work)
+            .execute(pool)
+            .await?;
+        let sent = send(owner, json!({"text":"Make the button blue."}), op).await;
+        assert!(
+            matches!(&sent, Err(AppError::Unavailable(m)) if m.contains("Chief")),
+            "{work}: {sent:?}"
+        );
+        assert_eq!(deliveries(pool, thread).await?.len(), 1, "{work}");
+        let lifecycle: String =
+            sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+                .bind(thread)
+                .fetch_one(pool)
+                .await?;
+        assert_eq!(lifecycle, work);
+    }
 
     // The owner's lapsed client grant is reported as the thread's state, never as the
     // member's own sign-in.
