@@ -1297,10 +1297,11 @@ async fn postgres_one_device_approval_is_enough_to_choose_a_repository() -> anyh
         sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','One approval',$5,now()+interval '1 hour')")
             .bind(Uuid::new_v4()).bind(member).bind(org).bind(project).bind(hash(&token))
             .execute(&pool).await?;
-        // The App is already installed on GitHub (installation 7), where `writer`, who
-        // approves the fake's device code, pushes to acme/two. The member has no link and the
-        // organization no connected installation yet. GitHub answers through a relay that can
-        // stop answering for installation 7 alone.
+        // The App is already installed on GitHub on the acme account (installation 7), where
+        // `writer`, who approves the fake's device code, pushes to acme/two. The member has no
+        // link and the organization no connected installation yet. GitHub answers through a
+        // relay that names installation 7's account `acme`, as GitHub names the owner of its
+        // repositories, and that can stop answering for installation 7 alone.
         let (github, upstream) = system_github_authority::fake::GitHub::serve().await?;
         let outage = Arc::new(AtomicBool::new(false));
         let down = outage.clone();
@@ -1329,6 +1330,10 @@ async fn postgres_one_device_approval_is_enough_to_choose_a_repository() -> anyh
                     Ok(response) => {
                         let status = response.status();
                         match response.bytes().await {
+                            Ok(bytes) if path == "app/installations/7" => {
+                                let named = String::from_utf8_lossy(&bytes).replace("owner-7", "acme");
+                                (status, [("content-type", "application/json")], named).into_response()
+                            }
                             Ok(bytes) => (status, bytes).into_response(),
                             Err(_) => StatusCode::BAD_GATEWAY.into_response(),
                         }

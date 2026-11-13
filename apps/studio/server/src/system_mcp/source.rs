@@ -481,13 +481,17 @@ fn resolve(
         .collect()
 }
 
-/// Why `name` is not among the repositories just listed. Only a listing every connected
-/// account answered shows it is outside the member's last authorization; an account GitHub
-/// did not list may hold it, and a new authorization lists that account no differently.
+/// Why `name` is not among the repositories just listed. Only a listing of its owner's
+/// account shows it is outside the member's last authorization; when GitHub did not list
+/// that account, it may hold it, and a new authorization lists that account no differently.
 fn unlisted(name: &str, unreachable: &[UnreachableAccount]) -> AppError {
+    let owner = name.split('/').next().unwrap_or_default();
     let unanswered: Vec<&UnreachableAccount> = unreachable
         .iter()
-        .filter(|account| account.reason != "installation_not_connected")
+        .filter(|account| {
+            account.reason != "installation_not_connected"
+                && account.account.eq_ignore_ascii_case(owner)
+        })
         .collect();
     if unanswered.is_empty() {
         return AppError::SourceGitHubReach(format!(
@@ -794,6 +798,31 @@ mod tests {
         let refused = refusal(&[account("github_access_refused", false)]);
         assert_eq!(refused["error"]["status"], 400, "{refused}");
         assert!(refused["error"].get("refreshStep").is_none(), "{refused}");
+        // The owner's account listed without it; another account's failure does not count.
+        let error = resolve(
+            &[("acme/two".into(), None)],
+            &[],
+            false,
+            &[UnreachableAccount {
+                installation_id: 8,
+                account: "elsewhere".into(),
+                reason: "github_unavailable",
+                retryable: true,
+            }],
+        )
+        .err()
+        .unwrap();
+        assert!(
+            matches!(&error, AppError::SourceGitHubReach(message) if message == "acme/two isn't one you could push to when you last authorized GitHub. Pick one from read source/repositories."),
+            "{error:?}"
+        );
+        let stale = selection_refusal(Err(error));
+        assert_eq!(stale["error"]["status"], 400, "{stale}");
+        assert_eq!(
+            stale["error"]["refreshStep"]["path"],
+            "github/installations"
+        );
+        assert!(!stale.to_string().contains("elsewhere"), "{stale}");
         // A disconnected installation still asks to authorize again.
         let disconnected = refusal(&[account("installation_not_connected", false)]);
         assert_eq!(
