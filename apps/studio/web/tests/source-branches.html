@@ -3,9 +3,10 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { AuthBoundary } from '/src/auth/AuthBoundary.tsx';
 import { SettingsPanel, settingsPageFromHash, settingsProjectFromHash } from '/src/SettingsPanel.tsx';
+import { Toaster } from '/src/components/ui/sonner.tsx';
 import '/src/index.css';
 import '/src/components/nav-row.css';
 const projectId = new URLSearchParams(location.search).get('projectId') ?? 'project-1';
-createRoot(document.getElementById('root')).render(React.createElement(AuthBoundary, null,
-  React.createElement(SettingsPanel, {orgId:'org-1',projectId,open:true,onOpenChange:()=>{},initialPage:settingsPageFromHash()||'source',initialProjectId:settingsProjectFromHash()||undefined})));
+createRoot(document.getElementById('root')).render(React.createElement(React.Fragment, null, React.createElement(AuthBoundary, null,
+  React.createElement(SettingsPanel, {orgId:'org-1',projectId,open:true,onOpenChange:()=>{},initialPage:settingsPageFromHash()||'source',initialProjectId:settingsProjectFromHash()||undefined})), React.createElement(Toaster)));
 </script></body></html>

@@ -66,3 +66,11 @@
   height: var(--space-4);
 }
 .overlay-item-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+/* A confirmation popover (ConfirmPopover): as wide as the people picker, never as wide as a
+   wide anchor (the min-width above), padded like the list display popover. */
+.confirm-popover {
+  min-width: 0;
+  width: min(320px, var(--overlay-max-width));
+  padding: var(--space-3);
+}
