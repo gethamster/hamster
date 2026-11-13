@@ -12,6 +12,7 @@ page.on('pageerror', error => errors.push(error.message));
 let detailsEnabled = false;
 let featureFailure = false;
 let detailReads = 0;
+let detailsFailure;
 let submitted;
 let requestNumber = 0;
 let supportedActions;
@@ -43,6 +44,7 @@ await page.route('**/api/v1/system/features', route => featureFailure ? reply(ro
 }));
 await page.route('**/api/v1/system/release-details', route => {
   detailReads += 1;
+  if (detailsFailure) return reply(route, { error: detailsFailure.error }, detailsFailure.code);
   return detailsEnabled ? reply(route, {
     track: status.installed_track, manifest_digest: status.manifest_digest,
     artifact_digests: { studio: 'b'.repeat(64) }, feature_flags: { 'studio.release-details': true },
@@ -57,6 +59,8 @@ try {
     await picker.click();
     await page.getByRole('option', { name: label, exact: true }).click();
   };
+  const toastWith = text => page.locator('[data-sonner-toast]').filter({ hasText: text });
+  const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const save = async name => Promise.all([
     page.waitForResponse(response => response.url().endsWith('/api/v1/system/updates') && response.request().method() === 'POST'),
     page.getByRole('button', { name }).click(),
@@ -75,18 +79,34 @@ try {
   await page.waitForFunction(() => document.querySelector('button[type=submit]')?.disabled === true);
   assert.deepEqual(submitted, { action: 'track', track: 'early-release' });
   await page.getByText(/Waiting for a compatible update on the selected track/).waitFor();
+  actionFailure = 'The updater refused the request.';
+  await choose(policy, 'Manual');
+  await save('Save update policy');
+  const policyError = page.locator('#update-policy-error');
+  await policyError.filter({ hasText: actionFailure }).waitFor();
+  assert.equal(await policyError.getAttribute('role'), 'alert', 'A refused policy submission is shown at its form');
+  assert.equal(await page.locator('form[aria-describedby="update-policy-error"]').count(), 1, 'The policy form is described by its failure');
+  assert.equal(await toastWith(actionFailure).count(), 0, 'A refused form submission does not toast');
+  actionFailure = '';
   await choose(policy, 'Manual');
   await save('Save update policy');
   await page.getByText('Update settings saved.').waitFor();
+  await policyError.waitFor({ state: 'detached' });
   assert.deepEqual(submitted, { action: 'schedule', schedule: { enabled: false, minute_utc: 180 } });
   await choose(policy, 'Automatic');
   await save('Save update policy');
   assert.deepEqual(submitted, { action: 'automatic' });
   detailsEnabled = true;
   await configuration.getByText('Enabled', { exact: true }).waitFor();
+  detailsFailure = { code: 500, error: 'Release details are unavailable.' };
+  await page.getByRole('button', { name: 'Show release details' }).click();
+  await toastWith(detailsFailure.error).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Show release details' }).isVisible(), true, 'A failed details read keeps the report and its button');
+  assert.equal(await page.getByRole('alert').count(), 0, 'A failed details read toasts and leaves no inline alert');
+  detailsFailure = undefined;
   await page.getByRole('button', { name: 'Show release details' }).click();
   await page.getByText('b'.repeat(64), { exact: true }).waitFor();
-  assert.equal(detailReads, 1);
+  assert.equal(detailReads, 2);
   if (process.env.SYSTEM_UPDATES_SCREENSHOT) {
     await page.screenshot({ path: process.env.SYSTEM_UPDATES_SCREENSHOT, fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
@@ -116,16 +136,31 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Show release details' }).count(), 0);
   featureFailure = false;
   await page.getByText('Release features are unavailable.', { exact: true }).waitFor({ state: 'detached' });
-  const toastWith = text => page.locator('[data-sonner-toast]').filter({ hasText: text });
+  featureFailure = true;
+  await page.waitForResponse(response => response.url().endsWith('/api/v1/system/features') && response.status() === 503);
+  await painted();
+  assert.equal(await configuration.getByText('Disabled', { exact: true }).count(), 1, 'A failed features poll keeps the flags on screen');
+  assert.equal(await page.getByRole('alert').count(), 0, 'A failed features poll with flags on screen shows nothing');
+  featureFailure = false;
   const failedStatusRead = code => page.waitForResponse(response => response.url().endsWith('/api/v1/system/updates') && response.request().method() === 'GET' && response.status() === code);
   actionFailure = 'The updater refused the request.';
   await page.getByRole('button', { name: 'Check for updates' }).click();
   await toastWith(actionFailure).waitFor();
   assert.equal(await page.getByRole('alert').count(), 0, 'A failed update action toasts and leaves no inline alert');
+  await choose(track, 'Developer preview');
+  await save('Save track');
+  const trackError = page.locator('#update-track-error');
+  await trackError.filter({ hasText: actionFailure }).waitFor();
+  assert.equal(await trackError.getAttribute('role'), 'alert', 'A refused track submission is shown at its form');
+  assert.equal(await page.locator('form[aria-describedby="update-track-error"]').count(), 1, 'The track form is described by its failure');
   actionFailure = '';
+  await save('Save track');
+  await trackError.waitFor({ state: 'detached' });
+  assert.deepEqual(submitted, { action: 'track', track: 'developer-preview' });
   statusFailure = { code: 500, error: 'Update status is unavailable.' };
   await failedStatusRead(500);
   await failedStatusRead(500);
+  await painted();
   assert.equal(await track.isVisible(), true, 'A failed poll keeps the last good report');
   assert.equal(await page.getByRole('alert').count(), 0, 'A failed poll with a report on screen shows nothing');
   assert.equal(await toastWith(statusFailure.error).count(), 0, 'A failed poll never toasts');

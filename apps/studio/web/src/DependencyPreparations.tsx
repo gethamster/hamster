@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { post, request } from "./api";
 import { Button } from "./components/ui/button";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { LoadingPulse } from "./components/LoadingPulse";
-import { isAccessRefusal, userMessage } from "./api-errors.mjs";
+import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { toast } from "./components/ui/sonner";
 
 type Preparation = {
@@ -21,17 +21,20 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
   const [error, setError] = useState("");
   const [retrying, setRetrying] = useState(false);
   const base = `/api/v1/organizations/${orgId}/projects/${projectId}/dependency-preparations`;
+  // The polling closure keeps an old render's state; failures check what is on screen now.
+  const shown = useRef(listing); shown.current = listing;
   useEffect(() => {
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>, loaded = false;
+    let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
       try {
         const next = await request<Listing>(base, { signal: controller.signal });
-        if (!controller.signal.aborted) { loaded = true; setListing(next); setError(""); }
+        if (!controller.signal.aborted) { setListing(next); setError(""); }
       } catch (failure) {
         if (controller.signal.aborted) return;
-        if (isAccessRefusal(failure)) { loaded = false; setListing(null); }
-        if (!loaded) setError(userMessage(failure, "Couldn’t load preparation status. Refresh the page."));
+        const outcome = failedReadOutcome(failure, { shown: !!shown.current, started: false });
+        if (outcome === "refused") { setListing(null); setError(userMessage(failure, "Couldn’t load preparation status. Refresh the page.")); }
+        else if (outcome === "in-place") setError(userMessage(failure, "Couldn’t load preparation status. Refresh the page."));
       } finally {
         if (!controller.signal.aborted) timer = setTimeout(refresh, 5000);
       }
