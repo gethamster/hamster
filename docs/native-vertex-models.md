@@ -111,15 +111,26 @@ STUDIO_VERTEX_BINDING_JSON={"tenant_id":"example-project","platform_connection":
     organization’s AI model connection. Ask your instance operator." The operator
     runs the replacement procedure.
 
-  What reaches the person depends on the client, and today neither sentence
-  does:
-  - Model calls come from the Agent, never from the web app. The Agent passes on
-    only Studio's 409 with code `hosted_model_not_enrolled`. For any other
-    refusal, these two included, its error says "Studio could not start the model
-    call. Start the work again. If it fails again, ask your Supabuild
-    administrator."
-  - Chief's conversation in the web app shows "Chief couldn’t get a response from
-    the selected model. Try again."
+  What the person reads depends on the Agent's runtime, which makes every model
+  call:
+  - In a sandboxed (minion) runtime, the Agent's error carries Studio's sentence
+    unchanged. That is a runtime started with `SYSTEM_MINION_CONFIG`: a thread's
+    delivery runtime, or a project's team workspace. Its calls to Studio return
+    every refusal as a typed error with Studio's text (`capability_result` in
+    `apps/agent/src/client.rs`), and `reservation_error` passes a 409 through.
+  - In the host runtime, the Agent passes on only Studio's 409 with code
+    `hosted_model_not_enrolled`. For any other refusal, these two included, its
+    error is its own: "Studio could not start the model call. Start the work
+    again. If it fails again, ask your Supabuild administrator."
+  - Chief runs in its project's team workspace, a sandboxed runtime, on hosted
+    and self-hosted installations alike: a Chief session always belongs to a
+    project, and Studio sends its messages to that project's workspace sandbox.
+    The exception is a project created within the last few seconds, before Studio
+    has requested its workspace (every 10 seconds). Until then, its Chief messages
+    go to the host runtime.
+  - Chief's conversation in the web app never shows the Agent's error text. For a
+    failed model call it shows its own line, "Chief couldn’t get a response from
+    the selected model. Try again.", whatever the Agent's error says.
   - The operator finds the cause in Studio's log line.
 
   The check runs where every role's model call selects its connection
@@ -226,7 +237,9 @@ Until the operator acts, every model call of that organization is refused. With
 can’t add this organization’s AI model connection. Ask your instance operator."
 A revoked connection leaves nothing selected, so Studio answers "This
 organization has no hosted model turned on. Ask your Supabuild administrator to
-turn one on." Neither sentence reaches the person in Chief today (see
+turn one on." In Chief's conversation in the web app, neither sentence is shown
+today. Chief's Agent, in its workspace, carries it in its error, but the web app
+shows its own line (see
 [`platform_connection` in the binding](#platform_connection-in-the-binding)).
 
 Both use this procedure, and only this one. On a hosted instance, first make sure
