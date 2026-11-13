@@ -5,7 +5,8 @@ import { DetailRow } from "../components/DetailRow";
 import { ConfirmInline } from "../components/ConfirmInline";
 import { DividedList } from "../components/DividedList";
 import { Button } from "../components/ui/button";
-import { userMessage } from "../api-errors.mjs";
+import { isAccessRefusal, userMessage } from "../api-errors.mjs";
+import { toast } from "../components/ui/sonner";
 
 type Connection = { id: string; label: string; credentialOwnerId: string; state: string; verified: boolean; challengeUrl: string };
 function owningChallenge(value: Connection): string | undefined {
@@ -17,7 +18,8 @@ function owningChallenge(value: Connection): string | undefined {
 }
 export function ConnectionRequests({ conversationId, active, revision, onRevoked }: { conversationId?: string; active: boolean; revision: number; onRevoked: () => void }) {
   const [connections, setConnections] = useState<Connection[]>([]);
-  const [error, setError] = useState("");
+  // Shown only while no connection is listed: a refused read drops the list, any other failure keeps it.
+  const [loadError, setLoadError] = useState("");
   const [busy, setBusy] = useState<string>();
   const [revoking, setRevoking] = useState<string | null>(null);
   useEffect(() => {
@@ -27,9 +29,11 @@ export function ConnectionRequests({ conversationId, active, revision, onRevoked
     async function load() {
       try {
         const value = await request<{ requests: Connection[] }>(path, { signal: abort.signal });
-        if (!abort.signal.aborted) { setConnections(value.requests.filter(item => owningChallenge(item))); setError(""); }
+        if (!abort.signal.aborted) { setConnections(value.requests.filter(item => owningChallenge(item))); setLoadError(""); }
       } catch (cause) {
-        if (!abort.signal.aborted && !isTransientError(cause)) setError(userMessage(cause));
+        if (abort.signal.aborted) return;
+        if (isAccessRefusal(cause)) { setConnections([]); setLoadError(userMessage(cause)); }
+        else if (!isTransientError(cause)) setLoadError(userMessage(cause));
       }
     }
     void load();
@@ -37,7 +41,7 @@ export function ConnectionRequests({ conversationId, active, revision, onRevoked
   }, [conversationId, active, revision]);
   const revoke = async (connection: Connection) => {
     if (busy) return;
-    setBusy(connection.id); setError("");
+    setBusy(connection.id); setLoadError("");
     const key = `studio:outbound:${connection.credentialOwnerId}:${connection.id}:revoke`;
     try {
       let operationId = sessionStorage.getItem(key);
@@ -46,15 +50,15 @@ export function ConnectionRequests({ conversationId, active, revision, onRevoked
       setConnections(values => values.filter(value => value.id !== connection.id)); setRevoking(null);
       sessionStorage.removeItem(key);
       onRevoked();
-    } catch (cause) { setError(userMessage(cause)); }
+    } catch (cause) { toast.error(userMessage(cause), { id: "outbound:revoke" }); }
     finally { setBusy(undefined); }
   };
-  if (!connections.length && !error) return null;
+  if (!connections.length && !loadError) return null;
   return <DividedList aria-label="Connection requests">
     {connections.map(connection => <DetailRow key={connection.id} icon={<Plug size={17} />} title={connection.label}
       actions={connection.verified ? <Button size="sm" disabled={!!busy} aria-expanded={revoking === connection.id} onClick={() => setRevoking(revoking === connection.id ? null : connection.id)}>Revoke</Button> : <Button size="sm" nativeButton={false} render={<a href={owningChallenge(connection)} target="_blank" rel="noopener noreferrer" />}>Connect {connection.label}</Button>}
       panel={connection.verified && revoking === connection.id && <ConfirmInline label={`Revoke ${connection.label}`} message={`Revoke ${connection.label}? You cannot undo this.`} confirmLabel="Revoke" busy={busy === connection.id}
         onConfirm={() => void revoke(connection)} onCancel={() => setRevoking(null)} />} />)}
-    {error && <li><p role="alert">{error}</p></li>}
+    {!connections.length && loadError && <li><p role="alert">{loadError}</p></li>}
   </DividedList>;
 }

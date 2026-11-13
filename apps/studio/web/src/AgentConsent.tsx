@@ -9,6 +9,7 @@ import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { LoadingPulse } from './components/LoadingPulse';
 import { userMessage } from "./api-errors.mjs";
+import { toast } from "./components/ui/sonner";
 
 export type ConsentView = {
   client: {
@@ -67,7 +68,7 @@ export function AgentConsent() {
       if (!response.ok) throw new Error(result.error || 'Studio couldn’t connect the agent. Try again.');
       window.location.assign(result.redirectUrl);
     } catch (failure) {
-      setError(userMessage(failure, 'Studio couldn’t connect the agent. Try again.')); setBusy(false);
+      toast.error(userMessage(failure, 'Studio couldn’t connect the agent. Try again.'), { id: 'agent-consent:connect' }); setBusy(false);
     }
   }
   // An organization admin with no project creates the one this agent connects to.
@@ -85,7 +86,7 @@ export function AgentConsent() {
       setView({ ...view, projects: [{ id: result.id, name }] });
       return result.id as string;
     } catch (failure) {
-      setError(userMessage(failure, 'Studio couldn’t create the project. Try again.'));
+      toast.error(userMessage(failure, 'Studio couldn’t create the project. Try again.'), { id: 'agent-consent:create-project' });
       return '';
     } finally { setBusy(false); }
   }
