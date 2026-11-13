@@ -7,6 +7,7 @@ pub(crate) use permits::{
 };
 pub(crate) mod router_providers;
 mod routes;
+pub(crate) mod sessions;
 #[cfg(test)]
 pub(crate) mod smoke;
 pub mod vertex;
