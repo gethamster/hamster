@@ -100,6 +100,36 @@ async fn snapshot(state: &AppState, ids: &[Uuid]) -> anyhow::Result<Value> {
     .await?)
 }
 
+/// Recovery withdraws each envelope of `before` stamped with an older policy revision: it
+/// becomes `suppressed` with `deliveryConfirmed` false and its lease ends. The reason joins any
+/// earlier receipt. Attempts and every other field stay as they were.
+async fn withdrawn(state: &AppState, ids: &[Uuid], before: &Value) -> anyhow::Result<Value> {
+    let after = snapshot(state, ids).await?;
+    let mut expected = before.clone();
+    for (row, now) in expected
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(after.as_array().unwrap())
+    {
+        let mut receipt = if row["receipt"].is_null() {
+            json!({})
+        } else {
+            row["receipt"].clone()
+        };
+        receipt["suppressedReason"] = json!("policy-revision-changed");
+        receipt["deliveryConfirmed"] = json!(false);
+        row["receipt"] = receipt;
+        row["state"] = json!("suppressed");
+        for field in ["lease_id", "lease_owner", "lease_until"] {
+            row[field] = Value::Null;
+        }
+        row["updated_at"] = now["updated_at"].clone();
+    }
+    assert_eq!(after, expected);
+    Ok(after)
+}
+
 /// Enqueues one full recovery batch of envelopes for a conversation.
 async fn fill(
     state: &AppState,
@@ -315,6 +345,14 @@ pub(super) async fn exercise(
             "id",
         )?);
     }
+    // An earlier send may have reached SMTP: its outcome is unknown and its receipt says so.
+    let possible = ok(
+        state,
+        "event.lease",
+        json!({"scope":scope,"id":stale[0],"leaseSeconds":120}),
+    )
+    .await?;
+    ok(state, "event.complete", json!({"scope":scope,"id":stale[0],"leaseId":possible["leaseId"],"state":"unknown","receipt":{"reason":"smtp-outcome-unproven"}})).await?;
     let before = snapshot(state, &stale).await?;
     admin(
         state,
@@ -342,21 +380,37 @@ pub(super) async fn exercise(
     );
     assert_eq!(recovered["deliveries"][0]["id"], current["id"]);
     ok(state, "event.complete", json!({"scope":scope,"id":current["id"],"leaseId":recovered["deliveries"][0]["leaseId"],"state":"complete","receipt":{"fixture":"no-provider-effect"}})).await?;
-    assert_eq!(snapshot(state, &stale).await?, before);
+    let withdrawn_rows = withdrawn(state, &stale, &before).await?;
+    assert_eq!(
+        ok(state, "channel.deliveries", batch.clone()).await?["deliveries"],
+        json!([])
+    );
+    assert_eq!(
+        snapshot(state, &stale).await?,
+        withdrawn_rows,
+        "a second recovery pass changes nothing more"
+    );
 
-    stale.push(c::id(
-        &enqueue(
-            state,
-            &scope,
-            resource,
-            connection,
-            &input["threadKey"],
-            "recovery-stale-19",
-        )
-        .await?,
-        "id",
-    )?);
-    let before = snapshot(state, &stale).await?;
+    let fresh = fill(
+        state,
+        &scope,
+        resource,
+        connection,
+        &input["threadKey"],
+        "owner@example.com",
+        "recovery-stale-batch",
+    )
+    .await?;
+    let before = snapshot(state, &fresh).await?;
+    // One envelope is mid-send: its lease is live when recovery runs.
+    let held = ok(
+        state,
+        "event.lease",
+        json!({"scope":scope,"id":fresh[0],"leaseSeconds":120}),
+    )
+    .await?;
+    assert!(held["leaseId"].is_string());
+    let leased = snapshot(state, &fresh[..1]).await?;
     admin(
         state,
         actor,
@@ -405,12 +459,27 @@ pub(super) async fn exercise(
     assert_eq!(recovered["deliveries"][0]["id"], current["id"]);
     assert!(recovered["deliveries"][0]["leaseId"].is_string());
     assert_eq!(recovered["deliveries"][0]["reconcileOnly"], false);
-    assert_eq!(snapshot(state, &stale).await?, before);
+    assert_eq!(
+        snapshot(state, &fresh[..1]).await?,
+        leased,
+        "recovery never withdraws an envelope under a live lease"
+    );
+    withdrawn(state, &fresh[1..], &json!(before.as_array().unwrap()[1..])).await?;
+    assert_eq!(snapshot(state, &stale).await?, withdrawn_rows);
+    // Stands in for the held lease running out; nothing records it.
+    sqlx::query("UPDATE intelligence_events SET lease_until=now()-interval '1 second' WHERE id=$1")
+        .bind(fresh[0])
+        .execute(&state.pool)
+        .await?;
+    let expired = snapshot(state, &fresh[..1]).await?;
     assert_eq!(
         ok(state, "channel.deliveries", batch.clone()).await?["deliveries"],
         json!([]),
         "a live lease cannot admit a second send"
     );
+    withdrawn(state, &fresh[..1], &expired).await?;
+    stale.extend(fresh);
+    let before = snapshot(state, &stale).await?;
 
     // A revoked binding refuses current-revision envelopes without bumping the policy revision.
     let (refused_scope, refused_thread, binding) = admit_confirmed(
@@ -512,7 +581,8 @@ pub(super) async fn exercise(
         ok(state, "channel.deliveries", batch).await?["deliveries"],
         json!([])
     );
-    assert_eq!(snapshot(state, &revoked_ids).await?, before_revoke);
+    // Deactivation bumps the policy revision, so the envelope can never send again.
+    withdrawn(state, &revoked_ids, &before_revoke).await?;
     assert_eq!(snapshot(state, &stale).await?, before);
     // Restore the shared fixture owner with the same write change_membership performs.
     let mut tx = state.pool.begin().await?;
