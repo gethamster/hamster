@@ -65,11 +65,19 @@ positive template version from operator-owned Access placement records. For exam
 }
 ```
 
-Omitting this optional list preserves existing enrollment. Every owner entry is
-matched as one complete tuple; mixed images/versions, unlisted templates and
-unlisted revisions are denied. Duplicate entries and incomplete tuples fail
-configuration validation. This list grants no gateway selection or creation
-authority and does not change federation, conversation or sandbox-UUID checks.
+Omitting this optional list preserves existing enrollment. A sandbox without an
+owner binding must match one entry as a complete tuple; mixed images/versions,
+unlisted templates and unlisted revisions are denied. A sandbox with an owner
+binding must run a digest-pinned image (`@sha256:<64 lowercase hex>`) from a
+repository that an entry of its own owner template enrolls; any digest and
+template revision is accepted there. Access places owner sandboxes only from its
+own operator-configured templates (a caller cannot choose the image), and
+provisioner-assigned per-tenant images stay inside `owner_image_repository`.
+Existing sandboxes keep the image of the build that placed them, so a retained
+workspace stays previewable after a new build in the same repository. Duplicate
+entries and incomplete tuples fail configuration validation. This list grants no
+gateway selection or creation authority and does not change federation,
+conversation or sandbox-UUID checks.
 
 `preview_host_prefix` defaults to `pv`. An isolated hosted release may set it to
 `pv-r<12 lowercase hex>` and must enroll the matching
@@ -83,12 +91,12 @@ retain the `pv` prefix. A file configuration serves preview hosts on its
 
 Thread sandboxes placed from a project template carry that template's name in
 their provenance. For a `thread-minion` owner binding the preview then accepts
-only an enrolled `thread-minion` image or the project's recorded snapshot
-`<prefix>/<tenant id>/<project UUID>@sha256:<64 hex>`, with `project_id` from the
-owner binding. The prefix is the optional top-level `snapshot_registry` (same
-rule as Access) or, by default, derived from each enrolled `thread-minion` image
-as Access derives it: `…/oss-foundry/dashboard/thread-minion` gives
-`…/oss-foundry/snapshots`.
+only a digest-pinned image from an enrolled `thread-minion` repository or the
+project's recorded snapshot `<prefix>/<tenant id>/<project UUID>@sha256:<64 hex>`,
+with `project_id` from the owner binding. The prefix is the optional top-level
+`snapshot_registry` (same rule as Access) or, by default, derived from each
+enrolled `thread-minion` image as Access derives it:
+`…/oss-foundry/dashboard/thread-minion` gives `…/oss-foundry/snapshots`.
 
 ### Tenant namespace source
 
@@ -382,7 +390,8 @@ For owner-managed thread and team workspaces, Studio authorizes the actual
 user, organization and conversation against the current persisted binding. The
 authorization response carries its binding ID, generation, sandbox UUID and
 owner template name. Preview checks that UUID and owner template against the
-gateway result and the enrolled immutable image/template/version tuples. It
+gateway result, and checks that the image is digest-pinned in a repository the
+owner template enrolls. It
 pins the binding in the preview grant and rechecks it on requests and lease
 renewal. Revocation or promotion ends an old preview; it never retargets the
 existing grant. Generic sandbox bindings retain their conversation-label check.

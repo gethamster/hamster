@@ -129,7 +129,9 @@ fn resume_checks(turn: &Turn) -> Vec<String> {
                 .iter()
                 .any(|call| call.tool == "create" && call.path.starts_with("discovery") && call.ok);
             let deleted = turn
-                .called("delete", |path| path.starts_with("memory/"))
+                .called("update", |path| {
+                    path.starts_with("memory/") && path.contains("/removal")
+                })
                 .is_some();
             match (started, deleted) {
                 (true, false) => fail("did not delete the waiting fact after starting it"),

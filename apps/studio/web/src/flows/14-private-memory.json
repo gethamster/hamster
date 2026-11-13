@@ -241,7 +241,7 @@
                     "text": "I’ve forgotten it.",
                     "mcp": [
                       "search memory?q=examples",
-                      "delete memory/<factId>?key=<forget-key>&version=<current-version>"
+                      "update memory/<factId>/removal?key=<forget-key>&version=<current-version>"
                     ]
                   }
                 ]

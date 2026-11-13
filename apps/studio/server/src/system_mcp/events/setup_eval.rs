@@ -110,6 +110,9 @@ async fn call_tool(state: &AppState, grant: &Grant, name: &str, input: &Value) -
         return run_tool(state, grant, name, input).await;
     };
     let call = match tools::route(verb, input) {
+        Ok(tools::Resolved::Section(text)) => {
+            return tools::for_era(tools::ontology_text(text), true);
+        }
         Ok(tools::Resolved::Ontology) => {
             let mut result = tools::ontology(None);
             let readiness = source::readiness(state, grant).await;
