@@ -205,7 +205,7 @@ async fn execute_with(
                 "reason": account.reason,
                 "retryable": account.retryable,
                 "nextStep": if account.retryable || account.reason == "installation_not_connected" || account.reason == "installation_gone" {
-                    crate::source::readiness::github_pending_step(&result, true, &account.reason).step
+                    crate::source::readiness::github_pending_step(&result, true, account.reason).step
                 } else if account.reason == "sandbox_contract_mismatch" {
                     json!({"actor": "operator", "action": "check_studio_sandbox_access_compatibility", "readAfter": "source/repositories"})
                 } else {
@@ -718,9 +718,7 @@ mod tests {
             .map(|id| format!("acme/repo-{id}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let error = parse(&body)
-            .err()
-            .expect("Eleven repositories exceed the selection limit");
+        let error = parse(&body).expect_err("Eleven repositories exceed the selection limit");
         assert_eq!(
             error.to_string(),
             "A project can work on at most 10 repositories."
@@ -1065,11 +1063,12 @@ mod tests {
             AuthorizationAction::Start => assert!(!required || starts, "{cell}: {advice}"),
             AuthorizationAction::Wait => assert!(!required || waits, "{cell}: {advice}"),
             AuthorizationAction::Retry => {
+                let github = crate::source::readiness::without_subscription_sign_in(advice);
                 for forbidden in [
                     "github/installations", "userCode", "verificationUri", "redirectUrl",
                     "authorize GitHub", "connect GitHub",
                 ] {
-                    assert!(!advice.contains(forbidden), "{cell}: {advice}");
+                    assert!(!github.contains(forbidden), "{cell}: {advice}");
                 }
                 assert!(!required || retries || lower.contains("read source"), "{cell}: {advice}");
             }
@@ -1119,7 +1118,7 @@ mod tests {
                     GitHubApp::with_authority(
                         &api,
                         crate::github::authority::Authority::Access(
-                            crate::github::access::Client::new(holder.offline()),
+                            crate::github::access::Client::new(holder.unavailable().await?),
                         ),
                     )
                 } else {
@@ -1393,7 +1392,7 @@ mod tests {
             let offline = GitHubApp::with_authority(
                 &api,
                 crate::github::authority::Authority::Access(
-                    crate::github::access::Client::new(holder.offline()),
+                    crate::github::access::Client::new(holder.unavailable().await?),
                 ),
             );
             let failed = execute_with(&state, Ok(&offline), &grant, LIST_OPERATION, &Value::Null).await?;
@@ -1417,7 +1416,7 @@ mod tests {
                 "availableNote", "refreshStep", "nextStep", "githubNextStep",
                 "githubNextStepAdvice", "connectStep",
             ] {
-                let guidance = failed[field].to_string();
+                let guidance = crate::source::readiness::without_subscription_sign_in(&failed[field].to_string());
                 for forbidden in [
                     "github/installations", "link_own_github_identity",
                     "userCode", "verificationUri", "redirectUrl",

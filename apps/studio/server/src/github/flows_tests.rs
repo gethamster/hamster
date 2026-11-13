@@ -156,6 +156,8 @@ struct NotificationFixture {
     server: tokio::task::JoinHandle<()>,
     release: std::sync::Arc<tokio::sync::Notify>,
     deliveries: Vec<tokio::task::JoinHandle<()>>,
+    /// Restores `STUDIO_DEV_WEBHOOKS` when the fixture ends.
+    _webhooks: crate::integrations::conversations::fake_harness::Environment,
 }
 
 impl Drop for NotificationFixture {
@@ -176,6 +178,14 @@ impl NotificationFixture {
     async fn with_stalled_receiver(pool: PgPool, stalled: bool) -> anyhow::Result<Self> {
         use axum::{Router, routing::post};
         use base64::{Engine as _, engine::general_purpose::STANDARD};
+        // The receiver below is on loopback. Test builds send setup notifications through
+        // `Sender::for_config` (`system_mcp/setup.rs:226-227`), which calls a loopback receiver
+        // only with `STUDIO_DEV_WEBHOOKS=loopback`; a non-test build uses `Sender::default`.
+        let webhooks = crate::integrations::conversations::fake_harness::Environment::keys(&[
+            "STUDIO_DEV_WEBHOOKS",
+        ]);
+        // SAFETY: database tests run one at a time.
+        unsafe { std::env::set_var("STUDIO_DEV_WEBHOOKS", "loopback") };
         let (state, ..) = crate::model_access::smoke::seed(pool.clone()).await?;
         let member = Uuid::new_v4();
         sqlx::query("INSERT INTO users(id,name) VALUES($1,'Notification member')")
@@ -225,6 +235,7 @@ impl NotificationFixture {
             server,
             release,
             deliveries: Vec::new(),
+            _webhooks: webhooks,
         })
     }
 
@@ -240,16 +251,14 @@ impl NotificationFixture {
     }
 
     async fn event(&mut self) -> anyhow::Result<Value> {
-        Ok(
-            tokio::time::timeout(std::time::Duration::from_secs(5), self.events.recv())
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("notification receiver closed"))?,
-        )
+        tokio::time::timeout(std::time::Duration::from_secs(5), self.events.recv())
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("notification receiver closed"))
     }
 }
 
 #[tokio::test]
-#[ignore = "isolated TEST_DATABASE_URL; STUDIO_DEV_WEBHOOKS=loopback; real PostgreSQL"]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
 async fn postgres_failed_browser_callback_preserves_own_waiting_device_code() -> anyhow::Result<()>
 {
     studio_db::test_util::isolated("github_callback_waiting", |pool| async move {
@@ -309,7 +318,7 @@ async fn postgres_failed_browser_callback_preserves_own_waiting_device_code() ->
 }
 
 #[tokio::test]
-#[ignore = "isolated TEST_DATABASE_URL; STUDIO_DEV_WEBHOOKS=loopback; real PostgreSQL"]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
 async fn postgres_stale_device_settlement_sends_no_notification() -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_stale_notification", |pool| async move {
         let mut fixture = NotificationFixture::new(pool).await?;
@@ -348,7 +357,7 @@ async fn postgres_stale_device_settlement_sends_no_notification() -> anyhow::Res
 }
 
 #[tokio::test]
-#[ignore = "isolated TEST_DATABASE_URL; STUDIO_DEV_WEBHOOKS=loopback; real PostgreSQL"]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
 async fn postgres_browser_failure_without_device_row_only_notifies_current_source_guidance()
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_callback_no_device", |pool| async move {
@@ -373,7 +382,7 @@ async fn postgres_browser_failure_without_device_row_only_notifies_current_sourc
 }
 
 #[tokio::test]
-#[ignore = "isolated TEST_DATABASE_URL; STUDIO_DEV_WEBHOOKS=loopback; real PostgreSQL"]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
 async fn postgres_matched_success_notifies_after_deleting_the_device_row() -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_device_success", |pool| async move {
         let mut fixture = NotificationFixture::new(pool).await?;
@@ -426,7 +435,7 @@ async fn terminal_device_notification(pool: PgPool, expired: bool) -> anyhow::Re
 }
 
 #[tokio::test]
-#[ignore = "isolated TEST_DATABASE_URL; STUDIO_DEV_WEBHOOKS=loopback; real PostgreSQL"]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
 async fn postgres_current_expired_device_notification_restarts() -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_expired_notification", |pool| {
         terminal_device_notification(pool, true)
@@ -435,7 +444,7 @@ async fn postgres_current_expired_device_notification_restarts() -> anyhow::Resu
 }
 
 #[tokio::test]
-#[ignore = "isolated TEST_DATABASE_URL; STUDIO_DEV_WEBHOOKS=loopback; real PostgreSQL"]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
 async fn postgres_current_failed_device_notification_restarts() -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_failed_notification", |pool| {
         terminal_device_notification(pool, false)
@@ -444,7 +453,7 @@ async fn postgres_current_failed_device_notification_restarts() -> anyhow::Resul
 }
 
 #[tokio::test]
-#[ignore = "isolated TEST_DATABASE_URL; STUDIO_DEV_WEBHOOKS=loopback; real PostgreSQL"]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
 async fn postgres_unknown_or_foreign_callback_never_replaces_waiting_authorization()
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_unknown_callback", |pool| async move {
@@ -537,7 +546,7 @@ async fn postgres_unknown_or_foreign_callback_never_replaces_waiting_authorizati
 }
 
 #[tokio::test]
-#[ignore = "isolated TEST_DATABASE_URL; STUDIO_DEV_WEBHOOKS=loopback; real PostgreSQL"]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
 async fn postgres_github_restart_notification_stays_in_its_organization() -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_notification_org", |pool| async move {
         let mut fixture = NotificationFixture::new(pool.clone()).await?;
@@ -584,7 +593,7 @@ async fn postgres_github_restart_notification_stays_in_its_organization() -> any
 }
 
 #[tokio::test]
-#[ignore = "isolated TEST_DATABASE_URL; STUDIO_DEV_WEBHOOKS=loopback; real PostgreSQL"]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
 async fn postgres_nonadmin_callback_never_prescribes_admin_authorization() -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_callback_nonadmin", |pool| async move {
         let mut fixture = NotificationFixture::new(pool.clone()).await?;
@@ -654,7 +663,7 @@ async fn postgres_nonadmin_callback_never_prescribes_admin_authorization() -> an
 }
 
 #[tokio::test]
-#[ignore = "isolated TEST_DATABASE_URL; STUDIO_DEV_WEBHOOKS=loopback; real PostgreSQL"]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
 async fn postgres_stalled_github_notification_does_not_block_or_retry_after_device_replacement()
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_stalled_replacement", |pool| {
@@ -664,7 +673,7 @@ async fn postgres_stalled_github_notification_does_not_block_or_retry_after_devi
 }
 
 #[tokio::test]
-#[ignore = "isolated TEST_DATABASE_URL; STUDIO_DEV_WEBHOOKS=loopback; real PostgreSQL"]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
 async fn postgres_stalled_github_notification_never_retries_after_replacement_completes()
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_stalled_completed", |pool| {
@@ -878,7 +887,7 @@ async fn personal_callback_failure(pool: PgPool, two_memberships: bool) -> anyho
 }
 
 #[tokio::test]
-#[ignore = "isolated TEST_DATABASE_URL; STUDIO_DEV_WEBHOOKS=loopback; real PostgreSQL"]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
 async fn postgres_personal_callback_failure_for_org_admin_never_prescribes_installation()
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_personal_admin", |pool| {
@@ -888,7 +897,7 @@ async fn postgres_personal_callback_failure_for_org_admin_never_prescribes_insta
 }
 
 #[tokio::test]
-#[ignore = "isolated TEST_DATABASE_URL; STUDIO_DEV_WEBHOOKS=loopback; real PostgreSQL"]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
 async fn postgres_personal_callback_failure_notifies_both_memberships_without_choosing_org()
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_personal_memberships", |pool| {
@@ -1163,7 +1172,7 @@ async fn browser_link_supersedes_terminal_device_recovery(
                     "nextStep", "githubNextStep", "githubNextStepAdvice",
                     "availableNote", "refreshStep", "connectStep",
                 ] {
-                    let guidance = read[field].to_string();
+                    let guidance = crate::source::readiness::without_subscription_sign_in(&read[field].to_string());
                     for forbidden in [
                         "github/installations", "link_own_github_identity",
                         "userCode", "verificationUri", "redirectUrl",
