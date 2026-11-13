@@ -53,7 +53,8 @@ async fn main() -> anyhow::Result<()> {
         device_flows: Default::default(),
         drain: Default::default(),
     };
-    let listener = tokio::net::TcpListener::bind(app.config.listen).await?;
+    // A release that starts the next instance beside this one binds the same port.
+    let listener = system_service_lifecycle::listener::bind_shared(app.config.listen)?;
     system_sandbox_access::serve_handing_over(listener, app, stop, handover).await?;
     Ok(())
 }

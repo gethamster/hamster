@@ -106,7 +106,8 @@ mutually authenticated channel with **no Authorization header**; ordinary tenant
 RPCs never attach it. The operator certificate must carry `OU=operator`.
 Gateway client credentials are never passed to tenant System services.
 
-`/health` and `/healthz` report process health. `/ready` performs an actual
+`/health` and `/healthz` report process health. `/version` names the component,
+its source commit and the process instance. `/ready` performs an actual
 OpenShell Health RPC over verified TLS. Health does not establish tenant
 authorization or sandbox-runtime qualification.
 
@@ -877,6 +878,14 @@ The provisioner verifies workspace ownership, revokes its workload memberships,
 and queues deletion of at most 100 owned sandboxes per request. It returns
 `workspace_cleanup_pending` until the gateway reports no remaining sandboxes;
 retries then remove the template, memberships, workspace and stored binding.
+If a sandbox deletion RPC fails, Access re-reads the authorized workspace catalog.
+Only the captured sandbox ID's absence or matching `Deleting` state permits `workspace_cleanup_pending`.
+A replacement, ownership mismatch, non-deleting target, or failed re-read preserves the original deletion error.
+This does not confirm completed cleanup; the binding stays until the normal absence checks pass.
+Reconciliation shares at most 12 seconds across all pages, finishing by 22 seconds from request start.
+This reserves 3 seconds within the 25-second response budget, before the caller's 30-second timeout.
+Earlier work consumes this allowance; Access skips proof reads if less than 2 seconds remain.
+Late or incomplete proof preserves the original error. Earlier RPCs retain their existing bounds.
 Without `cascade=true`, nonempty workspaces remain protected. A binding enrolled
 before the policy principal was stored is torn down without re-enrollment: its
 broker is the retired local signer's deterministic subject.

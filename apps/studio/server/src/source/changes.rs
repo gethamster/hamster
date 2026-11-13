@@ -52,6 +52,11 @@ pub(super) struct Change {
     /// The live branch to open when this frozen submission is no longer current.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     latest_change_id: Option<String>,
+    /// Why a held change is still held after Studio tried to bring it up to date:
+    /// `conflict` (the thread and its base conflict), `working` (the thread's turn is still
+    /// running) or `unavailable` (the update could not run). Absent when it was not tried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held_reason: Option<String>,
     blockers: Vec<String>,
     can_review: bool,
     can_approve: bool,
@@ -760,7 +765,7 @@ fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
         "baseBranch": change.base_branch, "headSha": change.head_sha,
         "baseSha": change.base_sha, "mergeSha": change.merge_sha, "blockers": change.blockers,
         "canReview": change.can_review, "canApprove": change.can_approve, "access": access,
-        "latestChangeId": change.latest_change_id,
+        "latestChangeId": change.latest_change_id, "heldReason": change.held_reason,
         "files": listed, "fileCount": files.len(),
         "additions": total("additions"), "deletions": total("deletions"),
         "project": project,
@@ -952,6 +957,7 @@ mod tests {
             state: "pending".into(),
             merge_sha: None,
             latest_change_id: None,
+            held_reason: None,
             blockers: Vec::new(),
             can_review: true,
             can_approve: true,

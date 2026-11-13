@@ -2,7 +2,7 @@
 use crate::{
     ApiError, App,
     proto::openshell::{
-        datamodel::v1::{WorkspaceSelector, workspace_selector},
+        datamodel::v1::{ObjectMeta, WorkspaceSelector, workspace_selector},
         v1::*,
     },
     store::Binding,
@@ -32,6 +32,10 @@ pub(crate) use membership::{expected_members, verify_members};
 #[cfg(test)]
 #[path = "provision_membership_tests.rs"]
 mod membership_tests;
+
+#[cfg(test)]
+#[path = "provision_delete_tests.rs"]
+mod delete_tests;
 
 /// The body tenant-manager sends to `PUT /v1/tenants/{id}/workspace`. A renamed
 /// field breaks enrollment while the two run different revisions; follow the
@@ -80,23 +84,50 @@ pub(crate) async fn channel_for(
     app: &App,
     runtime: crate::runtime::Runtime,
 ) -> Result<Channel, ApiError> {
-    let ca = std::fs::read(&app.config.private_ca_file)
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?;
-    let channel = Channel::from_shared(
+    connect(app, runtime).await.map_err(|failed| failed.error)
+}
+
+/// `channel_for` for a caller's new call: the gateway is a single instance that a
+/// release restarts, so a connection that could not be made is waited for, inside the
+/// caller's own request timeout. Background work keeps `channel_for` and its own retry.
+pub(crate) async fn channel_waiting_for(
+    app: &App,
+    runtime: crate::runtime::Runtime,
+) -> Result<Channel, ApiError> {
+    use system_service_lifecycle::wait::{Call, Wait, ride_through};
+    ride_through(Wait::RELAY, Call::Plain, || connect(app, runtime)).await
+}
+
+async fn connect(
+    app: &App,
+    runtime: crate::runtime::Runtime,
+) -> Result<Channel, system_service_lifecycle::wait::Failed<ApiError>> {
+    use system_service_lifecycle::wait::{Failed, connect_failed};
+    let unavailable = |code| Failed::answered(ApiError(StatusCode::SERVICE_UNAVAILABLE, code));
+    let ca =
+        std::fs::read(&app.config.private_ca_file).map_err(|_| unavailable("trust_unavailable"))?;
+    Channel::from_shared(
         app.config
             .gateway_for(runtime)
-            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?
+            .map_err(|_| unavailable("runtime_unavailable"))?
             .to_owned(),
     )
-    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "configuration_invalid"))?
+    .map_err(|_| unavailable("configuration_invalid"))?
     .tls_config(ClientTlsConfig::new().ca_certificate(Certificate::from_pem(ca)))
-    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?
+    .map_err(|_| unavailable("trust_unavailable"))?
     .connect_timeout(std::time::Duration::from_secs(5))
     .timeout(std::time::Duration::from_secs(10))
     .connect()
     .await
-    .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))?;
-    Ok(channel)
+    .map_err(|error| {
+        let refused = ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable");
+        // An untrusted certificate is a misconfiguration, not a restart.
+        if connect_failed(&error) {
+            Failed::unreached(refused)
+        } else {
+            Failed::answered(refused)
+        }
+    })
 }
 pub(crate) fn request<T>(_app: &App, value: T) -> Result<Request<T>, ApiError> {
     Ok(Request::new(value))
@@ -368,6 +399,14 @@ async fn enroll_runtime(
     Ok((template_version, owners))
 }
 
+// Finish proof reads 3s before the 25s response budget, comfortably inside the
+// caller's 30s timeout. Earlier RPCs consume this allowance; they are not wrapped
+// in a new timeout. Proof pagination gets at most 12s and never renews its clock.
+const CASCADE_RESPONSE_BUDGET: std::time::Duration = std::time::Duration::from_secs(25);
+const CASCADE_RESPONSE_HEADROOM: std::time::Duration = std::time::Duration::from_secs(3);
+const CASCADE_RECONCILIATION_BUDGET: std::time::Duration = std::time::Duration::from_secs(12);
+const MIN_RECONCILIATION_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Deletion {
@@ -383,6 +422,7 @@ pub async fn remove(
     Query(input): Query<Deletion>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
+    let request_started = tokio::time::Instant::now();
     let _permit = app
         .limits
         .admit("platform-provisioner", crate::limits::LIFECYCLE_LIMIT)
@@ -401,12 +441,13 @@ pub async fn remove(
             .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;
         return Ok(StatusCode::NO_CONTENT);
     };
-    remove_runtime(&app, &binding, input.cascade).await?;
+    remove_runtime(&app, &binding, input.cascade, request_started).await?;
     if app.config.standard_runtime.is_some() {
         remove_runtime(
             &app.for_runtime(crate::runtime::Runtime::Standard)?,
             &binding,
             input.cascade,
+            request_started,
         )
         .await?;
     }
@@ -416,7 +457,12 @@ pub async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn remove_runtime(app: &App, binding: &Binding, cascade: bool) -> Result<(), ApiError> {
+async fn remove_runtime(
+    app: &App,
+    binding: &Binding,
+    cascade: bool,
+    request_started: tokio::time::Instant,
+) -> Result<(), ApiError> {
     let mut client = admin_client(app).await?;
     if !membership::verify_removal(&mut client, binding, app.config.deployment_profile).await? {
         return Ok(());
@@ -442,20 +488,48 @@ async fn remove_runtime(app: &App, binding: &Binding, cascade: bool) -> Result<(
                 if !cascade {
                     return Err(ApiError(StatusCode::CONFLICT, "workspace_not_empty"));
                 }
-                let names = cleanup_names(binding, &list)?;
-                for name in names {
-                    client
+                let sandboxes = list
+                    .sandboxes
+                    .iter()
+                    .map(|sandbox| cleanup_metadata(binding, sandbox))
+                    .collect::<Result<Vec<_>, _>>()?;
+                for sandbox in sandboxes {
+                    let result = client
                         .delete_sandbox(request(
                             app,
                             DeleteSandboxRequest {
                                 workspace_scope: scope(&binding.workspace_id),
-                                name,
+                                name: sandbox.name.clone(),
                                 allow_missing: true,
                                 request_id: String::new(),
                             },
                         )?)
+                        .await;
+                    if let Err(error) = result {
+                        let original = remote(error);
+                        let now = tokio::time::Instant::now();
+                        let response_deadline =
+                            request_started + CASCADE_RESPONSE_BUDGET - CASCADE_RESPONSE_HEADROOM;
+                        if response_deadline.saturating_duration_since(now)
+                            < MIN_RECONCILIATION_BUDGET
+                        {
+                            return Err(original);
+                        }
+                        let deadline = response_deadline.min(now + CASCADE_RECONCILIATION_BUDGET);
+                        if tokio::time::timeout_at(
+                            deadline,
+                            cleanup_pending_after_error(&mut client, binding, sandbox, deadline),
+                        )
                         .await
-                        .map_err(remote)?;
+                        .unwrap_or(false)
+                        {
+                            return Err(ApiError(
+                                StatusCode::CONFLICT,
+                                "workspace_cleanup_pending",
+                            ));
+                        }
+                        return Err(original);
+                    }
                 }
                 // The gateway owns asynchronous cleanup. A later retry must
                 // observe an empty list before templates or workspace are removed.
@@ -539,20 +613,77 @@ pub async fn verify_removed(
     Ok(Json(json!({"tenant_id":tenant,"deleted":true})))
 }
 
-fn cleanup_names(binding: &Binding, list: &ListSandboxesResponse) -> Result<Vec<String>, ApiError> {
-    list.sandboxes
-        .iter()
-        .map(|sandbox| {
-            let metadata = sandbox
-                .metadata
-                .as_ref()
-                .ok_or(ApiError(StatusCode::CONFLICT, "sandbox_ownership_unknown"))?;
-            if metadata.workspace != binding.workspace_id || metadata.name.is_empty() {
-                return Err(ApiError(StatusCode::CONFLICT, "sandbox_ownership_mismatch"));
+fn cleanup_metadata<'a>(
+    binding: &Binding,
+    sandbox: &'a Sandbox,
+) -> Result<&'a ObjectMeta, ApiError> {
+    let metadata = sandbox
+        .metadata
+        .as_ref()
+        .ok_or(ApiError(StatusCode::CONFLICT, "sandbox_ownership_unknown"))?;
+    if metadata.workspace != binding.workspace_id || metadata.name.is_empty() {
+        return Err(ApiError(StatusCode::CONFLICT, "sandbox_ownership_mismatch"));
+    }
+    Ok(metadata)
+}
+
+/// A failed acknowledgement is pending only with independent, exact-target proof.
+async fn cleanup_pending_after_error(
+    client: &mut open_shell_client::OpenShellClient<Channel>,
+    binding: &Binding,
+    expected: &ObjectMeta,
+    deadline: tokio::time::Instant,
+) -> bool {
+    if expected.id.is_empty() {
+        return false;
+    }
+    let mut page_token = String::new();
+    let mut pages = std::collections::BTreeSet::new();
+    let mut found = false;
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        let Ok(response) = client
+            .list_sandboxes(ListSandboxesRequest {
+                workspace_scope: scope(&binding.workspace_id),
+                page_size: 100,
+                page_token,
+                label_selector: String::new(),
+            })
+            .await
+        else {
+            return false;
+        };
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        let list = response.into_inner();
+        for sandbox in &list.sandboxes {
+            let Ok(metadata) = cleanup_metadata(binding, sandbox) else {
+                return false;
+            };
+            if metadata.id == expected.id {
+                if found
+                    || metadata.name != expected.name
+                    || sandbox.status.as_ref().map(|status| status.phase)
+                        != Some(SandboxPhase::Deleting as i32)
+                {
+                    return false;
+                }
+                found = true;
+            } else if metadata.name == expected.name {
+                return false;
             }
-            Ok(metadata.name.clone())
-        })
-        .collect()
+        }
+        page_token = list.next_page_token;
+        if page_token.is_empty() {
+            return tokio::time::Instant::now() < deadline;
+        }
+        if !pages.insert(page_token.clone()) {
+            return false;
+        }
+    }
 }
 
 /// Check whether a preserved workspace has no sandboxes, without enrolling or deleting it.
@@ -756,7 +887,7 @@ mod tests {
             .expect("template enrolled under the earlier spec");
         let key = "tenant-a/system-agent";
         assert!(fixture.state.templates.lock().await.contains_key(key));
-        super::remove_runtime(&fixture.app, &binding, true)
+        super::remove_runtime(&fixture.app, &binding, true, tokio::time::Instant::now())
             .await
             .expect("owned template removed after a spec change");
         assert!(!fixture.state.templates.lock().await.contains_key(key));
@@ -817,9 +948,10 @@ mod tests {
                 .lock()
                 .await
                 .insert(key.into(), foreign.clone());
-            let error = super::remove_runtime(&fixture.app, &binding, true)
-                .await
-                .expect_err("a foreign template is never deleted");
+            let error =
+                super::remove_runtime(&fixture.app, &binding, true, tokio::time::Instant::now())
+                    .await
+                    .expect_err("a foreign template is never deleted");
             assert_eq!(
                 (error.0, error.1),
                 (StatusCode::CONFLICT, "template_mismatch")

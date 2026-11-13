@@ -4,7 +4,7 @@ import { PanelActions } from "./components/PanelActions";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "./components/ui/table";
 import { Button } from "./components/ui/button";
-import { useActionFeedback } from "./components/ActionFeedback";
+import { toast } from "./components/ui/sonner";
 import { SignalMore, SignalResults, SignalRowTitle } from "./SignalResults";
 import { SignalStatus, SignalTime } from "./SignalList";
 import { signalDuration, signalLabel, signalQuery, timestampNanos, traceRows, traceSpanKey } from "./signals.mjs";
@@ -52,7 +52,6 @@ export function SignalTraceDetail({ base, traceId, window, selected, onSelect, o
   onInvestigate?: (input: SignalInvestigation) => void;
 }) {
   const spans = useSignalPages<TraceSpan>(signalQuery(`${base}/traces/${encodeURIComponent(traceId)}`, window), "spans");
-  const feedback = useActionFeedback();
   const rows = traceRows(spans.items);
   const first = rows[0]?.span;
   const selectedSpan = rows.find(row => row.key === selected || row.span.span_id === selected)?.span ?? first;
@@ -66,9 +65,9 @@ export function SignalTraceDetail({ base, traceId, window, selected, onSelect, o
   async function copyLink() {
     try {
       await navigator.clipboard.writeText(globalThis.location.href);
-      feedback("Trace link copied.");
+      toast.success("Trace link copied.", { id: "signals:copy-trace-link" });
     } catch {
-      feedback("The trace link could not be copied.");
+      toast.error("The trace link could not be copied.", { id: "signals:copy-trace-link" });
     }
   }
 

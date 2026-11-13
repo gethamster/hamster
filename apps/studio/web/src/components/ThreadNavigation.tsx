@@ -4,7 +4,7 @@ import { Network, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { handleListboxKey } from "./listbox-keys";
 import { SearchInput } from "./SearchInput";
-import { useActionFeedback } from "./ActionFeedback";
+import { toast } from "./ui/sonner";
 import "./thread-navigation.css";
 import { BackButton } from "./BackButton";
 import { overlayPositioning } from "./overlay";
@@ -48,7 +48,6 @@ export function ThreadMessageAction({
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listId = useId();
-  const feedback = useActionFeedback();
   const targets = nodes.filter((node) => node.id !== currentId);
   const parentTitle = (node: ThreadNode) => node.parentId ? nodes.find((candidate) => candidate.id === node.parentId)?.title : undefined;
   // The targets are every conversation in the workspace, so the menu always filters (on title and parent).
@@ -63,7 +62,7 @@ export function ThreadMessageAction({
     try {
       await onSend(target.id, message);
       setOpen(false);
-      feedback(`Sent to “${target.title}”.`);
+      toast.success(`Sent to “${target.title}”.`, { id: "thread:forward" });
     } catch (caught) {
       setError(errorText(caught));
     } finally {

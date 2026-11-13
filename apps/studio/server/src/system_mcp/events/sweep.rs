@@ -14,8 +14,8 @@ use super::{
     THREAD_UPDATED, event_id,
     message::{self, MessageKey},
     observe::{
-        DecisionKey, GONE, InvocationKey, OBSERVED_PROJECT, ThreadKey, decision_payload, describe,
-        finish_summary, invocation_payload, thread_payload, with_card,
+        DecisionKey, GONE, InvocationKey, OBSERVED_PROJECT, ThreadKey, change_unsettled,
+        decision_payload, describe, finish_summary, invocation_payload, thread_payload, with_card,
     },
     scoped,
     store::{self, Subscription},
@@ -136,6 +136,25 @@ pub async fn run(state: AppState) {
 }
 
 pub(super) async fn sweep(state: &AppState, sender: &Sender) -> AppResult<()> {
+    // Two Studios run while a release replaces one. Each observation is recorded under
+    // its own lock, but a sweep reads a resource before it records it, so two sweeps
+    // at once could record states out of order and send a stale event. One sweeps at a
+    // time; the other skips this pass.
+    let mut alone = state.pool.begin().await?;
+    let owner: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended('studio.mcp-events-sweep',0))",
+    )
+    .fetch_one(&mut *alone)
+    .await?;
+    if !owner {
+        return Ok(());
+    }
+    let swept = sweep_alone(state, sender).await;
+    alone.commit().await?;
+    swept
+}
+
+async fn sweep_alone(state: &AppState, sender: &Sender) -> AppResult<()> {
     let (now, subscriptions) = store::live(&state.pool).await?;
     for group in subscriptions.chunk_by(|a, b| a.grant_id == b.grant_id) {
         let grant = group[0].grant_id;
@@ -460,12 +479,16 @@ pub(super) async fn observe<K: Observed>(
             links::annotate(offer.operation, &mut status, &origin, grant.project_id);
         }
         let mut observed = K::of(&status);
-        // A thread whose change couldn't be read this time keeps the change it last recorded:
-        // its change reads neither as gone nor, next time, as news, and the thread's own
-        // events still go out. The cursor moves on: a change that moves while it can't be
-        // read is shown on the card and in Studio, but not announced.
-        if offer.name == THREAD_UPDATED && status[crate::team_work::CHANGE_UNAVAILABLE] == true {
-            tracing::warn!(%resource, "MCP Events kept a thread's last change; it couldn't be read");
+        // A thread whose change couldn't be read this time, or whose live branch still waits
+        // to be brought up to date, keeps the change it last recorded: its change reads
+        // neither as gone nor, next time, as news, and the thread's own events still go out.
+        // The cursor moves on: a change that moves while it can't be read is shown on the
+        // card and in Studio, but not announced.
+        let unread = status[crate::team_work::CHANGE_UNAVAILABLE] == true;
+        if offer.name == THREAD_UPDATED && (unread || change_unsettled(&status)) {
+            if unread {
+                tracing::warn!(%resource, "MCP Events kept a thread's last change; it couldn't be read");
+            }
             let last = store::previous(&pool, &subscription.id, resource).await?;
             let key = serde_json::to_value(&observed).map_err(anyhow::Error::from)?;
             observed = serde_json::from_value(with_last_source(key, last.map(|(key, _)| key)))

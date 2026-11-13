@@ -37,16 +37,39 @@ pub(super) struct InstallationEnrollment {
     base_branch: String,
 }
 
-/// This installation's Our Git base URL. It may carry a path (a Standalone
-/// serves Our Git under `/git/`), so callers join relative paths onto it.
+/// This installation's Our Git base URL. It carries a path, so callers join relative
+/// paths onto it.
 pub(super) fn installation_base() -> AppResult<url::Url> {
-    let configured = studio_core::env::var("STUDIO_OUR_GIT_URL").map_err(|_| {
+    let configured = configured_base().ok_or_else(|| {
         AppError::Unavailable("Our Git is not configured for this installation.".into())
     })?;
     parse_installation_base(&configured).ok_or_else(|| {
         AppError::Unavailable(
             "Studio cannot use the Our Git setup. Ask an administrator to check it.".into(),
         )
+    })
+}
+
+/// Where this installation's Our Git is, as configured: an installation that holds an Our
+/// Git credential serves it under `/git/` on its public origin. `STUDIO_OUR_GIT_URL` names
+/// another address instead, as local development does. `None` without either: this
+/// installation has no Our Git.
+pub(super) fn configured_base() -> Option<String> {
+    let set = |name: &str| studio_core::env::var(name).ok().filter(|v| !v.is_empty());
+    default_base(
+        set("STUDIO_OUR_GIT_URL"),
+        set("STUDIO_PUBLIC_ORIGIN"),
+        ["STUDIO_OUR_GIT_MERGE_TOKEN", "STUDIO_OUR_GIT_ENROLL_TOKEN"]
+            .iter()
+            .any(|name| set(name).is_some()),
+    )
+}
+
+fn default_base(named: Option<String>, origin: Option<String>, credential: bool) -> Option<String> {
+    named.or_else(|| {
+        origin
+            .filter(|_| credential)
+            .map(|origin| format!("{}/git/", origin.trim_end_matches('/')))
     })
 }
 
