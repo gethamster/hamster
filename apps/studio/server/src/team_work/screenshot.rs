@@ -1,7 +1,7 @@
 //! The thread's walkthrough: the captioned PNGs a Delivery thread's agent chose to show its change.
 //!
-//! `delivery_run` sends one item with `team.delivery_screenshot` (agents of earlier releases sent
-//! `team.screenshot`, which a delivery agent is no longer permitted): its place (`index`,
+//! `delivery_run` sends one item with `team.delivery_screenshot` (`save_item`); a delivery
+//! agent is not permitted `team.screenshot` (`save`). An item has its place (`index`,
 //! 0 to 7), a plain-text `caption`, and `side` when it is half of a Before / After pair. Studio
 //! stores the bytes in knowledge object storage and keeps one `thread.screenshot` audit event
 //! per item, like `thread.start_image`; a later item at the same index of the same sandbox
@@ -154,8 +154,8 @@ fn replay(
     Ok(found)
 }
 
-/// `team.delivery_screenshot`: stores one item of the current generation's walkthrough,
-/// replacing any earlier one at its index.
+/// `team.screenshot`: stores one item of the current generation's walkthrough, replacing any
+/// earlier one at its index. It also takes the `{label}` shape (`arguments`).
 pub(super) async fn save(
     state: &AppState,
     context: &ExecutionContext,
@@ -225,6 +225,27 @@ pub(super) async fn save(
     };
     tx.commit().await?;
     Ok(json!({"screenshot": item(binding.thread, data, at)}))
+}
+
+/// `team.delivery_screenshot`: [`save`] for the item shape only. `delivery_run` never sends a
+/// label, and a label skips the index, kind, caption and side checks.
+pub(super) async fn save_item(
+    state: &AppState,
+    context: &ExecutionContext,
+    binding: &minion::Binding,
+    args: &Value,
+) -> AppResult<Value> {
+    item_only(args)?;
+    save(state, context, binding, args).await
+}
+
+fn item_only(args: &Value) -> AppResult<()> {
+    if args.get("label").is_some() {
+        return Err(AppError::Invalid(
+            "Send an item with index, kind and caption; this operation takes no label.".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// An item's caption as the pull request and the assistant show it: a side first, as in
@@ -472,6 +493,17 @@ mod tests {
                 (index, caption, Some(label), "shot-1", PNG)
             );
         }
+    }
+
+    #[test]
+    fn the_delivery_operation_takes_only_the_item_shape() {
+        let label = json!({"operationId":"shot-1","label":"after",
+            "data":base64::engine::general_purpose::STANDARD.encode(PNG)});
+        assert!(matches!(item_only(&label), Err(AppError::Invalid(message))
+                if message == "Send an item with index, kind and caption; this operation takes no label."),);
+        // `team.screenshot` keeps the label shape (see the test above).
+        assert!(arguments(&label).is_ok());
+        assert!(item_only(&shot(0, PNG)).is_ok());
     }
 
     #[test]

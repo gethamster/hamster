@@ -1048,9 +1048,13 @@ pub(crate) async fn native(
         )
         .await;
     }
-    if matches!(operation, "team.screenshot" | "team.delivery_screenshot") {
+    if operation == "team.screenshot" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         return screenshot::save(state, context, binding, &args).await;
+    }
+    if operation == "team.delivery_screenshot" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return screenshot::save_item(state, context, binding, &args).await;
     }
     // Uploads run outside the thread lock: they touch only checkpoint receipts.
     if operation == "team.code_checkpoint" {

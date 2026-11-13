@@ -90,6 +90,18 @@ pub(super) async fn without_a_pull_request(
         StatusCode::FORBIDDEN,
         "the minion may not call team.screenshot"
     );
+    // The label shape of earlier agents would land at index 1 as "The final commit".
+    let labelled = operate(
+        "team.delivery_screenshot",
+        json!({"operationId":"round-2:label","label":"after",
+            "data":base64::engine::general_purpose::STANDARD.encode(&png)}),
+    )
+    .await?;
+    assert_eq!(
+        labelled.status(),
+        StatusCode::BAD_REQUEST,
+        "the delivery operation takes only the item shape"
+    );
     let shown = status(state, actor, org, thread).await?;
     assert!(shown["pullRequest"].is_null(), "{}", shown["pullRequest"]);
     let attached: Vec<&Value> = shown["screenshots"]
