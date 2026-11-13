@@ -357,6 +357,12 @@ pub(crate) fn payload_id(value: &Value, key: &str) -> AppResult<Uuid> {
         .and_then(|s| Uuid::parse_str(s).ok())
         .ok_or_else(|| AppError::Invalid(format!("Provide a valid {key}.")))
 }
+/// The content hash an operation is claimed with.
+pub(crate) fn request_hash(request: &Value) -> AppResult<String> {
+    Ok(hex::encode(Sha256::digest(
+        serde_json::to_vec(request).map_err(anyhow::Error::from)?,
+    )))
+}
 pub(crate) async fn claim_operation(
     tx: &mut Transaction<'_, Postgres>,
     org: Uuid,
@@ -366,9 +372,7 @@ pub(crate) async fn claim_operation(
     request: &Value,
 ) -> AppResult<Option<Value>> {
     validate_text(operation, 200, "Provide a stable operation ID.")?;
-    let hash = hex::encode(Sha256::digest(
-        serde_json::to_vec(request).map_err(anyhow::Error::from)?,
-    ));
+    let hash = request_hash(request)?;
     let inserted=sqlx::query("INSERT INTO commands(org_id,actor_id,operation_id,kind,payload_hash,request) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING").bind(org).bind(actor).bind(operation).bind(kind).bind(&hash).bind(request).execute(&mut **tx).await?.rows_affected();
     if inserted == 1 {
         return Ok(None);

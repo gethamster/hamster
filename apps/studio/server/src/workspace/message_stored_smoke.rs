@@ -1,10 +1,12 @@
 //! A thread message command's error answer says whether the message is in the thread:
 //! real browser command handler and Pg, a delivery agent's thread, Chief not configured.
+use super::commands::{Command, execute_agent};
 use super::undelivered_message_smoke::call;
-use crate::AppState;
+use crate::{AppState, error::AppError};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -12,14 +14,16 @@ use uuid::Uuid;
 #[ignore = "isolated TEST_DATABASE_URL; real browser command handler and Pg; no model calls"]
 async fn postgres_a_message_error_says_whether_the_message_is_stored() -> anyhow::Result<()> {
     let scratch = studio_db::test_util::TestSchema::create("message_stored", 8).await?;
-    let pool = scratch.pool();
-    let result =
-        tokio::time::timeout(std::time::Duration::from_secs(60), exercise(pool.clone())).await?;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        exercise(scratch.pool(), scratch.options()),
+    )
+    .await?;
     scratch.drop().await?;
     result
 }
 
-async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+async fn exercise(pool: sqlx::PgPool, options: PgConnectOptions) -> anyhow::Result<()> {
     let _identity = crate::identity_fixture::Fixture::start().await?;
     studio_db::migrate(&pool).await?;
     let state = AppState {
@@ -287,5 +291,92 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let (_, view) = read(other).await?;
     assert_eq!(in_read(&view, "stored-gone"), 1, "{view}");
     assert_eq!(rows(owner, "stored-gone").await?, 1);
+
+    // The same operation ID with different content is another request: refused as a
+    // conflict, and the stored message is not its message.
+    let (status, conflict) = send(
+        owner,
+        commands.clone(),
+        message(
+            "refused-version",
+            json!({"text":"Use the red palette."}),
+            Value::Null,
+        ),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
+    assert!(conflict["stored"].is_null(), "{conflict}");
+    assert_eq!(rows(owner, "refused-version").await?, 1);
+
+    // An operation an earlier request stored, resent after its author lost comment
+    // permission, is refused before its claim yet answers that its message is stored.
+    sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND g.subject_id=$2 AND r.name='Editor'")
+        .bind(org).bind(commenter).execute(&pool).await?;
+    sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+        .bind(org)
+        .execute(&pool)
+        .await?;
+    let (status, revoked) = send(
+        commenter,
+        commands.clone(),
+        message(
+            "stored-execute",
+            json!({"text":"Ship it as is."}),
+            Value::Null,
+        ),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{revoked}");
+    assert_eq!(revoked["stored"], true, "{revoked}");
+    assert_eq!(rows(commenter, "stored-execute").await?, 1);
+
+    // When the lookup cannot run (the commands table is locked past the lock timeout), the
+    // browser route answers a server error, never a guess; an agent's refusal answers as
+    // before, because only the browser route looks.
+    let impatient = PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with(options.options([("lock_timeout", "200ms")]))
+        .await?;
+    let locked = AppState {
+        pool: impatient,
+        ..state.clone()
+    };
+    let mut holder = pool.begin().await?;
+    sqlx::query("LOCK TABLE commands IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *holder)
+        .await?;
+    let refused = execute_agent(
+        &locked,
+        viewer,
+        thread,
+        Command {
+            operation_id: "agent-viewer".into(),
+            expected_version: None,
+            action: "message".into(),
+            payload: text.clone(),
+        },
+    )
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err(AppError::ThreadMessagePermission {
+                permission: Some("comment"),
+                message_committed: false,
+            })
+        ),
+        "{refused:?}"
+    );
+    let (status, unknown) = call(
+        &crate::router(locked.clone()),
+        "POST",
+        &commands,
+        &tokens[&viewer],
+        Some(&message("browser-viewer", text.clone(), Value::Null)),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{unknown}");
+    assert!(unknown["stored"].is_null(), "{unknown}");
+    holder.rollback().await?;
     Ok(())
 }

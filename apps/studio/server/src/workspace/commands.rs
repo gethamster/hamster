@@ -19,18 +19,45 @@ pub(crate) async fn command(
     Path(id): Path<Uuid>,
     Json(input): Json<Command>,
 ) -> Result<Json<Value>, CommandFailure> {
-    let (result, stored) =
-        execute_reporting(&state, user.user_id, id, input, CommandOrigin::BrowserHuman).await;
-    result
-        .map(Json)
-        .map_err(|error| CommandFailure { error, stored })
+    let origin = CommandOrigin::BrowserHuman;
+    // A message or forward's own request, to recognise its message if an earlier request stored it.
+    let message = matches!(input.action.as_str(), "message" | "forward_message").then(|| {
+        (
+            command_kind(&input.action),
+            command_request(id, &input, origin),
+            input.operation_id.clone(),
+        )
+    });
+    let (result, message_committed) =
+        execute_tracked(&state, user.user_id, id, input, origin).await;
+    let error = match result {
+        Ok(view) => return Ok(Json(view)),
+        Err(error) => error,
+    };
+    let stored = match message {
+        Some(_) if message_committed => true,
+        Some((kind, request, operation)) => {
+            match message_stored(&state, user.user_id, id, &operation, &kind, &request).await {
+                Ok(stored) => stored,
+                // Without the answer the outcome is unknown, which a server error says.
+                Err(unknown) => {
+                    return Err(CommandFailure {
+                        error: unknown,
+                        stored: false,
+                    });
+                }
+            }
+        }
+        None => false,
+    };
+    Err(CommandFailure { error, stored })
 }
 
-/// A browser command's error answer. When a message or forward is in the thread, its
-/// body also carries `"stored": true`, so the sender's browser never guesses that the
-/// server kept its message from the status.
+/// A browser command's error answer. When the request's message or forward is in the
+/// thread, its body also carries `"stored": true`, so the sender's browser never guesses
+/// from the status whether the server kept its message.
 pub(crate) struct CommandFailure {
-    error: AppError,
+    pub(crate) error: AppError,
     stored: bool,
 }
 impl axum::response::IntoResponse for CommandFailure {
@@ -40,11 +67,6 @@ impl axum::response::IntoResponse for CommandFailure {
             body["stored"] = json!(true);
         }
         (status, Json(body)).into_response()
-    }
-}
-impl From<CommandFailure> for AppError {
-    fn from(failure: CommandFailure) -> Self {
-        failure.error
     }
 }
 
@@ -107,12 +129,33 @@ async fn execute_as(
     input: Command,
     origin: CommandOrigin,
 ) -> AppResult<Value> {
-    execute_reporting(state, actor, id, input, origin).await.0
+    execute_tracked(state, actor, id, input, origin).await.0
 }
 
-/// The command's result and, when it failed, whether its message is in the thread: this
-/// request committed it, or an earlier request with the same operation ID did.
-async fn execute_reporting(
+/// The kind a command's operation is claimed under.
+fn command_kind(action: &str) -> String {
+    if is_external(action) {
+        format!("external:{action}")
+    } else {
+        action.into()
+    }
+}
+
+/// The request a command's operation is claimed with; its hash is the operation's content.
+fn command_request(id: Uuid, input: &Command, origin: CommandOrigin) -> Value {
+    let mut request = json!({"threadId":id,"action":input.action,"payload":input.payload,"expectedVersion":input.expected_version});
+    if input.action == "answer_question" {
+        request["answerOrigin"] = json!(if origin == CommandOrigin::BrowserHuman {
+            "browser_human"
+        } else {
+            "agent"
+        });
+    }
+    request
+}
+
+/// The command's result, and whether this request committed its message.
+async fn execute_tracked(
     state: &AppState,
     actor: Uuid,
     id: Uuid,
@@ -161,19 +204,8 @@ async fn execute_reporting(
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(AppError::NotFound)?;
-        let mut request = json!({"threadId":id,"action":input.action,"payload":input.payload,"expectedVersion":input.expected_version});
-        if input.action == "answer_question" {
-            request["answerOrigin"] = json!(if origin == CommandOrigin::BrowserHuman {
-                "browser_human"
-            } else {
-                "agent"
-            });
-        }
-        let kind = if is_external(&input.action) {
-            format!("external:{}", input.action)
-        } else {
-            input.action.clone()
-        };
+        let request = command_request(id, &input, origin);
+        let kind = command_kind(&input.action);
         if input.action == "build" {
             require_recorded_build(&state.pool, org, actor, id, &input.operation_id).await?;
         }
@@ -314,41 +346,25 @@ async fn execute_reporting(
         project_thread(state, actor, id).await
     }
     .await;
-    let mut stored = false;
-    let result = match result {
-        Err(error)
-            if matches!(input.action.as_str(), "message" | "forward_message")
-                && !message_committed =>
-        {
-            match message_stored(state, actor, id, &input.operation_id).await {
-                Ok(found) => {
-                    stored = found;
-                    Err(error)
-                }
-                // Without the answer the outcome is unknown, which a server error says.
-                Err(unknown) => Err(unknown),
-            }
-        }
-        Err(error) => {
-            stored = message_committed;
-            Err(error)
-        }
-        ok => ok,
-    };
     (
         result.map_err(|error| committed_message_error(error, message_committed)),
-        stored,
+        message_committed,
     )
 }
 
+/// True when the thread holds this request's message: an earlier request claimed the same
+/// operation ID with the same content and stored it.
 async fn message_stored(
     state: &AppState,
     actor: Uuid,
     thread: Uuid,
     operation: &str,
+    kind: &str,
+    request: &Value,
 ) -> AppResult<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_messages WHERE thread_id=$1 AND author_id=$2 AND operation_id=$3)")
-        .bind(thread).bind(actor).bind(operation).fetch_one(&state.pool).await?)
+    let hash = super::request_hash(request)?;
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM workspace_messages m JOIN resources r ON r.id=m.thread_id JOIN commands c ON c.org_id=r.org_id AND c.actor_id=m.author_id AND c.operation_id=m.operation_id WHERE m.thread_id=$1 AND m.author_id=$2 AND m.operation_id=$3 AND c.kind=$4 AND c.payload_hash=$5)")
+        .bind(thread).bind(actor).bind(operation).bind(kind).bind(hash).fetch_one(&state.pool).await?)
 }
 
 // Only the command owner's successful commit (or completed message receipt) sets

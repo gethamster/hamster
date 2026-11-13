@@ -41,7 +41,8 @@ async fn command(
             Path(thread),
             Json(input),
         )
-        .await?
+        .await
+        .map_err(|failure| failure.error)?
         .0)
     } else {
         crate::workspace::commands::execute_agent(state, actor, thread, input).await
