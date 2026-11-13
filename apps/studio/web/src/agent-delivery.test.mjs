@@ -1,6 +1,35 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { agentDeliveryError, agentResponseError } from "./agent-delivery.mjs";
+import { MODEL_REFUSALS, agentDeliveryError, agentFailureReason, agentResponseError } from "./agent-delivery.mjs";
+
+const UPSTREAM = "Upstream 429 from api.provider.example: org-7f3a quota exceeded";
+
+test("every coded refusal reads as its own sentence in Chief and in a thread", () => {
+  assert.equal(Object.keys(MODEL_REFUSALS).length, 10);
+  assert.equal(MODEL_REFUSALS.conversation_model_budget_used, "This conversation has used its model allowance for now. Try again later.");
+  for (const [code, sentence] of Object.entries(MODEL_REFUSALS)) {
+    for (const type of ["turn.failed", "session.failed"]) {
+      const failure = { type, data: { code: "MODEL_CALL_FAILED", message: UPSTREAM, details: { personFacingReason: code, retryable: false } } };
+      assert.equal(agentFailureReason(failure), sentence, code);
+      assert.equal(agentResponseError([failure]), sentence, code);
+    }
+  }
+});
+
+test("an unknown reason or a message alone never reads as the event's text", () => {
+  for (const data of [
+    { code: "MODEL_CALL_FAILED", message: UPSTREAM },
+    { code: "MODEL_CALL_FAILED", message: UPSTREAM, details: { personFacingReason: "unknown_reason" } },
+    { code: "MODEL_CALL_FAILED", message: UPSTREAM, details: { personFacingReason: "toString" } },
+    { code: "TOOL_CALL_FAILED", message: UPSTREAM, details: { personFacingReason: "conversation_model_budget_used" } },
+  ]) {
+    const failure = { type: "turn.failed", data };
+    // The thread view shows its fixed line when there is no reason (`useAgentConversation`).
+    assert.equal(agentFailureReason(failure), undefined, JSON.stringify(data));
+    assert.doesNotMatch(agentResponseError([failure]), /Upstream|api\.provider|org-7f3a/);
+  }
+  assert.equal(agentResponseError([{ type: "turn.failed", data: { code: "MODEL_CALL_FAILED", message: UPSTREAM } }]), "Chief couldn’t get a response from the selected model. Try again.");
+});
 
 test("durable admission rejection tells its sender to retry after the active turn", () => {
   const event = {type:"delivery.rejected",data:{deliveryIds:["alice:operation-1"],reason:"actor_scope_conflict",turnId:"active-turn"}};

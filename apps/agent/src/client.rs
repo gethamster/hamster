@@ -904,6 +904,23 @@ mod capability_result_tests {
         }
     }
 
+    /// The agent passes on exactly the codes the web app has a sentence for
+    /// (`apps/studio/web/src/model-refusals.json`, which Studio's tests check against its own).
+    #[test]
+    fn the_allow_list_is_the_web_maps_codes() {
+        let web: std::collections::BTreeMap<String, String> = serde_json::from_str(
+            &std::fs::read_to_string(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../studio/web/src/model-refusals.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut listed = super::ADMISSION_REASONS.to_vec();
+        listed.sort_unstable();
+        assert_eq!(web.keys().map(String::as_str).collect::<Vec<_>>(), listed);
+    }
+
     #[test]
     fn non_admission_capabilities_cannot_supply_admission_metadata() {
         for capability in ["budget.settle", "team.get"] {

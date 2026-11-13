@@ -1,0 +1,12 @@
+{
+  "hosted_model_not_enrolled": "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it.",
+  "provider_not_supported_on_hosted_transport": "This installation's hosted model transport does not support the selected provider yet.",
+  "hosted_provider_transport_not_configured": "Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport.",
+  "hosted_model_not_turned_on": "This organization has no hosted model turned on. Ask an administrator to turn one on.",
+  "platform_connection_not_added": "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
+  "platform_connection_reselect": "This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again.",
+  "installation_model_budget_used": "This installation used its model budget. Ask an administrator to raise the budget.",
+  "conversation_model_budget_used": "This conversation has used its model allowance for now. Try again later.",
+  "instance_model_budget_used": "This instance has used its model allowance for now. Try again later. If it keeps happening, ask your instance operator to raise it.",
+  "model_request_too_large": "This message and the conversation before it are too large for one model call. Send it again with fewer or smaller files. If it still fails, the conversation is too long to continue."
+}

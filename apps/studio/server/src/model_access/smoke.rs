@@ -206,6 +206,31 @@ async fn postgres_google_broker_first_reservation_without_connection() -> anyhow
     outcome
 }
 
+/// The web app's map from code to sentence (`apps/studio/web/src/model-refusals.json`) is
+/// exactly Studio's refusals: the same codes, each with Studio's own sentence.
+#[test]
+fn the_web_map_holds_studios_refusals_exactly() {
+    use std::collections::BTreeMap;
+    let web: BTreeMap<String, String> = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../web/src/model-refusals.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let studio: BTreeMap<String, String> = AppError::model_refusals()
+        .into_iter()
+        .map(|refusal| {
+            (
+                refusal.model_refusal_code().unwrap().into(),
+                refusal.to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(web, studio);
+}
+
 #[tokio::test]
 async fn model_refusals_answer_their_code_and_sentence() {
     for (error, code, message) in [

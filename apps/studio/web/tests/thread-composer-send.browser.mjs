@@ -845,12 +845,17 @@ try {
     await t.input.fill(text);
     await t.input.press('Enter');
     const message = await t.command();
+    const upstream = 'Upstream 429 from api.provider.example: org-7f3a quota exceeded';
     streamed = [
       { type: 'turn.started', meta: { id: 'turn-1-start' }, data: { turnId: 'turn-1' } },
-      { type: 'turn.failed', meta: { id: 'turn-1-failed' }, data: { turnId: 'turn-1', message: 'Model request denied or unavailable.' } },
+      { type: 'turn.failed', meta: { id: 'turn-1-failed' }, data: { turnId: 'turn-1', code: 'MODEL_CALL_FAILED', message: upstream } },
     ];
-    const row = t.tab.locator('.detail-pane .messages p.failed-turn[role="alert"]').filter({ hasText: 'Model request denied or unavailable.' });
+    // No known reason: the fixed line, and the agent's message (a provider's upstream text) nowhere.
+    const failedRows = t.tab.locator('.detail-pane .messages p.failed-turn[role="alert"]');
+    const row = failedRows.filter({ hasText: 'The agent stopped before it finished. Send your message again.' });
     await row.waitFor();
+    assert.equal(await failedRows.count(), 1, 'One failed-turn row');
+    assert.equal((await t.tab.locator('body').innerText()).includes('org-7f3a'), false, 'The upstream text is nowhere on the page');
     assert.equal(await t.rows(text).count(), 1, 'The bubble is on screen with the failed turn');
     assert.equal(await t.tab.locator('.detail-pane .conversation-composer [role="alert"]').count(), 0, 'Nothing above or in the composer');
     await capture('failed-turn', t.tab);
@@ -858,8 +863,18 @@ try {
     await t.tab.waitForTimeout(3500); // one 3 s read of the conversation fails
     assert.equal(await t.tab.locator('.detail-pane [role="alert"]').filter({ hasText: 'temporarily unavailable' }).count(), 0, 'A failed read shows nothing');
     conversationStatus = 200;
-    streamed = [...streamed, { type: 'turn.started', meta: { id: 'turn-2-start' }, data: { turnId: 'turn-2' } }];
-    await row.waitFor({ state: 'detached' });
+    // A refusal Studio coded for the person: its sentence, from the same map Chief reads.
+    const coded = 'This conversation has used its model allowance for now. Try again later.';
+    streamed = [...streamed,
+      { type: 'turn.started', meta: { id: 'turn-2-start' }, data: { turnId: 'turn-2' } },
+      { type: 'turn.failed', meta: { id: 'turn-2-failed' }, data: { turnId: 'turn-2', code: 'MODEL_CALL_FAILED', message: upstream, details: { personFacingReason: 'conversation_model_budget_used', retryable: false } } },
+    ];
+    await failedRows.filter({ hasText: coded }).waitFor();
+    assert.equal(await failedRows.count(), 1, 'Still one failed-turn row');
+    assert.equal((await t.tab.locator('body').innerText()).includes('org-7f3a'), false, 'The upstream text is nowhere on the page');
+    await capture('failed-turn-coded', t.tab);
+    streamed = [...streamed, { type: 'turn.started', meta: { id: 'turn-3-start' }, data: { turnId: 'turn-3' } }];
+    await failedRows.first().waitFor({ state: 'detached' });
     await message.route.fulfill({ json: detailAt(at + 1, [copy(message.body)]) });
     await t.tab.close();
   }

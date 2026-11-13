@@ -1372,12 +1372,30 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             .iter()
             .find(|event| event["type"] == "turn.failed")
             .unwrap_or_else(|| panic!("no failed turn: {events:?}"));
-        assert_eq!(failed["data"]["code"], "MODEL_CALL_FAILED", "{failed}");
-        assert_eq!(
-            failed["data"]["details"]["personFacingReason"], "conversation_model_budget_used",
-            "{failed}"
-        );
-        assert_eq!(failed["data"]["details"]["retryable"], false, "{failed}");
+        // The web app's browser tests render this same event
+        // (`apps/studio/web/tests/coded-refusal.turn-failed.json`): every field it has is the
+        // agent's own; the rest (ids, sequence, the error's copies) the web app never reads.
+        let web: Value = serde_json::from_str(
+            &std::fs::read_to_string(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../studio/web/tests/coded-refusal.turn-failed.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(failed["type"], web["type"]);
+        for field in ["code", "message"] {
+            assert_eq!(
+                failed["data"][field], web["data"][field],
+                "{field}: {failed}"
+            );
+        }
+        for field in ["personFacingReason", "retryable"] {
+            assert_eq!(
+                failed["data"]["details"][field], web["data"]["details"][field],
+                "{field}: {failed}"
+            );
+        }
         assert_eq!(
             events.last().unwrap()["type"],
             "session.waiting",
