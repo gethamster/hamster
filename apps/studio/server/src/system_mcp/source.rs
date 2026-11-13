@@ -719,8 +719,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let error = parse(&body)
-            .err()
-            .expect("Eleven repositories exceed the selection limit");
+            .expect_err("Eleven repositories exceed the selection limit");
         assert_eq!(
             error.to_string(),
             "A project can work on at most 10 repositories."

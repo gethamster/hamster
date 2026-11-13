@@ -240,11 +240,9 @@ impl NotificationFixture {
     }
 
     async fn event(&mut self) -> anyhow::Result<Value> {
-        Ok(
-            tokio::time::timeout(std::time::Duration::from_secs(5), self.events.recv())
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("notification receiver closed"))?,
-        )
+        tokio::time::timeout(std::time::Duration::from_secs(5), self.events.recv())
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("notification receiver closed"))
     }
 }
 
