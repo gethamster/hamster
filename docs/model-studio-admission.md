@@ -121,7 +121,13 @@ and instance-wide access through the
 Those connections store credentials and refresh material in OpenShell.
 
 **Settings → Models** shows the effective provider, model ID, and source for each
-role. Personal role choices inherit the personal System default, then instance
+row. **Discovery** sets the model of Chief's work in a project: its conversations
+and its background work (Signals analysis, memory and vocabulary dreaming).
+**Delivery** sets the model of a delivery thread's agent. **Default** (the role
+`system`) is what Discovery and Delivery use when they have no choice of their own,
+and what a thread's work outside a thread environment uses. With the hosted model
+transport and no `STUDIO_PROVIDER_CREDENTIALS_CONFIG`, no row can be saved.
+Personal role choices inherit the personal System default, then instance
 role and System defaults, then the installation model. Instance choices inherit
 only instance and installation defaults. The response includes the public
 `installationDefault` identity configured by the operator.
