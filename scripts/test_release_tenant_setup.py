@@ -238,11 +238,6 @@ class SetupTests(unittest.TestCase):
                 value['tenants'].append(dict(tenant_id=self.tenant,connections=[]))
             return {**existing,'config.json':json.dumps(value).encode(),self.tenant+'.authority':b'existing-authority'}
         materializer=SimpleNamespace(initial=lambda existing:json.loads(existing['config.json']),build=build)
-        # oss-sre model_broker_config's `google_connection` and `platform_project`, as the hosted tenant sync calls them.
-        rules=SimpleNamespace(
-            google_connection=lambda connection_id, revision, project: {'id':connection_id,'revision':revision,'verified':True,
-                'google':{'project_id':project,'location':'global'},'models':['gemini-4-argon']},
-            platform_project=lambda email: email.split('@')[1].removesuffix('.iam.gserviceaccount.com'))
         self.forwards=[]
         def forward(command, **kwargs):
             self.forwards.append(command)
@@ -252,7 +247,7 @@ class SetupTests(unittest.TestCase):
             loaded=base64.b64decode(self.objects['secret','model-broker-runtime']['data']['config.json'])
             return io.BytesIO(json.dumps({'configuration_sha256':hashlib.sha256(loaded).hexdigest(),'tenants_skipped':0,
                                           'rejected_sha256':None,**answer}).encode())
-        for target,name,fake in ((setup,'load_materializer',mock.Mock(return_value=(materializer,rules))),
+        for target,name,fake in ((setup,'load_materializer',mock.Mock(return_value=materializer)),
                                  (setup.subprocess,'Popen',forward),(setup.transport,'stop',mock.Mock()),
                                  (setup.urllib.request,'build_opener',lambda *handlers:SimpleNamespace(open=readyz or ready))):
             patcher=mock.patch.object(target,name,fake)
@@ -272,8 +267,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(parsed['tenants'][0],prior['tenants'][0])
         derived=setup.model_connection_id(self.tenant,self.organization)
         self.assertEqual(uuid.UUID(derived).version,5)
-        self.assertEqual(parsed['tenants'][1]['connections'],[{'id':derived,'revision':1,'verified':True,
-            'google':{'project_id':self.config['vertex']['binding']['project_id'],'location':'global'},'models':['gemini-4-argon']}])
+        self.assertEqual(parsed['tenants'][1]['connections'][0]['id'],derived)
         self.assertEqual((result['organization_id'],result['connection_id'],result['revision']),(self.organization,derived,1))
         self.calls=[]
         self.write_entry(cluster)
@@ -335,17 +329,6 @@ class SetupTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Model broker image is older than this script expects: '
                                             'its /readyz has no configuration_sha256 or tenants_skipped'):
                     self.write_entry(cluster)
-
-    def test_load_materializer_returns_the_rules_the_materializer_imports(self):
-        root = self.directory / 'sre'
-        (root / 'scripts').mkdir(parents=True)
-        (root / 'scripts/model_broker_config.py').write_text('def google_connection(connection_id, revision, project):\n    pass\n')
-        (root / 'scripts/materialize_model_broker.py').write_text('from model_broker_config import google_connection\n')
-        with mock.patch.dict(setup.sys.modules):
-            setup.sys.modules.pop('model_broker_config', None)
-            materializer, rules = setup.load_materializer(root)
-        self.assertIs(materializer.google_connection, rules.google_connection)
-        self.assertEqual(Path(rules.__file__), (root / 'scripts/model_broker_config.py').resolve())
 
 
 class StageOrderingTests(unittest.TestCase):

@@ -274,10 +274,9 @@ def prepare(context, config, enrollment, protected, expires, directory, *, sre_r
 
 
 def write_broker_entry(context, config, cluster, directory, deadline, sre_root, organization):
-    """Reuse the pinned SRE materializer, then list the connection Studio derives for the
-    installation's configured organization, built by the same `google_connection` the hosted
-    tenant sync uses, as a production tenant's entry is."""
-    materializer, rules = load_materializer(sre_root)
+    """Reuse the pinned SRE materializer, then name the connection Studio derives for the
+    installation's configured organization, as a production tenant's entry does."""
+    materializer = load_materializer(sre_root)
     descriptor = context.get('release_cohort')
     require(isinstance(descriptor, dict) and descriptor['release_id'] == context['release_id']
             and str(descriptor['workflow_run_id']) == str(context['workflow_run_id'])
@@ -314,8 +313,9 @@ def write_broker_entry(context, config, cluster, directory, deadline, sre_root, 
     parsed = json.loads(values['config.json'])
     binding = config['vertex']['binding']
     require(parsed['google_email'] == binding['service_account'], 'Broker Google identity differs from the existing Vertex binding')
-    connection = rules.google_connection(model_connection_id(context['identity']['tenant_id'], organization), 1,
-                                         rules.platform_project(parsed['google_email']))
+    # Built here, not by oss-sre's helper, so the script works with any oss-sre revision that has the materializer.
+    connection = dict(id=model_connection_id(context['identity']['tenant_id'], organization), revision=1, verified=True, federation=None,
+                      google={k: binding[k] for k in ('project_id', 'location')}, models=[binding['model_id']])
     entry = next(item for item in parsed['tenants'] if item['tenant_id'] == tenant)
     require(entry['connections'] in ([], [connection]), 'Existing broker connection differs from the connection Studio derives')
     entry['connections'] = [connection]
@@ -373,7 +373,6 @@ def write_broker_entry(context, config, cluster, directory, deadline, sre_root, 
 
 
 def load_materializer(sre_root):
-    """The pinned SRE materializer and `model_broker_config`, the entry rules it imports."""
     require(sre_root is not None, 'Pinned SRE materializer is required')
     tool = Path(sre_root).resolve() / 'scripts/materialize_model_broker.py'
     require(tool.is_file(), 'Pinned SRE broker materializer is absent')
@@ -382,7 +381,6 @@ def load_materializer(sre_root):
         spec = importlib.util.spec_from_file_location('release_tenant_broker_materializer', tool)
         materializer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(materializer)
-        rules = importlib.import_module('model_broker_config')
     finally:
         sys.path.pop(0)
-    return materializer, rules
+    return materializer
