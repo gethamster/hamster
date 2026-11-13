@@ -360,13 +360,15 @@ pub(crate) async fn aggregate(
 /// call until its deadline); after that only measured usage counts, so an interrupted call
 /// does not hold the budget indefinitely. A settled call counts its measured output: a
 /// `completed` receipt, or a brokered call's `failed` one, charges its output bytes.
-/// `unknown` and `cancelled`, and a native call's `failed` receipt, keep the whole
-/// reservation until the deadline: on the native path the agent reports its own usage, and
-/// a native receipt is `failed` when that report breaks a limit (`vertex::budgets::settle`),
-/// whatever byte count it names.
+/// `unknown` and `cancelled` keep the whole reservation until the deadline; after it, a
+/// brokered call's receipt charges the output bytes the broker measured. A native call's
+/// `failed` receipt keeps the whole reservation until the deadline and nothing after it,
+/// as on main: on the native path the agent reports its own usage, and a native receipt is
+/// `failed` when that report breaks a limit (`vertex::budgets::settle`), whatever byte
+/// count it names.
 const USAGE: &str = "count(*) AS calls,\
 coalesce(sum(CASE WHEN wire_input_bytes IS NOT NULL THEN wire_input_bytes WHEN claimed_at IS NULL AND permit_expires_at<=now() THEN 0 ELSE input_reserved END),0)::bigint AS input,\
-coalesce(sum(CASE WHEN completion->>'outcome'='completed' OR (NOT native_call AND completion->>'outcome'='failed') THEN (completion->>'output_bytes')::bigint WHEN claimed_at IS NULL AND permit_expires_at<=now() THEN 0 WHEN deadline<=now() THEN 0 ELSE output_reserved END),0)::bigint AS output";
+coalesce(sum(CASE WHEN completion->>'outcome'='completed' OR (NOT native_call AND completion->>'outcome'='failed') THEN (completion->>'output_bytes')::bigint WHEN claimed_at IS NULL AND permit_expires_at<=now() THEN 0 WHEN deadline<=now() AND NOT native_call AND completion IS NOT NULL THEN (completion->>'output_bytes')::bigint WHEN deadline<=now() THEN 0 ELSE output_reserved END),0)::bigint AS output";
 /// A brokered call's `failed` receipt with no output byte counts nothing at all: no call,
 /// no input, no output. The broker sends one only when no provider body byte crossed it:
 /// nothing left the broker, or the provider answered with an error status. Counting the
@@ -501,12 +503,16 @@ pub(super) async fn claim(
         .bind(aggregate)
         .fetch_one(&mut *tx)
         .await?;
-    // A retry of the same request may have replaced this permit since it was read.
-    let row = sqlx::query("SELECT * FROM model_call_permits WHERE call_id=$1 FOR UPDATE")
-        .bind(row.get::<Uuid, _>("call_id"))
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(AppError::Forbidden)?;
+    // Only the permit the token names: a retry of the same request may have replaced it
+    // since it was read, and a later reservation may reuse its call id.
+    let row = sqlx::query(
+        "SELECT * FROM model_call_permits WHERE call_id=$1 AND permit_hash=$2 FOR UPDATE",
+    )
+    .bind(row.get::<Uuid, _>("call_id"))
+    .bind(hash(token))
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::Forbidden)?;
     validate_claim(&row, args)?;
     let reserved = row.get::<i64, _>("input_reserved");
     if bytes > reserved {
@@ -591,7 +597,7 @@ pub(super) async fn authorize(
 }
 /// Only the broker may settle a send. A completed or failed receipt charges its measured
 /// output, and a failed one with no output byte counts nothing (see [`USAGE`]); unknown and
-/// cancelled keep the full reservation until the deadline.
+/// cancelled keep the full reservation until the deadline, then charge their measured output.
 pub(super) async fn complete(
     state: &AppState,
     cfg: &config::Config,
