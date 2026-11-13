@@ -56,7 +56,11 @@ tokens and 60–3600 seconds. Aggregate limits are 1–10000 calls, 1 KiB–1 Gi
 grants use the smaller remaining aggregate/conversation allowances and broker pilot
 ceilings: 16 MiB output, 64000 requested output tokens and 30 minutes. Input is not
 granted from what is left: each call reserves its own size, as below, and is refused
-when that does not fit or is above 2 MiB. These are bounded call/byte
+when that does not fit (`conversation_model_budget_used` or
+`instance_model_budget_used`) or when it can never fit: above 2 MiB, above the
+conversation's or the instance's whole input window, or, for a native call, above
+the policy's input limit (`model_request_too_large`). An empty request is refused
+with a generic 403. These are bounded call/byte
 limits, with no currency or exact total-token promise.
 
 Each call reserves its own request size as input bytes (`inputBytes`, the agent's
@@ -199,8 +203,8 @@ These rules hold in every profile, self-hosted included:
   enrollment; other providers are unaffected.
 - **An occupied derived id.** If another row holds the derived id or the
   organization's selected Vertex connection, Studio logs one error line and
-  refuses with HTTP 409: "Studio can’t add this organization’s AI model
-  connection. Ask your instance operator."
+  refuses with HTTP 409 and code `platform_connection_not_added` (see
+  [What the person reads](#what-the-person-reads)).
 
 A separate broker-authenticated `POST /internal/models/connections/enroll`
 attests a broker-owned verified connection binding:
@@ -229,6 +233,77 @@ including historical revoked records. Customer billing requires a dedicated
 provisioner-enrolled tenant Google identity; a shared platform Google identity is
 insufficient. The broker independently resolves the exact connection UUID/revision
 to its operator-owned target. Browser/runtime requests cannot supply that target.
+
+## What the person reads
+
+Studio answers each model refusal a person can act on with HTTP 409, a stable
+`code`, `retryable: false` and one sentence as its `error`:
+
+| Code | When | Sentence |
+|---|---|---|
+| `hosted_model_not_enrolled` | The provider's connection must be enrolled first | The hosted model is not enrolled for this instance. Ask your instance operator to enroll it. |
+| `hosted_model_not_turned_on` | The organization has no active selected connection for the provider | This organization has no hosted model turned on. Ask an administrator to turn one on. |
+| `platform_connection_not_added` | Studio can't add or use the organization's derived Vertex connection | Studio can’t add this organization’s AI model connection. Ask your instance operator. |
+| `platform_connection_reselect` | With `platform_connection: "derived"`, another Vertex connection is selected while the derived one is active | This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again. |
+| `provider_not_supported_on_hosted_transport` | The hosted transport does not serve the selected provider | This installation's hosted model transport does not support the selected provider yet. |
+| `hosted_provider_transport_not_configured` | No `STUDIO_PROVIDER_CREDENTIALS_CONFIG` for a supported provider | Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport. |
+| `installation_model_budget_used` | A direct provider call finds its conversation or installation window used | This installation used its model budget. Ask an administrator to raise the budget. |
+| `conversation_model_budget_used` | The conversation's window has no call, input or output left | This conversation has used its model allowance for now. Try again later. |
+| `instance_model_budget_used` | The instance's aggregate window has no call, input or output left | This instance has used its model allowance for now. Try again later. If it keeps happening, ask your instance operator to raise it. |
+| `model_request_too_large` | One call's input can never be admitted: above the per-call ceiling of 2 MiB, above the conversation's or the instance's whole input window, or (native) above the policy's input limit | This message and the conversation before it are too large for one model call. Send it again with fewer or smaller files. If it still fails, the conversation is too long to continue. |
+
+A conversation's window starts at its first call and ends `duration_seconds`
+later. The next call after that opens a new window for the same conversation,
+so a later try works; this holds for a delivery thread, which keeps one
+conversation for its whole life. The instance window is shared by every
+conversation. Both window lengths are configurable (`duration_seconds` and
+`window_seconds`, 60 to 3600 seconds), so no sentence names a length.
+
+A model call's input is the system text, the tools, the conversation's history
+and the files of the message being sent. A message's text is at most 32,000
+bytes and earlier files are sent as their names, so the files of this message are
+the only part a person controls.
+
+The Agent passes on exactly these codes, on `budget.policy` and `budget.reserve`,
+from both of its routes to Studio: the host runtime's broker route and a sandboxed
+runtime's conversation operations route. Its failed turn carries the code as
+`details.personFacingReason`. The web app shows that code's sentence in the
+failed-turn row after the last message, in Chief's conversation and in a thread
+alike. Its map from code to sentence is `apps/studio/web/src/model-refusals.json`;
+a Studio test checks that it holds exactly Studio's sentences, and an Agent test
+that its codes are exactly the Agent's allow-list.
+
+Nothing else from Studio reaches the person as written:
+
+- A refusal without one of these codes, or a 400, 401, 404 or other 4xx, ends the
+  Agent's model call with its own sentence: "Studio could not start the model
+  call. Start the work again. If it fails again, ask your Supabuild
+  administrator." A 403 ends it with "Studio refused the model call for this
+  session. Start the work again. If it fails again, ask your Supabuild
+  administrator." Studio's text stays in the Agent's warning log.
+- A 502, 503 or 504 on `budget.reserve`, with a JSON, HTML or empty body, and a
+  connection that was never made, are waited out within the model call's one wait
+  of up to 45 seconds, which also covers the broker's own 503. If Studio is still
+  down at the end, the call ends with "Studio did not answer, so the model call
+  did not start. Try again in a few minutes."
+- The web app never shows a failed turn's `message`. Without a known reason,
+  Chief's conversation shows "Chief couldn’t get a response from the selected
+  model. Try again." for a failed model call ("Chief couldn’t complete this
+  reply. Try again." for any other failure), and a thread shows "The agent
+  stopped before it finished. Send your message again."
+- A delivery thread's failure text (its `progress`, shown in the thread, the
+  thread card, `read threads/<id>`, `team.get` and subscriber events) is
+  "Delivery execution failed: " and the sentence for a coded reason, or
+  "Delivery execution failed." otherwise. A Discovery ask to Chief that fails
+  (`read discovery/<invocationId>`, the capture card) reports the coded
+  sentence, or "Chief's turn failed.". Neither is ever the failed turn's
+  `message`. A thread that failed before this change keeps its stored text, which
+  may quote a provider, until the delivery agent reports progress or completes or
+  a recovery replaces it. Stopping such a thread quotes it as its last progress.
+
+To add a refusal, add its variant to Studio's `AppError::model_refusals` and its
+code to `AppError::model_refusal_code`, the code to the Agent's `ADMISSION_REASONS`,
+and its sentence to the web map.
 
 ## Calls and recovery
 
