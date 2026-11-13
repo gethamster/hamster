@@ -861,9 +861,31 @@ async fn wake_for_follow_up(
     let queued = sqlx::query(&format!("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state<>'blocked' AND state NOT IN {ENDED}"))
         .bind(thread).execute(&mut **tx).await?;
     if queued.rows_affected() != 1 {
-        return Ok(Some(AppError::Conflict(
-            "The agent has not finished the last message. Wait a moment, then send again.".into(),
-        )));
+        // Every other state moves to `queued`, so a refusal is blocked or ended work
+        // (a missing row fails earlier, at the owner lookup): none is in flight.
+        let lifecycle: Option<String> =
+            sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+                .bind(thread)
+                .fetch_optional(&mut **tx)
+                .await?;
+        let (message, recovery) = match lifecycle.as_deref() {
+            Some("blocked") => (
+                "This thread is blocked, so it takes no new messages.",
+                "Read threads/<threadId> for the blocked delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>.",
+            ),
+            Some("failed") => (
+                "This thread has failed, so it takes no new messages.",
+                "Read threads/<threadId> for the latest delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>. Or start new work: create discovery?key=<key> with the request in body.",
+            ),
+            _ => (
+                "This thread has finished, so it takes no new messages.",
+                "Start new work: create discovery?key=<key> with the request in body.",
+            ),
+        };
+        return Ok(Some(AppError::ConflictWithRecovery {
+            message: message.into(),
+            recovery: recovery.into(),
+        }));
     }
     Ok(None)
 }
