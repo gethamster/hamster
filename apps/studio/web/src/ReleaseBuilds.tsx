@@ -1,6 +1,6 @@
 import { navigateReleases } from './release-changes';
 import { Field, formClass } from './admin/AdminControls';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Package, X } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -12,8 +12,8 @@ import { ListToolbar } from './components/ListToolbar';
 import { SearchInput } from './components/SearchInput';
 import { LoadingPulse } from './components/LoadingPulse';
 import { loadReleases, saveReleaseSettings, loadBuildDetails, artifactDownload, type ReleaseOverview, type ReleaseConfiguration, type ReleaseBuild, type BuildSettings, type BuildDetails } from './managed-releases';
-import { isAccessRefusal, userMessage } from "./api-errors.mjs";
-import { toast } from "./components/ui/sonner";
+import { failedReadOutcome, userMessage } from "./api-errors.mjs";
+import { toast } from './components/ui/sonner';
 
 const stateLabel = { queued: 'Queued', running: 'Building', succeeded: 'Build passed', failed: 'Build failed', superseded: 'Superseded' };
 function buildTitle(build: ReleaseBuild) {
@@ -71,6 +71,8 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
   const [checks, setChecks] = useState('');
   const [details, setDetails] = useState<Record<string, BuildDetails>>({});
   const [loadError, setLoadError] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const saveErrorId = useId();
   const [busy, setBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -92,7 +94,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
     alive.current = true;
     return () => { alive.current = false; };
   }, []);
-  async function refresh(signal?: AbortSignal) {
+  async function refresh(started: boolean, signal?: AbortSignal) {
     if (pending.current || saving.current) return;
     pending.current = true;
     const current = generation.current;
@@ -110,8 +112,10 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
       setLoadError('');
     } catch (failure) {
       if (!signal?.aborted && alive.current && current === generation.current) {
-        if (isAccessRefusal(failure)) { setData(null); setDetails({}); setForm(null); setChecks(''); setLoadError(userMessage(failure)); }
-        else if (!(selected ? shown.current.details[selected] : shown.current.data)) setLoadError(userMessage(failure));
+        const outcome = failedReadOutcome(failure, { shown: !!(selected ? shown.current.details[selected] : shown.current.data), started });
+        if (outcome === 'refused') { setData(null); setDetails({}); setForm(null); setChecks(''); setLoadError(userMessage(failure)); }
+        else if (outcome === 'in-place') setLoadError(userMessage(failure));
+        else if (outcome === 'toast') toast.error(userMessage(failure), { id: 'builds:load' });
       }
     } finally {
       if (current === generation.current) pending.current = false;
@@ -123,7 +127,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
-    const poll = () => { if (!document.hidden) void refresh(controller.signal); };
+    const poll = () => { if (!document.hidden) void refresh(false, controller.signal); };
     if (refreshed.current.key !== `${repository ?? ''}:${selected ?? ''}` || Date.now() - refreshed.current.at >= 5000) poll();
     const timer = window.setInterval(poll, 5000);
     document.addEventListener('visibilitychange', poll);
@@ -140,11 +144,11 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
     generation.current++;
     pending.current = false;
     saving.current = true;
-    setBusy(true);
+    setBusy(true); setSaveError('');
     try {
       const configuration = await saveReleaseSettings(orgId, projectId, { ...form, requiredChecks: checks.split(',').map(value => value.trim()).filter(Boolean) }, repository);
       if (alive.current) { setData(current => current && { ...current, configuration, variablesChanged: false }); setForm(editable(configuration)); setChecks(configuration.requiredChecks.join(', ')); toast.success('Release settings saved.', { id: 'builds:settings' }); }
-    } catch (failure) { if (alive.current) toast.error(userMessage(failure), { id: 'builds:settings' }); }
+    } catch (failure) { if (alive.current) setSaveError(userMessage(failure)); }
     finally { saving.current = false; if (alive.current) setBusy(false); }
   }
   useEffect(() => { remember(projectId, { statuses }); }, [projectId, statuses]);
@@ -155,13 +159,13 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
   }, [projectId, repository, selected, data, active]);
   const builds = (data?.builds ?? []).filter(build => (!statuses.length || statuses.includes(build.state))
     && [build.id, build.source.commit_sha, build.source.branch_ref, stateLabel[build.state], build.change?.title ?? '', build.change?.author ?? '', ...(build.change?.files ?? []), build.configuration?.recipe ?? ''].some(value => value.toLowerCase().includes(query.trim().toLowerCase())));
-  const close = () => { setSettingsOpen(false); navigateReleases(projectId, { build: null }); };
+  const close = () => { setSaveError(''); setSettingsOpen(false); navigateReleases(projectId, { build: null }); };
   const detail = selected ? details[selected] : null;
   return <section className="release-workspace" aria-label="Builds" aria-busy={busy}>
-    {loadError && <div className="release-notice" role="alert"><span>{loadError}</span><Button variant="outline" size="sm" disabled={busy} onClick={() => void refresh()}>Try again</Button></div>}
+    {loadError && <div className="release-notice" role="alert"><span>{loadError}</span><Button variant="outline" size="sm" disabled={busy} onClick={() => void refresh(true)}>Try again</Button></div>}
     {settingsOpen ? <>
       <header className="release-detail-header"><h2 className="text-lg font-semibold">Build settings</h2><Button variant="ghost" size="icon-sm" aria-label="Close build settings" onClick={close}><X size={16} /></Button></header>
-    {form && <form aria-label="Build settings" className={formClass} onSubmit={event => { event.preventDefault(); void save(); }}>
+    {form && <form aria-label="Build settings" aria-describedby={saveError ? saveErrorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); void save(); }}>
       <Field label="Release mode"><PillPicker ariaLabel="Release mode" variant="field" disabled={busy} value={form.mode} onChange={mode => setForm({ ...form, mode: mode as BuildSettings['mode'], publicationMethod: data?.publicationAvailable ? (form.publicationMethod ?? 'destination') : 'recipe' })} options={[{ value: 'disabled', label: 'Off' }, { value: 'build_only', label: 'Build only' }, ...((data?.publicationAvailable || data?.postBuildAvailable) ? [{ value: 'publish', label: 'Build and publish' }] : []), ...(data?.postBuildAvailable ? [{ value: 'deploy', label: 'Build, publish and deploy' }] : [])]} /></Field>
       {data?.postBuildAvailable && (form.mode === 'publish' || form.mode === 'deploy') && <Field label="Publication"><PillPicker ariaLabel="Publication" variant="field" disabled={busy} value={form.publicationMethod ?? 'destination'} onChange={value => setForm({...form,publicationMethod:value as 'destination'|'recipe'})} options={[...(data.publicationAvailable ? [{value:'destination',label:'Configured destination'}] : []),{value:'recipe',label:'Recipe function'}]} /></Field>}
       <Field label="Build environment"><Input value={form.environment ?? ''} placeholder="Project default" maxLength={128} pattern="[a-zA-Z0-9_.-]*" disabled={busy} onChange={event => setForm({ ...form, environment: event.target.value })} /></Field>
@@ -174,6 +178,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
       <Field label="Recipe"><Input value={form.recipe} required maxLength={1024} disabled={busy} onChange={event => setForm({ ...form, recipe: event.target.value })} /></Field>
       <Field label="Platform"><Input value={form.platform} required maxLength={128} disabled={busy} onChange={event => setForm({ ...form, platform: event.target.value })} /></Field>
       <Field label="Required checks"><Input value={checks} placeholder="test, lint" disabled={busy} onChange={event => setChecks(event.target.value)} /></Field>
+      {saveError && <p id={saveErrorId} role="alert" className="text-sm text-destructive">{saveError}</p>}
       <div className="settings-form-actions"><Button type="submit" size="sm" disabled={busy || !dirty}>Save settings</Button>{dirty && <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { setForm(editable(data?.configuration ?? null, !!data?.source)); setChecks(data?.configuration?.requiredChecks.join(', ') ?? 'test'); }}>Discard changes</Button>}</div>
     </form>}
     </> : selected ? <>

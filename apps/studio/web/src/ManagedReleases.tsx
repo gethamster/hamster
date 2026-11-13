@@ -20,8 +20,8 @@ import { changeLabels } from './change-labels.mjs';
 import { changeAction, loadChange, loadChanges, loadRecordedChanges, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
 import { releasesRoute } from './managed-releases';
 import './releases.css';
-import { isAccessRefusal, userMessage } from "./api-errors.mjs";
-import { toast } from "./components/ui/sonner";
+import { failedReadOutcome, isTransientError, userMessage } from "./api-errors.mjs";
+import { toast } from './components/ui/sonner';
 
 export function ManagedReleases(props: ProjectSettingsProps & { active?: boolean }) {
   const { session } = useAuth();
@@ -56,6 +56,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [detailError, setDetailError] = useState('');
+  const [uncertain, setUncertain] = useState('');
   const [warnings, setWarnings] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [rejecting, setRejecting] = useState(false);
@@ -70,16 +71,23 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   const refreshedAt = useRef(0);
   const currentReview = useRef({ active, selected });
   currentReview.current = { active, selected };
-  async function refresh(signal?: AbortSignal) {
-    if (pending.current) return;
+  // The polling closure keeps an old render's state; failures check what is on screen now.
+  const shown = useRef({ changes: false, detail });
+  shown.current = { changes: !loading && !loadError, detail };
+  const failedReview = useRef('');
+  // A person's reload that finds a poll in flight hands its report to that poll.
+  const startedRead = useRef(false);
+  async function refresh(started: boolean, signal?: AbortSignal) {
+    if (pending.current) { if (started) startedRead.current = true; return; }
     pending.current = true;
+    startedRead.current = started;
     const current = generation.current;
     try {
       const value = await loadChanges(orgId, projectId, signal);
       if (!alive.current || signal?.aborted || current !== generation.current) return;
       receivedChanges.current = true;
       refreshedAt.current = Date.now();
-      setChanges(value.changes); setWarnings(value.errors ?? []); setLoadError('');
+      setChanges(value.changes); setWarnings(value.errors ?? []); setLoadError(''); setUncertain('');
       // Keep an open review pinned to its exact revision even when the queue changes.
       const saved = frozen.current;
       if (saved && !['pending', 'available', 'draft'].includes(saved.state)) {
@@ -88,7 +96,8 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
       }
     } catch (failure) {
       if (!signal?.aborted && alive.current && current === generation.current) {
-        if (isAccessRefusal(failure)) {
+        const outcome = failedReadOutcome(failure, { shown: shown.current.changes, started: startedRead.current });
+        if (outcome === 'refused') {
           receivedChanges.current = true;
           setChanges([]);
           setWarnings([]);
@@ -96,7 +105,8 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           loadedReview.current = "";
           setDetail(null);
           setLoadError(userMessage(failure));
-        } else if (!receivedChanges.current) setLoadError(userMessage(failure));
+        } else if (outcome === 'in-place') setLoadError(userMessage(failure));
+        else if (outcome === 'toast') toast.error(userMessage(failure), { id: 'releases:changes' });
       }
     }
     finally { if (alive.current && current === generation.current) setLoading(false); if (current === generation.current) pending.current = false; }
@@ -128,7 +138,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           setLoading(false);
         }).catch(() => { /* The full list reports its own failure. */ });
       }
-      void refresh(controller.signal);
+      void refresh(false, controller.signal);
     };
     if (Date.now() - refreshedAt.current >= 5000) load();
     const timer = window.setInterval(load, 5000);
@@ -146,32 +156,42 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
       if (!controller.signal.aborted) { loadedReview.current = reviewKey; frozen.current = value; setDetail(value); }
     }).catch(failure => {
       if (controller.signal.aborted) return;
-      if (isAccessRefusal(failure)) { frozen.current = null; loadedReview.current = ""; setDetail(null); }
-      setDetailError(userMessage(failure));
+      // A repeat of a key that already failed is a tab return, not the person asking again.
+      const started = failedReview.current !== reviewKey;
+      failedReview.current = reviewKey;
+      const outcome = failedReadOutcome(failure, { shown: shown.current.detail, started });
+      if (outcome === 'refused') { frozen.current = null; loadedReview.current = ""; setDetail(null); setDetailError(userMessage(failure)); }
+      else if (outcome === 'in-place') setDetailError(userMessage(failure));
+      else if (outcome === 'toast') toast.error(userMessage(failure), { id: 'releases:detail' });
     });
     return () => controller.abort();
   }, [orgId, projectId, selected, detailCycle, active]);
   async function act(action: 'review' | 'approve' | 'reject') {
     if (!detail || busy) return;
-    setBusy(true);
+    setBusy(true); setUncertain('');
     try {
       const value = await changeAction(orgId, projectId, detail, action);
       if (!alive.current) return;
       if (currentReview.current.active && currentReview.current.selected === detail.id && releasesRoute(window.location.hash)) {
         frozen.current = value; setDetail(value);
         if (value.id !== selected) navigateReleases(projectId, { change: value.id, file: null });
-        await refresh();
+        await refresh(true);
       } else {
         refreshedAt.current = 0;
       }
-    } catch (failure) { if (alive.current) toast.error(userMessage(failure), { id: "releases:review" }); }
+    } catch (failure) {
+      if (!alive.current) return;
+      if (isTransientError(failure)) setUncertain(userMessage(failure));
+      else toast.error(userMessage(failure), { id: 'releases:review' });
+    }
     finally { if (alive.current) { setBusy(false); setRejecting(false); } }
   }
   const close = () => { setRejecting(false); navigateReleases(projectId, { change: null, file: null, imported: false }); };
   const updated = detail && changes.find(item => item.id === detail.id);
   const newerRevision = updated && (updated.headSha !== detail?.headSha || updated.baseSha !== detail?.baseSha);
   return <div className="release-workspace" aria-busy={busy}>
-    {loadError && <div role="alert" className="release-notice"><span>{loadError}</span>{!selected && <Button variant="outline" size="sm" onClick={() => void refresh()}>Try again</Button>}</div>}
+    {loadError && <div role="alert" className="release-notice"><span>{loadError}</span>{!selected && <Button variant="outline" size="sm" onClick={() => void refresh(true)}>Try again</Button>}</div>}
+    {uncertain && <div role="alert" className="release-notice"><span>{uncertain}</span></div>}
     {warnings.map((warning, i) => <p role="status" key={i} className="text-sm text-muted-foreground">{warning}</p>)}
     {imported ? <ImportedSourceReview org={orgId} project={projectId} onClose={close} />
       : selected ? detail ? <section className="release-detail" aria-label="Change review">
@@ -205,7 +225,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         {detail.state === 'rejected' ? <p role="status" className="text-sm text-muted-foreground">Rejected. Studio retired {detail.branch}.</p>
           : <ReleaseDiff change={detail} file={file} onFile={path => navigateReleases(projectId, { file: path })} />}
       </section> : <><div className="flex items-center justify-between"><StatusRegion className="text-sm text-muted-foreground">{detailError && 'Review unavailable.'}</StatusRegion><Button variant="ghost" size="icon-sm" aria-label="Close review" disabled={busy} onClick={close}><X size={16} /></Button></div>
-        {!detailError && !loadError && <LoadingPulse label="Loading review…" />}</>
+        {detailError ? <div role="alert" className="release-notice"><span>{detailError}</span></div> : !loadError && <LoadingPulse label="Loading review…" />}</>
       : null}
     <div hidden={!!selected || imported}>
       <ChangeCollection changes={changes} loading={loading} error={!!loadError} projectId={projectId} orgId={orgId}

@@ -9,7 +9,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { DividedList } from './components/DividedList';
 import { LoadingPulse } from './components/LoadingPulse';
 import { EvidenceDisclosure } from './components/EvidenceDisclosure';
-import { isAccessRefusal, userMessage } from "./api-errors.mjs";
+import { failedReadOutcome, userMessage } from "./api-errors.mjs";
+import { toast } from './components/ui/sonner';
 type Component = { id: string; version: string; sourceCommit: string; artifacts: { target: string; sha256: string; version?: string; sourceCommit?: string }[] };
 type Track = { id: string; digest: string; releaseId: string; generation: number; components: Component[]; targets: string[]; featureFlags: Record<string, boolean> };
 type Promotion = { id: string; source: string; destination: string; state: string; reason?: string; updatedAt?: string; at?: string };
@@ -25,16 +26,16 @@ export function SystemReleaseTracks({ selected, onSelect, active: visible = true
  const pending=useRef(false), generation=useRef(0), refreshedAt=useRef(0);
  // The polling closure keeps an old render's state; failures check what is on screen now.
  const shown=useRef(data); shown.current=data;
- async function refresh(signal?:AbortSignal) {
+ async function refresh(started:boolean,signal?:AbortSignal) {
   if(pending.current)return;pending.current=true;setBusy(true);const current=++generation.current;
   try {const value=await request<Overview>('/api/v1/system/releases',{signal});if(current===generation.current&&!signal?.aborted){setData(value);setError('');refreshedAt.current=Date.now()}}
-  catch(failure){if(current===generation.current&&!signal?.aborted){if(isAccessRefusal(failure)){setData(null);setError(userMessage(failure))}else if(!shown.current)setError(userMessage(failure))}}
+  catch(failure){if(current===generation.current&&!signal?.aborted){const outcome=failedReadOutcome(failure,{shown:!!shown.current,started});if(outcome==='refused'){setData(null);setError(userMessage(failure))}else if(outcome==='in-place')setError(userMessage(failure));else if(outcome==='toast')toast.error(userMessage(failure),{id:'tracks:load'})}}
   finally{if(current===generation.current){pending.current=false;setBusy(false)}}
  }
  useEffect(() => {
   if (!visible) { setBusy(false); return; }
   const controller = new AbortController();
-  const poll = () => { if (!document.hidden) void refresh(controller.signal); };
+  const poll = () => { if (!document.hidden) void refresh(false, controller.signal); };
   if (Date.now() - refreshedAt.current >= 10000) poll();
   const timer = window.setInterval(poll, 10000);
   document.addEventListener('visibilitychange', poll);
@@ -52,7 +53,7 @@ export function SystemReleaseTracks({ selected, onSelect, active: visible = true
  const removed=previous?.components.filter(component=>!active?.components.some(current=>current.id===component.id))??[];
  return <div className="release-workspace" aria-busy={busy}>
   {data?.policy==='automatic'&&<p className="text-sm text-muted-foreground">Automatic promotion</p>}
-  {error&&<div role="alert" className="release-notice"><span>{error}</span><Button variant="outline" size="sm" disabled={busy} onClick={()=>void refresh()}>Try again</Button></div>}
+  {error&&<div role="alert" className="release-notice"><span>{error}</span><Button variant="outline" size="sm" disabled={busy} onClick={()=>void refresh(true)}>Try again</Button></div>}
   {!data&&!error&&<LoadingPulse label="Loading tracks…" />}
   {data&&!data.available&&<EmptyList message="System tracks aren’t connected to this installation."/>}
   {data?.available&&<>
