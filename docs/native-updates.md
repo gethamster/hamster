@@ -57,7 +57,7 @@ initial installer and trusted verification key. Selecting `system-helper` also
 atomically replaces the root CLI from the verified artifact; host protocol
 compatibility remains required.
 
-`system update` follows the configured stable channel. `--version RELEASE_ID` selects an immutable release for planning or applying. Automatic application refuses a generation downgrade; use the compatible rollback operation to restore the previous selection. A component or dependency selector changes only that artifact and its affected services. Incompatible global configuration changes require a complete release or an explicit migration.
+`system update` follows the configured stable channel. `--version RELEASE_ID` selects an immutable release for planning or applying. Automatic application refuses a generation downgrade; use the compatible rollback operation to restore the previous selection. A component or dependency selector changes only that artifact and its affected services. An update that leaves Studio running keeps Studio's platform-telemetry settings, and Studio receives current ones when an update next restarts it. Incompatible global configuration changes require a complete release or an explicit migration.
 
 Pinning saves an artifact-to-release selection; the next reconciliation applies it after verification. Other artifacts continue to follow the channel. A local CLI pin takes precedence over the dashboard's desired pin for the same artifact, until explicitly unpinned. Pins survive reboot and VM replacement. Composing releases requires matching dependency order and global configuration, intersecting schema ranges, and a consistent authored owner. An incompatible combination stays held.
 

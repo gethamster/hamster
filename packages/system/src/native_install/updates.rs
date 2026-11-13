@@ -122,7 +122,7 @@ pub(crate) fn sign_in_hold(
     )?;
     let waiting = now < since + LONGEST_SIGN_IN_HOLD;
     Ok(waiting.then(|| {
-        "A provider sign-in is in progress in Studio. The update continues when it finishes, within 10 minutes.".into()
+        "A provider sign-in is in progress in Studio, so the update did not start. It can run when the sign-in finishes, or within 10 minutes at the latest.".into()
     }))
 }
 
@@ -392,6 +392,18 @@ pub(crate) fn transition(
     let original = RenderBackup::capture(&state)?;
     let rendered = (|| -> Result<()> {
         configure::render(&mut next, &options, &state)?;
+        // Studio keeps the telemetry settings it started with until an update restarts it.
+        if !services.iter().any(|name| name == "studio")
+            && let Some(studio) = next.profile.services.get_mut("studio")
+            && let Some(recorded) = previous.catalog.profile.services.get("studio")
+        {
+            for key in configure::STUDIO_PLATFORM_TELEMETRY {
+                match recorded.environment.get(key) {
+                    Some(value) => studio.environment.insert(key.into(), value.clone()),
+                    None => studio.environment.remove(key),
+                };
+            }
+        }
         for (name, service) in &next.profile.services {
             if !selected.contains(name) {
                 ensure!(
