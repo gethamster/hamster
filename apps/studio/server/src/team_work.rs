@@ -227,9 +227,19 @@ pub(crate) async fn status_with(
             execution,
         },
     };
+    let (mut attentions, mut activities) = {
+        let mut conn = state.pool.acquire().await?;
+        attention::projections_in_tx(&mut conn, &[thread], actor).await?
+    };
     let attention = crate::workspace::thread_attention(
-        attention::attention(state, thread, actor).await?,
+        attentions.remove(&thread),
         view.phase,
+        view.execution,
+        view.source_access,
+        view.asked,
+    );
+    let activity = attention::project_activity(
+        activities.remove(&thread),
         view.execution,
         view.source_access,
         view.asked,
@@ -259,7 +269,7 @@ pub(crate) async fn status_with(
         .as_ref()
         .is_some_and(|r| r.get::<String, _>("state") == "stopped");
     Ok(
-        json!({"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r|json!({"state":if r.get::<Option<String>,_>("answer").is_some() { "answered" } else if stopped { "withdrawn" } else { "pending" },"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"waitForAnswer":r.get::<bool,_>("wait_for_answer"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
+        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r|json!({"state":if r.get::<Option<String>,_>("answer").is_some() { "answered" } else if stopped { "withdrawn" } else { "pending" },"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"waitForAnswer":r.get::<bool,_>("wait_for_answer"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
     )
 }
 /// How long `team.get` waits for the thread's source change, as Releases waits for a branch.

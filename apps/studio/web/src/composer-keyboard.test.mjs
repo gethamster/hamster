@@ -35,3 +35,14 @@ test("mention handlers can consume Enter without sending the message", () => {
     false,
   );
 });
+
+test("stoppable work blocks plain Enter regardless of draft content", () => {
+  const enter = { key: "Enter", defaultPrevented: false, shiftKey: false, isComposing: false };
+  for (const value of ["", "   ", "Keep this draft"]) {
+    assert.equal(shouldSubmitOnEnter(enter, value, true), false);
+    assert.equal(shouldSubmitOnEnter({ ...enter, shiftKey: true }, value, true), false);
+    assert.equal(shouldSubmitOnEnter({ ...enter, defaultPrevented: true }, value, true), false);
+  }
+  assert.equal(shouldSubmitOnEnter(enter, "Send after stopping", false), true);
+  assert.equal(shouldSubmitOnEnter(enter, "Existing two-argument caller"), true);
+});

@@ -3,6 +3,7 @@ import { ArrowUpRight, X } from "lucide-react";
 import { apiSession, ApiError, operationId, post } from "./api";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { Button, buttonVariants } from "./components/ui/button";
+import { toast } from "./components/ui/sonner";
 import { SignalResults } from "./SignalResults";
 import { metricKey, metricSelection, signalLabel, signalsHash } from "./signals.mjs";
 import { useSignalRead } from "./signals-requests";
@@ -40,14 +41,14 @@ export function SignalSuggestions({ base, project, queued, onClose, onFocus }: {
 }) {
   const data = useSignalRead<{ items: SignalSuggestion[] }>(`${base}/suggestions`, 4000);
   const items = data.data?.items ?? [];
-  const visible = queued && !items.some(item => item.id === queued.id) ? [queued, ...items] : items;
+  const visible = data.refused ? [] : queued && !items.some(item => item.id === queued.id) ? [queued, ...items] : items;
   return <section className="signal-detail" aria-label="Suggested Threads">
     <PanelContentHeader title={<h2 className="panel-title-typography" tabIndex={-1} ref={element => { if (element && onFocus) { element.focus({ preventScroll: true }); onFocus(); } }}>Suggested Threads</h2>}
       actions={<Button variant="ghost" size="icon-sm" aria-label="Close suggested Threads" onClick={onClose}><X aria-hidden="true" /></Button>} />
     <SignalResults loading={data.loading && !visible.length} error={data.error} refresh={data.refresh}
       empty={data.data && !visible.length ? "No suggested Threads yet." : undefined}>
       {visible.length > 0 && <ul className="signal-suggestions" aria-label="Thread suggestions">
-        {visible.map(item => <Suggestion key={item.id} item={item} project={project} base={base} onChanged={data.refresh} />)}
+        {visible.map(item => <Suggestion key={item.id} item={item} project={project} base={base} onChanged={() => data.refreshAfter("Thread started, but the latest suggestions could not be loaded. Refresh to see them.")} />)}
       </ul>}
     </SignalResults>
   </section>;
@@ -61,7 +62,6 @@ function Suggestion({ item, base, project, onChanged }: {
 }) {
   const [started, setStarted] = useState<SignalSuggestion>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const active = useRef(false);
   const display = started ?? item;
   const evidence = evidenceLink(display, project);
@@ -70,13 +70,13 @@ function Suggestion({ item, base, project, onChanged }: {
     if (active.current) return;
     active.current = true;
     setBusy(true);
-    setError("");
     try {
       const next = await signalMutation<SignalSuggestion>(`${base}/suggestions/${encodeURIComponent(item.id)}/start`, {});
+      toast.dismiss("signals:start-thread");
       setStarted(next);
       onChanged();
     } catch (cause) {
-      setError(userMessage(cause));
+      toast.error(userMessage(cause), { id: "signals:start-thread" });
     } finally {
       active.current = false;
       setBusy(false);
@@ -87,7 +87,6 @@ function Suggestion({ item, base, project, onChanged }: {
     <h3>{display.title || `${signalLabel(display.kind)} investigation`}</h3>
     <p className="signal-evidence">{[signalLabel(display.kind), suggestionLabels[display.status] ?? signalLabel(display.status)].filter(Boolean).join(" · ")}</p>
     {display.summary && <p>{display.summary}</p>}
-    {error && <p role="alert" className="text-destructive">{error}</p>}
     <div className="flex flex-wrap gap-2">
       {display.thread_id && <a className={buttonVariants({ size: "sm", variant: "outline" })} href={`#thread=${encodeURIComponent(display.thread_id)}`}>Open Thread <ArrowUpRight aria-hidden="true" /></a>}
       {display.status === "suggested" && <Button size="sm" disabled={busy} onClick={() => void start()}>{busy ? "Starting…" : "Start Thread"}</Button>}

@@ -1697,6 +1697,85 @@ async fn covered_projects(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_message_names_its_project_by_the_prefix_read_projects_gives() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_message_prefix", message_prefix).await
+}
+
+/// A message's `sentIn.path` reads grantors in the message's project, through the MCP route,
+/// from a connection that covers that project; from one that does not, it is refused.
+async fn message_prefix(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{grantor_actor, member, state_for};
+    let state = state_for(pool.clone()).await?;
+    let owner = member(&state, "Owner").await?;
+    let api = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'API','api')")
+        .bind(api)
+        .bind(owner.org_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(api).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
+    let in_api = Grant {
+        project_id: api,
+        ..owner.clone()
+    };
+    let sender = grantor_actor(&state, &in_api, "Sam", &[("Editor", false, api)]).await?;
+    let message: uuid::Uuid = sqlx::query_scalar("INSERT INTO team_messages(org_id,project_id,sender_id,body,operation_id,digest) VALUES($1,$2,$3,'I need approve in API.','ask',$4) RETURNING id")
+        .bind(owner.org_id).bind(api).bind(sender.actor_id).bind("0".repeat(64)).fetch_one(&pool).await?;
+    sqlx::query("INSERT INTO team_message_recipients(message_id,recipient_id) VALUES($1,$2)")
+        .bind(message)
+        .bind(owner.actor_id)
+        .execute(&pool)
+        .await?;
+    let call = |arguments: Value| {
+        let (state, grant) = (state.clone(), owner.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), "read", arguments).await?;
+            anyhow::Ok(response["result"].clone())
+        }
+    };
+
+    let read = call(json!({"path":format!("messages/{message}")})).await?;
+    let prefix = read["structuredContent"]["sentIn"]["path"].as_str().unwrap().to_owned();
+    assert_eq!(prefix, "projects/api/", "{read}");
+    let grantors = json!({"path":format!("{prefix}teammates?grantors=approve")});
+
+    // The receiver's connection covers only its home project: the prefix is refused, with the
+    // person's next step.
+    let uncovered = call(grantors.clone()).await?;
+    let error = &uncovered["structuredContent"]["error"];
+    assert_eq!(uncovered["isError"], true, "{uncovered}");
+    assert_eq!(error["code"], "not_found", "{uncovered}");
+    assert_eq!(error["message"], "This connection covers no project api.");
+    assert!(
+        error["recovery"]
+            .as_str()
+            .unwrap()
+            .ends_with("/#settings/agents."),
+        "{uncovered}"
+    );
+
+    // Covered, the same prefix answers for the sender's project, not the home one.
+    sqlx::query(
+        "INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)",
+    )
+    .bind(owner.id)
+    .bind(owner.org_id)
+    .bind(api)
+    .execute(&pool)
+    .await?;
+    let covered = call(grantors).await?;
+    assert_eq!(covered["isError"], false, "{covered}");
+    assert_eq!(covered["structuredContent"]["project"]["path"], "projects/api/", "{covered}");
+    assert_eq!(covered["structuredContent"]["you"]["grant"]["resource"]["id"], json!(api), "{covered}");
+    let home = call(json!({"path":"teammates?grantors=approve"})).await?;
+    assert_eq!(home["structuredContent"]["you"]["grant"]["resource"]["id"], json!(owner.project_id), "{home}");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_paths_run_their_studio_operations_under_the_grant() -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_crud_tools", crud_paths).await
 }
