@@ -2,7 +2,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     path::PathBuf,
 };
-use system_model_broker::{Broker, Config};
+use system_model_broker::Broker;
 use system_service_lifecycle::{
     listener,
     shutdown::{self, Shutdown},
@@ -11,11 +11,12 @@ use system_service_lifecycle::{
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // Warnings and errors go to standard error unless `RUST_LOG` says otherwise. Without
-    // a subscriber the broker's warnings (a stream that ended early, accounting that
-    // needs reconciliation) were dropped.
+    // Warnings and errors go to standard error unless `RUST_LOG` says otherwise, and so
+    // does the broker's own line for each configuration it loads. Without a subscriber the
+    // broker's warnings (a stream that ended early, accounting that needs reconciliation)
+    // were dropped.
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,system_model_broker=info"));
     let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(false)
@@ -32,12 +33,14 @@ async fn main() -> anyhow::Result<()> {
     let port: u16 = std::env::var("MODEL_BROKER_BIND_PORT")
         .unwrap_or_else(|_| "8080".to_owned())
         .parse()?;
-    let app = Broker::new(Config::read(&path)?)?
-        .router()
-        .merge(version::route(version::Version::of(
-            "model-broker",
-            option_env!("GIT_SHA"),
-        )));
+    // A rejected configuration refuses start. Once running, the broker loads a changed
+    // file without a restart and keeps the last good one when a file is rejected.
+    let broker = Broker::load(&path)?;
+    broker.watch(path);
+    let app = broker.router().merge(version::route(version::Version::of(
+        "model-broker",
+        option_env!("GIT_SHA"),
+    )));
     // A release starts the next broker on this port before it stops this one, and stops
     // this one with SIGTERM: calls in progress finish, inside the grace period.
     let shutdown = Shutdown::on_signal()?;

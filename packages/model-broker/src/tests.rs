@@ -1,3 +1,4 @@
+use super::config::Config;
 use super::*;
 use serde_json::json;
 
@@ -81,12 +82,15 @@ impl Fixture {
                 endpoint: format!("{}/v1/responses", upstream.uri()),
             }],
             capacity: Arc::new(tokio::sync::Semaphore::new(4)),
-            rate: tokio::sync::Mutex::new(Vec::new()),
+            rate: Default::default(),
         };
         Self {
             broker: Broker {
                 telemetry: Default::default(),
-                tenants: Arc::new(vec![Arc::new(tenant)]),
+                table: Arc::new(std::sync::RwLock::new(Arc::new(super::config::Table {
+                    sha256: String::new(),
+                    tenants: vec![Arc::new(tenant)],
+                }))),
                 client: reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
                     .build()
@@ -125,7 +129,7 @@ impl Fixture {
             .await;
     }
     fn request(&self) -> Request<Body> {
-        Request::post("/openai/v1/responses").header("authorization","Bearer opaque-permit").header("x-model-service-authorization",format!("Bearer {}","a".repeat(64))).header("content-type","application/json").body(Body::from(json!({"model":"gpt-test","input":"hello","stream":true,"max_output_tokens":12,"store":false}).to_string())).unwrap()
+        request_as("one")
     }
     /// The settlement the broker posted for this fixture's call. A relayed body settles in
     /// the relay's own task after the body ends, so this waits for that request. A test
@@ -151,6 +155,12 @@ impl Fixture {
         .await
         .expect("the broker settled the call")
     }
+}
+
+/// The only tenant of a fixture's broker, to change before the broker serves a request.
+fn only_tenant(broker: &mut Broker) -> &mut super::config::Tenant {
+    let table = Arc::get_mut(&mut broker.table).unwrap().get_mut().unwrap();
+    Arc::get_mut(&mut Arc::get_mut(table).unwrap().tenants[0]).unwrap()
 }
 
 /// A local address nothing listens on, so a connection to it is refused. It is fixed and
@@ -331,8 +341,7 @@ async fn studio_down_during_claim_is_unavailable_and_a_refusal_or_late_reply_is_
             // A port nothing listens on refuses the connection, as Studio's proxy did
             // mid-restart.
             Studio::RefusesConnection => {
-                let tenants = Arc::get_mut(&mut f.broker.tenants).unwrap();
-                Arc::get_mut(&mut tenants[0]).unwrap().authority.base = format!("http://{REFUSED}");
+                only_tenant(&mut f.broker).authority.base = format!("http://{REFUSED}");
                 "Studio refuses the connection".to_owned()
             }
         };
@@ -381,7 +390,7 @@ async fn billing_down_after_the_claim_is_unavailable_and_a_refusal_is_payment_re
             ),
         };
         let outbox = tempfile::tempdir().unwrap();
-        let tenant = Arc::get_mut(&mut Arc::get_mut(&mut f.broker.tenants).unwrap()[0]).unwrap();
+        let tenant = only_tenant(&mut f.broker);
         tenant.connections[0].platform_funded = true;
         tenant.billing = Some(Arc::new(super::billing::Billing {
             authority: super::authority::Authority {
@@ -389,10 +398,10 @@ async fn billing_down_after_the_claim_is_unavailable_and_a_refusal_is_payment_re
                 base,
                 token: zeroize::Zeroizing::new("billing-only".to_owned()),
             },
-            outbox: super::outbox::Outbox::at(
+            outbox: Arc::new(super::outbox::Outbox::at(
                 outbox.path().to_path_buf(),
                 super::outbox::Settled::Archive,
-            ),
+            )),
         }));
         f.claim(f.lease()).await;
         Mock::given(path("/internal/models/complete"))
@@ -508,13 +517,11 @@ async fn only_a_send_the_provider_may_have_received_is_marked_outcome_unknown() 
                 "provider answers 200 without an event stream".to_owned()
             }
             Provider::DropsTheRequest => {
-                let tenants = Arc::get_mut(&mut f.broker.tenants).unwrap();
-                Arc::get_mut(&mut tenants[0]).unwrap().connections[0].endpoint = silent.clone();
+                only_tenant(&mut f.broker).connections[0].endpoint = silent.clone();
                 "provider drops the request".to_owned()
             }
             Provider::RefusesConnection => {
-                let tenants = Arc::get_mut(&mut f.broker.tenants).unwrap();
-                Arc::get_mut(&mut tenants[0]).unwrap().connections[0].endpoint =
+                only_tenant(&mut f.broker).connections[0].endpoint =
                     format!("http://{REFUSED}/v1/responses");
                 "provider refuses the connection".to_owned()
             }
@@ -720,10 +727,10 @@ fn enrollment_is_operator_bound_and_authority_credentials_are_separate() {
     std::fs::write(file.path(), "b".repeat(64)).unwrap();
     let valid = config_value(file.path());
     let config: Config = serde_json::from_value(valid.clone()).unwrap();
-    assert_eq!(config.build().unwrap().len(), 1);
+    assert_eq!(config.build(&[]).unwrap().len(), 1);
     std::fs::write(file.path(), "a".repeat(64)).unwrap();
     let config: Config = serde_json::from_value(valid.clone()).unwrap();
-    assert!(config.build().is_err());
+    assert!(config.build(&[]).is_err());
     std::fs::write(file.path(), "b".repeat(64)).unwrap();
     for patch in [
         json!({"revision":0}),
@@ -738,7 +745,7 @@ fn enrollment_is_operator_bound_and_authority_credentials_are_separate() {
         assert!(
             serde_json::from_value::<Config>(value)
                 .unwrap()
-                .build()
+                .build(&[])
                 .is_err()
         );
     }
@@ -756,22 +763,24 @@ fn enrollment_is_operator_bound_and_authority_credentials_are_separate() {
     assert!(
         serde_json::from_value::<Config>(value)
             .unwrap()
-            .build()
+            .build(&[])
             .is_err()
     );
 }
 
 #[tokio::test]
 async fn pending_platform_starts_dark_and_readiness_never_advertises_activation() {
-    let config:Config=serde_json::from_value(json!({"google_subject":"103490330938874148670","google_email":"platform@project.iam.gserviceaccount.com","tenants":[]})).unwrap();
-    let broker = Broker::new(config).unwrap();
-    let response = broker
-        .clone()
-        .router()
-        .oneshot(Request::get("/readyz").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let directory = tempfile::tempdir().unwrap();
+    let path = write_config(directory.path(), &tenants_config(directory.path(), &[]));
+    let broker = Broker::load(&path).unwrap();
+    // Not ready, and the body still names the configuration that is loaded.
+    assert_eq!(
+        readiness(&broker).await,
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"configuration_sha256": digest(&path)})
+        )
+    );
     let response = broker
         .router()
         .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
@@ -797,7 +806,7 @@ fn private_configuration_rejects_symlinks_shared_files_and_oversize_reads() {
     let file = directory.path().join("config.json");
     std::fs::write(&file, "{}").unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(Config::read(&file).is_err());
+    assert!(super::config::read(&file).is_err());
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(super::config::private_file(&file, 1).is_err());
     let link = directory.path().join("symlink");
@@ -966,10 +975,7 @@ async fn revocation_closes_a_stalled_established_stream() {
     let task = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    Arc::get_mut(&mut Arc::get_mut(&mut f.broker.tenants).unwrap()[0])
-        .unwrap()
-        .connections[0]
-        .endpoint = format!("http://{address}/v1/responses");
+    only_tenant(&mut f.broker).connections[0].endpoint = format!("http://{address}/v1/responses");
     let response = f
         .broker
         .clone()
@@ -1007,10 +1013,7 @@ async fn dropping_an_unread_backpressured_body_cancels_and_settles() {
     let task = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    Arc::get_mut(&mut Arc::get_mut(&mut f.broker.tenants).unwrap()[0])
-        .unwrap()
-        .connections[0]
-        .endpoint = format!("http://{address}/v1/responses");
+    only_tenant(&mut f.broker).connections[0].endpoint = format!("http://{address}/v1/responses");
     let response = f
         .broker
         .clone()
@@ -1049,7 +1052,7 @@ async fn google_stream_uses_tenant_permit_and_settles_every_finish_with_its_usag
         "CONTINUATION",
     ] {
         let mut f = Fixture::new().await;
-        let tenant = Arc::get_mut(&mut Arc::get_mut(&mut f.broker.tenants).unwrap()[0]).unwrap();
+        let tenant = only_tenant(&mut f.broker);
         tenant.connections[0].route = "google.vertex.chat";
         tenant.connections[0].models = vec!["gemini-4-argon".into()];
         tenant.connections[0].endpoint = f.upstream.uri();
@@ -1160,10 +1163,10 @@ async fn local_dashboard_records_only_verified_platform_usage() {
         let url = url::Url::parse(&config.url).unwrap();
         assert!(matches!(url.host_str(), Some("localhost" | "127.0.0.1")));
         let outbox = config.outbox_dir.clone();
-        let tenant = Arc::get_mut(&mut Arc::get_mut(&mut f.broker.tenants).unwrap()[0]).unwrap();
+        let tenant = only_tenant(&mut f.broker);
         tenant.id = resource.clone();
         tenant.connections[0].platform_funded = platform_funded;
-        tenant.billing = Some(config.build().unwrap());
+        tenant.billing = Some(config.build(None).unwrap());
         let mut lease = f.lease();
         lease["tenant_id"] = json!(resource);
         f.claim(lease).await;
@@ -1276,8 +1279,7 @@ fn chat_requests_are_stateless_capped_and_meter_terminal_usage() {
 #[tokio::test]
 async fn chat_route_forwards_the_host_credential_and_settles_usage() {
     let mut fixture = Fixture::new().await;
-    let broker_tenant = Arc::get_mut(&mut fixture.broker.tenants).unwrap();
-    let tenant = Arc::get_mut(&mut broker_tenant[0]).unwrap();
+    let tenant = only_tenant(&mut fixture.broker);
     let connection = &mut tenant.connections[0];
     connection.route = "openrouter.chat";
     connection.models = vec!["particle-ai/particle-1".into()];
@@ -1314,10 +1316,8 @@ async fn chat_route_forwards_the_host_credential_and_settles_usage() {
 #[tokio::test]
 async fn selected_credential_owner_does_not_bill_colliding_platform_uuid() {
     let mut fixture = Fixture::new().await;
-    let tenants = Arc::get_mut(&mut fixture.broker.tenants).unwrap();
-    let tenant = Arc::get_mut(&mut tenants[0]).unwrap();
-    tenant.connections[0].platform_funded = true;
-    let tenant = fixture.broker.tenants[0].clone();
+    only_tenant(&mut fixture.broker).connections[0].platform_funded = true;
+    let tenant = fixture.broker.table().tenants[0].clone();
     let mut lease: contract::Lease = serde_json::from_value(fixture.lease()).unwrap();
     assert!(stream::platform_funded(&tenant, &lease));
     lease.selected_provider = true;
@@ -1327,8 +1327,7 @@ async fn selected_credential_owner_does_not_bill_colliding_platform_uuid() {
 #[tokio::test]
 async fn selected_anthropic_key_uses_api_key_header() {
     let mut fixture = Fixture::new().await;
-    let tenants = Arc::get_mut(&mut fixture.broker.tenants).unwrap();
-    let tenant = Arc::get_mut(&mut tenants[0]).unwrap();
+    let tenant = only_tenant(&mut fixture.broker);
     let connection = &mut tenant.connections[0];
     connection.route = "anthropic.messages";
     connection.models = vec!["claude-test".into()];
@@ -1360,4 +1359,452 @@ async fn selected_anthropic_key_uses_api_key_header() {
     assert_eq!(response.status(), StatusCode::OK);
     to_bytes(response.into_body(), 4096).await.unwrap();
     assert_eq!(fixture.receipt().await["outcome"], "completed");
+}
+
+/// The tenant model ingress credential of tenant `id` in these configurations.
+fn ingress(id: &str) -> String {
+    match id {
+        "one" => "a",
+        "two" => "c",
+        _ => "d",
+    }
+    .repeat(64)
+}
+
+/// Writes `bytes` as the private file `path`, replacing it whole.
+fn write_private(path: &std::path::Path, bytes: &[u8]) {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let temporary = path.with_extension("tmp");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)
+        .unwrap()
+        .write_all(bytes)
+        .unwrap();
+    std::fs::rename(temporary, path).unwrap();
+}
+
+/// A configuration of `tenants`, each with its own authority file in `directory`. Each
+/// tenant's Studio is a closed local port: a request its binding admits gets 503, and
+/// nothing leaves this host.
+fn tenants_config(directory: &std::path::Path, tenants: &[&str]) -> serde_json::Value {
+    let mut config = config_value(std::path::Path::new("/unused"));
+    let template = config["tenants"][0].take();
+    config["tenants"] = tenants
+        .iter()
+        .map(|id| {
+            let authority = directory.join(format!("{id}.authority"));
+            write_private(
+                &authority,
+                format!("{id}-studio-authority-{}", "x".repeat(32)).as_bytes(),
+            );
+            let mut tenant = template.clone();
+            tenant["tenant_id"] = json!(id);
+            tenant["ingress_token_sha256"] =
+                json!(hex::encode(sha2::Sha256::digest(ingress(id).as_bytes())));
+            tenant["studio_url"] = json!(format!("https://{REFUSED}/"));
+            tenant["studio_authority_file"] = json!(authority);
+            tenant["connections"][0]["federation"]["tenant"] = json!(id);
+            tenant
+        })
+        .collect();
+    config
+}
+
+/// Writes `config` as the broker's configuration file in `directory`.
+fn write_config(directory: &std::path::Path, config: &serde_json::Value) -> std::path::PathBuf {
+    let path = directory.join("config.json");
+    write_private(&path, &serde_json::to_vec(config).unwrap());
+    path
+}
+
+/// The SHA-256 of the file at `path`, in lowercase hex.
+fn digest(path: &std::path::Path) -> String {
+    hex::encode(sha2::Sha256::digest(std::fs::read(path).unwrap()))
+}
+
+/// A model call from tenant `id`, with a call permit.
+fn request_as(id: &str) -> Request<Body> {
+    Request::post("/openai/v1/responses")
+        .header("authorization", "Bearer opaque-permit")
+        .header("x-model-service-authorization", format!("Bearer {}", ingress(id)))
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"model":"gpt-test","input":"hello","stream":true,"max_output_tokens":12,"store":false}).to_string()))
+        .unwrap()
+}
+
+async fn status(broker: &Broker, request: Request<Body>) -> StatusCode {
+    broker
+        .clone()
+        .router()
+        .oneshot(request)
+        .await
+        .unwrap()
+        .status()
+}
+
+async fn readiness(broker: &Broker) -> (StatusCode, serde_json::Value) {
+    let response = broker
+        .clone()
+        .router()
+        .oneshot(Request::get("/readyz").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1024).await.unwrap();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+const DELTA: &str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n";
+
+/// Admits a call from the fixture's tenant "one", loads a file of `tenants` while the
+/// call's response streams, then lets the provider finish. The call streams to its end
+/// and settles with the binding it was admitted with: the fixture's Studio, which the
+/// file does not name.
+async fn reload_during_a_call(tenants: &[&str]) -> (Fixture, tempfile::TempDir) {
+    let mut f = Fixture::new().await;
+    f.claim(f.lease()).await;
+    f.completion().await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let held = release.clone();
+    let app = axum::Router::new().route(
+        "/v1/responses",
+        axum::routing::post(move || {
+            let held = held.clone();
+            async move {
+                let stream = async_stream::stream! {
+                    yield Ok::<_, std::io::Error>(bytes::Bytes::from_static(DELTA.as_bytes()));
+                    held.notified().await;
+                    yield Ok(bytes::Bytes::from_static(TERMINAL.as_bytes()));
+                };
+                (
+                    [("content-type", "text/event-stream")],
+                    Body::from_stream(stream),
+                )
+            }
+        }),
+    );
+    let provider = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    only_tenant(&mut f.broker).connections[0].endpoint = format!("http://{address}/v1/responses");
+    let response = f
+        .broker
+        .clone()
+        .router()
+        .oneshot(f.request())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let directory = tempfile::tempdir().unwrap();
+    let path = write_config(directory.path(), &tenants_config(directory.path(), tenants));
+    f.broker.reload(&path, &mut String::new());
+    release.notify_one();
+    assert_eq!(
+        to_bytes(response.into_body(), 8192).await.unwrap(),
+        format!("{DELTA}{TERMINAL}")
+    );
+    assert_eq!(f.receipt().await["outcome"], "completed");
+    provider.abort();
+    (f, directory)
+}
+
+async fn claims(f: &Fixture) -> usize {
+    f.studio
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/internal/models/claim")
+        .count()
+}
+
+#[tokio::test]
+async fn a_changed_valid_file_is_loaded_without_a_restart_and_spares_the_call_in_progress() {
+    let (f, _directory) = reload_during_a_call(&["one", "two"]).await;
+    // The new table admits both tenants, each with its new binding: a Studio that refuses
+    // the connection.
+    assert_eq!(
+        status(&f.broker, request_as("one")).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        status(&f.broker, request_as("two")).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(claims(&f).await, 1);
+}
+
+#[tokio::test]
+async fn a_removed_tenant_finishes_its_call_in_progress_and_is_unknown_after() {
+    let (f, _directory) = reload_during_a_call(&["two"]).await;
+    assert_eq!(
+        status(&f.broker, request_as("one")).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        status(&f.broker, request_as("two")).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(claims(&f).await, 1);
+}
+
+/// Collects what the broker logs on this thread while it lives.
+struct Logs {
+    written: Arc<std::sync::Mutex<Vec<u8>>>,
+    _guard: tracing::subscriber::DefaultGuard,
+}
+struct LogWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl Logs {
+    fn capture() -> Self {
+        let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = written.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || LogWriter(writer.clone()))
+            .finish();
+        Self {
+            written,
+            _guard: tracing::subscriber::set_default(subscriber),
+        }
+    }
+    fn lines(&self, message: &str) -> Vec<String> {
+        String::from_utf8(self.written.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains(message))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_file_keeps_the_running_table_and_is_logged_once_per_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = write_config(
+        directory.path(),
+        &tenants_config(directory.path(), &["one"]),
+    );
+    let loaded = digest(&path);
+    let broker = Broker::load(&path).unwrap();
+    let mut seen = loaded.clone();
+    let logs = Logs::capture();
+    // The file adds tenant "two" but names tenant "one" twice: the whole file is refused.
+    let mut config = tenants_config(directory.path(), &["one", "two"]);
+    let one = config["tenants"][0].clone();
+    config["tenants"].as_array_mut().unwrap().push(one);
+    write_config(directory.path(), &config);
+    let duplicate = digest(&path);
+    for _ in 0..3 {
+        broker.reload(&path, &mut seen);
+    }
+    assert_eq!(
+        readiness(&broker).await,
+        (StatusCode::OK, json!({"configuration_sha256": loaded}))
+    );
+    assert_eq!(
+        status(&broker, request_as("one")).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        status(&broker, request_as("two")).await,
+        StatusCode::UNAUTHORIZED
+    );
+    // Another rejected file is logged once more.
+    write_private(&path, b"{\"tenants\":");
+    let truncated = digest(&path);
+    for _ in 0..3 {
+        broker.reload(&path, &mut seen);
+    }
+    let rejected = logs.lines("configuration_rejected");
+    assert_eq!(rejected.len(), 2, "{rejected:#?}");
+    assert!(rejected[0].contains(&duplicate) && rejected[0].contains("duplicate tenant"));
+    assert!(rejected[1].contains(&truncated) && rejected[1].contains("line 1 column 11"));
+    // A valid file is loaded and logged with its digest and its tenant count.
+    write_config(
+        directory.path(),
+        &tenants_config(directory.path(), &["one", "two"]),
+    );
+    broker.reload(&path, &mut seen);
+    let installed = logs.lines("configuration_loaded");
+    assert_eq!(installed.len(), 1, "{installed:#?}");
+    assert!(installed[0].contains(&digest(&path)) && installed[0].contains("tenants=2"));
+    let all = logs.lines("");
+    assert!(
+        all.iter()
+            .all(|line| !line.contains("studio-authority") && !line.contains(&ingress("one"))),
+        "{all:#?}"
+    );
+}
+
+#[tokio::test]
+async fn a_tenant_kept_by_a_reload_keeps_its_rate_window() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = write_config(
+        directory.path(),
+        &tenants_config(directory.path(), &["one"]),
+    );
+    let broker = Broker::load(&path).unwrap();
+    let mut seen = digest(&path);
+    // A request without a call permit uses the rate window and is refused before Studio.
+    for _ in 0..60 {
+        let mut request = request_as("one");
+        request.headers_mut().remove("authorization");
+        assert_eq!(status(&broker, request).await, StatusCode::UNAUTHORIZED);
+    }
+    write_config(
+        directory.path(),
+        &tenants_config(directory.path(), &["one", "two"]),
+    );
+    broker.reload(&path, &mut seen);
+    assert_eq!(broker.table().sha256, digest(&path));
+    assert_eq!(
+        status(&broker, request_as("one")).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_reports_the_file_loaded_at_start_and_by_a_reload() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = write_config(
+        directory.path(),
+        &tenants_config(directory.path(), &["one"]),
+    );
+    let broker = Broker::load(&path).unwrap();
+    broker.watch(path.clone());
+    assert_eq!(
+        readiness(&broker).await,
+        (
+            StatusCode::OK,
+            json!({"configuration_sha256": digest(&path)})
+        )
+    );
+    write_config(
+        directory.path(),
+        &tenants_config(directory.path(), &["one", "two"]),
+    );
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    assert_eq!(
+        readiness(&broker).await,
+        (
+            StatusCode::OK,
+            json!({"configuration_sha256": digest(&path)})
+        )
+    );
+    // A file with no tenants is valid: it is loaded, the broker is not ready, and the body
+    // names that file.
+    write_config(directory.path(), &tenants_config(directory.path(), &[]));
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    assert_eq!(
+        readiness(&broker).await,
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"configuration_sha256": digest(&path)})
+        )
+    );
+}
+
+/// Receipt workers deliver the outboxes of the table that holds their tenant. A reload
+/// ends them: a removed tenant's for good, a kept tenant's in favour of the new table's.
+#[tokio::test(start_paused = true)]
+async fn a_reload_ends_the_receipt_workers_of_the_table_it_replaces() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = tenants_config(directory.path(), &["one", "two"]);
+    for tenant in config["tenants"].as_array_mut().unwrap() {
+        let id = tenant["tenant_id"].as_str().unwrap().to_owned();
+        let authority = directory.path().join(format!("{id}.billing"));
+        write_private(
+            &authority,
+            format!("{id}-billing-authority-{}", "y".repeat(32)).as_bytes(),
+        );
+        tenant["billing"] = json!({"url":format!("https://{REFUSED}/"),"ca_pem":TEST_CA,"authority_file":authority,"outbox_dir":directory.path().join(format!("{id}-billing"))});
+    }
+    let alive = || {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    };
+    let idle = alive();
+    let path = write_config(directory.path(), &config);
+    let broker = Broker::load(&path).unwrap();
+    // A completion and a billing worker for each tenant.
+    assert_eq!(alive(), idle + 4);
+    config["tenants"].as_array_mut().unwrap().remove(0);
+    write_config(directory.path(), &config);
+    broker.reload(&path, &mut String::new());
+    assert_eq!(broker.table().sha256, digest(&path));
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    assert_eq!(alive(), idle + 2);
+}
+
+#[tokio::test]
+async fn a_file_rewritten_while_it_is_read_loads_whole_or_not_at_all() {
+    use std::io::Write;
+    let directory = tempfile::tempdir().unwrap();
+    let path = write_config(
+        directory.path(),
+        &tenants_config(directory.path(), &["one"]),
+    );
+    let old = std::fs::read(&path).unwrap();
+    let new = serde_json::to_vec(&tenants_config(directory.path(), &["one", "two"])).unwrap();
+    let broker = Broker::load(&path).unwrap();
+    let mut seen = digest(&path);
+    let tables = [
+        (hex::encode(sha2::Sha256::digest(&old)), vec!["one"]),
+        (hex::encode(sha2::Sha256::digest(&new)), vec!["one", "two"]),
+    ];
+    let loaded = |broker: &Broker| {
+        let table = broker.table();
+        let ids: Vec<_> = table.tenants.iter().map(|t| t.id.as_str()).collect();
+        tables
+            .iter()
+            .position(|(sha256, tenants)| *sha256 == table.sha256 && *tenants == ids)
+            .expect("the loaded table is one whole file")
+    };
+    // A file cut off halfway is refused.
+    write_private(&path, &new[..new.len() / 2]);
+    broker.reload(&path, &mut seen);
+    assert_eq!(loaded(&broker), 0);
+    // A writer rewrites the file in place, in two parts, while the broker reads it.
+    let writer = std::thread::spawn({
+        let path = path.clone();
+        let (old, new) = (old.clone(), new.clone());
+        move || {
+            for _ in 0..200 {
+                for bytes in [&old, &new] {
+                    let mut file = std::fs::OpenOptions::new()
+                        .write(true)
+                        .truncate(true)
+                        .open(&path)
+                        .unwrap();
+                    let (head, tail) = bytes.split_at(bytes.len() / 2);
+                    file.write_all(head).unwrap();
+                    std::thread::yield_now();
+                    file.write_all(tail).unwrap();
+                }
+            }
+        }
+    });
+    while !writer.is_finished() {
+        broker.reload(&path, &mut seen);
+        loaded(&broker);
+    }
+    writer.join().unwrap();
+    broker.reload(&path, &mut seen);
+    assert_eq!(loaded(&broker), 1);
 }

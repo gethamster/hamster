@@ -1,5 +1,5 @@
 use crate::{
-    config::{self, Tenant},
+    config::{self, Config, Table, Tenant},
     contract::{ClaimRequest, Lease, Outcome},
     policy, stream,
 };
@@ -14,28 +14,101 @@ use axum::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    future::Future,
+    path::{Path as FilePath, PathBuf},
+    sync::{Arc, PoisonError, RwLock},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-/// Broker uses immutable operator enrollment and Studio's durable single-use admission.
+/// How often the broker reads its configuration file again.
+const RELOAD: Duration = Duration::from_secs(5);
+
+/// Broker uses operator enrollment from its configuration file and Studio's durable
+/// single-use admission.
 #[derive(Clone)]
 pub struct Broker {
-    pub(crate) tenants: Arc<Vec<Arc<Tenant>>>,
+    /// The loaded table. A reload swaps it whole; a request reads it once, at admission.
+    pub(crate) table: Arc<RwLock<Arc<Table>>>,
     pub(crate) client: reqwest::Client,
     pub(crate) telemetry: crate::telemetry::Telemetry,
 }
 impl Broker {
-    /// Build only after configuration and all enrolled identities have been validated.
-    pub fn new(config: crate::Config) -> anyhow::Result<Self> {
+    /// Loads the private configuration file at `path`. A file that fails validation
+    /// refuses start.
+    pub fn load(path: &FilePath) -> anyhow::Result<Self> {
+        let (sha256, raw) = config::read(path)?;
+        let tenants = Config::parse(&raw)?.build(&[])?;
+        let table = Arc::new(Table { sha256, tenants });
+        deliver_pending(&table);
         Ok(Self {
-            tenants: Arc::new(config.build()?),
+            table: Arc::new(RwLock::new(table)),
             client: config::client()?,
             telemetry: crate::telemetry::Telemetry::from_env(),
         })
+    }
+    /// Reads the configuration file at `path` again every 5 seconds for the life of the
+    /// process, and loads it when it changed.
+    pub fn watch(&self, path: PathBuf) {
+        let broker = self.clone();
+        let mut seen = broker.table().sha256.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(RELOAD).await;
+                broker.reload(&path, &mut seen);
+            }
+        });
+    }
+    /// Loads the configuration file at `path` when it is not `seen`, the last file read,
+    /// and passes the validation used at start: the table is swapped whole. A file that
+    /// fails keeps the running table and is logged once. A call in progress keeps the
+    /// tenant it was admitted with; a tenant that stays keeps its limits.
+    pub(crate) fn reload(&self, path: &FilePath, seen: &mut String) {
+        let (sha256, raw) = match config::read(path) {
+            Ok(read) => read,
+            // An unreadable file has no digest: its reason stands in for one in `seen`.
+            Err(error) => {
+                let reason = format!("{error:#}");
+                if *seen != reason {
+                    tracing::warn!(%reason, "configuration_rejected");
+                    *seen = reason;
+                }
+                return;
+            }
+        };
+        if *seen == sha256 {
+            return;
+        }
+        seen.clone_from(&sha256);
+        let current = self.table();
+        if current.sha256 == sha256 {
+            return;
+        }
+        match Config::parse(&raw).and_then(|config| config.build(&current.tenants)) {
+            Ok(tenants) => {
+                let table = Arc::new(Table { sha256, tenants });
+                *self.table.write().unwrap_or_else(PoisonError::into_inner) = table.clone();
+                deliver_pending(&table);
+                tracing::info!(
+                    configuration_sha256 = %table.sha256,
+                    tenants = table.tenants.len(),
+                    "configuration_loaded"
+                );
+            }
+            Err(error) => tracing::warn!(
+                configuration_sha256 = %sha256,
+                reason = %format!("{error:#}"),
+                "configuration_rejected"
+            ),
+        }
+    }
+    pub(crate) fn table(&self) -> Arc<Table> {
+        self.table
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
     /// Fixed inference routes; unsupported provider capabilities have no handler.
     pub fn router(self) -> Router {
@@ -51,12 +124,45 @@ impl Broker {
             .with_state(self)
     }
 }
-async fn ready(State(broker): State<Broker>) -> StatusCode {
-    if broker.tenants.iter().any(|t| !t.connections.is_empty()) {
+/// Starts the workers that deliver each tenant's pending receipts every 5 seconds. They
+/// end once a reload replaced `table`; the next table's workers take its outboxes over.
+fn deliver_pending(table: &Arc<Table>) {
+    for (index, tenant) in table.tenants.iter().enumerate() {
+        if tenant.completions.is_some() {
+            every_five_seconds(table, index, crate::completions::deliver_pending);
+        }
+        if tenant.billing.is_some() {
+            every_five_seconds(table, index, crate::billing::deliver_pending);
+        }
+    }
+}
+fn every_five_seconds<F, Fut>(table: &Arc<Table>, index: usize, work: F)
+where
+    F: Fn(Arc<Tenant>) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let table = Arc::downgrade(table);
+    tokio::spawn(async move {
+        while let Some(tenant) = table.upgrade().map(|table| table.tenants[index].clone()) {
+            work(tenant).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+    });
+}
+/// The status says whether any verified connection is enrolled; the body names the
+/// configuration file that is loaded.
+async fn ready(State(broker): State<Broker>) -> Response {
+    let table = broker.table();
+    let status = if table.tenants.iter().any(|t| !t.connections.is_empty()) {
         StatusCode::OK
     } else {
         StatusCode::SERVICE_UNAVAILABLE
-    }
+    };
+    (
+        status,
+        axum::Json(serde_json::json!({"configuration_sha256": table.sha256})),
+    )
+        .into_response()
 }
 async fn openai(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
     execute(broker, "openai.responses", headers, bytes, None).await
@@ -150,6 +256,7 @@ async fn admit(
     }
     let hash = hex::encode(Sha256::digest(service.as_bytes()));
     let tenant = broker
+        .table()
         .tenants
         .iter()
         .find(|t| bool::from(t.ingress_hash.as_bytes().ct_eq(hash.as_bytes())))

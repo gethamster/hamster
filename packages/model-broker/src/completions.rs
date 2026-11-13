@@ -15,7 +15,6 @@ use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
 };
 use system_service_lifecycle::wait::{Call, Failed, Reach, Wait, ride_through};
 
@@ -23,8 +22,13 @@ const PATH: &str = "/internal/models/complete";
 
 /// The tenant's completion outbox: a directory of its own under
 /// `MODEL_BROKER_OUTBOX_DIR`, else beside the tenant's billing receipts. A tenant with
-/// neither has no outbox, and its receipts are sent again in memory.
-pub(crate) fn open(tenant_id: &str, billing: Option<&Path>) -> anyhow::Result<Option<Outbox>> {
+/// neither has no outbox, and its receipts are sent again in memory. `previous` is the
+/// outbox the tenant had before a reload, kept when the directory is the same.
+pub(crate) fn open(
+    tenant_id: &str,
+    billing: Option<&Path>,
+    previous: Option<&Arc<Outbox>>,
+) -> anyhow::Result<Option<Arc<Outbox>>> {
     let directory = match std::env::var_os("MODEL_BROKER_OUTBOX_DIR") {
         Some(root) => {
             Some(PathBuf::from(root).join(format!("{:x}", Sha256::digest(tenant_id.as_bytes()))))
@@ -32,26 +36,17 @@ pub(crate) fn open(tenant_id: &str, billing: Option<&Path>) -> anyhow::Result<Op
         None => billing.map(|billing| billing.join("completions")),
     };
     directory
-        .map(|directory| Outbox::open(directory, Settled::Remove))
+        .map(|directory| Outbox::reopen(previous, directory, Settled::Remove))
         .transpose()
 }
 
 /// Delivers receipts a Studio restart or a broker restart left pending.
-pub(crate) fn start(tenant: &Arc<Tenant>) {
-    if tenant.completions.is_none() {
-        return;
+pub(crate) async fn deliver_pending(tenant: Arc<Tenant>) {
+    if let Some(outbox) = &tenant.completions
+        && flush(&tenant, outbox).await.is_err()
+    {
+        tracing::warn!("Model completion receipt delivery requires retry");
     }
-    let tenant = tenant.clone();
-    tokio::spawn(async move {
-        loop {
-            if let Some(outbox) = &tenant.completions
-                && flush(&tenant, outbox).await.is_err()
-            {
-                tracing::warn!("Model completion receipt delivery requires retry");
-            }
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        }
-    });
 }
 
 /// Settles the call `receipt` names. Never fabricates success or a refund: a receipt
@@ -132,7 +127,7 @@ mod tests {
     fn tenant(studio: &MockServer, outbox: Option<Outbox>) -> Tenant {
         Tenant {
             billing: None,
-            completions: outbox,
+            completions: outbox.map(Arc::new),
             id: "one".to_owned(),
             ingress_hash: String::new(),
             authority: crate::authority::Authority {
@@ -142,7 +137,7 @@ mod tests {
             },
             connections: Vec::new(),
             capacity: Arc::new(tokio::sync::Semaphore::new(4)),
-            rate: tokio::sync::Mutex::new(Vec::new()),
+            rate: Default::default(),
         }
     }
 

@@ -4,7 +4,7 @@
 //! A worker and every later receipt deliver whatever is still pending.
 use anyhow::ensure;
 use serde_json::Value;
-use std::{future::Future, path::PathBuf};
+use std::{future::Future, path::PathBuf, sync::Arc};
 
 /// What happens to an entry once it is delivered.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,6 +37,19 @@ impl Outbox {
             dir,
             settled,
             delivery: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// The outbox at `dir`: `previous` when it is that outbox, so that a reload never
+    /// gives one directory two deliverers, else `dir` opened.
+    pub fn reopen(
+        previous: Option<&Arc<Self>>,
+        dir: PathBuf,
+        settled: Settled,
+    ) -> anyhow::Result<Arc<Self>> {
+        match previous {
+            Some(outbox) if outbox.dir == dir => Ok(outbox.clone()),
+            _ => Ok(Arc::new(Self::open(dir, settled)?)),
         }
     }
 

@@ -1,4 +1,4 @@
-use anyhow::{Context, ensure};
+use anyhow::ensure;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 /// Operator-enrolled bindings. Mount the configuration and authority files privately.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Config {
+pub(crate) struct Config {
     pub(crate) google_subject: String,
     pub(crate) google_email: String,
     pub(crate) tenants: Vec<TenantConfig>,
@@ -41,16 +41,23 @@ pub(crate) struct ConnectionConfig {
     pub google: Option<crate::google::Config>,
     pub models: Vec<String>,
 }
+/// One configuration file as loaded: the SHA-256 of its bytes and the tenants built from
+/// it. A reload replaces the whole table; a call in progress keeps its own tenant.
+pub(crate) struct Table {
+    pub sha256: String,
+    pub tenants: Vec<Arc<Tenant>>,
+}
 pub(crate) struct Tenant {
     pub billing: Option<Arc<crate::billing::Billing>>,
     /// Where completion receipts wait for Studio; `None` when the tenant has no directory.
-    pub completions: Option<crate::outbox::Outbox>,
+    pub completions: Option<Arc<crate::outbox::Outbox>>,
     pub id: String,
     pub ingress_hash: String,
     pub authority: crate::authority::Authority,
     pub connections: Vec<Connection>,
+    /// Runtime state: a reload hands it to the same tenant's next binding.
     pub capacity: Arc<tokio::sync::Semaphore>,
-    pub rate: tokio::sync::Mutex<Vec<tokio::time::Instant>>,
+    pub rate: Arc<tokio::sync::Mutex<Vec<tokio::time::Instant>>>,
 }
 #[derive(Clone)]
 pub(crate) struct Connection {
@@ -62,13 +69,30 @@ pub(crate) struct Connection {
     pub source: Arc<CredentialSource>,
     pub endpoint: String,
 }
+/// Reads the non-symlink private configuration file: the SHA-256 of its bytes (lowercase
+/// hex) and the bytes. The digest and the content come from the same single read.
+pub(crate) fn read(path: &Path) -> anyhow::Result<(String, Zeroizing<String>)> {
+    let raw = private_file(path, 1024 * 1024)?;
+    Ok((hex::encode(Sha256::digest(raw.as_bytes())), raw))
+}
 impl Config {
-    /// Read a non-symlink private configuration, rejecting unbounded or invalid enrollment.
-    pub fn read(path: &Path) -> anyhow::Result<Self> {
-        let raw = private_file(path, 1024 * 1024)?;
-        serde_json::from_str(&raw).context("invalid broker configuration")
+    /// Parses a configuration. The error names the kind and the place of the fault, never
+    /// a value from the file: the reason is logged when a reload rejects the file.
+    pub(crate) fn parse(raw: &str) -> anyhow::Result<Self> {
+        serde_json::from_str(raw).map_err(|error| {
+            anyhow::anyhow!(
+                "invalid broker configuration: {:?} error at line {} column {}",
+                error.classify(),
+                error.line(),
+                error.column()
+            )
+        })
     }
-    pub(crate) fn build(self) -> anyhow::Result<Vec<Arc<Tenant>>> {
+    /// Validates the whole file and builds its tenants; one failure refuses the file. A
+    /// tenant in `previous` with the same id keeps its runtime state and its outboxes.
+    pub(crate) fn build(self, previous: &[Arc<Tenant>]) -> anyhow::Result<Vec<Arc<Tenant>>> {
+        let before: BTreeMap<&str, &Tenant> =
+            previous.iter().map(|t| (t.id.as_str(), &**t)).collect();
         ensure!(self.tenants.len() <= 1000, "invalid tenant capacity");
         ensure!(
             (15..=30).contains(&self.google_subject.len())
@@ -215,11 +239,17 @@ impl Config {
                 authority_hashes.insert(authority_hash),
                 "authority credential shared across tenants"
             );
+            let previous = before.get(tenant.tenant_id.as_str()).copied();
             let completions = crate::completions::open(
                 &tenant.tenant_id,
                 tenant.billing.as_ref().map(|billing| &*billing.outbox_dir),
+                previous.and_then(|p| p.completions.as_ref()),
             )?;
-            let tenant = Arc::new(Tenant {
+            let billing = match tenant.billing {
+                Some(billing) => Some(billing.build(previous.and_then(|p| p.billing.as_deref()))?),
+                None => None,
+            };
+            result.push(Arc::new(Tenant {
                 id: tenant.tenant_id,
                 ingress_hash: tenant.ingress_token_sha256,
                 authority: crate::authority::Authority::new(
@@ -227,17 +257,15 @@ impl Config {
                     &tenant.studio_ca_pem,
                     authority_token,
                 )?,
-                billing: tenant
-                    .billing
-                    .map(crate::billing::Config::build)
-                    .transpose()?,
+                billing,
                 completions,
                 connections,
-                capacity: Arc::new(tokio::sync::Semaphore::new(4)),
-                rate: tokio::sync::Mutex::new(Vec::new()),
-            });
-            crate::completions::start(&tenant);
-            result.push(tenant);
+                capacity: previous.map_or_else(
+                    || Arc::new(tokio::sync::Semaphore::new(4)),
+                    |p| p.capacity.clone(),
+                ),
+                rate: previous.map(|p| p.rate.clone()).unwrap_or_default(),
+            }));
         }
         Ok(result)
     }

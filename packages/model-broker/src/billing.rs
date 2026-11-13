@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Context, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,32 +20,37 @@ pub(crate) struct Config {
 
 pub(crate) struct Billing {
     pub(crate) authority: Authority,
-    pub(crate) outbox: Outbox,
+    pub(crate) outbox: Arc<Outbox>,
 }
 impl Config {
-    pub fn build(self) -> anyhow::Result<Arc<Billing>> {
+    /// `previous` is the tenant's billing before a reload; its outbox is kept when the
+    /// directory is the same.
+    pub fn build(self, previous: Option<&Billing>) -> anyhow::Result<Arc<Billing>> {
         ensure!(
             self.outbox_dir.is_absolute(),
             "billing outbox must be absolute"
         );
-        let billing = Arc::new(Billing {
+        Ok(Arc::new(Billing {
             authority: Authority::new(
                 &self.url,
                 &self.ca_pem,
                 crate::config::private_file(&self.authority_file, 256)?,
             )?,
-            outbox: Outbox::open(self.outbox_dir, Settled::Archive)?,
-        });
-        let worker = billing.clone();
-        tokio::spawn(async move {
-            loop {
-                if worker.flush().await.is_err() {
-                    tracing::warn!("Hosted inference receipt delivery requires retry");
-                }
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-        });
-        Ok(billing)
+            outbox: Outbox::reopen(
+                previous.map(|billing| &billing.outbox),
+                self.outbox_dir,
+                Settled::Archive,
+            )?,
+        }))
+    }
+}
+
+/// Delivers receipts a billing outage or a broker restart left pending.
+pub(crate) async fn deliver_pending(tenant: Arc<crate::config::Tenant>) {
+    if let Some(billing) = &tenant.billing
+        && billing.flush().await.is_err()
+    {
+        tracing::warn!("Hosted inference receipt delivery requires retry");
     }
 }
 impl Billing {
@@ -113,7 +118,7 @@ mod tests {
                 base: server.uri(),
                 token: zeroize::Zeroizing::new("local-fixture".into()),
             },
-            outbox: Outbox::at(directory.path().to_path_buf(), Settled::Archive),
+            outbox: Arc::new(Outbox::at(directory.path().to_path_buf(), Settled::Archive)),
         };
         // Archived receipts must not consume the pending-delivery batch.
         for n in 0..1001 {
