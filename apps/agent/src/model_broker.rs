@@ -413,7 +413,8 @@ enum Attempt {
 }
 
 /// Studio being down is worth waiting out. Only a refusal Studio typed for the person
-/// (`client::ADMISSION_REASONS`) keeps its reason, as [`ModelError::AdmissionRefused`];
+/// (`client::ADMISSION_REASONS`) keeps its reason, as [`ModelError::AdmissionRefused`], and
+/// an earlier Studio's uncoded sentence passes on as written ([`budgets::admission_refusal`]);
 /// every other refusal reads as the agent's own sentence, and Studio's text stays in this
 /// log. Nothing was sent, so a retry never repeats a provider call.
 fn reservation_error(error: anyhow::Error) -> Attempt {
@@ -807,7 +808,7 @@ mod tests {
                 Route::Operations => "/internal/agent/conversations/conversation/operations",
             }
         }
-        /// The client this route calls through ([`budgets::execute_bound`]).
+        /// The client this route calls through ([`budgets::execute_on`]).
         fn client(
             self,
             operations: &crate::client::StudioClient,
@@ -819,36 +820,28 @@ mod tests {
         }
     }
 
-    /// The signing and service identity both routes use, pointed at `studio`. The signing
-    /// keys are derived from the service identity, so that is set first.
+    /// The Studio test environment both routes use, pointed at `studio`, and the client of
+    /// the operations route.
     async fn studio_environment(
         studio: &MockServer,
     ) -> (
-        crate::openshell::identity_fixture::IdentityFixture,
-        [crate::budgets::smoke::Env; 2],
+        crate::budgets::smoke::StudioEnvironment,
         crate::client::StudioClient,
     ) {
-        use crate::budgets::smoke::Env;
-        let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
-        let service = Env::set(&[(
-            "SYSTEM_SERVICE_IDENTITY_FILE",
-            identity.path.to_string_lossy().into_owned(),
-        )]);
-        let key = uuid::Uuid::new_v4().to_string().repeat(2);
-        let mut environment = vec![
-            ("ADAM_STUDIO_SERVICE_SECRET", key.clone()),
-            ("ADAM_STUDIO_TOOLS_URL", studio.uri()),
-            ("ADAM_PUBLIC_URL", "http://localhost:17521/".into()),
-            (
-                "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",
-                json!({"fixture":{"applicationId":"system-agent","revision":"budget-fixture"}})
-                    .to_string(),
-            ),
-        ];
-        environment.extend(crate::session_proof::test_environment(&key));
-        let signing = Env::set(&environment);
+        let environment = crate::budgets::smoke::StudioEnvironment::start(&studio.uri()).await;
         let operations = crate::client::StudioClient::for_tests_at(&format!("{}/", studio.uri()));
-        (identity, [signing, service], operations)
+        (environment, operations)
+    }
+
+    /// Studio's answer to an admission call it refused with `code`.
+    fn coded_refusal(code: &str, error: &str) -> Value {
+        json!({"error": error, "code": code, "retryable": false})
+    }
+
+    /// A JSON file of the web app's, which its tests and these share.
+    fn web_file(path: &str) -> Value {
+        let file = format!("{}/../studio/web/{path}", env!("CARGO_MANIFEST_DIR"));
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
     }
 
     /// Studio admits a reservation: a receipt for the call it was asked for.
@@ -867,8 +860,9 @@ mod tests {
     }
 
     /// Studio's typed refusals reach the person by their code, on both routes: Adam's
-    /// `turn.failed` carries `personFacingReason`. Any other refusal, whatever Studio
-    /// wrote, reads as the agent's own sentence with no reason. Nothing is waited out and
+    /// `turn.failed` carries `personFacingReason`. An earlier Studio's uncoded sentence passes
+    /// on as written, with no reason. Any other refusal, whatever Studio wrote, reads as the
+    /// agent's own sentence with no reason. Nothing is waited out and
     /// no provider call is sent.
     #[tokio::test(flavor = "current_thread")]
     #[ignore = "mutates isolated process environment; run this HTTP smoke alone"]
@@ -877,30 +871,47 @@ mod tests {
         const MESSAGE: &str = "Studio's sentence, which only the agent's log keeps.";
         let studio = MockServer::start().await;
         let provider = MockServer::start().await;
-        let (_identity, _environment, operations) = studio_environment(&studio).await;
+        let (_environment, operations) = studio_environment(&studio).await;
         let remote: SharedModel = Arc::new(
             AnthropicModel::new("claude-test", ModelAuth::ApiKey("fixture".into()))
                 .with_base_url(format!("{}/anthropic/v1", provider.uri())),
         );
-        let refused = |code: &str| json!({"error": MESSAGE, "code": code, "retryable": false});
         let mut cases: Vec<(&str, u16, Value, Option<&str>, &str)> = Vec::new();
         for code in crate::client::ADMISSION_REASONS {
             for capability in ["budget.policy", "budget.reserve"] {
-                cases.push((capability, 409, refused(code), Some(*code), ""));
+                cases.push((
+                    capability,
+                    409,
+                    coded_refusal(code, MESSAGE),
+                    Some(*code),
+                    "",
+                ));
             }
+        }
+        // A Studio before studio-agent-api level 3 answers with an uncoded sentence (main's
+        // `AppError::Conflict` body): an earlier Studio sentence passes on as written, as it
+        // did before; any other uncoded text does not.
+        for sentence in crate::client::EARLIER_STUDIO_SENTENCES.iter().copied() {
+            cases.push((
+                "budget.reserve",
+                409,
+                json!({ "error": sentence }),
+                None,
+                sentence,
+            ));
         }
         cases.extend([
             (
                 "budget.reserve",
                 409,
-                json!({"error": "The hosted model budget is exhausted."}),
+                json!({"error": "Reload the changed connection."}),
                 None,
                 RESERVATION_FAILED,
             ),
             (
                 "budget.reserve",
                 409,
-                refused("unknown"),
+                coded_refusal("unknown", MESSAGE),
                 None,
                 RESERVATION_FAILED,
             ),
@@ -942,7 +953,7 @@ mod tests {
             (
                 "budget.settle",
                 409,
-                refused("hosted_model_not_enrolled"),
+                coded_refusal("hosted_model_not_enrolled", MESSAGE),
                 None,
                 RESERVATION_FAILED,
             ),
@@ -963,7 +974,7 @@ mod tests {
                     let args = json!({"scope": operations.broker_scope()});
                     let client = route.client(&operations);
                     async move {
-                        budgets::execute_bound(client, capability, args)
+                        budgets::execute_on(client, capability, args)
                             .await
                             .map_err(reservation_error)?;
                         remote
@@ -1024,13 +1035,13 @@ mod tests {
     /// out within the model call's one wait on both routes. The next reservation is
     /// admitted and the provider gets exactly one call. The host route runs the whole
     /// `reserve_and_send`; the operations route runs the same reservation call
-    /// (`budgets::execute_bound`) and then the provider call.
+    /// (`budgets::execute_on`) and then the provider call.
     #[tokio::test(flavor = "current_thread")]
     #[ignore = "mutates isolated process environment; run this HTTP smoke alone"]
     async fn studio_down_for_a_reservation_is_waited_out_on_both_routes() {
         let studio = MockServer::start().await;
         let provider = MockServer::start().await;
-        let (_identity, _environment, operations) = studio_environment(&studio).await;
+        let (_environment, operations) = studio_environment(&studio).await;
         let config = Config::plain(provider.uri(), String::new());
         let model: SharedModel = Arc::new(
             AnthropicModel::new("claude-test", ModelAuth::ApiKey("fixture".into()))
@@ -1078,7 +1089,7 @@ mod tests {
                             )
                             .await;
                         };
-                        budgets::execute_bound(
+                        budgets::execute_on(
                             Some(client),
                             "budget.reserve",
                             json!({"scope": scope, "callId": "call"}),
@@ -1279,8 +1290,12 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             CompactionConfig, HarnessEmitFn, HarnessSession, SessionAgent, ToolLoopHarness,
             ToolLoopHarnessConfig,
         };
-        const SENTENCE: &str =
-            "This conversation has used its model allowance for now. Try again later.";
+        let fixture = web_file("tests/fixtures/failed-turns.json");
+        let coded = &fixture["coded"];
+        let reason = coded["data"]["details"]["personFacingReason"]
+            .as_str()
+            .unwrap();
+        let sentence = web_file("src/model-refusals.json")["sentences"][reason].clone();
         /// A hosted model that reserves through Studio before each call, as `stream` does.
         struct Reserving {
             descriptor: SharedModel,
@@ -1307,9 +1322,10 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         let provider = MockServer::start().await;
         let _environment = studio_environment(&studio).await;
         Mock::given(path(Route::Host.path()))
-            .respond_with(ResponseTemplate::new(409).set_body_json(json!({
-                "error": SENTENCE, "code": "conversation_model_budget_used", "retryable": false,
-            })))
+            .respond_with(
+                ResponseTemplate::new(409)
+                    .set_body_json(coded_refusal(reason, sentence.as_str().unwrap())),
+            )
             .expect(1)
             .mount(&studio)
             .await;
@@ -1372,40 +1388,30 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             .iter()
             .find(|event| event["type"] == "turn.failed")
             .unwrap_or_else(|| panic!("no failed turn: {events:?}"));
-        // The web app's browser tests render this same event
-        // (`apps/studio/web/tests/coded-refusal.turn-failed.json`): every field it has is the
-        // agent's own; the rest (ids, sequence, the error's copies) the web app never reads.
-        let web: Value = serde_json::from_str(
-            &std::fs::read_to_string(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../studio/web/tests/coded-refusal.turn-failed.json"
-            ))
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(failed["type"], web["type"]);
-        for field in ["code", "message"] {
-            assert_eq!(
-                failed["data"][field], web["data"][field],
-                "{field}: {failed}"
-            );
-        }
+        // The web app's browser tests render this same event (`fixtures/failed-turns.json`,
+        // `coded`): every field it has is the agent's own; the rest (ids, sequence, the
+        // message and its copies) the web app never reads. The message is Studio's sentence.
+        assert_eq!(failed["type"], coded["type"]);
+        assert_eq!(failed["data"]["code"], coded["data"]["code"], "{failed}");
         for field in ["personFacingReason", "retryable"] {
             assert_eq!(
-                failed["data"]["details"][field], web["data"]["details"][field],
+                failed["data"]["details"][field], coded["data"]["details"][field],
                 "{field}: {failed}"
             );
         }
+        assert_eq!(failed["data"]["message"], sentence, "{failed}");
         assert_eq!(
             events.last().unwrap()["type"],
             "session.waiting",
             "{events:?}"
         );
     }
-    /// Before, an uncoded 409 passed Studio's text to the person as the agent's error
-    /// ("The hosted model budget is exhausted."). Only a coded one reaches the person now.
+    /// Before, any uncoded 4xx passed Studio's text to the person as the agent's error (also
+    /// "Sign in to continue."). Now a coded refusal is `AdmissionRefused`, and an uncoded one
+    /// passes on only when its text is exactly an earlier Studio sentence.
     #[test]
-    fn an_uncoded_refusal_reads_reservation_failed_and_a_coded_one_is_admission_refused() {
+    fn an_uncoded_refusal_passes_only_an_earlier_studio_sentence_and_a_coded_one_is_admission_refused()
+     {
         let refusal = |status: reqwest::StatusCode, message: &str, code: Option<&str>| {
             reservation_error(
                 crate::client::CapabilityError {
@@ -1419,18 +1425,23 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             )
         };
         // Adam names every `Config` error "Model provider API key missing".
-        let Attempt::Failed(uncoded) = refusal(
+        let earlier = crate::client::EARLIER_STUDIO_SENTENCES[0];
+        let Attempt::Failed(uncoded) = refusal(reqwest::StatusCode::CONFLICT, earlier, None) else {
+            panic!("a denied reservation was waited out");
+        };
+        assert!(matches!(uncoded, ModelError::Other(_)), "{uncoded:?}");
+        assert_eq!(uncoded.to_string(), earlier);
+        let Attempt::Failed(other) = refusal(
             reqwest::StatusCode::CONFLICT,
-            "The hosted model budget is exhausted.",
+            "Reload the changed connection.",
             None,
         ) else {
             panic!("a denied reservation was waited out");
         };
-        assert!(matches!(uncoded, ModelError::Other(_)), "{uncoded:?}");
-        assert_eq!(uncoded.to_string(), RESERVATION_FAILED);
+        assert_eq!(other.to_string(), RESERVATION_FAILED);
         let Attempt::Failed(coded) = refusal(
             reqwest::StatusCode::CONFLICT,
-            "This conversation has used its model allowance for now. Try again later.",
+            "Studio's sentence",
             Some("conversation_model_budget_used"),
         ) else {
             panic!("a coded refusal was waited out");

@@ -38,27 +38,56 @@ impl CapabilityError {
     /// [`ADMISSION_REASONS`] on an admission call. Any other refusal has no reason.
     pub(crate) fn admission_reason(&self) -> Option<&str> {
         let code = self.code.as_deref()?;
-        (matches!(self.capability.as_str(), "budget.policy" | "budget.reserve")
+        (self.admission_conflict() && ADMISSION_REASONS.contains(&code)).then_some(code)
+    }
+
+    /// An earlier Studio's sentence for an admission refusal it sent without a code, exactly
+    /// as written (`EARLIER_STUDIO_SENTENCES`). Any other text has none.
+    pub(crate) fn earlier_studio_sentence(&self) -> Option<&'static str> {
+        (self.admission_conflict() && self.code.is_none())
+            .then(|| {
+                EARLIER_STUDIO_SENTENCES
+                    .iter()
+                    .copied()
+                    .find(|sentence| *sentence == self.message)
+            })
+            .flatten()
+    }
+
+    fn admission_conflict(&self) -> bool {
+        matches!(self.capability.as_str(), "budget.policy" | "budget.reserve")
             && self.status == reqwest::StatusCode::CONFLICT
-            && ADMISSION_REASONS.contains(&code))
-        .then_some(code)
     }
 }
 
-/// The codes of Studio's model refusals a person can act on (Studio's
-/// `AppError::model_refusal_code`). Only these reach the person, as their sentence in the
-/// web app; every other refusal reads as the agent's own fixed sentence.
+/// The codes of Studio's model refusals a person can act on (Studio's `ModelRefusal`, in its
+/// order). Only these reach the person, as their sentence in the web app; every other refusal
+/// reads as the agent's own fixed sentence. The build sees the whole repository, but this list
+/// stays a constant so the agent does not compile against a file of Studio's web app; its test
+/// checks it against that map (`apps/studio/web/src/model-refusals.json`).
 pub(crate) const ADMISSION_REASONS: &[&str] = &[
     "hosted_model_not_enrolled",
+    "provider_not_supported_on_hosted_transport",
+    "hosted_provider_transport_not_configured",
     "hosted_model_not_turned_on",
     "platform_connection_not_added",
     "platform_connection_reselect",
-    "provider_not_supported_on_hosted_transport",
-    "hosted_provider_transport_not_configured",
-    "installation_model_budget_used",
     "conversation_model_budget_used",
     "instance_model_budget_used",
     "model_request_too_large",
+];
+
+/// The sentences a Studio from before `studio-agent-api` level 3 answered admission refusals
+/// with, without a code. The agent passes exactly these on as its error, as it did before, so
+/// a person on an older Studio still reads them there; any other uncoded text never reaches
+/// the person. Kept until every Studio serves level 3 (`contracts/interfaces.json`).
+pub(crate) const EARLIER_STUDIO_SENTENCES: &[&str] = &[
+    "The hosted model budget is exhausted.",
+    "This organization has no hosted model turned on. Ask your Supabuild administrator to turn one on.",
+    "This installation used its model budget. Ask an administrator to raise the budget.",
+    "The model call or byte budget is exhausted.",
+    "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
+    "This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again.",
 ];
 
 /// This listener's immutable package affinity, never an organization-default or model choice.
@@ -466,7 +495,20 @@ impl StudioClient {
             .json(&json!({"capability":capability,"arguments":arguments}))
             .send()
             .await?;
-        let result = capability_response(capability, response).await?;
+        // A model call's admission is read as the scoped route reads every answer, so its
+        // refusal keeps its status and code. The host route's other capabilities (staged
+        // email, channel context, events) are served only here and keep their reading.
+        let result = if capability.starts_with("budget.") {
+            capability_response(capability, response).await?
+        } else {
+            let status = response.status();
+            let result: Value = response.json().await?;
+            anyhow::ensure!(
+                status.is_success(),
+                "Studio broker denied or unavailable ({status}); reconcile the original event identity"
+            );
+            result
+        };
         owner.require_broker_result(capability, &result)?;
         Ok(result)
     }
@@ -904,11 +946,12 @@ mod capability_result_tests {
         }
     }
 
-    /// The agent passes on exactly the codes the web app has a sentence for
-    /// (`apps/studio/web/src/model-refusals.json`, which Studio's tests check against its own).
+    /// The agent passes on exactly the codes the web app has a sentence for, and exactly the
+    /// earlier sentences it lists (`apps/studio/web/src/model-refusals.json`, which Studio's
+    /// tests check against its own table).
     #[test]
-    fn the_allow_list_is_the_web_maps_codes() {
-        let web: std::collections::BTreeMap<String, String> = serde_json::from_str(
+    fn the_allow_list_and_the_earlier_sentences_are_the_web_maps() {
+        let web: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../studio/web/src/model-refusals.json"
@@ -916,9 +959,20 @@ mod capability_result_tests {
             .unwrap(),
         )
         .unwrap();
+        let mut codes: Vec<&str> = web["sentences"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        codes.sort_unstable();
         let mut listed = super::ADMISSION_REASONS.to_vec();
         listed.sort_unstable();
-        assert_eq!(web.keys().map(String::as_str).collect::<Vec<_>>(), listed);
+        assert_eq!(codes, listed);
+        assert_eq!(
+            web["earlierSentences"],
+            serde_json::json!(super::EARLIER_STUDIO_SENTENCES)
+        );
     }
 
     #[test]

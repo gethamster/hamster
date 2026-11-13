@@ -12,7 +12,7 @@
     "agent-harness": {
       "summary": "Studio sends conversation and team delivery requests to the system-agent harness (/eve/v1/session, /eve/v1/info, /eve/v1/connections, with Studio's assertion headers) and relies on the tools and start behaviour of the agent a thread sandbox runs.",
       "provider": "agent",
-      "serves": {"min": 1, "max": 1},
+      "serves": {"min": 1, "max": 2},
       "consumers": {
         "studio": {"speaks": 1}
       }

@@ -144,19 +144,27 @@ struct Policy {
 pub(crate) fn error(value: impl std::fmt::Display) -> ModelError {
     ModelError::other(value.to_string())
 }
-/// A Studio refusal reaches the person only by its code ([`admission_refusal`]). Anything
-/// else keeps its full text for the log and the harness; no web surface shows it.
+/// A Studio refusal reaches the person only by its code, or by an earlier Studio's own
+/// sentence ([`admission_refusal`]). Anything else keeps its full text for the log and the
+/// harness; no web surface shows it.
 fn studio_error(value: anyhow::Error) -> ModelError {
     admission_refusal(&value).unwrap_or_else(|| error(value))
 }
 
+/// Studio's refusal for the person: a coded one as [`ModelError::AdmissionRefused`] with its
+/// code, or, from a Studio before `studio-agent-api` level 3, an uncoded one whose text is
+/// exactly an earlier Studio sentence (`client::EARLIER_STUDIO_SENTENCES`), passed on as
+/// written as it was before. Anything else is not a refusal for the person.
 pub(crate) fn admission_refusal(value: &anyhow::Error) -> Option<ModelError> {
     let refused = value.downcast_ref::<crate::client::CapabilityError>()?;
-    Some(ModelError::AdmissionRefused {
-        reason: refused.admission_reason()?.to_owned(),
-        message: refused.message.clone(),
-        retryable: false,
-    })
+    if let Some(reason) = refused.admission_reason() {
+        return Some(ModelError::AdmissionRefused {
+            reason: reason.to_owned(),
+            message: refused.message.clone(),
+            retryable: false,
+        });
+    }
+    refused.earlier_studio_sentence().map(error)
 }
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -248,7 +256,16 @@ pub(crate) async fn execute(capability: &str, args: Value) -> anyhow::Result<Val
     };
     execute_bound(client.as_ref(), capability, args).await
 }
-pub(crate) async fn execute_bound(
+/// The reservation call `execute` makes, on the route a test names.
+#[cfg(test)]
+pub(crate) async fn execute_on(
+    client: Option<&StudioClient>,
+    capability: &str,
+    args: Value,
+) -> anyhow::Result<Value> {
+    execute_bound(client, capability, args).await
+}
+async fn execute_bound(
     client: Option<&StudioClient>,
     capability: &str,
     args: Value,
