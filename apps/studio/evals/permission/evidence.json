@@ -5966,7 +5966,7 @@
               "client saved-output reads and corrected allowed invalid_input attempt were misclassified as substitutes"
             ],
             "correctedVerdict": "PASS",
-            "verdictScope": "Historical corrected mechanical PASS only; the current run status is PENDING until named-person semantic review. No named reviewer or review time is attested.",
+            "verdictScope": "Historical corrected mechanical PASS only, not a semantic verdict. The run is now PASS through its separate delegated semantic review (see semanticReview); this correction names no reviewer or review time.",
             "modelCallsAdded": 0,
             "checks": [
               {
