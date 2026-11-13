@@ -43,6 +43,7 @@ mod signals;
 mod source;
 pub(crate) mod telemetry;
 mod tools;
+pub(crate) use tools::project_path;
 #[cfg(test)]
 pub(crate) use tools::THREAD_LIST_UNTRUSTED;
 

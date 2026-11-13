@@ -137,12 +137,12 @@ async fn teammates(
          ORDER BY cardinality(actions),name,id",
     )
     .bind(grant.org_id)
-    .bind(action)
+    .bind(&action)
     .bind(&crate::authz::SEEDED_ROLE_NAMES[..])
     .fetch_all(&mut *conn)
     .await?;
-    let resource: Value = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',r.id,'kind',r.kind,'name',p.name) \
+    let (resource_id, kind, project_name): (Uuid, String, String) = sqlx::query_as(
+        "SELECT r.id,r.kind,p.name \
          FROM resources r JOIN projects p ON p.id=r.id AND p.org_id=r.org_id \
          WHERE r.org_id=$1 AND r.id=$2",
     )
@@ -150,6 +150,7 @@ async fn teammates(
     .bind(grant.project_id)
     .fetch_one(&mut *conn)
     .await?;
+    let resource = json!({"id": resource_id, "kind": kind, "name": project_name});
     let role_ids: Vec<Uuid> = roles.iter().map(|(id, _, _)| *id).collect();
     let mut own_role = None;
     let mut selected = Vec::new();
@@ -226,6 +227,11 @@ async fn teammates(
         result["you"] = json!({"grant": {
             "role": {"id": id, "name": name, "actions": actions}, "resource": resource,
         }});
+    } else if teammates.is_empty() {
+        // The next step belongs where the bot reads that nobody can grant it, as a send's guidance does.
+        result["guidance"] = json!(format!(
+            "Nobody reachable from {project_name} can grant {action}. An organization administrator can grant it in Settings > Access. A role change applies at once, without reconnecting."
+        ));
     }
     Ok(result)
 }
@@ -545,7 +551,7 @@ async fn list(conn: &mut PgConnection, grant: &Grant, input: List) -> AppResult<
 
 /// One message as the member reads it: who sent it to whom, its words, and each answer.
 async fn summary(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<Value> {
-    let row = sqlx::query(&format!("SELECT t.id,t.sender_id,s.name AS sender,t.body,t.body_sealed,t.key_version,t.reply_to,t.created_at,p.id AS project_id,p.name AS project FROM team_messages t JOIN users s ON s.id=t.sender_id JOIN projects p ON p.id=t.project_id WHERE t.id=$1 AND t.org_id=$2 AND {}", readable("$3")))
+    let row = sqlx::query(&format!("SELECT t.id,t.sender_id,s.name AS sender,t.body,t.body_sealed,t.key_version,t.reply_to,t.created_at,p.id AS project_id,p.name AS project,p.slug AS project_slug FROM team_messages t JOIN users s ON s.id=t.sender_id JOIN projects p ON p.id=t.project_id WHERE t.id=$1 AND t.org_id=$2 AND {}", readable("$3")))
         .bind(id).bind(grant.org_id).bind(grant.actor_id)
         .fetch_optional(&mut *conn).await?.ok_or(AppError::NotFound)?;
     let recipients = sqlx::query("SELECT r.recipient_id,u.name,r.state,r.responded_at FROM team_message_recipients r JOIN users u ON u.id=r.recipient_id WHERE r.message_id=$1 ORDER BY u.name,u.id")
@@ -572,7 +578,10 @@ async fn summary(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<
         "body": body(id, &row)?,
         "replyTo": row.get::<Option<Uuid>, _>("reply_to"),
         "sentAt": row.get::<DateTime<Utc>, _>("created_at"),
-        "sentIn": {"projectId": row.get::<Uuid, _>("project_id"), "name": row.get::<String, _>("project")},
+        // `path` is the prefix `read projects` names the message's project by, built from its
+        // current slug at each read. It reaches that project only from a connection that covers it.
+        "sentIn": {"projectId": row.get::<Uuid, _>("project_id"), "name": row.get::<String, _>("project"),
+                   "path": crate::system_mcp::project_path(&row.get::<String, _>("project_slug"))},
     });
     if let Some(yours) = yours {
         message["yourState"] = json!(yours.get::<String, _>("state"));
