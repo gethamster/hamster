@@ -1,0 +1,16 @@
+ion_diagnostic(&error),
+                (reason, tracing::Level::WARN),
+            );
+            let response = authorization_refusal(&error).into_response();
+            assert_eq!(response.status().as_u16(), status);
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .expect("body")
+                    .as_ref(),
+                format!(r#"{{"error":{{"code":"{public_code}","message":"{public_code}"}}}}"#)
+                    .as_bytes(),
+            );
+        }
+    }
+}
