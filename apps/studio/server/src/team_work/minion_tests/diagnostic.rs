@@ -73,6 +73,10 @@ async fn postgres_quiet_sweep_skips_protected_running_chief() -> anyhow::Result<
 
 async fn idle_workspace_case(case: &'static str) -> anyhow::Result<()> {
     let _environment = crate::integrations::conversations::fake_harness::Environment::capture();
+    // The idle pause these cases turn on must not outlive them: later tests expect it off.
+    let _idle = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_WORKSPACE_IDLE_SECONDS",
+    ]);
     let identity = crate::identity_fixture::Fixture::start().await?;
     identity.enable_management();
     let harness = crate::integrations::conversations::fake_harness::Harness::default();
