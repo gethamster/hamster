@@ -2297,15 +2297,7 @@ fn observed_failure(history: &Value) -> Option<String> {
     for event in history["events"].as_array()?.iter().rev() {
         match event["type"].as_str() {
             Some("session.failed" | "turn.failed") => {
-                let data = &event["data"];
-                let refusal = matches!(
-                    data["code"].as_str(),
-                    Some("MODEL_CALL_FAILED" | "MODEL_SELECTION_FAILED")
-                )
-                .then(|| data["details"]["personFacingReason"].as_str())
-                .flatten()
-                .and_then(AppError::model_refusal);
-                return Some(match refusal {
+                return Some(match AppError::failed_turn_refusal(&event["data"]) {
                     Some(refusal) => format!("Delivery execution failed: {refusal}"),
                     None => "Delivery execution failed.".into(),
                 });

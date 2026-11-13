@@ -188,6 +188,19 @@ impl AppError {
             .find(|refusal| refusal.model_refusal_code() == Some(code))
     }
 
+    /// The refusal a failed turn's event (`turn.failed`, `session.failed`) carries for the
+    /// person: a failed model call whose `details.personFacingReason` is one of these codes.
+    /// The event's `message` is the agent's text and is never shown.
+    pub fn failed_turn_refusal(data: &serde_json::Value) -> Option<Self> {
+        matches!(
+            data["code"].as_str(),
+            Some("MODEL_CALL_FAILED" | "MODEL_SELECTION_FAILED")
+        )
+        .then(|| data["details"]["personFacingReason"].as_str())
+        .flatten()
+        .and_then(Self::model_refusal)
+    }
+
     /// The status and JSON body this error answers with.
     pub fn answer(&self) -> (StatusCode, serde_json::Value) {
         let (status, message) = match self {
