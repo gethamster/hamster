@@ -61,8 +61,6 @@ const UNATTACHED: &str =
     "\n\nScreenshots that were not attached to the thread (the files stay in the sandbox):";
 /// Most screenshots a thread shows for one sandbox generation (Studio's indexes 0 to 7).
 const SCREENSHOTS: usize = 8;
-/// The longest caption Studio stores, in characters.
-const CAPTION_CHARS: usize = 200;
 /// The largest screenshot Studio stores.
 const SCREENSHOT_BYTES: u64 = 1024 * 1024;
 /// The directory under `/sandbox/.coding` a session saves screenshots in.
@@ -130,17 +128,6 @@ struct Dependency {
     commit: String,
 }
 
-/// A screenshot the session listed, for the thread to show. Nothing in it rejects the
-/// report: one that cannot be attached is named in the summary with why (`attach`).
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-struct Screenshot {
-    path: PathBuf,
-    caption: String,
-    /// `before` or `after`, when it is half of a pair.
-    side: Option<String>,
-}
-
 /// What the session wrote in `/sandbox/.coding/report.json`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -157,9 +144,10 @@ pub(crate) struct Report {
     repositories: Vec<Delivered>,
     #[serde(default)]
     checks: Vec<Check>,
-    /// Attached to the thread before completion, in this order.
+    /// Attached to the thread before completion, in this order. Kept as the session wrote it,
+    /// so no screenshot problem rejects the report: `attach` names each one instead.
     #[serde(default)]
-    screenshots: Vec<Screenshot>,
+    screenshots: Value,
 }
 
 impl Report {
@@ -207,6 +195,10 @@ pub(crate) struct Progress {
     unusable: Vec<Harness>,
     /// Commits of pinned dependencies whose checkout the session was given in this round.
     dependencies: Vec<String>,
+    /// The turn whose screenshots were sent, and the lines for those that were not attached.
+    /// A retry of the turn's completion composes the same summary from them, because
+    /// Studio compares the summary when it replays `team.complete`.
+    unattached: Option<(u32, Vec<String>)>,
 }
 
 impl Progress {
@@ -531,10 +523,11 @@ async fn settle<E: Effects>(
     }
 }
 
-/// The completion summary: the session's words, then where the work is, then as many of the
-/// `unattached` screenshot lines as fit in [`SUMMARY_BYTES`] and how many more there are.
-/// The words give way to that count, so a member always learns of every screenshot that
-/// was not attached.
+/// The completion summary: the session's words, then as many of the `unattached` screenshot
+/// lines as fit in [`SUMMARY_BYTES`] and how many more there are, then where the work is.
+/// Where the work is comes last and is never cut: Studio takes the last pull request URL in
+/// the summary as the thread's. The words give way to the count of unattached screenshots,
+/// so a member always learns of every screenshot that was not attached.
 fn summary(report: &Report, unattached: &[String]) -> String {
     let places = report
         .repositories
@@ -564,17 +557,17 @@ fn summary(report: &Report, unattached: &[String]) -> String {
     } else {
         UNATTACHED.len() + more(unattached.len()).len()
     };
-    let words = cut(
+    let mut summary = cut(
         report.summary.trim(),
         SUMMARY_BYTES.saturating_sub(places.len() + reserve),
-    );
-    let mut summary = format!("{words}{places}");
+    )
+    .to_owned();
     if !unattached.is_empty() {
         summary.push_str(UNATTACHED);
         for (shown, line) in unattached.iter().enumerate() {
             let after = unattached.len() - shown - 1;
             let room = SUMMARY_BYTES
-                .saturating_sub(summary.len())
+                .saturating_sub(summary.len() + places.len())
                 .saturating_sub(if after > 0 { more(after).len() } else { 0 });
             if line.len() + 1 > room {
                 summary.push_str(&more(after + 1));
@@ -584,7 +577,8 @@ fn summary(report: &Report, unattached: &[String]) -> String {
             summary.push_str(line);
         }
     }
-    cut(&summary, SUMMARY_BYTES).to_owned()
+    summary.push_str(&places);
+    summary
 }
 
 /// `text` cut to at most `bytes`, at a character boundary.
@@ -601,7 +595,8 @@ fn cut(text: &str, bytes: usize) -> &str {
 /// adds the thread's screenshots to the pull request after completion. Returns one line
 /// for each screenshot that was not attached, with its file and why. The operation IDs name
 /// the turn, as the checks' do: Studio replays an ID it stored, so a retake in a later turn
-/// of the round needs its own.
+/// of the round needs its own. The caption and side go to Studio as written: its
+/// `team_work/screenshot.rs` `arguments` owns their rules, and its refusal is the reason.
 async fn attach<E: Effects>(
     effects: &E,
     input: &Input,
@@ -609,53 +604,69 @@ async fn attach<E: Effects>(
     report: &Report,
 ) -> Vec<String> {
     use base64::Engine;
+    let entries = match &report.screenshots {
+        Value::Null => &[][..],
+        Value::Array(entries) => entries.as_slice(),
+        _ => {
+            return vec![
+                "- The report's screenshots are not a list, so none were attached.".into(),
+            ];
+        }
+    };
     let mut unattached = Vec::new();
-    for (index, shot) in report.screenshots.iter().enumerate() {
+    for (index, entry) in entries.iter().enumerate() {
+        let path = entry["path"].as_str();
         let sent = async {
             ensure!(
                 index < SCREENSHOTS,
                 "the thread shows at most {SCREENSHOTS} screenshots"
             );
-            // Studio's own rule (`team_work/screenshot.rs`, `arguments`), so the reason is exact.
-            ensure!(!shot.caption.trim().is_empty(), "it has no caption");
             ensure!(
-                shot.caption.chars().count() <= CAPTION_CHARS,
-                "its caption is longer than {CAPTION_CHARS} characters"
+                entry.is_object(),
+                "it is not an object with a path and a caption"
             );
-            ensure!(
-                !shot.caption.chars().any(char::is_control),
-                "its caption is not one line of plain text"
-            );
-            ensure!(
-                shot.side
-                    .as_deref()
-                    .is_none_or(|side| matches!(side, "before" | "after")),
-                "its side is neither before nor after"
-            );
-            let png = png(&effects.screenshots(), &shot.path)?;
+            let path = path.context("it names no file path")?;
+            let png = png(&effects.screenshots(), Path::new(path))?;
             let mut arguments = json!({
                 "operationId": format!(
                     "{}:screenshot:{}:{index}",
                     input.operation_id, progress.turns
                 ),
-                "index": index, "kind": "image", "caption": shot.caption,
+                "index": index, "kind": "image", "caption": entry["caption"],
                 "data": base64::engine::general_purpose::STANDARD.encode(png)});
-            if let Some(side) = &shot.side {
-                arguments["side"] = json!(side);
+            if !entry["side"].is_null() {
+                arguments["side"] = entry["side"].clone();
             }
             effects.attach(arguments).await
         }
         .await;
         if let Err(error) = sent {
-            unattached.push(format!("- {}: {error:#}", shot.path.display()));
+            let name = path.map_or_else(|| format!("screenshot {}", index + 1), str::to_owned);
+            unattached.push(format!("- {name}: {}", unattached_reason(&error)));
         }
     }
     unattached
 }
 
-/// The PNG a session saved at `path`: a regular file inside `dir`, after links are resolved,
-/// of at most [`SCREENSHOT_BYTES`]. It is checked and read through one open file, which
-/// never follows a link and never waits for a writer.
+/// Why a screenshot was not attached, in words for a member: Studio's own reason when Studio
+/// refused it, without the text the client adds for a caller.
+fn unattached_reason(error: &anyhow::Error) -> String {
+    match error.downcast_ref::<crate::client::CapabilityError>() {
+        // Studio refuses an operation it does not permit before it reads the arguments: a
+        // Studio from before `team.delivery_screenshot` answers every screenshot this way.
+        Some(refused) if refused.status == reqwest::StatusCode::FORBIDDEN => {
+            "this Studio version does not take screenshots from delivery yet".into()
+        }
+        Some(refused) => refused.message.clone(),
+        None => format!("{error:#}"),
+    }
+}
+
+/// The PNG a session saved at `path`: a regular file, at most [`SCREENSHOT_BYTES`] long,
+/// whose resolved path is inside `dir`. The final component is opened without following a
+/// link and without waiting for a writer, and the read stops at the limit. The session owns
+/// the sandbox, so this keeps a device or pipe from filling memory or holding the call; it is
+/// not a boundary against the session.
 fn png(dir: &Path, path: &Path) -> anyhow::Result<Vec<u8>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
@@ -1022,8 +1033,14 @@ async fn after<E: Effects>(
         return Ok(fix(effects, progress, "The work is not published yet", problem).await);
     }
     // Before completion: on GitHub, Studio adds the thread's screenshots to the pull request
-    // once the thread completes.
-    let unattached = attach(effects, input, progress, &report).await;
+    // once the thread completes. A retry of this turn's completion sends what the first
+    // attempt composed, whatever its uploads would do this time.
+    let unattached = match progress.unattached.take() {
+        Some((turn, unattached)) if turn == progress.turns => unattached,
+        _ => attach(effects, input, progress, &report).await,
+    };
+    progress.unattached = Some((progress.turns, unattached.clone()));
+    effects.save(progress)?;
     let summary = summary(&report, &unattached);
     let mut next = "The delivery is complete and published. Suspend with knowledge_files action suspend, then tell the member what was delivered in one or two sentences.".to_owned();
     if !unattached.is_empty() {

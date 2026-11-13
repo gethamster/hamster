@@ -20,8 +20,11 @@ struct Fake {
     unrunnable: Mutex<VecDeque<&'static str>>,
     unpublished: Mutex<VecDeque<&'static str>>,
     refusal: Option<&'static str>,
-    /// What Studio answers `team.delivery_screenshot` with, instead of storing the image.
-    screenshot_refusal: Option<&'static str>,
+    /// What Studio answers `team.delivery_screenshot` with, instead of storing the image: a
+    /// refusal with this status and message, as `client::capability_error` reads Studio's.
+    screenshot_refusal: Option<(reqwest::StatusCode, &'static str)>,
+    /// The summary of each `team.complete`, in order.
+    summaries: Mutex<Vec<String>>,
     /// Where the session saves screenshots; `/sandbox/.coding/screenshots` when unset.
     screenshots: Option<PathBuf>,
     /// What Studio stored, in order: (operationId, index, data). Studio replays an
@@ -208,12 +211,19 @@ impl Effects for Fake {
             "attach:{}:{}:{}:{}:{}",
             arguments["operationId"].as_str().unwrap(),
             arguments["index"],
-            arguments["caption"].as_str().unwrap(),
+            arguments["caption"].as_str().unwrap_or("-"),
             arguments["side"].as_str().unwrap_or("-"),
             arguments["data"].as_str().unwrap()
         ));
-        if let Some(refusal) = self.screenshot_refusal {
-            anyhow::bail!(refusal);
+        if let Some((status, message)) = self.screenshot_refusal {
+            return Err(crate::client::CapabilityError {
+                capability: "team.delivery_screenshot".into(),
+                status,
+                message: message.into(),
+                code: None,
+                retryable: None,
+            }
+            .into());
         }
         let operation = arguments["operationId"].as_str().unwrap();
         let mut stored = self.stored.lock().unwrap();
@@ -232,6 +242,10 @@ impl Effects for Fake {
             "complete:{}:{}",
             arguments["operationId"], arguments["validationRuns"]
         ));
+        self.summaries
+            .lock()
+            .unwrap()
+            .push(arguments["summary"].as_str().unwrap().to_owned());
         match self.refusal {
             Some(refusal) => anyhow::bail!(refusal),
             None => Ok(json!({"published":true})),
@@ -1361,7 +1375,11 @@ async fn a_screenshot_that_is_not_attached_is_reported_with_its_file() {
     let fake = Fake {
         offered: one_repository(),
         screenshots: Some(dir.path().into()),
-        screenshot_refusal: Some("Send a PNG image."),
+        // Studio's answer to a caption it refuses (`arguments` in team_work/screenshot.rs).
+        screenshot_refusal: Some((
+            reqwest::StatusCode::BAD_REQUEST,
+            "Caption the item with one line of plain text, at most 200 characters.",
+        )),
         ..Fake::default()
     }
     .with_sessions(&["idle"])
@@ -1379,11 +1397,20 @@ async fn a_screenshot_that_is_not_attached_is_reported_with_its_file() {
     for needle in [
         "Screenshots that were not attached to the thread (the files stay in the sandbox):"
             .to_owned(),
-        format!("- {}: Send a PNG image.", before.display()),
+        format!(
+            "- {}: Caption the item with one line of plain text, at most 200 characters.\n",
+            before.display()
+        ),
         format!("- {}: could not read {}", after.display(), after.display()),
     ] {
         assert!(summary.contains(&needle), "{needle}\n{summary}");
     }
+    // The client's words for a caller never reach a member.
+    assert!(
+        !summary.contains("Preserve the original operation ID"),
+        "{summary}"
+    );
+    assert!(!summary.contains("400 Bad Request"), "{summary}");
     assert!(
         result["next"]
             .as_str()
@@ -1393,66 +1420,136 @@ async fn a_screenshot_that_is_not_attached_is_reported_with_its_file() {
     );
 }
 
+#[test]
+fn a_studio_without_the_delivery_operation_is_named_in_plain_words() {
+    // A Studio from before `team.delivery_screenshot` refuses it in `minion_permits` (403).
+    let refused = anyhow::Error::from(crate::client::CapabilityError {
+        capability: "team.delivery_screenshot".into(),
+        status: reqwest::StatusCode::FORBIDDEN,
+        message: "Forbidden".into(),
+        code: None,
+        retryable: None,
+    });
+    assert_eq!(
+        unattached_reason(&refused),
+        "this Studio version does not take screenshots from delivery yet"
+    );
+}
+
 #[tokio::test]
-async fn a_screenshot_studio_would_refuse_is_named_and_never_rejects_the_report() {
-    // Studio's caption rule: not blank, at most 200 characters, no control character
-    // (`arguments` in apps/studio/server/src/team_work/screenshot.rs); indexes 0 to 7.
+async fn a_screenshot_entry_of_any_shape_is_named_and_never_rejects_the_report() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("shot.png");
     let mut saved = b"\x89PNG\r\n\x1a\n".to_vec();
     saved.resize(64, 1);
     std::fs::write(&path, &saved).unwrap();
-    let shot = |caption: &str, side: Value| json!({"path":path,"caption":caption,"side":side});
+    let report = |screenshots: Value| {
+        Report::parse(
+            &json!({"status":"delivered","summary":"The GitHub App buttons use the shared Button.",
+                "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4",
+                    "commit":"149fbd3f1d61d3a722f6","pullRequest":null}],
+                "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}],
+                "screenshots":screenshots})
+            .to_string(),
+        )
+    };
+    let delivered = |screenshots: Value| {
+        let report = report(screenshots);
+        let dir = dir.path().to_owned();
+        async move {
+            let fake = Fake {
+                offered: one_repository(),
+                screenshots: Some(dir),
+                ..Fake::default()
+            }
+            .with_sessions(&["idle"])
+            .with_reports(vec![report])
+            .with_checks(&[true]);
+            let result = run(&fake, &input("round-1", Some("Fix the buttons.")), LONG)
+                .await
+                .unwrap();
+            assert_eq!(result["state"], "completed", "{result}");
+            let attached: Vec<String> = fake
+                .calls()
+                .into_iter()
+                .filter_map(|call| {
+                    call.strip_prefix("attach:round-1:screenshot:1:")
+                        .map(|rest| rest.split(':').next().unwrap().to_owned())
+                })
+                .collect();
+            (attached, result["summary"].as_str().unwrap().to_owned())
+        }
+    };
+
+    let shot = json!({"path":path,"caption":"Both actions are buttons","side":"after"});
     let mut screenshots = vec![
-        shot("Both actions are buttons", json!("after")),
-        shot(" ", Value::Null),
-        shot("The base", json!("left")),
-        shot(&"c".repeat(201), Value::Null),
-        shot("Line one\nline two", Value::Null),
-        shot(&"é".repeat(200), json!("before")),
+        json!("/sandbox/.coding/screenshots/after.png"),
+        json!({"path":null,"caption":"After"}),
+        // Studio owns the caption rule: the agent sends it as written.
+        json!({"path":path,"caption":null}),
     ];
-    screenshots.extend(std::iter::repeat_n(shot("Again", Value::Null), 3));
-    let report = Report::parse(
-        &json!({"status":"delivered","summary":"The GitHub App buttons use the shared Button.",
-            "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4",
-                "commit":"149fbd3f1d61d3a722f6","pullRequest":null}],
-            "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}],
-            "screenshots":screenshots})
-        .to_string(),
+    screenshots.extend(std::iter::repeat_n(shot, 6));
+    let (attached, summary) = delivered(json!(screenshots)).await;
+    assert_eq!(attached, ["2", "3", "4", "5", "6", "7"], "{summary}");
+    for line in [
+        "- screenshot 1: it is not an object with a path and a caption".to_owned(),
+        "- screenshot 2: it names no file path".to_owned(),
+        format!(
+            "- {}: the thread shows at most 8 screenshots",
+            path.display()
+        ),
+    ] {
+        assert!(summary.contains(&line), "{line}\n{summary}");
+    }
+
+    let (attached, summary) = delivered(Value::Null).await;
+    assert!(
+        attached.is_empty() && !summary.contains("Screenshots"),
+        "{summary}"
     );
-    assert!(report.is_ok(), "{report:?}");
-    let fake = Fake {
+    let (attached, summary) = delivered(json!({"path":path})).await;
+    assert!(attached.is_empty(), "{summary}");
+    assert!(
+        summary.contains("- The report's screenshots are not a list, so none were attached."),
+        "{summary}"
+    );
+}
+
+#[tokio::test]
+async fn a_completion_whose_answer_was_lost_is_retried_with_the_same_summary() {
+    // Studio compares the summary when it replays `team.complete` (`deliveryRequestSha256`
+    // in team_work/completion.rs): a retry whose uploads went otherwise must not change it.
+    let dir = tempfile::tempdir().unwrap();
+    let first = Fake {
         offered: one_repository(),
         screenshots: Some(dir.path().into()),
+        refusal: Some("Studio answered 503"),
         ..Fake::default()
     }
     .with_sessions(&["idle"])
-    .with_reports(vec![report])
+    .with_reports(vec![with_screenshots(dir.path(), None)])
     .with_checks(&[true]);
-    let result = run(&fake, &input("round-1", Some("Fix the buttons.")), LONG)
+    let lost = run(&first, &input("round-1", Some("Fix the buttons.")), LONG)
         .await
         .unwrap();
-    assert_eq!(result["state"], "completed", "{result}");
-    let attached: Vec<String> = fake
-        .calls()
-        .into_iter()
-        .filter_map(|call| {
-            call.strip_prefix("attach:round-1:screenshot:1:")
-                .map(|rest| rest.split(':').next().unwrap().to_owned())
-        })
-        .collect();
-    assert_eq!(attached, ["0", "5", "6", "7"], "{:?}", fake.calls());
-    let summary = result["summary"].as_str().unwrap();
-    for reason in [
-        "it has no caption",
-        "its side is neither before nor after",
-        "its caption is longer than 200 characters",
-        "its caption is not one line of plain text",
-        "the thread shows at most 8 screenshots",
-    ] {
-        let line = format!("- {}: {reason}", path.display());
-        assert!(summary.contains(&line), "{line}\n{summary}");
+    assert_eq!(lost["state"], "failed", "{lost}");
+    let again = Fake {
+        offered: one_repository(),
+        screenshots: Some(dir.path().into()),
+        screenshot_refusal: Some((reqwest::StatusCode::BAD_REQUEST, "Send a PNG image.")),
+        progress: Mutex::new(first.load()),
+        ..Fake::default()
     }
+    .with_sessions(&["idle"])
+    .with_reports(vec![with_screenshots(dir.path(), None)])
+    .with_checks(&[true]);
+    let result = run(&again, &input("round-1", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(again.count("attach:"), 0, "{:?}", again.calls());
+    assert_eq!(
+        *again.summaries.lock().unwrap(),
+        *first.summaries.lock().unwrap()
+    );
 }
 
 #[tokio::test]
@@ -1548,7 +1645,9 @@ fn a_screenshot_is_read_only_from_a_regular_file_in_the_screenshot_directory() {
 fn the_summary_with_unattached_screenshots_always_fits_what_studio_accepts() {
     // Studio refuses a team.complete summary over 4000 bytes (`text(args, "summary", 4000)`
     // in apps/studio/server/src/team_work/completion.rs; `text` in team_work.rs measures
-    // `len()`), and a retry with the same operationId builds the same summary again.
+    // `len()`), and takes the last pull request URL in it as the thread's
+    // (`completion::pull_request`). Where the work is comes last and whole, after unattached
+    // lines whose paths the session wrote.
     const STUDIO: usize = 4000;
     let report = |words: &str| {
         Report::parse(
@@ -1562,42 +1661,42 @@ fn the_summary_with_unattached_screenshots_always_fits_what_studio_accepts() {
         .unwrap()
     };
     let place = "\n\n- /sandbox/repos/oss-system: branch threads/0c69d7a4 at 149fbd3f1d61, \
-                 pull request https://github.com/gethamster/oss-system/pull/7\n\nScreenshots";
+                 pull request https://github.com/gethamster/oss-system/pull/7";
     let unattached: Vec<String> = (0..8)
         .map(|index| {
             format!(
-                "- /sandbox/.coding/screenshots/{index}.png: {}",
+                "- /sandbox/.coding/screenshots/github.com/gethamster/oss-system/pull/9{index}.png: {}",
                 "refused ".repeat(40)
             )
         })
         .collect();
 
     let roomy = summary(&report("Done."), &unattached);
+    assert!(roomy.starts_with("Done.\n\nScreenshots"), "{roomy}");
     assert!(
-        roomy.starts_with("Done.") && roomy.contains(place),
-        "{roomy}"
+        roomy.ends_with(&format!("\n{}{place}", unattached[7])),
+        "every line fits, then where the work is: {roomy}"
     );
-    assert!(roomy.ends_with(&unattached[7]), "every line fits: {roomy}");
 
     let words = "w".repeat(STUDIO - 1200);
     let some = summary(&report(&words), &unattached);
     assert!(some.len() <= STUDIO, "{}", some.len());
-    assert!(some.starts_with(&words) && some.contains(place), "{some}");
+    assert!(some.starts_with(&words), "{some}");
     let shown = unattached
         .iter()
         .filter(|line| some.contains(line.as_str()))
         .count();
     assert!((1..8).contains(&shown), "{some}");
     assert!(
-        some.ends_with(&format!("\n- and {} more", 8 - shown)),
+        some.ends_with(&format!("\n- and {} more{place}", 8 - shown)),
         "{some}"
     );
 
-    // Words that fill the limit alone, in characters of three bytes: they give way.
+    // Words that fill the limit alone, in characters of three bytes: they give way, and
+    // the pull request stays whole and last.
     let full = summary(&report(&"日".repeat(STUDIO)), &unattached);
     assert!(full.len() <= STUDIO, "{}", full.len());
-    assert!(full.contains(place), "{full}");
-    assert!(full.ends_with("\n- and 8 more"), "{full}");
+    assert!(full.ends_with(&format!("\n- and 8 more{place}")), "{full}");
 }
 
 fn steered(unrecorded: u32) -> Fake {
