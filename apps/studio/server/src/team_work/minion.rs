@@ -506,8 +506,9 @@ fn past_hold() -> String {
     )
 }
 /// Current-generation coding that progressed or changed its code within the backstop
-/// window. A live process that only keeps reporting, or a lost terminal callback,
-/// cannot hold a running slot forever.
+/// window. A live process that only keeps reporting with the same output size, or a
+/// lost terminal callback, cannot hold a running slot forever. A report without a size
+/// (Cursor, or an older agent) counts as progress.
 fn writing() -> String {
     format!(
         "EXISTS(SELECT 1 FROM team_coding_attempts c WHERE c.thread_id=e.thread_id AND c.generation=e.generation AND c.state IN {} AND GREATEST(c.progressed_at,{CODE_CHANGED_AT})>now()-{})",

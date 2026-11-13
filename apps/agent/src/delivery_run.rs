@@ -36,7 +36,7 @@ const KNOWLEDGE: &str = "/sandbox/knowledge";
 const REPOSITORIES: &str = "/sandbox/repos";
 /// How long one call waits on the session before it returns `running`. Studio treats a
 /// turn as hung after 45 minutes without progress (`team_work/stall.rs`). While the
-/// session may be writing, only its progress counts there, not this call's return.
+/// session runs, only its progress counts there, not this call's return.
 const CALL_LIMIT: Duration = Duration::from_secs(40 * 60);
 const SESSION_WAIT_SECS: u64 = 300;
 /// Times the session is asked to fix a failed check or a refused completion.

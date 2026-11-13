@@ -23,8 +23,9 @@ use super::*;
 /// The longest a working turn can stay silent, with margin. Each wait inside a turn is
 /// bounded at 30 minutes: a shell command and a validation run by the agent
 /// (`apps/agent/src/command_journal.rs`, `validation.rs`), a model reply by the model
-/// relay. A coding session's output grows, or its saved code changes, while it works; a
-/// session that only stays alive shows neither.
+/// relay. A Claude or Codex session's output grows, or its saved code changes, while it
+/// works; a session that only stays alive shows neither. Cursor prints only when its turn
+/// ends, so each of its reports counts as progress.
 pub(super) const SILENT_LIMIT_SECONDS: i64 = 45 * 60;
 
 /// Restarts for silence inside [`RECOVERY_WINDOW_HOURS`] before a person is asked.
