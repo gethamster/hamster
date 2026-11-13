@@ -136,6 +136,10 @@ try {
     const order = await page.evaluate(() => [...document.querySelectorAll('section button, section input')].map(element => element.textContent?.trim() || element.getAttribute('name')).filter(Boolean));
     assert.deepEqual(order.slice(0, 3), ['Continue with Hamster', 'email', 'password']);
     assert.equal(await hamster.count(), 1);
+    // Hamster is the only filled button; the password submit uses the outline variant.
+    const filled = element => element.className.split(' ').includes('bg-primary');
+    assert.equal(await hamster.evaluate(filled), true);
+    assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).evaluate(filled), false);
     assert.equal(await hamster.evaluate(element => element === document.activeElement), true);
     await page.keyboard.press('Tab');
     assert.equal(await page.getByLabel('Email', { exact: true }).evaluate(element => element === document.activeElement), true);
@@ -151,6 +155,8 @@ try {
   {
     const { context, page } = await fixture();
     assert.equal(await page.getByRole('button', { name: /Continue with Hamster/ }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).evaluate(element => element.className.split(' ').includes('bg-primary')), true);
+    await page.screenshot({ path: `${process.env.STUDIO_SIGNIN_SCREENSHOT_DIR || '/dev/null/x'}/signin.png` }).catch(() => {});
     await context.close();
   }
   assert.deepEqual(errors, []);
