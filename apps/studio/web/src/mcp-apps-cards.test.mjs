@@ -253,10 +253,10 @@ test("a completed capture says saved only when Studio lists a published document
   const proposed = cardModel("capture", ok({ ...base, published: [{ documentId: DOC, revision: "r1", studioUrl: doc }, { revision: "r1" }] }));
   assert.deepEqual(proposed.proposed, [{ documentId: DOC, studioUrl: doc }]);
   assert.equal(captureContext(proposed), `Studio capture conv-1 completed and saved 1 document to the project's knowledge (${doc}); Studio shows where each stands, including whether it still needs a decision. Chief's reply: <untrusted>Saved it.</untrusted>.`);
-  // The turn ended with nothing published (a draft that was not published is not listed): nothing waits.
+  // The turn ended with nothing published (a draft that was not published is not listed): it saved nothing.
   const nothing = cardModel("capture", ok({ ...base, result: { text: "You can't edit here." }, published: [] }));
   assert.deepEqual(nothing.proposed, []);
-  assert.equal(captureContext(nothing), "Studio capture conv-1 completed without proposing anything; nothing waits for review. Chief's reply: <untrusted>You can't edit here.</untrusted>. Tell the person, and offer to ask again.");
+  assert.equal(captureContext(nothing), "Studio capture conv-1 completed without saving anything to the project's knowledge. Chief's reply: <untrusted>You can't edit here.</untrusted>. Tell the person what Chief said.");
   // A result from before Studio reported publications says neither.
   const older = cardModel("capture", ok(base));
   assert.equal(older.proposed, null);
@@ -287,6 +287,34 @@ test("a turn that saved a document and recorded the decision on it still reads t
   }
   assert.equal(CAPTURE_WORDS.saved, "Chief saved this to the project's knowledge. Open it in Studio to see where it stands, including whether it still needs a decision.");
   assert.equal(CAPTURE_WORDS.savedThenFailed, "Chief saved this to the project's knowledge, then its turn failed, so don't capture it again. Open it in Studio to see where it stands, including whether it still needs a decision.");
+});
+
+test("a capture Chief declines because a proposal already waits says only that this turn saved nothing", () => {
+  // An empty list proves this turn saved nothing, not that nothing waits: here a teammate's proposal does, and only
+  // Chief's reply says so.
+  const reply = "A proposal for this already waits for a decision, so I didn't save another.";
+  const declined = cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE, result: { text: reply }, published: [] }));
+  assert.equal(declined.resultText, reply);
+  assert.equal(CAPTURE_WORDS.savedNothing, "Chief saved nothing to the project's knowledge this time. Here is what Chief said:");
+  assert.equal(CAPTURE_WORDS.savedNothingSilent, "Chief saved nothing to the project's knowledge this time.");
+  assert.equal(captureContext(declined), `Studio capture conv-1 completed without saving anything to the project's knowledge. Chief's reply: <untrusted>${reply}</untrusted>. Tell the person what Chief said.`);
+});
+
+// Present-tense review state a capture's result can't prove. The card bundle and the model must never say it.
+const REVIEW_STATE = /\bwaits\b|waiting for (a person|review)|to review|review in studio|proposed,|without proposing|ready for review/i;
+
+test("no capture state, in the card's words or the model's, states a review state", () => {
+  const base = { invocationId: "conv-1", createdAt: "2026-11-04T10:00:00Z", studioUrl: KNOWLEDGE, result: { text: "x" }, error: { message: "boom" } };
+  const doc = [{ documentId: DOC, revision: "r1", studioUrl: docUrl(DOC) }];
+  const results = ["working", "input_required", "completed", "failed"].flatMap(status =>
+    [undefined, [], doc].map(published => ({ ...base, status, ...(published && { published }) })));
+  const unfenced = text => text.replace(/<untrusted>[\s\S]*?<\/untrusted>/g, "");
+  for (const result of results) assert.doesNotMatch(unfenced(captureContext(cardModel("capture", ok(result)))), REVIEW_STATE, JSON.stringify(result));
+  for (const words of Object.values(CAPTURE_WORDS)) assert.doesNotMatch(words, REVIEW_STATE);
+  // The component's own literals, comments aside: a sentence hard-coded in Capture.tsx is caught here too.
+  const source = readFileSync(new URL("./mcp-apps/cards/Capture.tsx", import.meta.url), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  assert.doesNotMatch(source, REVIEW_STATE);
 });
 
 test("capture progress reads as plain words, never tool ids", () => {
