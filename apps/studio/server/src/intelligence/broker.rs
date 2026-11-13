@@ -582,14 +582,32 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
 }
 
 /// Admission checks recovery repeats per row, applied before `LIMIT` so refused rows cannot
-/// fill a batch: session_context's conversation session and resource, browser_context's
-/// membership, channel_context's live thread binding, and require_context's confirmed email
-/// binding. The loop below still rechecks each row before leasing.
-const RECOVERABLE: &str = "ac.harness_session_id=e.context->'scope'->>'sessionId' \
-AND ac.thread_id=$8 AND e.resource_id=$8 \
-AND EXISTS(SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=o.id AND u.id::text=e.context->'scope'->>'actorId' AND m.active AND u.active AND authz_member_valid(o.id,u.id)) \
-AND EXISTS(SELECT 1 FROM intelligence_channel_threads t WHERE t.org_id=e.org_id AND t.connection_id=e.connection_id AND t.provider_workspace=$6 AND t.thread_key=e.thread_key AND t.conversation_id=ac.id AND EXISTS(SELECT 1 FROM intelligence_channel_bindings b WHERE b.org_id=t.org_id AND b.connection_id=t.connection_id AND b.resource_id=t.resource_id AND b.provider_workspace=t.provider_workspace AND b.provider=$7 AND b.actor_id::text=e.context->'scope'->>'actorId' AND b.revoked_at IS NULL)) \
-AND ($7<>'email' OR EXISTS(SELECT 1 FROM intelligence_events i JOIN intelligence_channel_bindings cb ON cb.id::text=i.payload->>'confirmedBindingId' AND cb.org_id=i.org_id AND cb.connection_id=i.connection_id AND cb.resource_id=i.resource_id AND cb.actor_id::text=i.payload->>'confirmedActorId' AND cb.provider='email' AND cb.external_member_id=i.payload->>'externalMemberId' AND cb.revoked_at IS NULL AND cb.email_confirmation_epoch::text=i.payload->>'confirmedBindingEpoch' WHERE i.org_id=e.org_id AND i.connection_id=e.connection_id AND i.direction='inbox' AND i.kind='channel.message' AND i.producer='system-agent:channel:email' AND i.payload->>'confirmedActorId'=e.context->'scope'->>'actorId' AND i.payload->>'conversationId'=ac.id::text))";
+/// fill a batch. The policy revision already excludes what a revision bump changes; each
+/// clause covers a refusal that reaches a current-revision envelope without one: an ended
+/// session generation, a lapsed member (an expired invitation), a connection repointed to
+/// another resource or mailbox, and a revoked confirmed email binding. Enqueue pins
+/// `e.resource_id` to the conversation's thread, which changes only with a bump, so checking
+/// `e.resource_id` also checks that thread. `channels::configured` admits only email, so the
+/// confirmation always applies. The loop below still rechecks each row.
+fn recoverable() -> String {
+    let actor = "e.context->'scope'->>'actorId'";
+    let thread = channels::bound_thread(
+        "e.org_id",
+        "e.connection_id",
+        "$6",
+        "e.thread_key",
+        "ac.id",
+        actor,
+        "$7",
+    );
+    let confirmed =
+        channels::email_confirmations::confirmed("e.connection_id", actor, "ac.id::text");
+    format!(
+        "ac.harness_session_id=e.context->'scope'->>'sessionId' AND e.resource_id=$8 \
+AND EXISTS(SELECT 1 FROM users u WHERE u.id::text={actor} AND authz_member_valid(o.id,u.id)) \
+AND EXISTS(SELECT 1 FROM intelligence_channel_threads t WHERE {thread}) AND {confirmed}"
+    )
+}
 
 async fn deliveries(state: &AppState, args: &Value) -> AppResult<Value> {
     let connection = channels::configured(c::id(args, "connectionId")?)?;
@@ -601,7 +619,8 @@ async fn deliveries(state: &AppState, args: &Value) -> AppResult<Value> {
     }
     let (owner, legacy) = super::runtime_affinity::selection(args)?;
     let filter = super::runtime_affinity::conversation_selector("ac", 4, 5);
-    let rows=sqlx::query(&format!("SELECT e.* FROM intelligence_events e JOIN agent_conversations ac ON ac.id::text=e.context->'scope'->>'conversationId' AND ac.org_id=e.org_id JOIN organizations o ON o.id=e.org_id WHERE {filter} AND e.org_id=$1 AND e.connection_id=$2 AND e.direction='outbox' AND e.producer='system-agent:human-channel' AND e.state IN('queued','leased','unknown') AND (e.lease_until IS NULL OR e.lease_until<=now()) AND e.attempts<5 AND e.context->'policyRevision'=to_jsonb(o.auth_revision) AND {RECOVERABLE} ORDER BY e.cursor LIMIT $3")).bind(connection.organization_id).bind(connection.connection_id).bind(limit).bind(owner).bind(legacy).bind(&connection.provider_workspace).bind(&connection.provider).bind(connection.resource_id).fetch_all(&state.pool).await?;
+    let recoverable = recoverable();
+    let rows=sqlx::query(&format!("SELECT e.* FROM intelligence_events e JOIN agent_conversations ac ON ac.id::text=e.context->'scope'->>'conversationId' AND ac.org_id=e.org_id JOIN organizations o ON o.id=e.org_id WHERE {filter} AND e.org_id=$1 AND e.connection_id=$2 AND e.direction='outbox' AND e.producer='system-agent:human-channel' AND e.state IN('queued','leased','unknown') AND (e.lease_until IS NULL OR e.lease_until<=now()) AND e.attempts<5 AND e.context->'policyRevision'=to_jsonb(o.auth_revision) AND {recoverable} ORDER BY e.cursor LIMIT $3")).bind(connection.organization_id).bind(connection.connection_id).bind(limit).bind(owner).bind(legacy).bind(&connection.provider_workspace).bind(&connection.provider).bind(connection.resource_id).fetch_all(&state.pool).await?;
     let mut deliveries = Vec::new();
     for row in rows {
         let persisted: Value = row.get("context");
