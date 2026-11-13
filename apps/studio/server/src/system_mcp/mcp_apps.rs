@@ -135,7 +135,7 @@ pub const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 /// Shown before the rest of the instructions. ChatGPT shows the model only their first 219
 /// characters before it discovers the tools (`tests::PREVIEW_CHARS`), so the first sentence
 /// routes every card tool; the last says why a short reply is enough.
-const ROUTING: &str = "Supabuild cards: a thread or PR, show_thread; messages, show_message; past decisions, find_decisions; one decision, show_decision; before building, get_guidance; proposals, open_decisions; save a decision, capture. Each card shows the person its details, so a one- or two-sentence reply with the next step is enough. The six path tools below cover everything else.";
+const ROUTING: &str = "Supabuild cards: a thread or PR, show_thread; messages, show_message; past decisions, find_decisions; one decision, show_decision; before building, get_guidance; proposals, open_decisions; save a decision, capture. Capture needs the person's own edit permission. Each card shows the person its details, so a one- or two-sentence reply with the next step is enough. The six path tools below cover everything else.";
 
 /// The server instructions a pinned card host receives; other hosts get the plain ones.
 pub fn instructions() -> String {
@@ -1028,7 +1028,7 @@ impl Card {
                 "Returns one decision record in full: its title, standing, rationale, what it supersedes or is constrained by, and a Supabuild link. Use this when the person explicitly asks to open one decision or proposed scope. A notification alone is not a request to open a card: summarize its text and use read knowledge/<documentId> if you need current state. Its document_id comes from find_decisions, open_decisions, a decision.requested event's documentId, or Chief's answer to a Discovery ask that names a proposed document. Card hosts show it as a card, where the person can accept or reject a proposal themselves when the host supports it. If your host does not render MCP Apps, give the text and Supabuild link without claiming a card was displayed."
             }
             Card::Capture => {
-                "Saves a decision or intent from this conversation to your team's knowledge as a proposal: Chief, your team's agent, drafts it and checks it against accepted decisions, and the result tracks the draft's progress. The proposal then waits for a person to accept it. Use this when the person asks to save, record or capture a decision, goal or scope. Card hosts show its progress as a card."
+                "Saves a decision or intent from this conversation to your team's knowledge as a proposal: Chief, your team's agent, drafts it as the person, under their own edit permission, and checks it against accepted decisions, and the result tracks the draft's progress. The proposal then waits for a person to accept it. Use this when the person asks to save, record or capture a decision, goal or scope. Without edit permission, do not capture: say they cannot edit knowledge here; in an active project an Editor or a Content steward can. Card hosts show its progress as a card."
             }
             Card::ShowThread => {
                 "Returns a delivery thread's status: what it is waiting for, its open questions, its latest deliveries and the pull request it opened; without thread_id, it lists the project's threads. Use this when the person asks about their threads, how one stands, or a pull request one opened. Card hosts show it as a card."

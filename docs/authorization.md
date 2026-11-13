@@ -14,7 +14,7 @@ An OAuth client ID is a credential identifier and may differ from its subject.
 | Actor | Lifetime | Authority |
 | --- | --- | --- |
 | Person | Existing Zitadel account | Explicit System organization and resource grants |
-| Chief (Discovery role) | Project workspace | Current workspace grant and execution generation |
+| Chief (Discovery role) | Project workspace | Current workspace grant and execution generation; knowledge writes need the asking person's own grants |
 | Delivery agent | Work thread | Current work grant and execution generation |
 | Runtime service | Installation | Assigned runtime callbacks and workspace operations |
 | Sandbox owner | Installation | Lifecycle operations and issuance for live bindings |
@@ -146,7 +146,10 @@ ready, deferred the same way. A thread whose runtime never asks is suspended by
 Studio 70 minutes after its last message, completion and preview use, or 60 minutes
 into a preview's hold, and in either case only 70 minutes after its generation's last
 change of checkpointed code. A running coding session takes a checkpoint about once a
-minute, but a re-commit of unchanged code is not a change. A runtime
+minute, but a re-commit of unchanged code is not a change. Coding progress holds it
+too, and each Cursor report counts as progress, so a live Cursor session keeps its
+thread's slot until it exits, a member stops the thread, or the thread is archived.
+A runtime
 that saved no draft names no draft checkpoint,
 and Studio records the one this generation observed, else the one the thread last
 stopped with, refusing when there is neither. Every declaration names
@@ -210,7 +213,7 @@ and serves it at `/api/v1/threads/{id}/screenshots/{screenshot}` only to members
 who can read the thread, as `image/png` with `nosniff` and `no-store`. A
 successful Delivery calls `team_complete` with its result and the
 operation IDs of passing runs on the current revision. System refuses unrecorded,
-failed or missing-toolchain runs, and publishes
+failed or missing-toolchain runs and runs on uncommitted changes, and publishes
 an attributed OKF result and records completion in one transaction, preserving
 the thread's visibility, accepted scope revision, principal and generation.
 Identical retries return the same publication. No separate Discovery prompt is

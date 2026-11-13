@@ -105,7 +105,7 @@ async fn reserve_owned(
             connection.get::<i64, _>("revision"),
         )
     };
-    let (budget, input, output, max_tokens) = {
+    let (budget, input, output, window, max_tokens) = {
         let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
         let row = interactive_window(
             &mut tx,
@@ -139,6 +139,7 @@ async fn reserve_owned(
             budget,
             input,
             output,
+            row.get::<i64, _>("max_output_bytes"),
             row.get::<i64, _>("max_output_tokens"),
         )
     };
@@ -182,11 +183,15 @@ async fn reserve_owned(
         max_tokens
     };
     let max_tokens = max_tokens.min(64_000);
-    let output = if native_deadline.is_none() && provider == "openrouter.chat" {
-        // OpenRouter can include reasoning metadata in each SSE event. The broker
-        // meters that framing too; the Vertex allowance can cut off the reasoning
-        // stream before the model sends an answer or usage receipt.
-        reserve_framed_output(output, max_tokens, 1024)
+    // Only `reserve_selected` passes an `openrouter.chat` provider here: the other callers
+    // pass no selection, and `route` refuses that provider for them.
+    let output = if provider == "openrouter.chat" {
+        // OpenRouter can include reasoning metadata in each SSE event, and the broker
+        // meters that framing too, so this call may reserve 1024 bytes per token up to a
+        // third of the window. Where the Vertex rule is larger than that third, the call
+        // gets exactly the Vertex allowance, which can cut off a reasoning stream before
+        // the model sends an answer or usage receipt.
+        reserve_framed_output(output, window, max_tokens, OPENROUTER_BYTES_PER_TOKEN)
     } else {
         reserve_output(output, max_tokens)
     };
@@ -199,18 +204,45 @@ async fn reserve_owned(
         json!({"callId":call,"callPermit":permit,"connectionId":connection_id.or(provider_connection_id),"connectionRevision":revision,"outputTokens":max_tokens,"outputBytes":output,"policy":{"kind":"bounded_calls","deadlineUnixMs":deadline.timestamp_millis(),"maxInputBytes":input,"maxOutputBytes":output}}),
     )
 }
+/// Stream framing every reservation covers on top of its tokens.
+const FRAMING_BYTES: i64 = 16 * 1024;
+/// Observed Vertex streams carry 23-40 bytes per token, plus fixed framing.
+const VERTEX_BYTES_PER_TOKEN: i64 = 64;
+/// An allowance for OpenRouter's per-event reasoning metadata, not a measured figure.
+const OPENROUTER_BYTES_PER_TOKEN: i64 = 1024;
+/// The OpenRouter share of a conversation's output window is a third of it. This sizes the
+/// share; it does not limit admission, and three calls fit only when each reserves no more
+/// than the share.
+const CONCURRENT_CALLS: i64 = 3;
+
+fn framed(max_tokens: i64, bytes_per_token: i64) -> i64 {
+    FRAMING_BYTES.saturating_add(max_tokens.max(1).saturating_mul(bytes_per_token))
+}
+
 /// Output bytes reserved for one call: what its token limit can produce, within what the
 /// budgets have left. Reserving everything left let one unsettled call (in flight, or
 /// interrupted before completing) starve every concurrent or later call in the
 /// conversation of output budget.
 pub(crate) fn reserve_output(remaining: i64, max_tokens: i64) -> i64 {
-    // Observed Vertex streams carry 23-40 bytes per token, plus fixed framing.
-    reserve_framed_output(remaining, max_tokens, 64)
+    remaining.min(framed(max_tokens, VERTEX_BYTES_PER_TOKEN))
 }
 
-fn reserve_framed_output(remaining: i64, max_tokens: i64, bytes_per_token: i64) -> i64 {
-    const FRAMING_BYTES: i64 = 16 * 1024;
-    remaining.min(FRAMING_BYTES.saturating_add(max_tokens.max(1).saturating_mul(bytes_per_token)))
+/// Output bytes reserved for a call whose stream framing costs more per token than
+/// Vertex's: its framed need, but at most the larger of a third of the conversation's
+/// output window (`window`, its `max_output_bytes`) and what `reserve_output` would
+/// reserve. Always within what the budgets have left. `⌊window / r⌋` calls of reservation
+/// `r` fit at once; that is at least three when the Vertex rule for the call is at most a
+/// third of the window, fewer when the Vertex rule is above a third, and one when it
+/// reaches the window, as for Vertex itself.
+/// The broker stops a stream that outgrows its reservation.
+fn reserve_framed_output(
+    remaining: i64,
+    window: i64,
+    max_tokens: i64,
+    bytes_per_token: i64,
+) -> i64 {
+    let share = (window / CONCURRENT_CALLS).max(framed(max_tokens, VERTEX_BYTES_PER_TOKEN));
+    remaining.min(framed(max_tokens, bytes_per_token).min(share))
 }
 
 /// How long an admitted model call may run.
@@ -605,7 +637,7 @@ fn validate_claim(row: &PgRow, args: &Value) -> AppResult<()> {
 
 #[cfg(test)]
 mod call_deadline_tests {
-    use super::{call_deadline, reserve_output};
+    use super::{call_deadline, reserve_framed_output, reserve_output};
 
     #[test]
     fn a_call_reserves_what_its_token_limit_can_produce() {
@@ -617,6 +649,57 @@ mod call_deadline_tests {
         // Never more than the budgets have left.
         assert_eq!(reserve_output(10_000, 4096), 10_000);
         assert_eq!(reserve_output(1_048_576, 0), 16 * 1024 + 64);
+    }
+
+    #[test]
+    fn an_openrouter_call_reserves_its_need_up_to_a_third_of_the_window_or_the_vertex_rule() {
+        // A 512 KiB window and a 2048-token call: the framed need (2 MiB + framing) is
+        // capped at a third of the window, so three such calls fit at once.
+        let one = reserve_framed_output(524_288, 524_288, 2048, 1024);
+        assert_eq!(one, 524_288 / 3);
+        assert_eq!(one, 174_762);
+        assert!(3 * one <= 524_288);
+        // A 64 KiB window and a 50-token call: the third (21,845) is above the Vertex rule
+        // (19,584) and below the framed need (67,584), so the third binds.
+        assert_eq!(reserve_framed_output(65_536, 65_536, 50, 1024), 21_845);
+        // A third of a 64 KiB window (21,845) is less than the Vertex rule's 22,784 for
+        // 100 tokens: the call never reserves less than the Vertex rule, so two such calls
+        // fit, not three.
+        assert_eq!(
+            reserve_framed_output(65_536, 65_536, 100, 1024),
+            16 * 1024 + 100 * 64
+        );
+        // A 1 MiB window and a 32,768-token call: the Vertex rule (2,113,536) exceeds the
+        // window, so the call takes everything left, exactly as `reserve_output` does.
+        assert_eq!(
+            reserve_framed_output(1_048_576, 1_048_576, 32_768, 1024),
+            1_048_576
+        );
+        assert_eq!(
+            reserve_framed_output(1_048_576, 1_048_576, 32_768, 1024),
+            reserve_output(1_048_576, 32_768)
+        );
+        // A large window and a 4096-token call: the third does not bind, so the call
+        // reserves its whole framed need.
+        assert_eq!(
+            reserve_framed_output(16_777_216, 16_777_216, 4096, 1024),
+            16 * 1024 + 4096 * 1024
+        );
+        // Never more than the budgets have left.
+        assert_eq!(reserve_framed_output(10_000, 524_288, 2048, 1024), 10_000);
+        // At 64 bytes per token the share never applies: the reservation equals
+        // `reserve_output`, including for a window smaller than the call's need.
+        for window in [4096, 65_536, 524_288, 1_048_576, 16_777_216] {
+            for tokens in [0, 1, 100, 1024, 2048, 4096, 32_768] {
+                for remaining in [window, window / 2, 1] {
+                    assert_eq!(
+                        reserve_framed_output(remaining, window, tokens, 64),
+                        reserve_output(remaining, tokens),
+                        "window {window}, tokens {tokens}, remaining {remaining}"
+                    );
+                }
+            }
+        }
     }
     use chrono::{Duration, TimeZone, Utc};
 
