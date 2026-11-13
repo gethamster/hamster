@@ -39,7 +39,8 @@ await page.route('**/api/**', route => {
   if (path === '/api/v1/identity/org-1/invitations' && method === 'POST') return reply(route, { signInUrl: 'https://identity.example.test/invitation/fixture-only' });
   if (path === '/api/v1/identity/org-1/invitations/invite' && method === 'DELETE') { invitations.splice(0); return reply(route, {}); }
   if (path === '/api/v1/identity/org-1/providers' && method === 'POST') { providers.push({ id: 'new-sso', name: route.request().postDataJSON().name }); return reply(route, {}); }
-  if (path === '/api/v1/admin/organizations/org-1/github') return reply(route, { configured: false });
+  // The shape `github::repositories::overview_with` sends when no GitHub App is configured.
+  if (path === '/api/v1/admin/organizations/org-1/github') return reply(route, { configured: false, unusable: null, projects: [{ id: 'project-1', name: 'Example project' }], appSlug: null, installUrl: null, installations: [], repositories: [], repositoriesUnavailable: false, linkToListRepositories: false, githubWaitingAuthorizations: [], projectRepositories: [] });
   if (path === '/api/v1/github/account') return reply(route, { configured: false });
   return reply(route, []);
 });
