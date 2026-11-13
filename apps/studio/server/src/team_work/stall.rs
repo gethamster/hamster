@@ -23,8 +23,9 @@ use super::*;
 /// The longest a working turn can stay silent, with margin. Each wait inside a turn is
 /// bounded at 30 minutes: a shell command and a validation run by the agent
 /// (`apps/agent/src/command_journal.rs`, `validation.rs`), a model reply by the model
-/// relay. A coding session reports at least every two minutes and saves code while it
-/// writes.
+/// relay. A Claude or Codex session's output grows, or its saved code changes, while it
+/// works; a session that only stays alive shows neither. Cursor prints only when its turn
+/// ends, so each of its reports counts as progress.
 pub(super) const SILENT_LIMIT_SECONDS: i64 = 45 * 60;
 
 /// Restarts for silence inside [`RECOVERY_WINDOW_HOURS`] before a person is asked.
@@ -66,8 +67,13 @@ pub(super) enum Decision {
 /// One row per thread environment that serves: its generation, the seconds since its
 /// last sign of work, and its earlier restarts for silence.
 ///
-/// The signs of work are the newest copied event of the conversation, the newest saved
-/// code, the newest coding session report and the start of the current generation. All
+/// The signs of work are the newest copied event of the conversation, the newest change
+/// of saved code, the newest coding session progress and the start of the current
+/// generation. A coding report of a live process whose output did not grow, or a
+/// re-commit of unchanged code, is not progress (`progressed_at`). While a coding
+/// session of the generation runs, the conversation's events are not signs either: the
+/// minion's turn then only waits on the session (`delivery_run` returns `running` every
+/// 40 minutes), so the session's progress decides. All
 /// are written by Studio when the sandbox reports them, so a Studio or owner restart
 /// only delays them; it does not make a working thread look silent for 45 minutes.
 ///
@@ -79,9 +85,9 @@ const SIGNS: &str = "SELECT e.generation,
         EXTRACT(EPOCH FROM now()-COALESCE(GREATEST(
             CASE WHEN e.phase='active' THEN e.updated_at END,
             (SELECT max(b.created_at) FROM team_delivery_bindings b WHERE b.thread_id=e.thread_id AND b.generation=e.generation),
-            (SELECT recorded_at FROM conversation_events WHERE conversation_id=$2 ORDER BY generation DESC,harness_index DESC LIMIT 1),
-            (SELECT max(created_at) FROM team_code_checkpoints WHERE thread_id=$1),
-            (SELECT max(updated_at) FROM team_coding_attempts WHERE thread_id=$1)),e.updated_at))::bigint AS silent_seconds,
+            CASE WHEN NOT EXISTS(SELECT 1 FROM team_coding_attempts c WHERE c.thread_id=e.thread_id AND c.generation=e.generation AND c.state='running') THEN (SELECT recorded_at FROM conversation_events WHERE conversation_id=$2 ORDER BY generation DESC,harness_index DESC LIMIT 1) END,
+            (SELECT max(progressed_at) FROM team_code_checkpoints WHERE thread_id=$1),
+            (SELECT max(progressed_at) FROM team_coding_attempts WHERE thread_id=$1)),e.updated_at))::bigint AS silent_seconds,
         (SELECT count(*) FROM team_delivery_recoveries r WHERE r.thread_id=$1 AND r.lost_reason=$3 AND r.lost_at>now()-make_interval(hours=>$4)) AS earlier
     FROM team_delivery_environments e
     WHERE e.thread_id=$1 AND e.phase IN ('active','suspend_requested')";
