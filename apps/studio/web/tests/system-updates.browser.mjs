@@ -15,6 +15,8 @@ let detailReads = 0;
 let submitted;
 let requestNumber = 0;
 let supportedActions;
+let actionFailure = '';
+let statusFailure;
 const status = {
   request_id: null, phase: 'ready', error: null, updated_at: 1,
   installed: { release_id: 'r1', artifacts: { studio: '1.0.0' } }, available: null,
@@ -24,6 +26,7 @@ const status = {
 const reply = (route, body, code = 200) => route.fulfill({ status: code, contentType: 'application/json', body: JSON.stringify(body) });
 await page.route('**/api/v1/system/updates', async route => {
   if (route.request().method() === 'POST') {
+    if (actionFailure) return reply(route, { error: actionFailure }, 500);
     submitted = route.request().postDataJSON();
     status.request_id = `request-${++requestNumber}`; status.phase = 'saved';
     if (submitted.action === 'track') status.track = submitted.track;
@@ -31,6 +34,7 @@ await page.route('**/api/v1/system/updates', async route => {
     if (submitted.action === 'schedule') { status.schedule = submitted.schedule; status.automatic_updates = false; }
     return reply(route, { requestId: status.request_id });
   }
+  if (statusFailure) return reply(route, { error: statusFailure.error }, statusFailure.code);
   return reply(route, { status, pending: null, supported_actions: supportedActions });
 });
 await page.route('**/api/v1/system/features', route => featureFailure ? reply(route, { error: 'Release features are unavailable.' }, 503) : reply(route, {
@@ -110,8 +114,33 @@ try {
   assert.equal(await configuration.getByText('Disabled', { exact: true }).count(), 0, 'Unavailable flags are not reported as disabled');
   assert.equal(await track.isVisible(), true, 'Feature metadata failure does not remove update controls');
   assert.equal(await page.getByRole('button', { name: 'Show release details' }).count(), 0);
+  featureFailure = false;
+  await page.getByText('Release features are unavailable.', { exact: true }).waitFor({ state: 'detached' });
+  const toastWith = text => page.locator('[data-sonner-toast]').filter({ hasText: text });
+  const failedStatusRead = code => page.waitForResponse(response => response.url().endsWith('/api/v1/system/updates') && response.request().method() === 'GET' && response.status() === code);
+  actionFailure = 'The updater refused the request.';
+  await page.getByRole('button', { name: 'Check for updates' }).click();
+  await toastWith(actionFailure).waitFor();
+  assert.equal(await page.getByRole('alert').count(), 0, 'A failed update action toasts and leaves no inline alert');
+  actionFailure = '';
+  statusFailure = { code: 500, error: 'Update status is unavailable.' };
+  await failedStatusRead(500);
+  await failedStatusRead(500);
+  assert.equal(await track.isVisible(), true, 'A failed poll keeps the last good report');
+  assert.equal(await page.getByRole('alert').count(), 0, 'A failed poll with a report on screen shows nothing');
+  assert.equal(await toastWith(statusFailure.error).count(), 0, 'A failed poll never toasts');
+  statusFailure = { code: 403, error: 'You no longer have access to updates.' };
+  await page.getByRole('alert').filter({ hasText: statusFailure.error }).waitFor();
+  assert.equal(await track.count(), 0, 'A refused poll replaces the report');
+  statusFailure = { code: 500, error: 'Update status is unavailable.' };
+  await page.reload();
+  await page.getByRole('alert').filter({ hasText: statusFailure.error }).waitFor();
+  assert.equal(await track.count(), 0, 'A failed first load shows its reason in place of the report');
+  statusFailure = undefined;
+  await track.waitFor();
+  await page.getByRole('alert').waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
-  console.log('PASS track selection, automatic/manual policy, hosted action limits, installed-track hold, and flag-gated release details');
+  console.log('PASS track selection, automatic/manual policy, hosted action limits, installed-track hold, flag-gated release details, action toasts, silent polls, refusals and first-load failures');
 } finally {
   await browser.close();
   await server.close();

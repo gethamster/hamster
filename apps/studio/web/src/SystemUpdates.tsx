@@ -8,7 +8,8 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { LoadingPulse } from './components/LoadingPulse';
 import { Choice, Field, formClass } from './admin/AdminControls';
 import { singleFlight } from './single-flight.mjs';
-import { userMessage } from "./api-errors.mjs";
+import { isAccessRefusal, userMessage } from "./api-errors.mjs";
+import { toast } from './components/ui/sonner';
 
 type Schedule = { enabled: boolean; minute_utc: number };
 type UpdatePolicy = 'automatic' | 'nightly' | 'manual';
@@ -46,7 +47,7 @@ export function SystemUpdates() {
   const [schedule, setSchedule] = useState<Schedule>({ enabled: false, minute_utc: 180 });
   const [policy, setPolicy] = useState<UpdatePolicy>('automatic');
   const [dirty, setDirty] = useState(false), [sending, setSending] = useState(false);
-  const [error, setError] = useState(''), [loadError, setLoadError] = useState(''), [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(''), [loading, setLoading] = useState(true);
   const [scheduleRequest, setScheduleRequest] = useState<string | null>(null);
   const [track, setTrack] = useState<Track>('general-release'), [trackDirty, setTrackDirty] = useState(false);
   const [trackRequest, setTrackRequest] = useState<string | null>(null);
@@ -54,7 +55,7 @@ export function SystemUpdates() {
   const [details, setDetails] = useState<ReleaseDetails | null>(null), [loadingDetails, setLoadingDetails] = useState(false);
   const revision = useRef(0);
   useEffect(() => {
-    let alive = true;
+    let alive = true, loaded = false;
     const load = singleFlight(async () => {
       const started = revision.current;
       try {
@@ -64,10 +65,15 @@ export function SystemUpdates() {
         try { effective = await request<Features>('/api/v1/system/features'); }
         catch (cause) { featureError = userMessage(cause, 'Release features are unavailable. Refresh the page.'); }
         if (alive && started === revision.current) {
+          loaded = true;
           setReport(value); setFeatures(effective); setLoadError(featureError);
           setDetails(current => current?.manifest_digest === effective?.manifest_digest && effective?.flags['studio.release-details'] === true ? current : null);
         }
-      } catch (e) { if (alive) setLoadError(userMessage(e, 'Update status is unavailable. Refresh the page.')); }
+      } catch (e) {
+        if (!alive) return;
+        if (isAccessRefusal(e)) { loaded = false; setReport(null); }
+        if (!loaded) setLoadError(userMessage(e, 'Update status is unavailable. Refresh the page.'));
+      }
       finally { if (alive) setLoading(false); }
     });
     void load();
@@ -84,13 +90,13 @@ export function SystemUpdates() {
   async function act(action: { action: string; [key: string]: unknown }) {
     if (sending || report?.pending) return;
     revision.current += 1;
-    setSending(true); setError('');
+    setSending(true);
     try {
       const accepted = await post<{requestId: string}>('/api/v1/system/updates', action);
       setReport(current => ({ status: current?.status ?? null, pending: accepted.requestId, supported_actions: current?.supported_actions }));
       if (action.action === 'schedule' || action.action === 'automatic') setScheduleRequest(accepted.requestId);
       if (action.action === 'track') setTrackRequest(accepted.requestId);
-    } catch (e) { setError(userMessage(e, 'The update request could not be saved. Refresh the page.')); }
+    } catch (e) { toast.error(userMessage(e, 'The update request could not be saved. Refresh the page.'), { id: 'updates:action' }); }
     finally { setSending(false); }
   }
   useEffect(() => {
@@ -106,9 +112,9 @@ export function SystemUpdates() {
     }
   }, [report, trackRequest]);
   async function loadDetails() {
-    setLoadingDetails(true); setError('');
+    setLoadingDetails(true);
     try { setDetails(await request<ReleaseDetails>('/api/v1/system/release-details')); }
-    catch (cause) { setError(userMessage(cause, 'Release details are unavailable. Refresh the page.')); }
+    catch (cause) { toast.error(userMessage(cause, 'Release details are unavailable. Refresh the page.'), { id: 'updates:details' }); }
     finally { setLoadingDetails(false); }
   }
   const status = report?.status, available = status?.available;
@@ -120,7 +126,7 @@ export function SystemUpdates() {
   return <section className="grid w-full min-w-0 gap-5">
     <PanelContentHeader title="Updates" />
     {loading && <LoadingPulse label="Loading update status…" />}
-    {(error || loadError) && <p role="alert" className="text-sm text-destructive">{error || loadError}</p>}
+    {loadError && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
     {report && <>
       {supports('track') ? <form className={formClass} onSubmit={event => { event.preventDefault(); void act({ action: 'track', track }); }}>
         <Choice label="Release track" items={tracks} value={track} disabled={busy} onValueChange={value => {
