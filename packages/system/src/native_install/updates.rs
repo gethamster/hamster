@@ -122,7 +122,7 @@ pub(crate) fn sign_in_hold(
     )?;
     let waiting = now < since + LONGEST_SIGN_IN_HOLD;
     Ok(waiting.then(|| {
-        "A provider sign-in is in progress in Studio. The update continues when it finishes, within 10 minutes.".into()
+        "A provider sign-in is in progress in Studio, so the update did not start. It can run when the sign-in finishes, or after 10 minutes.".into()
     }))
 }
 
