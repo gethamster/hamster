@@ -41,8 +41,13 @@ let failMore = false;
 let failMetrics = false;
 let failInvestigate = false;
 let failSuggestions = 0;
+let workUnavailable = false;
+let failWork = false;
+let failReloads = false;
+let refuseClose = false;
 const failure = (route, status, error) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify({ error }) });
 const toastWith = text => page.locator("[data-sonner-toast]").filter({ hasText: text });
+const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 const listPanel = page.locator('[data-panel-id="list"]');
 const detailPanel = page.locator('[data-panel-id="detail"]');
 
@@ -56,7 +61,7 @@ await page.route("**/auth/session", route => reply(route, {
 await page.route("**/api/v1/projects?*", route => reply(route, [{ id: projectId, name: "Studio" }]));
 await page.route("**/knowledge/**", async route => {
   const path = new URL(route.request().url()).pathname;
-  if (path.endsWith("/decisions")) { await decisionGate; return reply(route, {}); }
+  if (path.endsWith("/decisions")) { await decisionGate; const input = route.request().postDataJSON(); return reply(route, { fileId: input.fileId, action: input.action, reviewedRevision: input.revision, revision }); }
   if (holdKnowledge) await knowledgeGate;
   if (denyKnowledge) return route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ error: "Knowledge access removed." }) });
   if (path.endsWith(documentId)) return reply(route, { document, revision, head: revision, canDecide: true, canEdit: false, links: { outgoing: [], backlinks: [], unresolved: [] }, history: [], receipts: [] });
@@ -114,14 +119,24 @@ await page.route(url => url.pathname.startsWith(base), async route => {
       proposal = { ...suggestion, status: "started", thread_id: "thread-1" };
       return reply(route, proposal);
     case "/incidents/incident-1": return reply(route, incident);
+    case "/incidents/incident-1/close":
+      assert.match(route.request().postDataJSON().operationId, /^[a-f0-9-]{36}$/);
+      assert.equal(route.request().postDataJSON().reason, "Fixed by the cache release.");
+      if (refuseClose) return failure(route, 409, "This incident changed. Reload it, then try again.");
+      return reply(route, {});
     case "/incidents/incident-1/work":
       releaseRead = true;
-      return reply(route, { thread_id: "thread-1", releases: [{ build_id: "build-1", commit_sha: "f".repeat(40), stage: "deployed", artifacts: [{ name: "package", sha256: "e".repeat(64) }] }] });
+      if (failWork) return failure(route, 500, "Linked work could not load.");
+      if (failReloads) return failure(route, 500, "Incidents could not reload.");
+      return reply(route, { thread_id: "thread-1", ...(workUnavailable && { status: "unavailable" }), releases: [{ build_id: "build-1", commit_sha: "f".repeat(40), stage: "deployed", artifacts: [{ name: "package", sha256: "e".repeat(64) }] }] });
     case "/issues/issue-1":
+      if (failReloads) return failure(route, 500, "Incidents could not reload.");
       return reply(route, { issue: { id: "issue-1", summary: "Queue errors", scope, environment }, finding: { id: "finding-1" },
         occurrences: [{ failed: true, observed_at: timestamp, source_ref: `clickstack:source:trace:${traceId}:span:${childId}` }],
         incidents: [incident], investigations: [], resolutions: [] });
-    case "": return reply(route, { items: params.view === "incidents" ? [incident] : [] });
+    case "":
+      if (failReloads && params.view === "incidents") return failure(route, 500, "Incidents could not reload.");
+      return reply(route, { items: params.view === "incidents" ? [incident] : [] });
     default: throw new Error(`Unexpected telemetry route ${path}`);
   }
 });
@@ -161,7 +176,7 @@ try {
   assert.equal(await page.locator(".page-shell").evaluate(element => getComputedStyle(element).padding), initialPadding, "hidden Knowledge panes do not change the active page layout");
   releaseDecision();
   await decision;
-  await page.waitForTimeout(100);
+  await painted();
   assert.ok(new URL(page.url()).hash.startsWith("#signals"), "a hidden Knowledge mutation must not take over navigation");
   holdKnowledge = true;
   const returnPaint = await page.evaluate(async () => {
@@ -173,7 +188,7 @@ try {
   });
   console.log(`Retained Knowledge return painted in ${returnPaint.toFixed(1)} ms with revalidation held.`);
   assert.equal(await page.getByRole("textbox", { name: "Search knowledge" }).inputValue(), "guidance", "Knowledge keeps its search while revalidation is pending");
-  await page.getByRole("button", { name: "Use as guidance", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Stop using as guidance", exact: true }).waitFor();
   assert.equal(await page.getByText("Keep interaction acknowledgment fast.", { exact: true }).isVisible(), true, "the loaded document remains visible without waiting for revalidation");
   denyKnowledge = true;
   releaseKnowledge();
@@ -225,15 +240,22 @@ try {
   const investigateToast = toastWith("The investigation could not start.");
   await investigateToast.waitFor();
   assert.equal(await detailPanel.locator('[role="alert"]').count(), 0, "a failed investigation toasts instead of leaving an inline alert");
+  assert.equal(await investigateToast.getByRole("button").count(), 0, "a failed investigation toast offers no action; the page’s Investigate button is the retry");
   failInvestigate = false;
-  await investigateToast.getByRole("button", { name: "Try again", exact: true }).click();
+  failSuggestions = 500;
+  const firstSuggestions = page.waitForResponse(response => response.url().endsWith(`${base}/suggestions`) && response.status() === 500);
+  await page.getByRole("button", { name: "Investigate", exact: true }).click();
+  await firstSuggestions;
+  await detailPanel.getByRole("alert").filter({ hasText: "Suggestions could not load." }).waitFor();
+  assert.equal(await detailPanel.getByRole("button", { name: "Start Thread", exact: true }).count(), 1, "a failed first suggestions read keeps the suggestion just created and its Start Thread");
+  failSuggestions = 0;
   await page.getByRole("button", { name: "Start Thread", exact: true }).click();
   await page.getByRole("link", { name: "Open Thread" }).waitFor();
   await investigateToast.waitFor({ state: "detached" });
 
   failSuggestions = 500;
   await page.waitForResponse(response => response.url().endsWith(`${base}/suggestions`) && response.status() === 500);
-  await page.waitForTimeout(100);
+  await painted();
   assert.equal(await page.getByRole("link", { name: "Open Thread" }).count(), 1, "a failed poll keeps the retained suggestions");
   assert.equal(await detailPanel.locator('[role="alert"]').count(), 0, "a failed poll with retained suggestions shows nothing inline");
   assert.equal(await toastWith("Suggestions could not load.").count(), 0, "a failed poll never toasts");
@@ -243,6 +265,7 @@ try {
   await detailPanel.getByRole("button", { name: "Retry", exact: true }).waitFor();
   failSuggestions = 0;
   await page.getByRole("link", { name: "Open Thread" }).waitFor();
+  workUnavailable = true;
 
   await tabs.getByRole("tab", { name: "Incidents" }).click();
   await page.getByRole("button", { name: "Open Queue errors" }).click();
@@ -250,6 +273,43 @@ try {
   assert.equal(releaseRead, true);
   await page.getByRole("button", { name: "Close incident", exact: true }).waitFor();
   assert.equal(await page.getByText("Recovery observed", { exact: true }).count(), 0);
+  await page.getByText("Release verification is temporarily unavailable.", { exact: true }).waitFor();
+  failWork = true;
+  const failedRetry = page.waitForResponse(response => response.url().endsWith(`${base}/incidents/incident-1/work`) && response.status() === 500);
+  await detailPanel.getByRole("button", { name: "Retry", exact: true }).click();
+  await failedRetry;
+  await toastWith("Linked work could not load.").waitFor();
+  await painted();
+  assert.equal(await page.getByText("Deployment verified", { exact: true }).count(), 1, "a failed timeline Retry keeps the timeline");
+  assert.equal(await detailPanel.locator('[role="alert"]').count(), 0, "a failed timeline Retry with the timeline on screen toasts instead of an inline alert");
+  failWork = false;
+  workUnavailable = false;
+
+  await page.getByRole("button", { name: "Close incident", exact: true }).click();
+  const closureReason = page.getByRole("textbox", { name: "Closure reason" });
+  await closureReason.fill("Fixed by the cache release.");
+  refuseClose = true;
+  await detailPanel.getByRole("button", { name: "Close incident", exact: true }).click();
+  const closeRefusal = detailPanel.getByRole("alert").filter({ hasText: "This incident changed. Reload it, then try again." });
+  await closeRefusal.waitFor();
+  assert.equal(await closureReason.getAttribute("aria-describedby"), await closeRefusal.getAttribute("id"), "a refused close stays at the form and describes the reason field");
+  assert.equal(await toastWith("This incident changed.").count(), 0, "a refused close is not a toast");
+  refuseClose = false;
+  failReloads = true;
+  const failedReloads = [
+    response => new URL(response.url()).pathname === base,
+    response => response.url().endsWith(`${base}/issues/issue-1`),
+    response => response.url().endsWith(`${base}/incidents/incident-1/work`),
+  ].map(matches => page.waitForResponse(response => matches(response) && response.status() === 500));
+  await detailPanel.getByRole("button", { name: "Close incident", exact: true }).click();
+  await Promise.all(failedReloads);
+  await toastWith("Incidents could not reload.").waitFor();
+  await painted();
+  assert.equal(await detailPanel.getByText("Closed", { exact: true }).count(), 1, "a close whose reload failed still shows the incident closed");
+  assert.equal(await detailPanel.getByRole("button", { name: "Close incident", exact: true }).count(), 0, "a close whose reload failed does not offer Close incident again");
+  assert.equal(await detailPanel.locator('[role="alert"]').count(), 0, "a reload after a close that fails with the incident on screen toasts instead of an inline alert");
+  assert.equal(await page.getByText("Deployment verified", { exact: true }).count(), 1, "a failed reload after a close keeps the timeline");
+  failReloads = false;
   await page.getByRole("button", { name: "Knowledge", exact: true }).click();
   const inactiveReads = telemetryReads;
   await page.waitForTimeout(10500);

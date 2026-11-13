@@ -41,7 +41,7 @@ export function SignalSuggestions({ base, project, queued, onClose, onFocus }: {
 }) {
   const data = useSignalRead<{ items: SignalSuggestion[] }>(`${base}/suggestions`, 4000);
   const items = data.data?.items ?? [];
-  const visible = data.error ? [] : queued && !items.some(item => item.id === queued.id) ? [queued, ...items] : items;
+  const visible = data.refused ? [] : queued && !items.some(item => item.id === queued.id) ? [queued, ...items] : items;
   return <section className="signal-detail" aria-label="Suggested Threads">
     <PanelContentHeader title={<h2 className="panel-title-typography" tabIndex={-1} ref={element => { if (element && onFocus) { element.focus({ preventScroll: true }); onFocus(); } }}>Suggested Threads</h2>}
       actions={<Button variant="ghost" size="icon-sm" aria-label="Close suggested Threads" onClick={onClose}><X aria-hidden="true" /></Button>} />

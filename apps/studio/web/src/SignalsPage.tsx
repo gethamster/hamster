@@ -155,13 +155,9 @@ function ProjectSignals({ orgId, project, route, configured, accessible, active 
     try {
       const suggestion = await signalMutation<SignalSuggestion>(`${base}/investigate`, input);
       setQueued(suggestion);
-      toast.dismiss("signals:investigate");
       if (current.current.route === route) openSuggestions();
     } catch (cause) {
-      toast.error(userMessage(cause), {
-        id: "signals:investigate", duration: Infinity, closeButton: true,
-        action: { label: "Try again", onClick: () => void investigate(input) },
-      });
+      toast.error(userMessage(cause), { id: "signals:investigate" });
     } finally {
       suggesting.current = false;
       setBusy(false);

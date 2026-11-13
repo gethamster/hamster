@@ -24,7 +24,9 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
   onInference: (key: string, record?: SignalRecord) => void; onIncident: (id: string) => void; onChanged: () => Promise<void>;
 }) {
   const [section, setSection] = useState<Section>("overview");
+  const [error, setError] = useState("");
   const [closing, setClosing] = useState(false);
+  const [closed, setClosed] = useState(false);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const operation = useRef("");
@@ -35,6 +37,8 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
   const issue = useSignalRead<SignalIssue>(!inference && issueId && !initialDetail ? `${base}/issues/${encodeURIComponent(issueId)}` : null);
   const work = useSignalRead<IncidentWork>(incident && item.id ? `${base}/incidents/${encodeURIComponent(item.id)}/work` : null, 10000);
   const detail = initialDetail ?? issue.data;
+  // A failed reload after a close leaves the old record; the close still took effect.
+  const status = closed ? "closed" : item.status;
 
   async function copyId() {
     try { await navigator.clipboard.writeText(item.trace_id || item.id || ""); toast.success("ID copied.", { id: "signals:copy-id" }); }
@@ -44,15 +48,17 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
   async function closeIncident() {
     if (busy || !item.id) return;
     setBusy(true);
+    setError("");
     operation.current ||= crypto.randomUUID();
     try {
       await post(`${base}/incidents/${encodeURIComponent(item.id)}/close`, { operationId: operation.current, reason });
+      setClosed(true);
       setClosing(false);
       await onChanged();
       issue.refresh();
       work.refresh();
     } catch (cause) {
-      toast.error(userMessage(cause), { id: "signals:close" });
+      setError(userMessage(cause));
     } finally {
       setBusy(false);
     }
@@ -76,7 +82,7 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
         ...(canReadLegacyFixes ? [{ label: "Verified fixes", icon: GitPullRequest, active: section === "fixes", onClick: () => setSection("fixes") }] : []),
       ]}
       trailing={[{ label: inference ? "Copy trace ID" : "Copy signal ID", icon: Copy, onClick: () => void copyId() }]} />
-    <PanelContentHeader title={title} titleAccessory={<SignalStatus value={item.outcome || item.status} />} />
+    <PanelContentHeader title={title} titleAccessory={<SignalStatus value={item.outcome || status} />} />
     {context && <p className="signal-context">{context}</p>}
     {issue.error && <div role="alert" className="grid justify-items-start gap-2">
       <p className="text-sm text-destructive">{issue.error}</p>
@@ -103,10 +109,11 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
         {lastFailure && <div><dt>Last failure</dt><dd><SignalTime value={lastFailure} /></dd></div>}
         {observations[0] && <div><dt>Latest observation</dt><dd><span>{observations[0].failed ? "Failed" : "Successful"}</span><SignalTime value={observations[0].observed_at} /></dd></div>}
       </dl>
-      {incident && item.status === "open" && !closing && <Button variant="outline" className="self-start" onClick={() => setClosing(true)}>Close incident</Button>}
+      {incident && status === "open" && !closing && <Button variant="outline" className="self-start" onClick={() => setClosing(true)}>Close incident</Button>}
       {closing && <form className="signal-close-form" onSubmit={event => { event.preventDefault(); void closeIncident(); }}>
-        <label htmlFor="signal-closure-reason">Closure reason</label><Input id="signal-closure-reason" autoFocus required maxLength={2048} value={reason} onChange={event => { setReason(event.target.value); operation.current = ""; }} />
-        <div className="flex gap-2"><Button disabled={busy} type="submit">{busy ? "Closing…" : "Close incident"}</Button><Button disabled={busy} variant="ghost" type="button" onClick={() => setClosing(false)}>Cancel</Button></div>
+        <label htmlFor="signal-closure-reason">Closure reason</label><Input id="signal-closure-reason" autoFocus required maxLength={2048} value={reason} aria-invalid={!!error || undefined} aria-describedby={error ? "signal-closure-error" : undefined} onChange={event => { setReason(event.target.value); operation.current = ""; }} />
+        {error && <p id="signal-closure-error" role="alert" className="text-sm text-destructive">{error}</p>}
+        <div className="flex gap-2"><Button disabled={busy} type="submit">{busy ? "Closing…" : "Close incident"}</Button><Button disabled={busy} variant="ghost" type="button" onClick={() => { setClosing(false); setError(""); }}>Cancel</Button></div>
       </form>}
     </>)}
     {section === "history" && detail && <>
