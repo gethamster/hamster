@@ -384,6 +384,34 @@ async fn refuses_unrecorded_or_failed_validation(
         }
         other => panic!("missing toolchain completed: {other:?}"),
     }
+    // A run that passed on uncommitted changes validates no delivered code.
+    let generation: i64 =
+        sqlx::query_scalar("SELECT generation FROM team_delivery_bindings WHERE id=$1")
+            .bind(binding)
+            .fetch_one(&state.pool)
+            .await?;
+    let dirty = json!({"operationId":"pytest-dirty","generation":generation,"command":["python3","-m","pytest","-q"],
+        "exitCode":0,"missingToolchain":null,
+        "revisions":{"/sandbox/app":{"commit":commit,"dirty":true}},
+        "environment":{"toolchain":"/usr/bin/python3","toolchainVersion":"Python 3.12.3","os":"Ubuntu 24.04"},
+        "outputTail":"12 passed","startedAt":1_800_000_000,"finishedAt":1_800_000_009,"_minionBinding":binding});
+    super::super::native(state, context, "team.validation", dirty).await?;
+    match super::super::native(
+        state,
+        context,
+        "team.complete",
+        complete(json!(["pytest-dirty"])),
+    )
+    .await
+    {
+        Err(AppError::Conflict(message)) => {
+            assert!(
+                message.contains("uncommitted changes in /sandbox/app"),
+                "{message}"
+            )
+        }
+        other => panic!("run on uncommitted changes completed: {other:?}"),
+    }
     record(
         state,
         context,
@@ -436,7 +464,7 @@ async fn refuses_unrecorded_or_failed_validation(
     )
     .await?;
     assert_ne!(status["state"], "completed");
-    assert_eq!(status["validationRuns"].as_array().map(Vec::len), Some(2));
+    assert_eq!(status["validationRuns"].as_array().map(Vec::len), Some(3));
     Ok(())
 }
 
