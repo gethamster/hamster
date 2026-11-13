@@ -2068,7 +2068,7 @@ async fn postgres_teammate_grantors_delegate_and_member_approves() -> anyhow::Re
     studio_db::test_util::isolated("teammate_grantors", teammate_grantors).await
 }
 
-async fn grantor_actor(
+pub(in crate::system_mcp) async fn grantor_actor(
     state: &AppState,
     project: &Grant,
     name: &str,
