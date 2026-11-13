@@ -103,6 +103,25 @@ impl Drop for Installation {
     }
 }
 
+/// Starts a provider sign-in in Studio while an update downloads its archives.
+struct SignInDuringDownload<'a> {
+    source: &'a Objects,
+    sign_in: PathBuf,
+}
+
+impl Storage for SignInDuringDownload<'_> {
+    fn fetch(&self, bucket: &str, key: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
+        if key.ends_with(".tar.gz") {
+            fs::write(&self.sign_in, "540")?;
+        }
+        self.source.fetch(bucket, key, limit, output)
+    }
+
+    fn report(&self, bucket: &str, key: &str, bytes: &[u8]) -> Result<()> {
+        self.source.report(bucket, key, bytes)
+    }
+}
+
 fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -615,6 +634,20 @@ fn updates_that_replace_studio_wait_for_its_pending_sign_in() -> Result<()> {
     let before = processes(&fixture.state)?;
     engine.apply(&uri("portable-r4"), &full, &none)?;
     only_restarted(&before, &processes(&fixture.state)?, "agent");
+
+    // A sign-in that begins while the update downloads still holds it.
+    fs::remove_file(&sign_in)?;
+    let downloading = SignInDuringDownload {
+        source: &fixture.source,
+        sign_in: sign_in.clone(),
+    };
+    let before = processes(&fixture.state)?;
+    let error = Engine::new(&fixture.config, &downloading, &host)?
+        .apply(&uri("portable-r5"), &full, &none)
+        .expect_err("a sign-in that began during the download must hold the update");
+    assert!(error.to_string().contains("sign-in"), "{error:#}");
+    assert_eq!(processes(&fixture.state)?, before);
+    assert!(!engine.state.path("journal.json")?.exists());
 
     // A hold seen long after the last one is a new sign-in with its own wait.
     held("portable-r5")?;

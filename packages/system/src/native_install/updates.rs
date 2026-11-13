@@ -120,11 +120,9 @@ pub(crate) fn sign_in_hold(
             seen: now,
         },
     )?;
-    let remaining = (since + LONGEST_SIGN_IN_HOLD).saturating_sub(now);
-    Ok((remaining > 0).then(|| {
-        format!(
-            "a provider sign-in is in progress in Studio, and this update would restart Studio; the update waits up to {remaining} more seconds for the sign-in to finish"
-        )
+    let waiting = now < since + LONGEST_SIGN_IN_HOLD;
+    Ok(waiting.then(|| {
+        "A provider sign-in is in progress in Studio. The update continues when it finishes, within 10 minutes.".into()
     }))
 }
 
