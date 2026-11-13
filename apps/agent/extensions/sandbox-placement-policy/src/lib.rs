@@ -339,6 +339,42 @@ network_policies:
         assert_eq!(allowed, ["registry.npmjs.org", "registry.yarnpkg.com"]);
     }
 
+    /// Landlock refuses to execute anything outside the standard runtime's paths, so a
+    /// rule for a binary elsewhere names a program that cannot start.
+    ///
+    /// Foundry, 13 November 2026: the thread image installed the Cursor CLI under
+    /// /opt, and every Cursor session failed with "Permission denied" (exit 126).
+    #[test]
+    fn shipped_thread_policy_names_only_binaries_the_sandbox_can_run() {
+        let policy = SandboxPolicy::parse(include_str!(
+            "../../../../studio/server/examples/thread-minion/policy.yaml"
+        ))
+        .unwrap();
+        for filesystem in [
+            policy.filesystem.clone().unwrap(),
+            standard_runtime::filesystem(),
+        ] {
+            let readable: Vec<_> = filesystem
+                .read_only
+                .iter()
+                .chain(&filesystem.read_write)
+                .map(Path::new)
+                .collect();
+            for rule in policy.network_policies.values() {
+                for binary in &rule.binaries {
+                    assert!(
+                        readable
+                            .iter()
+                            .any(|root| Path::new(&binary.path).starts_with(root)),
+                        "{} in {} is outside the sandbox's readable paths",
+                        binary.path,
+                        rule.name
+                    );
+                }
+            }
+        }
+    }
+
     /// A model conversation can hold OpenShell's reserved reference text (an agent
     /// reads source that names it). OpenShell then refuses the request, or closes
     /// the websocket, unless every rule for the host opts out, so these rules must

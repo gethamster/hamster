@@ -124,6 +124,7 @@ fn previous_recipes(
     if execution_scope != crate::ExecutionScope::Process {
         return Vec::new();
     }
+    let current = recipe.clone();
     if let Some(endpoints) = recipe["endpoints"].as_array_mut() {
         for endpoint in endpoints {
             if let Some(endpoint) = endpoint.as_object_mut() {
@@ -136,6 +137,14 @@ fn previous_recipes(
     if library == "codex" {
         recipe["binaries"] = serde_json::json!([{"path":"/usr/local/bin/codex"}]);
         recipes.push(recipe);
+    } else if library == "cursor" {
+        // Until the thread image moved the Cursor CLI under /usr, both recipes named
+        // its node under /opt, which the thread's Landlock read list never covered.
+        let opt = serde_json::json!([{"path":"/opt/cursor-agent/node"}]);
+        for mut previous in [current, recipe] {
+            previous["binaries"] = opt.clone();
+            recipes.push(previous);
+        }
     }
     recipes
 }
@@ -211,6 +220,43 @@ mod tests {
                 .is_ok()
         );
         assert!(!check(&current, process));
+    }
+
+    #[test]
+    fn cursor_upgrade_moves_a_stored_recipe_off_the_unreadable_opt_binary() {
+        let process = crate::ExecutionScope::Process;
+        let current = crate::resolve_for_scope(
+            "cursor",
+            "subscription",
+            "0123456789abcdef0123456789abcdef",
+            &Default::default(),
+            process,
+        )
+        .unwrap()
+        .profile;
+        let check = |value: &Value| {
+            is_previous_profile(&encode("ProviderProfile", value).unwrap(), process).unwrap()
+        };
+        assert_eq!(
+            current["binaries"],
+            serde_json::json!([{"path":"/usr/local/toolchains/cursor-agent/node"}])
+        );
+        assert!(!check(&current));
+        let mut stored = current.clone();
+        stored["binaries"] = serde_json::json!([{"path":"/opt/cursor-agent/node"}]);
+        assert!(check(&stored));
+        assert!(validate_profile(&encode("ProviderProfile", &stored).unwrap()).is_err());
+        let mut scanned = stored.clone();
+        for endpoint in scanned["endpoints"].as_array_mut().unwrap() {
+            endpoint
+                .as_object_mut()
+                .unwrap()
+                .remove("allowUninspectedCredentials");
+        }
+        assert!(check(&scanned));
+        let mut widened = stored;
+        widened["binaries"] = serde_json::json!([{"path":"/opt/**"}]);
+        assert!(!check(&widened));
     }
 
     #[test]
