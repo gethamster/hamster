@@ -168,6 +168,7 @@ fn project_submission(row: &Value) -> Change {
         can_approve: state == "pending",
         can_reject: matches!(state, "pending" | "held"),
         latest_change_id: None,
+        held_reason: None,
         checks: Vec::new(),
         files: None,
         diff: None,
@@ -178,6 +179,74 @@ fn text(row: &Value, key: &str) -> String {
     row[key].as_str().unwrap_or_default().into()
 }
 
+async fn recorded_submission(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> AppResult<Change> {
+    let row: Value = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
+        .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
+    Ok(project_submission(&row))
+}
+
+/// What became of a held change whose reader asked Studio to bring its thread up to date.
+enum Hold {
+    /// The thread now contains its base, at this merge commit.
+    Released(String),
+    /// Still held: the reason, and the blocker that says what happens next.
+    Kept(Option<(&'static str, String)>),
+}
+
+/// Bring a held change's thread up to date for the reader who is waiting on it. `checkout`
+/// holds the base and the thread, and comes back with the merge commit when one was made.
+async fn release(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    binding: &RepositoryBinding,
+    checkout: Checkout,
+) -> (Option<Checkout>, Hold) {
+    let base = &binding.base_branch;
+    let (checkout, update) =
+        reconcile::bring_up_to_date_now(state, org, project, thread, binding, checkout).await;
+    let hold = match update {
+        Ok(reconcile::Update::Tried(reconcile::Merge::Clean { commit, .. })) => {
+            Hold::Released(commit)
+        }
+        Ok(reconcile::Update::Tried(reconcile::Merge::Conflict(paths))) => {
+            Hold::Kept(Some(("conflict", conflict_blocker(base, &paths))))
+        }
+        Ok(reconcile::Update::Working) => Hold::Kept(Some((
+            "working",
+            format!(
+                "{base} moved after this thread started. Studio brings the thread up to date when its current turn ends."
+            ),
+        ))),
+        // An approved submission belongs to the merge worker, which holds or lands it.
+        Ok(reconcile::Update::Tried(reconcile::Merge::Current | reconcile::Merge::Merged)) => {
+            Hold::Kept(None)
+        }
+        Err(error) => {
+            tracing::warn!(%thread, %error, "A held thread could not be brought up to date for its reader");
+            Hold::Kept(Some((
+                "unavailable",
+                format!(
+                    "{base} moved after this thread started, and Studio could not bring the thread up to date. Refresh to try again."
+                ),
+            )))
+        }
+    };
+    (checkout, hold)
+}
+
+fn kept(mut change: Change, reason: &str, blocker: String) -> Change {
+    change.held_reason = Some(reason.into());
+    change.blockers = vec![blocker];
+    change
+}
+
 pub(super) async fn submission(
     state: &AppState,
     org: Uuid,
@@ -185,9 +254,28 @@ pub(super) async fn submission(
     id: Uuid,
     detail: bool,
 ) -> AppResult<Change> {
-    let row: Value = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
-        .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
-    let mut change = project_submission(&row);
+    let mut change = recorded_submission(state, org, project, id).await?;
+    // A held submission waits for nothing its reader can do, so the read brings its thread
+    // up to date and returns it for approval instead of leaving that to the next pass.
+    if detail
+        && change.state == "held"
+        && let Some(thread) = change.thread_id
+        && let Ok(repository) = change.repository_id.parse::<Uuid>()
+        && let Ok(binding) =
+            submissions::repository(state, org, project, thread, Some(repository)).await
+        && let Some(remote) = binding.remote.as_deref()
+        && let Some(checkout) =
+            Checkout::fetch_if_exists(remote, &binding.base_branch, &change.branch).await?
+    {
+        match release(state, org, project, thread, &binding, checkout)
+            .await
+            .1
+        {
+            Hold::Released(_) => change = recorded_submission(state, org, project, id).await?,
+            Hold::Kept(Some((reason, blocker))) => change = kept(change, reason, blocker),
+            Hold::Kept(None) => {}
+        }
+    }
     // A rejected change's thread branch is retired; its record stands without a diff.
     if detail && change.state != "rejected" {
         let id = change
@@ -264,15 +352,27 @@ pub(super) async fn thread(
     )
     .await?
     .ok_or(AppError::NotFound)?;
-    read_thread(
+    let change = read_thread(
         &checkout,
-        binding,
+        binding.clone(),
         thread,
-        title,
+        title.clone(),
         "refs/heads/submission",
         detail,
     )
-    .await
+    .await?;
+    if !detail || change.state != "held" {
+        return Ok(change);
+    }
+    // A held change can be neither reviewed nor submitted, so the read brings the thread
+    // up to date itself instead of leaving its reader to wait for the next pass.
+    match release(state, org, project, thread, &binding, checkout).await {
+        (Some(checkout), Hold::Released(commit)) => {
+            read_thread(&checkout, binding, thread, title, &commit, true).await
+        }
+        (_, Hold::Kept(Some((reason, blocker)))) => Ok(kept(change, reason, blocker)),
+        _ => Ok(change),
+    }
 }
 
 async fn read_thread(
@@ -310,18 +410,6 @@ async fn read_thread(
     );
     if detail {
         attach_diff(&mut change, checkout).await?;
-        if change.state == "held"
-            && let reconcile::Merge::Conflict(paths) = reconcile::merge(
-                checkout,
-                &change.base_branch,
-                thread,
-                change.base_sha.as_deref().unwrap_or_default(),
-                &change.head_sha,
-            )
-            .await?
-        {
-            change.blockers = vec![conflict_blocker(&change.base_branch, &paths)];
-        }
     }
     Ok(change)
 }
@@ -366,6 +454,7 @@ fn project_thread_change(
         can_approve: false,
         can_reject: true,
         latest_change_id: None,
+        held_reason: None,
         checks: Vec::new(),
         files: None,
         diff: None,
