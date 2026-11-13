@@ -406,6 +406,10 @@ class RegradeFinalizeTests(unittest.TestCase):
         outside = self.out / f"regrade-{HEAD}.json"
         run.save(outside, json.loads(cases[-2].read_text()) | {"graderRevision": HEAD})
         cases.append(outside)
+        for name, content in (("regrade-list.json", "[]"), ("regrade-string.json", '"x"'), ("regrade-number.json", "7")):
+            path = self.out / "offline-regrade" / name
+            path.write_text(content)
+            cases.append(path)
         for path in cases:
             with self.subTest(path=path.name), self.assertRaises(ValueError):
                 self.finalize(path)
