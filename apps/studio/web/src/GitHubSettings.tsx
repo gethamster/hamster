@@ -327,8 +327,8 @@ function GitHubSettings({ orgId, projectId, hideHeader, manageApp = false, onSav
   const expiresAt = nextGitHubExpiry([...(data?.githubWaitingAuthorizations?.map(item => item.githubNextStep) ?? []), ...(data?.projectRepositories.map(item => item.nextStep) ?? [])], now);
   const pendingRepositories = data?.projectRepositories.filter(r => r.projectId === projectId && !isWaitingForGitHub(r.nextStep, now)) ?? [];
   const installActions = data && <div className="flex flex-wrap gap-2">
-    {data.installUrl && <a className={buttonVariants({ size: 'sm', variant: 'ghost' })} href={data.installUrl} target="_blank" rel="noreferrer">Install on GitHub</a>}
-    {!waiting && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(async () => { window.location.assign((await connectGitHubInstallations(orgId)).redirectUrl); })}>Connect installations</Button>}
+    {data.installUrl && <a className={buttonVariants({ size: 'sm', variant: 'outline' })} href={data.installUrl} target="_blank" rel="noreferrer">Install on GitHub</a>}
+    {!waiting && <Button size="sm" disabled={busy} onClick={() => void act(async () => { window.location.assign((await connectGitHubInstallations(orgId)).redirectUrl); })}>Connect installations</Button>}
   </div>;
   return <section aria-label={projectId ? "Project repositories" : "GitHub connections"} className="grid gap-5" aria-busy={busy}>
     <GitHubCodeExpiry key={expiresAt ?? 'none'} expiresAt={expiresAt} onExpire={() => setData(current => current && { ...current })} />
