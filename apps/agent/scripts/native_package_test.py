@@ -26,6 +26,37 @@ class BuildEnvironmentTests(unittest.TestCase):
         self.assertNotIn("OPENAI_API_KEY", env)
 
 
+class LaunchVerificationCostTests(unittest.TestCase):
+    def test_a_file_is_hashed_once_until_it_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "payload"
+            path.write_bytes(b"first")
+            first = package.digest(path)
+            with patch.object(pathlib.Path, "open", side_effect=AssertionError("read twice")):
+                self.assertEqual(package.digest(path), first)
+            path.write_bytes(b"second!")
+            self.assertEqual(package.digest(path), hashlib.sha256(b"second!").hexdigest())
+
+    def test_a_launch_checks_the_sandbox_archive_record_without_unpacking_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / "sandbox").mkdir()
+            (root / "sandbox/agent.tar.gz").write_bytes(b"not an archive")
+            sha = package.digest(root / "sandbox/agent.tar.gz")
+            record = {"schemaVersion": 1, "contract": 1, "digest": "0" * 64,
+                      "archive": {"name": "agent.tar.gz", "sha256": sha, "bytes": 14}}
+            (root / "sandbox/agent.json").write_text(package.json.dumps(record))
+            manifest = {"files": {"sandbox/agent.tar.gz": sha, "sandbox/agent.json": "0" * 64},
+                        "platform": {"os": "Linux"}, "artifacts": {"binarySha256": "0" * 64}}
+            package.verify_sandbox(root, manifest, executable=False)
+            with self.assertRaises(Exception):
+                package.verify_sandbox(root, manifest)
+            record["archive"]["sha256"] = "1" * 64
+            (root / "sandbox/agent.json").write_text(package.json.dumps(record))
+            with self.assertRaisesRegex(ValueError, "disagrees with its archive"):
+                package.verify_sandbox(root, manifest, executable=False)
+
+
 class VertexExecutionIdentityTests(unittest.TestCase):
     def execution(self, **changes):
         return {"sandboxBackend": "openshell", "profile": "studio",
