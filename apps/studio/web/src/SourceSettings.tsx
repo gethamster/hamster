@@ -12,7 +12,8 @@ import {SettingsStatus} from './components/SettingsSection';
 import {LoadingPulse} from './components/LoadingPulse';
 import {FolderGit2,GitBranch} from 'lucide-react';
 import {RepositoryPicker,type PickedRepository} from './components/RepositoryPicker';
-import { userMessage } from "./api-errors.mjs";
+import { isAccessRefusal, userMessage } from "./api-errors.mjs";
+import { toast } from './components/ui/sonner';
 
 type Provider = 'github'|'our_git';
 type Creation = {operationId:string;name:string;baseBranch:string};
@@ -21,6 +22,8 @@ type Source = {provider:Provider;ourGitAvailable:boolean;ourGitCreationAvailable
 type Available = {repositories:{fullName:string}[]};
 const providerLabel:Record<Provider,string> = {github:'GitHub',our_git:'Our Git'};
 const path=(org:string,project:string)=>`/api/v1/admin/organizations/${org}/projects/${project}/source`;
+/** The reload after a change that took effect failed. */
+const reloadWarning=()=>toast.warning('Changes saved, but the latest source settings could not be loaded. Refresh the page.',{id:'source:reload'});
 
 export function SourceSettings(props:ProjectSettingsProps) {
  return <ProjectSettings {...props} title="Source" empty="No project available">
@@ -32,7 +35,8 @@ export function SourceSettings(props:ProjectSettingsProps) {
 function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
  const [source,setSource]=useState<Source|null>(null);const [error,setError]=useState('');
  const [view,setView]=useState<Provider|null>(null);
- const refresh=async()=>{const next=await request<Source>(path(orgId,projectId));setSource(next);return next;};
+ /** Reloads the source on screen. A refusal replaces it; any other failure calls `report`, if given. Resolves false when it failed. */
+ const refresh=async(report?:()=>void)=>{try{setSource(await request<Source>(path(orgId,projectId)));return true}catch(e){if(isAccessRefusal(e))setError(userMessage(e));else report?.();return false}};
  useEffect(()=>{const control=new AbortController();request<Source>(path(orgId,projectId),{signal:control.signal}).then(next=>{setSource(next);setView(next.provider)}).catch(e=>{if(!control.signal.aborted)setError(userMessage(e))});return()=>control.abort()},[orgId,projectId]);
  // GitHub settings load independently, so a failed source status still leaves them usable.
  if(error)return <div className="grid gap-5"><p role="alert" className="text-sm text-destructive">{error}</p><GitHubProject orgId={orgId} projectId={projectId}/></div>;
@@ -41,11 +45,12 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
  return <div className="grid gap-5">
   <div className={formClass}><Field label="Provider"><PillPicker variant="field" ariaLabel="Source provider settings" value={view} onChange={value=>setView(value as Provider)} options={(['github','our_git'] as const).map(value=>({value,label:providerLabel[value]}))} /></Field></div>
   {view!==active&&source.repositories.length>0&&<p role="note" className="text-sm">Saving {providerLabel[view]} repositories switches the project’s source provider from {providerLabel[active]}.</p>}
-  {view==='github'?<GitHubProject orgId={orgId} projectId={projectId} onSaved={refresh}/>:<OurGit org={orgId} project={projectId} source={source} refresh={refresh}/>}
+  {/* One warning per save: the source's only when the GitHub reload did not already warn. */}
+  {view==='github'?<GitHubProject orgId={orgId} projectId={projectId} onSaved={github=>refresh(async()=>{if(await github)reloadWarning()})}/>:<OurGit org={orgId} project={projectId} source={source} refresh={refresh}/>}
  </div>;
 }
 
-function OurGit({org,project,source:data,refresh}:{org:string;project:string;source:Source;refresh:()=>Promise<Source>}) {
+function OurGit({org,project,source:data,refresh}:{org:string;project:string;source:Source;refresh:(report?:()=>void)=>Promise<boolean>}) {
  const [error,setError]=useState('');const [notice,setNotice]=useState('');const [busy,setBusy]=useState(false);const [form,setForm]=useState<'connect'|'create'|null>(null);
  const [name,setName]=useState('');const [branch,setBranch]=useState('main');const [token,setToken]=useState('');const [operation,setOperation]=useState(()=>crypto.randomUUID());
  const [installationAccess,setInstallationAccess]=useState(false);
@@ -57,11 +62,12 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
  useEffect(()=>{if(!enrollment)return;const control=new AbortController();
   request<Available>(path(org,project)+'/our-git/available',{signal:control.signal}).then(r=>setAvailable(r.repositories.map(x=>x.fullName))).catch(e=>{if(!control.signal.aborted)setListError(userMessage(e))});
   return()=>control.abort()},[org,project,enrollment]);
- async function act(run:()=>Promise<void>){setBusy(true);setError('');setNotice('');try{await run()}catch(e){setError(userMessage(e))}finally{setBusy(false)}}
+ // Without an `id`, a failure is said above the forms; a button's action passes its own `id`: its failure is toasted under it and dismissed when it next succeeds.
+ async function act(run:()=>Promise<void>,id?:string){setBusy(true);setError('');setNotice('');try{await run();if(id)toast.dismiss(id)}catch(e){if(id)toast.error(userMessage(e),{id});else setError(userMessage(e))}finally{setBusy(false)}}
  const selectionPath=path(org,project)+'/our-git/selection';
  async function choose(repositoryId:string){
   await request(selectionPath,{method:'PUT',body:JSON.stringify({repositoryId})});
-  await refresh();
+  await refresh(reloadWarning);
   setNotice('Repository connected.');
  }
  async function enroll(fullName:string,baseBranch:string,installation:boolean,operationId:string){
@@ -83,14 +89,13 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
    }
   }
   await request(selectionPath,{method:'PUT',body:JSON.stringify({repositoryIds})});
-  await refresh();
+  await refresh(reloadWarning);
   setEditing(false);
-  setNotice('Repositories saved.');
  }
  async function connect(){await choose(await enroll(name,branch,installationAccess,operation));setToken('');setForm(null);setOperation(crypto.randomUUID());}
  async function createRepository(input:Creation){
   try{const result=await request<{repositoryId:string}>(path(org,project)+'/our-git/create',{method:'POST',body:JSON.stringify(input)});await choose(result.repositoryId);setForm(null);setOperation(crypto.randomUUID());setNotice('Repository created.');}
-  catch(error){await refresh().catch(()=>{});throw error;}
+  catch(error){await refresh();throw error;}
  }
  function openForm(next:'connect'|'create',installation=false){setForm(next);setEditing(false);setInstallationAccess(installation);setName('');setBranch('main');setToken('');setOperation(crypto.randomUUID());}
  if(!data.ourGitAvailable)return <SettingsStatus label="Our Git" description="Not configured" />;
@@ -108,7 +113,7 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
     initial={current.filter(repo=>names.includes(repo.fullName)).map(repo=>({key:repo.fullName,branch:repo.defaultBranch}))}
     onSave={chosen=>void act(()=>save(chosen))} onCancel={()=>{setEditing(false);setError('')}}/>}
   </DetailRow></DividedList>
-  {!!data.ourGitCreations?.length&&<section className="grid gap-2" aria-label="Unfinished repositories"><h3 className="text-sm font-medium">Finish creating a repository</h3><DividedList card>{data.ourGitCreations.map(item=><DetailRow key={item.operationId} icon={<GitBranch size={16}/>} title={item.name} meta={item.baseBranch} actions={<Button variant="outline" size="sm" disabled={busy||!data.ourGitCreationAvailable} onClick={()=>void act(()=>createRepository(item))}>Resume creation</Button>}/>)}</DividedList></section>}
+  {!!data.ourGitCreations?.length&&<section className="grid gap-2" aria-label="Unfinished repositories"><h3 className="text-sm font-medium">Finish creating a repository</h3><DividedList card>{data.ourGitCreations.map(item=><DetailRow key={item.operationId} icon={<GitBranch size={16}/>} title={item.name} meta={item.baseBranch} actions={<Button variant="outline" size="sm" disabled={busy||!data.ourGitCreationAvailable} onClick={()=>void act(()=>createRepository(item),'source:resume')}>Resume creation</Button>}/>)}</DividedList></section>}
   <div className="flex flex-wrap gap-2">{data.ourGitCreationAvailable&&<Button size="sm" disabled={busy} onClick={()=>openForm('create')}>Create repository</Button>}{enrollment&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('connect',true)}>Connect by name</Button>}<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('connect')}>Connect repository</Button></div>
   {form==='create'&&<form className={formClass} onSubmit={e=>{e.preventDefault();void act(()=>createRepository({operationId:operation,name,baseBranch:branch}))}}>
    <Field label="Repository name"><Input required autoFocus placeholder="my-project" maxLength={64} pattern={"[a-zA-Z0-9][a-zA-Z0-9_\\-]*"} value={name} onChange={e=>{setName(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>

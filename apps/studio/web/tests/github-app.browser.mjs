@@ -10,6 +10,7 @@ await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const base = server.resolvedUrls.local[0];
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+const toastWith = (page, text) => page.locator('li[data-sonner-toast]').filter({ hasText: text });
 const session = { user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance: true, organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }], projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project' }] };
 const callbackUrl = 'https://studio.example.test/api/v1/github/callback';
 const githubWeb = 'https://github.example.test';
@@ -30,6 +31,8 @@ async function run(theme) {
   let app = hamster, connected = { installations: 1, members: 2 }, threads = 1, administrator = true, recent = true, appLoads = 0, organizationLoads = 0;
   let createRequests = 0, releaseCreate, releaseSave, delaySave = false;
   let failNextOrganizationLoad = false, failNextAppLoad = false;
+  // A failure every organization or account read answers with until reset: { status, error }.
+  let organizationFailure = null, accountFailure = null;
   let personalAccount = { login: 'fixture-owner', linkedAt: '2026-11-01T12:00:00Z' };
   const repositorySelection = { installationId: 1, id: 101, fullName: 'acme/example', defaultBranch: 'main', projectId: 'project-1', baseBranch: 'main', binder: 'fixture-owner' };
   let projectRepositories = [{ ...repositorySelection }];
@@ -46,6 +49,7 @@ async function run(theme) {
     if (method !== 'GET') writes.push({ path, method, body: route.request().postDataJSON() });
     if (path === '/api/v1/github/account') {
       accountLoads++;
+      if (method === 'GET' && accountFailure) return reply(route, { error: accountFailure.error }, accountFailure.status);
       if (method === 'DELETE') personalAccount = null;
       return reply(route, { configured: true, account: personalAccount, githubWaitingAuthorizations });
     }
@@ -87,6 +91,7 @@ async function run(theme) {
     if (path.startsWith('/api/v1/admin/github/app')) return reply(route, { ...app, connected });
     if (path === '/api/v1/admin/organizations/org-1/github') {
       organizationLoads++;
+      if (organizationFailure) return reply(route, { error: organizationFailure.error }, organizationFailure.status);
       if (failNextOrganizationLoad) {
         failNextOrganizationLoad = false;
         return reply(route, { error: 'Could not refresh GitHub installations.' }, 400);
@@ -96,6 +101,13 @@ async function run(theme) {
     return reply(route, []);
   });
   const section = page.getByRole('region', { name: 'GitHub App', exact: true });
+  // Returns focus to the window and waits until the failed read it starts has been handled.
+  const failedFocusReload = async path => {
+    const failed = page.waitForResponse(response => new URL(response.url()).pathname === path && response.status() >= 400);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await (await failed).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
   const button = name => section.getByRole('button', { name, exact: true });
   const open = async (expand = true) => {
     await page.goto(`${base}#settings/integrations`);
@@ -303,8 +315,9 @@ async function run(theme) {
     await projectSource.getByRole('button', { name: 'Choose', exact: true }).click();
     await projectSource.getByRole('checkbox', { name: 'acme/example', exact: true }).check();
     await projectSource.getByRole('button', { name: 'Save', exact: true }).click();
-    await projectSource.getByText('Repositories saved.', { exact: true }).waitFor();
+    await projectSource.getByRole('button', { name: 'Save', exact: true }).waitFor({ state: 'detached' });
     await projectSource.getByText('acme/example: main', { exact: true }).waitFor();
+    assert.equal(await page.getByText('Repositories saved.', { exact: true }).count(), 0, 'The row shows the saved selection; no success line repeats it');
     assert.deepEqual(writes.at(-1), {
       path: '/api/v1/admin/organizations/org-1/projects/project-1/repositories', method: 'PUT',
       body: { repositories: [{ installationId: 1, repositoryId: 101, baseBranch: 'main' }] },
@@ -323,7 +336,8 @@ async function run(theme) {
     assert.ok(await projectSource.getByRole('checkbox', { name: 'acme/example', exact: true }).isChecked());
     const writesBeforeBinderClaim = writes.length;
     await projectSource.getByRole('button', { name: 'Save', exact: true }).click();
-    await projectSource.getByText('Repositories saved.', { exact: true }).waitFor();
+    await projectSource.getByRole('button', { name: 'Save', exact: true }).waitFor({ state: 'detached' });
+    await projectSource.getByText('acme/example: release', { exact: true }).waitFor();
     assert.equal(writes.length, writesBeforeBinderClaim + 1, 'Claiming a deleted binder sends one save');
     assert.deepEqual(writes.at(-1), {
       path: '/api/v1/admin/organizations/org-1/projects/project-1/repositories', method: 'PUT',
@@ -339,6 +353,22 @@ async function run(theme) {
     await initialConnections.getByText('acme', { exact: true }).waitFor();
     assert.equal(await initialConnections.getByRole('button', { name: 'Disconnect', exact: true }).count(), 1);
     failNextAppLoad = false;
+    await open();
+    await section.getByText('Hamster App', { exact: true }).waitFor();
+    // A focus reload that fails keeps the installations on screen and says nothing.
+    organizationFailure = { status: 400, error: 'Could not refresh GitHub installations.' };
+    await failedFocusReload('/api/v1/admin/organizations/org-1/github');
+    assert.equal(await initialConnections.getByText('acme', { exact: true }).count(), 1, 'A failed focus reload keeps the last installations');
+    assert.equal(await page.getByText(organizationFailure.error, { exact: true }).count(), 0, 'A failed focus reload shows no inline message');
+    assert.equal(await toastWith(page, organizationFailure.error).count(), 0, 'A failed focus reload shows no toast');
+    // A focus reload that loses access shows the server's refusal in place of the installations.
+    organizationFailure = { status: 403, error: 'You no longer have access to this organization.' };
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await initialConnections.getByRole('alert').filter({ hasText: organizationFailure.error }).waitFor();
+    assert.equal(await initialConnections.getByText('acme', { exact: true }).count(), 0, 'A refused reload drops the stale installations');
+    assert.equal(await section.count(), 1, 'An organization refusal leaves the App, whose own read succeeded');
+    assert.equal(await toastWith(page, organizationFailure.error).count(), 0, 'A refusal stays in place, not in a toast');
+    organizationFailure = null;
     await open();
     await section.getByText('Hamster App', { exact: true }).waitFor();
     assert.equal(await section.getByText('hamster-system', { exact: true }).count(), 0, 'The platform App card does not repeat its bare slug');
@@ -361,7 +391,8 @@ async function run(theme) {
     failNextOrganizationLoad = true;
     await confirm.getByRole('button', { name: 'Disconnect GitHub for everyone', exact: true }).click();
     await section.getByText(thread, { exact: true }).waitFor();
-    await section.getByRole('alert').filter({ hasText: 'Could not refresh GitHub installations.' }).waitFor();
+    await toastWith(page, 'Changes saved, but the latest GitHub settings could not be loaded. Refresh the page.').and(page.locator('[data-type="warning"]')).waitFor();
+    assert.equal(await page.getByText('Could not refresh GitHub installations.').count(), 0, 'A failed reload after an App action says only the warning');
     assert.equal(await section.getByRole('status').textContent(), thread, 'Disconnect remains survives a failed organization refresh');
     await disconnectedFact('1 member is still connected.');
     assert.deepEqual(writes.at(-1), { path: '/api/v1/admin/github/app/disconnect', method: 'POST', body: null });
@@ -371,8 +402,8 @@ async function run(theme) {
     await button('Disconnect GitHub for everyone').click();
     await confirm.getByRole('button', { name: 'Disconnect GitHub for everyone', exact: true }).click();
     const success = 'GitHub is disconnected for everyone.';
-    await section.getByRole('status').filter({ hasText: success }).waitFor();
-    assert.equal(await section.getByRole('status').textContent(), success, 'Disconnect success is announced immediately');
+    await toastWith(page, success).waitFor();
+    assert.equal(await section.getByRole('status').filter({ hasText: success }).count(), 0, 'Disconnect success is a toast, not an inline status');
     assert.equal(await button('Disconnect GitHub for everyone').count(), 0);
     await open(false);
     assert.equal(await section.getByText(success, { exact: true }).count(), 0, 'A fresh load does not show a stale action success');
@@ -498,7 +529,8 @@ async function run(theme) {
     await installationDisconnect().click();
     const refreshedOrganization = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/admin/organizations/org-1/github' && response.request().method() === 'GET');
     await installationConfirm.getByRole('button', { name: 'Disconnect', exact: true }).click();
-    await connections.getByText('acme disconnected.', { exact: true }).waitFor();
+    await connections.getByText('acme', { exact: true }).waitFor({ state: 'detached' });
+    assert.equal(await page.getByText('acme disconnected.', { exact: true }).count(), 0, 'The row leaving the list is the confirmation');
     assert.deepEqual(writes.at(-1), { path: '/api/v1/admin/organizations/org-1/github/installations/1', method: 'DELETE', body: null });
     assert.equal(writes.length, writesBeforeInstallationDisconnect + 1, 'Confirm disconnects the selected installation exactly once');
     const disconnectedOrganization = await (await refreshedOrganization).json();
@@ -521,6 +553,7 @@ async function run(theme) {
     await form.getByRole('button', { name: 'Save App', exact: true }).click();
     await section.getByText('Sign in again to change the GitHub App.', { exact: true }).waitFor();
     assert.equal(await section.getByText('identity security', { exact: false }).count(), 0);
+    assert.equal(await toastWith(page, 'identity security').count(), 0, 'A reauthentication refusal is not toasted in the server’s words');
     recent = true;
 
     // Nothing is connected: return to the Hamster App.
@@ -588,8 +621,22 @@ async function run(theme) {
     assert.equal(writes.length, writesBeforeUnlink, 'Escape does not unlink');
     await disconnect().click();
     await unlink.getByRole('button', { name: 'Disconnect', exact: true }).click();
-    await account.getByText('GitHub disconnected.', { exact: true }).waitFor();
+    await account.getByText('Not connected', { exact: true }).waitFor();
+    assert.equal(await page.getByText('GitHub disconnected.', { exact: true }).count(), 0, 'The account row shows the result; no success line repeats it');
     assert.deepEqual(writes.at(-1), { path: '/api/v1/github/account', method: 'DELETE', body: null });
+    // A focus reload that fails keeps the account row on screen and says nothing.
+    accountFailure = { status: 400, error: 'Could not refresh your GitHub account.' };
+    await failedFocusReload('/api/v1/github/account');
+    assert.equal(await account.getByText('Not connected', { exact: true }).count(), 1, 'A failed focus reload keeps the account row');
+    assert.equal(await page.getByText(accountFailure.error, { exact: true }).count(), 0, 'A failed focus reload shows no inline message');
+    assert.equal(await toastWith(page, accountFailure.error).count(), 0, 'A failed focus reload shows no toast');
+    // A focus reload that loses access shows the server's refusal in place of the account section.
+    accountFailure = { status: 403, error: 'You no longer have access to GitHub settings.' };
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await account.getByRole('alert').filter({ hasText: accountFailure.error }).waitFor();
+    assert.equal(await account.getByText('Not connected', { exact: true }).count(), 0, 'A refused reload drops the stale account row');
+    assert.equal(await toastWith(page, accountFailure.error).count(), 0, 'A refusal stays in place, not in a toast');
+    accountFailure = null;
     assert.deepEqual(errors, []);
   } finally {
     await page.close();
