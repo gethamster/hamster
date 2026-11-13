@@ -878,10 +878,22 @@ async fn wake_for_follow_up(
                 .bind(thread)
                 .fetch_optional(&mut **tx)
                 .await?;
+        // A blocked thread's recovery names a retry only when `team.retry` would take one.
+        let retryable: bool = lifecycle.as_deref() == Some("blocked")
+            && sqlx::query_scalar(&format!(
+                "SELECT EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND {RETRYABLE})"
+            ))
+            .bind(thread)
+            .fetch_one(&mut **tx)
+            .await?;
         let (message, recovery) = match lifecycle.as_deref() {
-            Some("blocked") => (
+            Some("blocked") if retryable => (
                 "This thread is blocked, so it takes no new messages.",
                 "Read threads/<threadId> for the blocked delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>.",
+            ),
+            Some("blocked") => (
+                "This thread is blocked, so it takes no new messages.",
+                "Read threads/<threadId> for its current state.",
             ),
             Some("failed") => (
                 "This thread has failed, so it takes no new messages.",

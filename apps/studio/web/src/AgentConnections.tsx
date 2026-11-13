@@ -239,7 +239,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   </div>;
 
   return <section aria-label="Agent connections" className="grid grid-cols-1 gap-5" aria-busy={busy}>
-    <PanelContentHeader title={adding ? 'Connect agent' : 'Agents'} actions={<PanelAddAction label="Connect agent" open={adding} disabled={busy || !data?.mcpUrl || !projects.length} onToggle={() => { if (adding) closeSetup(); else { setAdding(true); setOpen(null); setFormError(''); } }} />} />
+    <PanelContentHeader title={adding ? 'Connect agent' : 'Agents'} actions={<PanelAddAction label="Connect agent" open={adding} disabled={busy || (!adding && (!data?.mcpUrl || !projects.length))} onToggle={() => { if (adding) closeSetup(); else { setAdding(true); setOpen(null); setFormError(''); } }} />} />
     {formError && <p role="alert" className="text-sm text-destructive">{formError}</p>}
     {!data && (refusal || loadError) && <p role="alert" className="text-sm text-destructive">{refusal || loadError}</p>}
     {!data && !refusal && !loadError && <LoadingPulse label="Loading connections…" />}
