@@ -292,6 +292,36 @@ async fn exercise(pool: sqlx::PgPool, options: PgConnectOptions) -> anyhow::Resu
     assert_eq!(in_read(&view, "stored-gone"), 1, "{view}");
     assert_eq!(rows(owner, "stored-gone").await?, 1);
 
+    // A forward stores its message under the forward's operation ID: Chief is not configured,
+    // so delivery fails after the message is stored, and the read shows it with that ID.
+    let discussion = json!({"operationId":"create-discussion","action":"create_discussion","payload":{"title":"Export format"}});
+    let (status, created) = send(owner, commands.clone(), discussion).await?;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let source = created["discussions"][0]["id"].clone();
+    let forward = json!({"operationId":"forward-1","action":"forward_message","payload":{"sourceId":source,"destinationId":thread,"text":"CSV is enough."}});
+    let (status, forwarded) = send(owner, commands.clone(), forward).await?;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{forwarded}");
+    assert_eq!(forwarded["stored"], true, "{forwarded}");
+    let (_, view) = read(thread).await?;
+    let copy = view["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["operationId"] == "forward-1")
+        .cloned();
+    assert_eq!(
+        copy.as_ref().map(|m| &m["sourceId"]),
+        Some(&source),
+        "{view}"
+    );
+
+    // A thread's opening message carries the operation ID that created the thread.
+    let create = json!({"orgId":org,"projectId":project,"idea":"Add a print button","threadKind":"work","operationId":"create-thread"});
+    let (status, opened) = send(owner, "/api/v1/threads".into(), create).await?;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+    assert_eq!(opened["messages"][0]["text"], "Add a print button");
+    assert_eq!(opened["messages"][0]["operationId"], "create-thread");
+
     // The same operation ID with different content is another request: refused as a
     // conflict, and the stored message is not its message.
     let (status, conflict) = send(
@@ -331,8 +361,8 @@ async fn exercise(pool: sqlx::PgPool, options: PgConnectOptions) -> anyhow::Resu
     assert_eq!(rows(commenter, "stored-execute").await?, 1);
 
     // When the lookup cannot run (the commands table is locked past the lock timeout), the
-    // browser route answers a server error, never a guess; an agent's refusal answers as
-    // before, because only the browser route looks.
+    // browser route answers with the request's own error and no `stored`; an agent's refusal
+    // answers as before, because only the browser route looks.
     let impatient = PgPoolOptions::new()
         .max_connections(4)
         .connect_with(options.options([("lock_timeout", "200ms")]))
@@ -375,7 +405,7 @@ async fn exercise(pool: sqlx::PgPool, options: PgConnectOptions) -> anyhow::Resu
         Some(&message("browser-viewer", text.clone(), Value::Null)),
     )
     .await?;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{unknown}");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{unknown}");
     assert!(unknown["stored"].is_null(), "{unknown}");
     holder.rollback().await?;
     Ok(())

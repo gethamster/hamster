@@ -21,7 +21,7 @@ pub(crate) async fn command(
 ) -> Result<Json<Value>, CommandFailure> {
     let origin = CommandOrigin::BrowserHuman;
     // A message or forward's own request, to recognise its message if an earlier request stored it.
-    let message = matches!(input.action.as_str(), "message" | "forward_message").then(|| {
+    let message = is_message(&input.action).then(|| {
         (
             command_kind(&input.action),
             command_request(id, &input, origin),
@@ -39,12 +39,9 @@ pub(crate) async fn command(
         Some((kind, request, operation)) => {
             match message_stored(&state, user.user_id, id, &operation, &kind, &request).await {
                 Ok(stored) => stored,
-                // Without the answer the outcome is unknown, which a server error says.
-                Err(unknown) => {
-                    return Err(CommandFailure {
-                        error: unknown,
-                        stored: false,
-                    });
+                Err(lookup) => {
+                    tracing::warn!(operation = %operation, %lookup, "could not read whether a thread message is stored");
+                    false
                 }
             }
         }
@@ -141,6 +138,11 @@ fn command_kind(action: &str) -> String {
     }
 }
 
+/// The commands that store a thread message.
+fn is_message(action: &str) -> bool {
+    matches!(action, "message" | "forward_message")
+}
+
 /// The request a command's operation is claimed with; its hash is the operation's content.
 fn command_request(id: Uuid, input: &Command, origin: CommandOrigin) -> Value {
     let mut request = json!({"threadId":id,"action":input.action,"payload":input.payload,"expectedVersion":input.expected_version});
@@ -216,7 +218,7 @@ async fn execute_tracked(
             .is_some_and(|value| value["__pending"] == true);
         if receipt.is_some() && !replaying {
             tx.commit().await?;
-            message_committed = matches!(input.action.as_str(), "message" | "forward_message");
+            message_committed = is_message(&input.action);
             return project_thread(state, actor, id).await;
         }
         if !replaying
@@ -248,7 +250,7 @@ async fn execute_tracked(
                 }
                 payload
             };
-            if input.action == "message" || input.action == "forward_message" {
+            if is_message(&input.action) {
                 let message = Command {
                     action: "message".into(),
                     operation_id: input.operation_id.clone(),
@@ -273,7 +275,7 @@ async fn execute_tracked(
             )
             .await?;
             tx.commit().await?;
-            message_committed = matches!(input.action.as_str(), "message" | "forward_message");
+            message_committed = is_message(&input.action);
             let thread = project_thread(state, actor, id).await?;
             let dispatched_action = if input.action == "forward_message" {
                 "message"

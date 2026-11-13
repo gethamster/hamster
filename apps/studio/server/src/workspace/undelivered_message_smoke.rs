@@ -1,7 +1,6 @@
 //! A thread message sent while the project's Chief workspace is being replaced: real
-//! browser command, projection and Pg; the workspace's agent route is a local mock. It also
-//! checks that a message, a forward and a thread's opening message each project their
-//! operation ID.
+//! browser command, projection and Pg; the workspace's agent route is a local mock. The
+//! member retries it, and retries again while a resend is still being delivered.
 use crate::AppState;
 use axum::{
     Json, Router,
@@ -18,10 +17,16 @@ use uuid::Uuid;
 
 const SANDBOX: &str = "chief-workspace";
 
-type Received = Arc<Mutex<Vec<Value>>>;
+/// The mock agent: what it received, and whether message deliveries may finish.
+#[derive(Clone)]
+struct Agent {
+    received: Arc<Mutex<Vec<Value>>>,
+    open: tokio::sync::watch::Receiver<bool>,
+}
 
-async fn prewarm(State(received): State<Received>, Json(body): Json<Value>) -> Json<Value> {
-    received
+async fn prewarm(State(agent): State<Agent>, Json(body): Json<Value>) -> Json<Value> {
+    agent
+        .received
         .lock()
         .unwrap()
         .push(json!({"kind":"prewarm","body":body}));
@@ -29,14 +34,17 @@ async fn prewarm(State(received): State<Received>, Json(body): Json<Value>) -> J
 }
 
 async fn message(
-    State(received): State<Received>,
+    State(agent): State<Agent>,
     Path(session): Path<String>,
     Json(body): Json<Value>,
 ) -> Json<Value> {
-    received
+    agent
+        .received
         .lock()
         .unwrap()
         .push(json!({"kind":"message","body":body}));
+    let mut open = agent.open.clone();
+    let _ = open.wait_for(|open| *open).await;
     Json(json!({"sessionId":session,"accepted":true}))
 }
 
@@ -125,7 +133,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase,generation,sandbox_id,sandbox_name) VALUES($1,$2,'starting',2,'replacement',$3)").bind(project).bind(org).bind(SANDBOX).execute(&mut *tx).await?;
     tx.commit().await?;
 
-    let received: Received = Arc::new(Mutex::new(vec![]));
+    let received = Arc::new(Mutex::new(vec![]));
+    let (gate, open) = tokio::sync::watch::channel(true);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}", listener.local_addr()?);
     let agent = Router::new()
@@ -137,7 +146,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             &format!("/sandboxes/{SANDBOX}/eve/v1/session/{{id}}"),
             post(message),
         )
-        .with_state(received.clone());
+        .with_state(Agent {
+            received: received.clone(),
+            open,
+        });
     let agent_task = tokio::spawn(async move {
         axum::serve(listener, agent).await.unwrap();
     });
@@ -199,6 +211,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await?;
     let (status, delivered) = call(&app, "POST", &commands, &token, Some(&retry)).await?;
     assert_eq!(status, StatusCode::OK, "{delivered}");
+    let agent_log = received.clone();
     let received = received.lock().unwrap().clone();
     assert_eq!(received.len(), 2, "{received:?}");
     assert_eq!(received[0]["kind"], "prewarm");
@@ -212,32 +225,55 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(messages[0].get("undelivered").is_none());
     assert_eq!(messages[0]["operationId"], operation);
 
-    // A forwarded message carries the forward's operation ID, as a composer message does.
-    let discussion = json!({"operationId":Uuid::new_v4().to_string(),"action":"create_discussion","payload":{"title":"Export format"}});
-    let (status, view) = call(&app, "POST", &commands, &token, Some(&discussion)).await?;
-    assert_eq!(status, StatusCode::OK, "{view}");
-    let source = view["discussions"][0]["id"].clone();
-    let forward_operation = Uuid::new_v4().to_string();
-    let forward = json!({"operationId":forward_operation,"action":"forward_message","payload":{"sourceId":source,"destinationId":thread,"text":"CSV is enough."}});
-    let (status, forwarded) = call(&app, "POST", &commands, &token, Some(&forward)).await?;
-    assert_eq!(status, StatusCode::OK, "{forwarded}");
-    let last = forwarded["messages"]
-        .as_array()
-        .unwrap()
-        .last()
-        .unwrap()
-        .clone();
-    assert_eq!(last["text"], "CSV is enough.");
-    assert_eq!(last["sourceId"], source);
-    assert_eq!(last["operationId"], forward_operation);
-
-    // A thread's opening message carries the operation ID that created the thread.
-    let create_operation = Uuid::new_v4().to_string();
-    let create = json!({"orgId":org,"projectId":project,"idea":"Add a print button","threadKind":"work","operationId":create_operation});
-    let (status, created) = call(&app, "POST", "/api/v1/threads", &token, Some(&create)).await?;
-    assert_eq!(status, StatusCode::OK, "{created}");
-    assert_eq!(created["messages"][0]["text"], "Add a print button");
-    assert_eq!(created["messages"][0]["operationId"], create_operation);
+    // A reload loses which resend is in flight, so the member can press Retry while a resend
+    // is still being delivered. Both requests carry the same operation: the message is stored
+    // once and delivered to the agent once, whichever request answers first.
+    let again = Uuid::new_v4().to_string();
+    let resend = json!({"operationId":again,"expectedVersion":null,"action":"message","payload":{"text":"Also add a PDF export."}});
+    let deliveries = || {
+        agent_log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|item| item["body"]["message"] == "Also add a PDF export.")
+            .count()
+    };
+    gate.send_replace(false);
+    let spawn = |body: Value| {
+        let (app, commands, token) = (app.clone(), commands.clone(), token.clone());
+        tokio::spawn(async move { call(&app, "POST", &commands, &token, Some(&body)).await })
+    };
+    let first = spawn(resend.clone());
+    while deliveries() == 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let second = spawn(resend.clone());
+    // The second request has stored its replay (its pending audit entry) before the first ends.
+    loop {
+        let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE data->>'operationId'=$1 AND data->>'state'='pending'")
+            .bind(&again).fetch_one(&pool).await?;
+        if pending == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    gate.send_replace(true);
+    let (first_status, first_answer) = first.await??;
+    let (second_status, second_answer) = second.await??;
+    assert_eq!(first_status, StatusCode::OK, "{first_answer}");
+    assert!(
+        second_status == StatusCode::OK || second_answer["stored"] == true,
+        "the second answer either replays the delivery or says the message is stored: {second_status} {second_answer}"
+    );
+    let (status, replayed) = call(&app, "POST", &commands, &token, Some(&resend)).await?;
+    assert_eq!(status, StatusCode::OK, "{replayed}");
+    assert_eq!(deliveries(), 1, "the agent received the message once");
+    let stored: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM workspace_messages WHERE operation_id=$1")
+            .bind(&again)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(stored, 1, "the thread holds the message once");
     agent_task.abort();
     Ok(())
 }
