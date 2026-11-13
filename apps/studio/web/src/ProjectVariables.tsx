@@ -49,7 +49,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
   async function act(operation: () => Promise<void>, message = '', toastId?: string) {
     if (busy) return;
     setBusy(true); setError(''); setNotice('');
-    try { if (await runAction(operation, { toastId, onFormError: said => { if (mounted.current) setError(said); } }) && mounted.current) setNotice(message); }
+    try { if (await runAction(operation, { toastId, onFormError: said => { if (mounted.current) setError(said); } }) === 'ok' && mounted.current) setNotice(message); }
     finally { if (mounted.current) setBusy(false); }
   }
   function begin(record?: ProjectVariable, isSecret = false) {

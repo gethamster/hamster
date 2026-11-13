@@ -125,7 +125,7 @@ function Submit() {
 function ActionMenu() {
   return <Menu.Root>
     <Menu.Trigger render={<Button variant="outline" size="sm" />}>Thread actions</Menu.Trigger>
-    <ActionMenuContent label="Thread actions" side="bottom" error="Couldn’t archive the thread">
+    <ActionMenuContent label="Thread actions" side="bottom">
       <Menu.Item className="action-menu-item">Rename</Menu.Item>
       <Menu.Separator className="action-menu-separator" />
       <Menu.Item className="action-menu-item">Archive</Menu.Item>

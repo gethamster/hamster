@@ -24,6 +24,7 @@
     "apps/agent/extensions/service-lifecycle",
     "apps/studio/server/examples/thread-minion/github-installation.profile.yaml",
     "apps/studio/server/examples/thread-minion/github-user.profile.yaml",
+    "apps/studio/server/examples/thread-minion/hosted-vertex.profile.yaml",
     "dagger.json",
     "packages/github-authority",
     "packages/identity",

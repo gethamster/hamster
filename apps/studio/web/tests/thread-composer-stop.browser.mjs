@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
-import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { activeLabel, createActivityFixture, evidenceDirectory, staleSuffix, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
+import { activeLabel, createActivityFixture, evidenceDirectory, evidenceThemes, settle as settleFrames, staleSuffix, threadId, threadSnapshot, until } from './thread-activity-fixture.mjs';
+import { toastGone, toastWith } from './toasts.mjs';
 
 const warning = 'Stop this work? Its environment is deleted, unpushed changes are lost, and its agent takes no more messages.';
 const fixture = await createActivityFixture();
@@ -10,11 +9,6 @@ let browser;
 let version = 0;
 const errors = [];
 const snapshot = options => threadSnapshot({ version: ++version, ...options });
-const until = async (predicate, message) => {
-  const deadline = Date.now() + 15000;
-  while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
-  assert.ok(predicate(), message);
-};
 
 try {
   browser = await chromium.launch({
@@ -42,7 +36,7 @@ try {
   const send = form.getByRole('button', { name: 'Send message', exact: true });
   const confirmation = page.getByRole('dialog', { name: 'Stop work', exact: true });
   const cancel = confirmation.getByRole('button', { name: 'Cancel', exact: true });
-  const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const settle = () => settleFrames(page);
   async function mount(options = {}) {
     fixture.set(snapshot(options));
     await page.goto('about:blank');
@@ -56,23 +50,8 @@ try {
     await page.locator('.detail-pane').getByText(next.messages.at(-1).text, { exact: true }).waitFor();
     return next;
   }
-  // A theme change runs finite colour transitions; wait for them (not the endless activity pulse) to end.
-  const transitionsDone = () => page.evaluate(() => Promise.all(document.getAnimations()
-    .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
-    .map(animation => animation.finished.catch(() => {}))));
-  async function capture(state) {
-    if (!evidenceDirectory) return;
-    await mkdir(evidenceDirectory, { recursive: true });
-    for (const theme of ['light', 'dark']) {
-      await page.evaluate(async theme => (await import('/src/appearance.mjs')).setAppearance(theme, window, document), theme);
-      await settle();
-      await transitionsDone();
-      await page.screenshot({ path: resolve(evidenceDirectory, `${state}-${theme}.png`), fullPage: true });
-    }
-    await page.evaluate(async () => (await import('/src/appearance.mjs')).setAppearance('light', window, document));
-    await settle();
-    await transitionsDone();
-  }
+  /** Light and dark full-page screenshots of `state`, only when evidence was asked for. */
+  const capture = state => evidenceThemes(page, state);
   async function noCommandsDuring(action) {
     const before = await sentCommands();
     await action();
@@ -319,8 +298,6 @@ try {
   await form.getByRole('button', { name: /Remove pending.md/ }).click();
   await expectStop();
   await page.unroute('**/api/v1/attachments?**');
-  const dismissNotice = page.getByRole('button', { name: 'Dismiss', exact: true });
-  if (await dismissNotice.count()) await dismissNotice.click();
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await stop.hover();
@@ -428,19 +405,32 @@ try {
       continue;
     }
     await capture('header-confirmation');
-    // A failed stop reports in the open confirmation; the retry keeps the durable operation.
-    fixture.command(snapshot({ generation: 2, state, kind, reason: state }), { status: 503 });
+    // A failed stop (500) toasts under its own id, nothing in the confirmation, which stays open so
+    // its Stop work is the retry; the retry keeps the durable operation.
+    const stopFailure = 'The work could not be stopped. Refresh the page.';
+    fixture.command(snapshot({ generation: 2, state, kind, reason: state }), { status: 500 });
     const beforeFailure = fixture.commands.length;
     await confirmation.getByRole('button', { name: 'Stop work', exact: true }).click();
     await until(() => fixture.commands.length === beforeFailure + 1, 'One failed stop request recorded');
-    const failure = confirmation.getByRole('alert');
-    await failure.waitFor();
-    assert.equal(await failure.textContent(), 'The work could not be stopped. Refresh the page.');
-    assert.equal(await page.getByRole('alert').filter({ hasText: 'The work could not be stopped' }).count(), 1, 'The failure is reported once');
+    await toastWith(page, stopFailure).waitFor();
+    assert.equal(await confirmation.getByRole('alert').count(), 0, 'The failure is not repeated in the confirmation');
+    assert.equal(await confirmation.count(), 1, 'The confirmation stays open after a failed stop');
+    await capture('header-stop-failed-toast');
     const failedCommand = fixture.commands.at(-1);
     assert.equal(failedCommand.action, 'stop');
     assert.deepEqual(failedCommand.payload, {});
     assert.match(failedCommand.operationId, /^[0-9a-f-]{36}$/i);
+    // An outcome not known (503): one line under the thread's header says so, with no new toast; the
+    // confirmation closes, since it would cover that line.
+    const unavailable = 'Studio is temporarily unavailable (503). Try again in a few minutes.';
+    fixture.command(snapshot({ generation: 2, state, kind, reason: state }), { status: 503, error: { error: unavailable } });
+    await confirmation.getByRole('button', { name: 'Stop work', exact: true }).click();
+    const uncertainLine = page.locator('.detail-pane p.thread-uncertain[role="alert"]').filter({ hasText: unavailable });
+    await uncertainLine.waitFor();
+    await confirmation.waitFor({ state: 'detached' });
+    assert.equal(await toastWith(page, unavailable).count(), 0, 'An uncertain stop does not toast');
+    await capture('header-stop-uncertain-line');
+    await openHeaderStop();
     fixture.command(snapshot({ generation: 2, kind: 'terminal', reason: 'stopped', state: 'stopped', stage: 'Execution stopped', progress: '' }), { hold: true });
     const beforeStop = fixture.commands.length;
     const sentBeforeStop = await sentCommands();
@@ -448,10 +438,12 @@ try {
     await confirmation.getByRole('button', { name: 'Stop work', exact: true }).evaluate(button => { button.click(); button.click(); button.click(); });
     await until(() => fixture.commands.length > beforeStop, 'The confirmed retry reaches the actual API');
     await settle();
+    assert.equal(await uncertainLine.count(), 0, 'The retry clears the uncertain line when it starts');
     assert.equal(await sentCommands(), sentBeforeStop + 1, 'Repeated confirmation cannot duplicate the stop request');
     assert.equal(fixture.commands.length, beforeStop + 1, 'Repeated confirmation cannot duplicate the stop request');
     assert.deepEqual(fixture.commands.at(-1), failedCommand, 'The retry reuses the first attempt\'s operation id, payload and version');
     fixture.releaseCommands();
+    await toastGone(page, stopFailure, { timeout: 2000 });
     await confirmation.waitFor({ state: 'detached' });
     await menuTrigger.waitFor({ state: 'detached' });
     // After a confirmed stop the trigger is gone, so focus falls back to the page.

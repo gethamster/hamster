@@ -336,6 +336,7 @@ pub(crate) fn native_inference(
     span: Value,
 ) -> crate::error::AppResult<()> {
     let safe = native_span(context, session, binding, span)?;
+    crate::model_access::sessions::usage(&safe);
     let Some(exporter) = inference_exporter() else {
         return Err(crate::error::AppError::Unavailable(
             "Inference telemetry export is unavailable.".into(),

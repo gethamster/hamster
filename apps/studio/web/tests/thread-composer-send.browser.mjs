@@ -1,16 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
-import { createActivityFixture, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
+import { createActivityFixture, evidenceThemes, settle as settleFrames, threadId, threadSnapshot, title, until } from './thread-activity-fixture.mjs';
 import { linkedAlertText, noToast, toastWith } from './toasts.mjs';
 
 // The thread composer sends optimistically: the message joins the list and the field empties at
 // the click, and the server's answer alone decides what happens next.
-const evidenceArgument = process.argv.find(argument => argument.startsWith('--evidence-dir='));
-const evidenceDirectory = resolve(evidenceArgument?.slice('--evidence-dir='.length)
-  || fileURLToPath(new URL('../../../../scratch/composer-send', import.meta.url)));
 const fixture = await createActivityFixture();
 let browser;
 let version = 0;
@@ -27,12 +22,6 @@ const copy = (sent, extra = {}) => ({
   id: `stored-${sent.operationId}`, authorId: 'owner', author: 'Owner', text: sent.payload.text,
   at: '2026-11-12T12:00:30.000Z', operationId: sent.operationId, ...extra,
 });
-const until = async (predicate, message) => {
-  const deadline = Date.now() + 15000;
-  while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
-  assert.ok(predicate(), message);
-};
-
 try {
   browser = await chromium.launch({
     ...(process.env.CHROME_EXECUTABLE ? { executablePath: process.env.CHROME_EXECUTABLE }
@@ -67,7 +56,7 @@ try {
   const undelivered = pane.getByRole('status').filter({ hasText: 'Chief has not received this message.' });
   // The composer's error slot.
   const composerError = form.locator('p.chat-composer-error[role="alert"]');
-  const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const settle = () => settleFrames(page);
   const wake = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
   async function mount(next) {
     fixture.set(next);
@@ -84,21 +73,8 @@ try {
     await until(() => fixture.reads.detail > before, 'A new thread read was made');
     await pane.getByText(next.messages.find(message => message.id.startsWith('response-')).text, { exact: true }).waitFor();
   }
-  /** Light and dark screenshots of `target` (the main page or an ordered tab), back to light after. */
-  async function capture(state, target = page) {
-    await mkdir(evidenceDirectory, { recursive: true });
-    const appearance = async theme => {
-      await target.evaluate(async theme => (await import('/src/appearance.mjs')).setAppearance(theme, window, document), theme);
-      await target.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      // The theme change fades colors; capture once its transitions end.
-      await target.waitForFunction(() => !document.getAnimations().some(animation => animation instanceof CSSTransition && animation.playState === 'running'));
-    };
-    for (const theme of ['light', 'dark']) {
-      await appearance(theme);
-      await target.screenshot({ path: resolve(evidenceDirectory, `${state}-${theme}.png`) });
-    }
-    await appearance('light');
-  }
+  /** Light and dark viewport screenshots of `target` (the main page or an ordered tab), only when evidence was asked for. */
+  const capture = (state, target = page) => evidenceThemes(target, state, { fullPage: false });
   /** Counts the rows with `text` on every DOM change and frame, from now until `stop`. */
   async function watchRows(text) {
     await page.evaluate(text => {
@@ -457,7 +433,7 @@ try {
       undelivered: tabPane.getByRole('status').filter({ hasText: 'Chief has not received this message.' }),
       rows: text => tabPane.locator('.chat-message').filter({ hasText: text }),
       shown: text => tabPane.getByText(text, { exact: true }).first().waitFor(),
-      settle: () => tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))),
+      settle: () => settleFrames(tab),
       /** Commands the page issued so far (counted at `fetch`, so a press's command counts at once). */
       issued: () => tab.evaluate(() => window.__commands),
       /** A new read: a focus starts a new poll generation, which aborts any read in flight. */
@@ -923,14 +899,15 @@ try {
   const showToast = t => t.tab.evaluate(async text => (await import('/src/components/ui/sonner.tsx')).toast.error(text, { id: 'geometry', duration: Infinity }), longToast);
   async function expectClear(t, state) {
     await t.settle();
-    await t.tab.waitForFunction(() => !document.getAnimations().some(animation => animation.playState === 'running' && animation.effect?.target?.closest?.('[data-sonner-toaster]')));
+    await t.tab.waitForFunction(() => !document.getAnimations().some(animation => animation.playState === 'running' && animation.effect?.target?.closest?.('[data-sonner-toaster], .confirm-popover')));
     await t.settle();
     const gap = await t.tab.evaluate(() => {
       const toasts = [...document.querySelectorAll('li[data-sonner-toast]:not([data-removed="true"])')].map(toast => toast.getBoundingClientRect().bottom);
       const covered = [document.querySelector('.detail-pane form.chat-composer'), document.querySelector('.confirm-popover')].filter(Boolean).map(element => element.getBoundingClientRect().top);
       return Math.min(...covered) - Math.max(...toasts);
     });
-    assert.ok(gap >= 0, `${state}: the toast clears the composer (gap ${gap} px)`);
+    // Toasts sit 8 px (sonner's gap) above the composer, or above the open confirmation once it has slid into place.
+    assert.ok(gap >= 7.5, `${state}: the toast sits 8 px clear of the composer (gap ${gap} px)`);
   }
   for (const viewport of [{ width: 1440, height: 900 }, { width: 900, height: 900 }, { width: 600, height: 900 }, { width: 599, height: 900 }, { width: 390, height: 844 }]) {
     const at = `At ${viewport.width} px`;

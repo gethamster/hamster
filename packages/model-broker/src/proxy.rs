@@ -39,6 +39,8 @@ impl Broker {
         Router::new()
             .route("/healthz", get(|| async { StatusCode::OK }))
             .route("/readyz", get(ready))
+            .route("/sessions/vertex", post(crate::sessions::issue))
+            .route("/sessions/usage", post(crate::sessions::usage))
             .route("/openai/v1/responses", post(openai))
             .route("/openrouter/v1/chat/completions", post(openrouter))
             .route("/tuara/v1/chat/completions", post(tuara))

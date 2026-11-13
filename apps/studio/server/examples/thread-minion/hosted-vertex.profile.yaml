@@ -1,0 +1,28 @@
+version: 1
+id: hosted-vertex
+display_name: Hosted Vertex
+category: inference
+binaries:
+  - /usr/local/bin/system-agent
+credentials:
+  - name: access_token
+    env_vars: [GOOGLE_VERTEX_AI_TOKEN]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+    refresh:
+      strategy: oauth2_client_credentials
+      token_url: https://HOSTED_TENANT.tryhamster.dev/api/models/vertex-token
+      refresh_before: 30s
+      material:
+        - name: client_id
+          required: true
+        - name: client_secret
+          required: true
+          secret: true
+endpoints:
+  - host: aiplatform.googleapis.com
+    port: 443
+    protocol: rest
+    access: read-write
+    enforcement: enforce

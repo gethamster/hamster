@@ -35,11 +35,11 @@ import type { DocumentView } from "./knowledge-types";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { userMessage } from "./api-errors.mjs";
 import { runAction } from "./run-action";
+import { useThreadAction } from "./thread-action";
 type Props = {
   thread: ThreadDetail;
   command: ThreadCommand;
   currentUserId: string;
-  onError: (e: string) => void;
 };
 function PlatformIcon({ url }: { url: string }) {
   const host = new URL(url).hostname;
@@ -73,7 +73,7 @@ function PlatformIcon({ url }: { url: string }) {
     );
   return <Link2 size={18} aria-hidden="true" />;
 }
-export function ContextPanel({ thread, command }: Omit<Props, "onError">) {
+export function ContextPanel({ thread, command }: Props) {
   const [adding, setAdding] = useState(false);
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
@@ -94,7 +94,7 @@ export function ContextPanel({ thread, command }: Omit<Props, "onError">) {
               const label = `${address.hostname.replace(/^www\./, "")}${address.pathname === "/" ? "" : address.pathname}`.slice(0, 120);
               return command("add_link",{label,url:url.trim()});
             }, { onFormError: setError });
-            if (!added) return;
+            if (added !== "ok") return;
             setUrl("");
             setAdding(false);
           }}
@@ -178,7 +178,6 @@ function ArtifactDocument({
   record,
   command,
   currentUserId,
-  onError,
   onOpenRecord,
   toolbar,
   onAddReviewer,
@@ -188,6 +187,7 @@ function ArtifactDocument({
   record: DocumentRecord;
   onOpenRecord?: (id: string) => void;
 }) {
+  const runThreadAction = useThreadAction();
   const [selectedVersion, setSelectedVersion] = useVersionSelection(`${thread.id}:artifact:${record.id}`);
   const versions = artifactVersions(record);
   const historical = selectedVersion === "latest" ? undefined : versions.find((v: {version: number}) => String(v.version) === selectedVersion);
@@ -211,7 +211,7 @@ function ArtifactDocument({
               name={memberName(thread.members, review.reviewerId, "Reviewer")}
               own={review.reviewerId === currentUserId} editable={!historical && canApprove}
               onDecision={(status,comment)=>command(status === "pending"?"withdraw_review":"review",{artifactId:record.id,decision:status,comment,version:historical?.version||record.version||1})}
-              onCancel={async ()=>{try{await command("withdraw_review",{artifactId:record.id,reviewerId:review.reviewerId});}catch(error){onError(userMessage(error));}}}
+              onCancel={() => { void runThreadAction(() => command("withdraw_review",{artifactId:record.id,reviewerId:review.reviewerId}), { toastId: "artifact:cancel-review" }); }}
             />
           ))}
           {!historical && canRequestReview && !record.deleted && <ArtifactApprovalAction
@@ -220,10 +220,7 @@ function ArtifactDocument({
             excludedReviewerIds={reviews.map((review:{reviewerId:string})=>review.reviewerId)}
             onAddReviewer={onAddReviewer}
             onRequest={async reviewerId=>{
-              try {
-                await command("request_review",{artifactId:record.id,reviewerId,version:record.version||1});
-                onError("");onOpenRecord?.(record.id);
-              }catch(error){onError(userMessage(error));}
+              if (await runThreadAction(() => command("request_review",{artifactId:record.id,reviewerId,version:record.version||1}), { toastId: "artifact:request-approval" }) === "ok") onOpenRecord?.(record.id);
             }}
           />
           }
@@ -236,7 +233,6 @@ export function ThreadArtifacts({
   thread,
   command,
   currentUserId,
-  onError,
   selectedRecordId,
   onOpenRecord,
   onOpenGuidance,
@@ -275,7 +271,6 @@ export function ThreadArtifacts({
           onAddReviewer={onAddReviewer}
           command={command}
           currentUserId={currentUserId}
-          onError={onError}
           onOpenRecord={onOpenRecord}
         />
       ) : selectedGuidance && thread.projectId ? (
@@ -297,10 +292,10 @@ export function ReleaseReview({
   command,
   currentUserId,
   onFollowUp,
-}: Omit<Props, "onError"> & {
+}: Props & {
   toolbar: HTMLElement | null;
   onOpenArtifact: (id: string) => void;
-  onFollowUp: (text: string) => void;
+  onFollowUp: (text: string) => Promise<void>;
 }) {
   const actor = currentUserId;
   const jobs = jobsFor(thread);

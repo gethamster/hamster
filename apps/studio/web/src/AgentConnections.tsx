@@ -222,7 +222,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   const tokenBlock = access && <div role="group" aria-label="New access token" className="grid grid-cols-1 gap-3">
     <SettingsRow label="Token" control={
       <Button variant="outline" size="sm" className="max-w-full gap-2 font-mono" disabled={busy} aria-label={copied ? 'Token copied' : 'Copy token'} title={copied ? 'Copied' : 'Copy token'} onClick={() => void act(async () => {
-        if (await runAction(() => navigator.clipboard.writeText(access.token), { toastId: 'agents:copy-token', describe: () => { if (mounted.current) setTokenShown(true); return 'Studio cannot copy the token. Select the token and copy it.'; } }) && mounted.current) setCopied(true);
+        if (await runAction(() => navigator.clipboard.writeText(access.token), { toastId: 'agents:copy-token', describe: () => { if (mounted.current) setTokenShown(true); return 'Studio cannot copy the token. Select the token and copy it.'; } }) === 'ok' && mounted.current) setCopied(true);
       })}><code className="min-w-0 truncate select-all">{tokenShown ? access.token : '•'.repeat(32)}</code>{copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</Button>} />
     <p className="text-muted-foreground">Copy the token now. Studio shows the token only one time.</p>
     <div className="grid gap-2">
@@ -247,7 +247,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       {!data.mcpUrl ? <SettingsStatus label="Agent connections" description="Not configured" /> : <div className="grid grid-cols-1 gap-4 text-sm">
         <DividedList as="div" card><SettingsRow label="MCP server" control={
           <Button variant="outline" size="sm" className="max-w-full gap-2 font-mono" aria-label={copiedUrl ? 'MCP server copied' : 'Copy MCP server'} title={copiedUrl ? 'Copied' : 'Copy MCP server'} onClick={async () => {
-            if (await runAction(() => navigator.clipboard.writeText(data.mcpUrl!), { toastId: 'agents:copy-address', describe: () => 'Studio cannot copy the MCP server address. Select the address and copy it.' }) && mounted.current) setCopiedUrl(true);
+            if (await runAction(() => navigator.clipboard.writeText(data.mcpUrl!), { toastId: 'agents:copy-address', describe: () => 'Studio cannot copy the MCP server address. Select the address and copy it.' }) === 'ok' && mounted.current) setCopiedUrl(true);
           }}><code className="min-w-0 truncate">{data.mcpUrl}</code>{copiedUrl ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</Button>
         } /></DividedList>
         {adding && <div role="group" aria-label="Connect agent" className={formClass}>

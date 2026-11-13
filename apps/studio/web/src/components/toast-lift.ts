@@ -20,15 +20,18 @@ function update() {
 }
 
 /** Keeps toasts above `element` (a docked composer, its open stop confirmation) while it is on
- * screen, following its height as it grows or shrinks; returns the function that stops it. */
+ * screen, following its height as it grows or shrinks, and its place once an opening transition
+ * (the confirmation slides in from 4 px below) ends; returns the function that stops it. */
 export function liftToastsAbove(element: Element): () => void {
   observer ??= new ResizeObserver(update);
   if (!lifted.size) window.addEventListener("resize", update);
   lifted.add(element);
   observer.observe(element);
+  element.addEventListener("transitionend", update);
   return () => {
     lifted.delete(element);
     observer?.unobserve(element);
+    element.removeEventListener("transitionend", update);
     if (!lifted.size) window.removeEventListener("resize", update);
     update();
   };

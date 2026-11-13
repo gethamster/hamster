@@ -94,6 +94,10 @@
 .conversation > .conversation-composer {
   flex-shrink: 0;
 }
+/* The thread's uncertain lines (`.uncertain-line`), under its header. */
+.thread-uncertain {
+  margin: 0 0 var(--space-3);
+}
 /* An empty conversation holds its prompt and composer at the optical centre,
    the same lift as the new-thread page; the first message docks it to the bottom. */
 .conversation[data-empty] {

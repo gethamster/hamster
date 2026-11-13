@@ -1,0 +1,11 @@
+/* The uncertain outcome of a no-form action (`thread-action.tsx` `UncertainLines`): the sentence,
+   then its Dismiss. Each place sets only its own margin and padding. */
+.uncertain-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--destructive);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  overflow-wrap: anywhere;
+}

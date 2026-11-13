@@ -234,7 +234,7 @@ struct AllowFile {
     path: String,
 }
 
-fn parse(text: &str) -> Result<ProviderProfile, String> {
+pub(super) fn parse(text: &str) -> Result<ProviderProfile, String> {
     let file: ProfileFile = serde_yaml::from_str(text).map_err(|error| error.to_string())?;
     if file.version != 1 {
         return Err(format!("unsupported profile version {}", file.version));
@@ -242,6 +242,7 @@ fn parse(text: &str) -> Result<ProviderProfile, String> {
     let category = match file.category.as_str() {
         "" | "other" => ProviderProfileCategory::Other,
         "source_control" => ProviderProfileCategory::SourceControl,
+        "inference" => ProviderProfileCategory::Inference,
         other => return Err(format!("unsupported category '{other}'")),
     };
     let credentials = file
@@ -270,6 +271,7 @@ fn parse(text: &str) -> Result<ProviderProfile, String> {
         display_name: file.display_name,
         description: file.description,
         category: category as i32,
+        inference_capable: category == ProviderProfileCategory::Inference,
         credentials,
         endpoints,
         binaries: file
@@ -284,6 +286,7 @@ fn parse(text: &str) -> Result<ProviderProfile, String> {
 fn refresh(file: RefreshFile) -> Result<ProviderCredentialRefresh, String> {
     let strategy = match file.strategy.as_str() {
         "oauth2_refresh_token" => ProviderCredentialRefreshStrategy::Oauth2RefreshToken,
+        "oauth2_client_credentials" => ProviderCredentialRefreshStrategy::Oauth2ClientCredentials,
         other => return Err(format!("unsupported refresh strategy '{other}'")),
     };
     let refresh_before = file
