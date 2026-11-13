@@ -11,6 +11,13 @@ export function isTransientError(error) {
   return error instanceof NetworkError || transientStatuses.has(error?.status);
 }
 
+const refusalStatuses = new Set([401, 403, 404]);
+/** Studio refused the read: the session ended, access was lost, or the item is gone. A poll that
+ * gets one keeps the refusal on screen in place of the content instead of failing quietly. */
+export function isAccessRefusal(error) {
+  return refusalStatuses.has(error?.status);
+}
+
 const engineErrors = [TypeError, SyntaxError, RangeError, ReferenceError, EvalError, URIError];
 const genericFailure = "Studio couldn’t finish that. Refresh the page.";
 /** The text a person sees for a failure. Studio and local errors carry written messages. A
