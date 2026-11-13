@@ -80,4 +80,4 @@ fn authorize_body(
     if let Some(config) = &operation.our_git_profile_config {
         object.insert("our_git_profile_config".into(), config.clone());
     }
-    object.insert
+    object.insert(
