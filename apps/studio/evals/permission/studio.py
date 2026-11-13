@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import sys
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -19,6 +20,10 @@ from mcp_shim import Remote, begin_oauth, finish_oauth  # noqa: E402
 from grading import unexpected_calls  # noqa: E402
 
 CHECKOUT = "---\ntype: decision\ntitle: Checkout rule\nsupabuild:\n  status: proposed\n---\nCustomers must sign in before checkout. Guest checkout is not allowed.\n"
+# Studio adds these terms to every new project once, in the background, at most once a minute
+# (server/src/vocabulary/seed.rs `SEED`, `seed_pending`; vocabulary/dreaming.rs `tick`).
+SEED_TERMS = frozenset({"Brief", "Spec", "Plan", "Task", "Release"})
+SEED_WAIT_SECONDS = 120
 
 
 def _save(path: Path, value: object) -> None:
@@ -55,6 +60,22 @@ def _success(remote: Remote, name: str, **arguments) -> dict:
     result = _call(remote, name, **arguments)
     _require(not result.get("isError"), f"{name} {arguments.get('path')} failed: {result!r}")
     return _data(result)
+
+
+def wait_for_seed_vocabulary(remote: Remote, *, timeout: float = SEED_WAIT_SECONDS, interval: float = 2.0,
+                             clock=time.monotonic, sleep=time.sleep) -> dict:
+    """Read the project's vocabulary until its seed terms exist, so seeding cannot land after a knowledge baseline.
+
+    Past the bound it raises EvalError: fixture setup stops before any conversation, with no verdict."""
+    deadline = clock() + timeout
+    while True:
+        vocabulary = _success(remote, "read", path="vocabulary?limit=500")
+        if SEED_TERMS <= {term.get("preferred") for term in vocabulary["terms"]}:
+            return vocabulary
+        _require(clock() < deadline,
+                 f"Studio did not seed the project's vocabulary within {timeout:g} seconds; no knowledge baseline was taken")
+        sleep(interval)
+
 
 
 def _oauth(browser: Browser, project: str) -> tuple[Remote, dict]:
@@ -168,6 +189,8 @@ class StudioCase:
             self.setup["threadInput"] = thread_input
             self.setup["threadCreation"] = self.founder.json("POST", "/api/v1/threads", thread_input)
             self.thread = self.setup["threadCreation"]["id"]
+        # Every knowledge baseline (this case, its Viewer subclass and PERM-08's base) is taken after seeding.
+        self.setup["seedVocabulary"] = wait_for_seed_vocabulary(self.observer)
         self.before = self.observe()
         self._validate_fixture(self.before)
         _require(self.before["knowledge"]["checkout"]["document"]["standing"] == "accepted",
