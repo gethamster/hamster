@@ -128,7 +128,12 @@ impl App {
 
 /// Construct private provisioning, identity discovery, and bounded gRPC routes.
 pub fn router(app: App) -> Router {
+    use system_service_lifecycle::version;
     Router::new()
+        .merge(version::route(version::Version::of(
+            "sandbox-access",
+            option_env!("GIT_SHA"),
+        )))
         .route(
             "/healthz",
             get(|| async { axum::http::StatusCode::NO_CONTENT }),

@@ -17,6 +17,16 @@ impl std::fmt::Display for Unavailable {
 }
 impl std::error::Error for Unavailable {}
 
+/// Studio answered the request with an error status other than its proxy's 502-504.
+#[derive(Debug)]
+pub(crate) struct Refused(pub reqwest::StatusCode);
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Studio denied model access")
+    }
+}
+impl std::error::Error for Refused {}
+
 pub(crate) struct Authority {
     pub client: reqwest::Client,
     pub base: String,
@@ -69,7 +79,7 @@ impl Authority {
         &self,
         path: &str,
         body: &T,
-        error_code: Option<&'static str>,
+        error_code: Option<&str>,
     ) -> anyhow::Result<R> {
         let request = self
             .client
@@ -92,7 +102,9 @@ impl Authority {
             if matches!(response.status().as_u16(), 502..=504) {
                 return Err(Unavailable.into());
             }
-            ensure!(response.status().is_success(), "Studio denied model access");
+            if !response.status().is_success() {
+                return Err(Refused(response.status()).into());
+            }
             let mut bytes = Vec::new();
             let mut stream = response.bytes_stream();
             while let Some(chunk) = stream.next().await {

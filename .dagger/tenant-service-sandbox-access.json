@@ -21,6 +21,7 @@
     "LICENSE",
     "apps/agent/extensions/sandbox-network-profile",
     "apps/agent/extensions/sandbox-placement-policy",
+    "apps/agent/extensions/service-lifecycle",
     "apps/studio/server/examples/thread-minion/github-installation.profile.yaml",
     "apps/studio/server/examples/thread-minion/github-user.profile.yaml",
     "dagger.json",

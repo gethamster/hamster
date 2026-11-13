@@ -3652,6 +3652,7 @@ dependencies = [
  "system-provider-library",
  "system-sandbox-access",
  "system-sandbox-credential-relay",
+ "system-service-lifecycle",
  "tar",
  "tempfile",
  "thiserror 2.0.21",
@@ -3723,6 +3724,7 @@ dependencies = [
  "subtle",
  "system-identity",
  "system-provider-library",
+ "system-service-lifecycle",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -3888,6 +3890,7 @@ dependencies = [
  "system-provider-library",
  "system-sandbox-network-profile",
  "system-sandbox-placement-policy",
+ "system-service-lifecycle",
  "tar",
  "tempfile",
  "tokio",
@@ -3941,6 +3944,19 @@ dependencies = [
  "prost",
  "serde",
  "serde_yaml",
+]
+
+[[package]]
+name = "system-service-lifecycle"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

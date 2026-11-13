@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "components": [
+    "agent",
+    "delivery-threads",
+    "model-broker",
+    "sandbox-access",
+    "sandbox-preview",
+    "studio"
+  ],
+  "interfaces": {
+    "agent-harness": {
+      "summary": "Studio sends conversation and team delivery requests to the system-agent harness (/eve/v1/session, /eve/v1/info, /eve/v1/connections, with Studio's assertion headers) and relies on the tools and start behaviour of the agent a thread sandbox runs.",
+      "provider": "agent",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "studio": {"speaks": 1}
+      }
+    },
+    "model-broker-api": {
+      "summary": "The agent and the thread owner's model relay send provider calls to the model broker (/openai/v1/responses, /anthropic/v1/messages, /openrouter/v1/chat/completions, /tuara/v1/chat/completions, /google/v1/models).",
+      "provider": "model-broker",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "agent": {"speaks": 1}
+      }
+    },
+    "openshell-gateway": {
+      "summary": "Sandbox access forwards admitted calls to the OpenShell gateway (gRPC openshell.v1.OpenShell). OpenShell declares what it serves in its own repository.",
+      "provider": "openshell",
+      "consumers": {
+        "sandbox-access": {"speaks": 1}
+      }
+    },
+    "sandbox-access-gateway": {
+      "summary": "The OpenShell gRPC surface sandbox access admits and forwards (/openshell.v1.OpenShell/*): provider and provider profile methods for Studio, sandbox lifecycle, exec, forward and config methods for the agent and the thread owner, forwards for sandbox preview.",
+      "provider": "sandbox-access",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "agent": {"speaks": 1},
+        "sandbox-preview": {"speaks": 1},
+        "studio": {"speaks": 1}
+      }
+    },
+    "sandbox-access-github": {
+      "summary": "Studio asks sandbox access, the GitHub authority, for App details, account links, device sign-in, tokens and checks (/v1/github/...).",
+      "provider": "sandbox-access",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "studio": {"speaks": 1}
+      }
+    },
+    "sandbox-access-owner": {
+      "summary": "The thread owner's own routes on sandbox access (/v1/owner/..., for example the model call hold a gateway drain waits for).",
+      "provider": "sandbox-access",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "agent": {"speaks": 1}
+      }
+    },
+    "sandbox-contract": {
+      "summary": "What a thread or workspace image offers the agent the owner delivers into it: C library, shell and tools, the sandbox user, the /usr/local layout and the launcher path. serves.max is sandboxes/environments/contract and the agent's speaks is apps/agent/sandbox/contract.",
+      "provider": "delivery-threads",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "agent": {"speaks": 1}
+      }
+    },
+    "signals-api": {
+      "summary": "Studio reads findings, resolutions and events from Signals (/v1/findings, /v1/events) and forwards telemetry to it (OTLP). Signals declares what it serves in its own repository.",
+      "provider": "signals",
+      "consumers": {
+        "studio": {"speaks": 1}
+      }
+    },
+    "studio-agent-api": {
+      "summary": "The agent calls Studio under /internal/agent/: tool operations, documents, the broker, external native admission, and OAuth and model authorization.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "agent": {"speaks": 1}
+      }
+    },
+    "studio-git": {
+      "summary": "Our Git over HTTP under /git/, with Studio authorizing each request (/internal/git/authorize, /internal/git/receive-pack). The agent's git in a sandbox is the client.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "agent": {"speaks": 1}
+      }
+    },
+    "studio-model-access": {
+      "summary": "The model broker claims, authorizes, completes and reports each model call to Studio (/internal/models/claim, authorize, complete, telemetry).",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "model-broker": {"speaks": 1}
+      }
+    },
+    "studio-owner-api": {
+      "summary": "The thread owner reads desired state and reports lifecycle to Studio (/internal/team/minions/lifecycle), gets agent principal tokens (/internal/agent-principals/token), reads dependency preparations (/internal/dependency-preparations/) and relays the sandbox agent's Studio calls.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "agent": {"speaks": 1}
+      }
+    },
+    "studio-preview-api": {
+      "summary": "Sandbox preview checks the member's session and conversation with Studio (/auth/session, /api/v1/conversations) and resolves a preview to its sandbox (/internal/sandbox/preview/resolve).",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "sandbox-preview": {"speaks": 1}
+      }
+    },
+    "studio-sandbox-authorization": {
+      "summary": "Sandbox access and sandbox preview ask Studio whether a caller may perform a sandbox operation (POST /internal/sandbox/authorize).",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {
+        "sandbox-access": {"speaks": 1},
+        "sandbox-preview": {"speaks": 1}
+      }
+    },
+    "zitadel-identity": {
+      "summary": "Studio signs members in and manages them through the identity service (OIDC and its management API). The identity build declares what it serves in its own repository.",
+      "provider": "zitadel",
+      "consumers": {
+        "studio": {"speaks": 1}
+      }
+    }
+  }
+}
