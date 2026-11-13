@@ -183,11 +183,19 @@ administrator was demoted or left.
 
 Studio adds the connection once: an organization that has had a connection for
 the provider keeps it, and a database that lost the row adds the same id again on
-the next call. A connection an administrator revoked stays revoked. On a hosted
-instance that cannot be undone from the product: the broker's entry names only
-the derived id, and Studio never re-adds it while the revoked row exists. An
+the next call. A connection an administrator revoked stays revoked. With
+`platform_connection: "derived"` an administrator cannot revoke the derived
+platform connection: the revoke operation answers 409 with "This AI model
+connection belongs to the platform, so an administrator can’t revoke it." The row
+is not changed. No procedure removes an active derived connection: while the
+organization has no Vertex connection row, Studio adds it again at the
+organization's next model call. A row revoked before this refusal existed stays
+revoked: the broker's entry names only the derived id, and Studio never re-adds
+it while the revoked row exists. An
 operator restores it with the procedure in
 [Replace an organization's Vertex connection](#replace-an-organizations-vertex-connection).
+Without the field, an administrator can revoke a Vertex connection as before, and
+can create and select another one.
 
 An administrator can also manage the connection through the retained authenticated
 organization-admin admission API. These operations manage the configured VM
@@ -230,7 +238,8 @@ connection row at all, in any state. It never replaces or reactivates an existin
 row, so a revocation stays final in the product. Two cases need an operator:
 
 - a hosted instance whose connection an operator enrolled by hand with another id;
-- an organization whose administrator revoked its platform connection.
+- an organization on a hosted instance whose administrator revoked its platform
+  connection before Studio began to refuse that revoke.
 
 Until the operator acts, every model call of that organization is refused. With
 `platform_connection: "derived"`, Studio answers a hand-enrolled row with "Studio

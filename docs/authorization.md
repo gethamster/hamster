@@ -19,6 +19,7 @@ An OAuth client ID is a credential identifier and may differ from its subject.
 | Runtime service | Installation | Assigned runtime callbacks and workspace operations |
 | Sandbox owner | Installation | Lifecycle operations and issuance for live bindings |
 | Policy service | Installation | Constrained workspace policy updates after System authorization |
+| Model broker | Platform service, shared by the hosted instances it serves | Not a principal: it presents one instance's broker authority credential and acts on behalf of no person. It can claim a call permit, renew the call's lease, and report the call's receipt and telemetry; the connection enrollment route accepts the same authority credential. It holds the platform's provider identity and each instance's authority credential. It can never act as a member. Studio's broker routes give it only permit, lease and connection fields, plus the credential of the provider connection the permit names, of any scope, for the call it claims, never organization content; the model requests it relays are those the agent sends it ([model broker contract](model-broker-contract.md)) |
 
 System reserves an agent principal before creating it in Zitadel. Retries resolve
 the same reservation. A missing or disabled established principal fails closed;
