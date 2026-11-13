@@ -100,16 +100,27 @@ STUDIO_VERTEX_BINDING_JSON={"tenant_id":"example-project","platform_connection":
   only "derived"."
 - **Without the field**, Studio behaves as described above, unchanged.
 - **With the field**, a call is refused when the organization's selected Vertex
-  connection is not the derived one. Studio issues no permit and logs one error
-  line with the organization, the selected id and the derived id. The refusal
-  names who can act:
-  - When the derived connection exists and is active, the person sees "This
-    organization’s selected AI model connection doesn’t work on this instance. Ask
-    an administrator to select the platform connection again." An administrator
+  connection is not the derived one. Studio issues no permit, logs one error line
+  with the organization, the selected id and the derived id, and answers HTTP 409
+  with a sentence naming who can act:
+  - When the derived connection exists and is active: "This organization’s
+    selected AI model connection doesn’t work on this instance. Ask an
+    administrator to select the platform connection again." An administrator
     selects it with the `select` operation below.
-  - Otherwise, for example a row enrolled by hand, the person sees "Studio can’t
-    add this organization’s AI model connection. Ask your instance operator." The
-    operator runs the replacement procedure.
+  - Otherwise, for example a row enrolled by hand: "Studio can’t add this
+    organization’s AI model connection. Ask your instance operator." The operator
+    runs the replacement procedure.
+
+  What reaches the person depends on the client, and today neither sentence
+  does:
+  - Model calls come from the Agent, never from the web app. The Agent passes on
+    only Studio's 409 with code `hosted_model_not_enrolled`. For any other
+    refusal, these two included, its error says "Studio could not start the model
+    call. Start the work again. If it fails again, ask your Supabuild
+    administrator."
+  - Chief's conversation in the web app shows "Chief couldn’t get a response from
+    the selected model. Try again."
+  - The operator finds the cause in Studio's log line.
 
   The check runs where every role's model call selects its connection
   (`budget.policy`, which `budget.reserve` runs first). When the derived connection
@@ -117,7 +128,8 @@ STUDIO_VERTEX_BINDING_JSON={"tenant_id":"example-project","platform_connection":
 - **With the field**, the admin create operation and the broker-authenticated
   enroll route refuse a Vertex connection with HTTP 400, "The platform provides
   this organization’s AI model connection. Nothing needs to be created." (or
-  "enrolled"). Other providers are unaffected.
+  "enrolled"). Other providers are unaffected. The web app has no screen for
+  these operations, so whoever calls the API reads the sentence directly.
 
 **Rollout rule.** A Studio from before this field refuses a binding that carries
 it: its binding is parsed with unknown fields refused, so it stops at start and
@@ -210,10 +222,12 @@ row, so a revocation stays final in the product. Two cases need an operator:
 - an organization whose administrator revoked its platform connection.
 
 Until the operator acts, every model call of that organization is refused. With
-`platform_connection: "derived"`, a hand-enrolled row gives "Studio can’t add this
-organization’s AI model connection. Ask your instance operator." A revoked
-connection leaves nothing selected, which gives "This organization has no hosted
-model turned on. Ask your Supabuild administrator to turn one on."
+`platform_connection: "derived"`, Studio answers a hand-enrolled row with "Studio
+can’t add this organization’s AI model connection. Ask your instance operator."
+A revoked connection leaves nothing selected, so Studio answers "This
+organization has no hosted model turned on. Ask your Supabuild administrator to
+turn one on." Neither sentence reaches the person in Chief today (see
+[`platform_connection` in the binding](#platform_connection-in-the-binding)).
 
 Both use this procedure, and only this one. On a hosted instance, first make sure
 the broker's entry names the derived id, because the next call uses it.
