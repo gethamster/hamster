@@ -31,7 +31,7 @@ test('only fresh active and starting animate; every other kind stays static', ()
   }
 });
 
-test('waiting, progress, needs-you and merged outcomes retain existing wording', () => {
+test('waiting, needs-you and merged outcomes read the stored stage, else the waiting or list label', () => {
   assert.equal(read('waiting', { work: { attention: { stage: 'Connect a coding subscription' } } }).label, 'Connect a coding subscription');
   const merged = { state: 'failed', progress: 'Old failure', attention: { state: 'Done', stage: 'Merged' } };
   assert.equal(read('terminal', { work: merged }).label, 'Merged');
@@ -42,7 +42,7 @@ test('waiting, progress, needs-you and merged outcomes retain existing wording',
   assert.equal(read('active', { work: null, presentation }).label, 'In progress');
 });
 
-test('waiting list rows retain their stored stages while active rows keep their existing label', () => {
+test('waiting list rows show their stored stage and active rows show In progress', () => {
   for (const stage of ['Waiting for an answer', 'Waiting for a message']) {
     const owner = { title: 'Thread', phase: 'discovery', teamWork: { attention: { state: 'Working', stage } } };
     const presentation = { row: { title: 'Thread', state: 'Working', stage }, node: {}, owner };
@@ -55,7 +55,7 @@ test('waiting list rows retain their stored stages while active rows keep their 
   }
 });
 
-test('waiting facts replace lagging progress headings with reason-specific existing wording', () => {
+test('waiting facts replace a lagging progress heading with the label for their reason', () => {
   const expected = {
     failed_turn: 'Execution needs attention',
     blocked: 'Execution needs attention',
@@ -89,7 +89,7 @@ test('waiting facts reject missing and clearly non-waiting stored stages', () =>
   }
 });
 
-test('explicit waiting headlines retain progress and active work retains its old labels', () => {
+test('an explicit waiting stage keeps the progress, and active work shows stage and progress', () => {
   const waitingWork = { ...work, attention: { state: 'Working', stage: 'Waiting for an answer' } };
   assert.equal(read('waiting', { work: waitingWork }).label, 'Waiting for an answer · Editing files');
   assert.equal(read('active').label, 'Execution in progress · Editing files');
@@ -266,7 +266,7 @@ test('terminal reasons override lagging running work and use established outcome
   assert.equal(read('terminal', { activity, work: merged }).label, 'Merged');
 });
 
-test('matching completed and stopped headings retain their existing progress', () => {
+test('a completed or stopped stage that matches the outcome keeps its progress', () => {
   for (const [reason, stage] of [['completed', 'Execution complete'], ['stopped', 'Execution stopped']]) {
     const activity = { ...input('terminal').activity, reason };
     const work = { state: reason, progress: 'Validation passed', attention: { state: 'Done', stage } };

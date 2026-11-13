@@ -22,7 +22,7 @@ async fn deliveries(pool: &PgPool, thread: Uuid) -> anyhow::Result<Vec<(Uuid, St
 }
 
 /// Studio's state for a contract probe on `pool`, with no provider configured.
-async fn contract_state(pool: &PgPool, url: String) -> anyhow::Result<AppState> {
+pub(super) async fn contract_state(pool: &PgPool, url: String) -> anyhow::Result<AppState> {
     Ok(AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
@@ -362,11 +362,12 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             "This thread has failed, so it takes no new messages.",
             "Read threads/<threadId> for the latest delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>. Or start new work: create discovery?key=<key> with the request in body.",
         ),
-        // No delivery here is blocked or spent, so `team.retry` would take none.
+        // No delivery here is blocked or spent, so `team.retry` would take none; the
+        // project is not archived, so new work can start.
         (
             "blocked",
             "This thread is blocked, so it takes no new messages.",
-            "Read threads/<threadId> for its current state.",
+            "Read threads/<threadId> for its current state. Or start new work: create discovery?key=<key> with the request in body.",
         ),
         (
             "completed",
@@ -654,8 +655,9 @@ async fn refusals(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .execute(pool)
         .await?;
 
-    // Blocked work with no blocked or spent delivery: the refusal names no retry, because
-    // `team.retry` takes none.
+    // Blocked work with no blocked or spent delivery, as a stall sweep or the session
+    // ceiling leaves it: the refusal names no retry, because `team.retry` takes none, and
+    // names new work instead.
     lifecycle("blocked").await?;
     let before = snapshot().await?;
     let first = refused(message("while-blocked").await);
@@ -664,7 +666,8 @@ async fn refusals(pool: &PgPool, url: String) -> anyhow::Result<()> {
         Err(AppError::Conflict(_))
     ));
     assert_eq!(
-        first.1, "Read threads/<threadId> for its current state.",
+        first.1,
+        "Read threads/<threadId> for its current state. Or start new work: create discovery?key=<key> with the request in body.",
         "{first:?}"
     );
     // The same key is refused alike, and a refusal stores and moves nothing.
@@ -719,5 +722,43 @@ async fn refusals(pool: &PgPool, url: String) -> anyhow::Result<()> {
     let before = snapshot().await?;
     message("while-running").await?;
     assert_eq!(snapshot().await?, before);
+
+    // A blocked thread in an archived project, where new work cannot start, never reaches
+    // that refusal: an archived project allows only reads. The owner's connection lives in
+    // another project and still covers this one.
+    let home = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Home','home')")
+        .bind(home)
+        .bind(org)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(home).bind(org).bind(owner).execute(pool).await?;
+    sqlx::query("UPDATE agent_connections SET project_id=$2 WHERE id=$1")
+        .bind(grant)
+        .bind(home)
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)",
+    )
+    .bind(grant)
+    .bind(org)
+    .bind(project)
+    .execute(pool)
+    .await?;
+    sqlx::query("UPDATE projects SET archived_at=now() WHERE id=$1")
+        .bind(project)
+        .execute(pool)
+        .await?;
+    lifecycle("blocked").await?;
+    let covering = agent_access::active_grant(&state, grant, project).await?;
+    let archived = external(
+        &state,
+        &covering,
+        "team.message",
+        &json!({"threadId":thread,"operationId":"while-archived","message":"Make the button blue."}),
+    )
+    .await;
+    assert!(matches!(archived, Err(AppError::Forbidden)), "{archived:?}");
     Ok(())
 }

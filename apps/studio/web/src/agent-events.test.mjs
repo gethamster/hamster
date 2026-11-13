@@ -129,7 +129,7 @@ test("adjacent turns never borrow each other's assistant or child references",()
   assert.equal(projected.orphanThreadAnchors.size,0);
 });
 
-test("reused turns share the existing session identity and generation fallback",()=>{
+test("reused turn ids are told apart by their session id, or by generation when the session has none",()=>{
   const events=[
     {type:"session.started",meta:{id:"s1"},data:{}},reply("First"),created("one"),
     {type:"session.started",meta:{id:"s2"},data:{}},created("two"),reply("Second"),
