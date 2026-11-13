@@ -14,8 +14,8 @@ use super::{
     THREAD_UPDATED, event_id,
     message::{self, MessageKey},
     observe::{
-        DecisionKey, GONE, InvocationKey, OBSERVED_PROJECT, ThreadKey, decision_payload, describe,
-        finish_summary, invocation_payload, thread_payload, with_card,
+        DecisionKey, GONE, InvocationKey, OBSERVED_PROJECT, ThreadKey, change_unsettled,
+        decision_payload, describe, finish_summary, invocation_payload, thread_payload, with_card,
     },
     scoped,
     store::{self, Subscription},
@@ -479,12 +479,16 @@ pub(super) async fn observe<K: Observed>(
             links::annotate(offer.operation, &mut status, &origin, grant.project_id);
         }
         let mut observed = K::of(&status);
-        // A thread whose change couldn't be read this time keeps the change it last recorded:
-        // its change reads neither as gone nor, next time, as news, and the thread's own
-        // events still go out. The cursor moves on: a change that moves while it can't be
-        // read is shown on the card and in Studio, but not announced.
-        if offer.name == THREAD_UPDATED && status[crate::team_work::CHANGE_UNAVAILABLE] == true {
-            tracing::warn!(%resource, "MCP Events kept a thread's last change; it couldn't be read");
+        // A thread whose change couldn't be read this time, or whose live branch still waits
+        // to be brought up to date, keeps the change it last recorded: its change reads
+        // neither as gone nor, next time, as news, and the thread's own events still go out.
+        // The cursor moves on: a change that moves while it can't be read is shown on the
+        // card and in Studio, but not announced.
+        let unread = status[crate::team_work::CHANGE_UNAVAILABLE] == true;
+        if offer.name == THREAD_UPDATED && (unread || change_unsettled(&status)) {
+            if unread {
+                tracing::warn!(%resource, "MCP Events kept a thread's last change; it couldn't be read");
+            }
             let last = store::previous(&pool, &subscription.id, resource).await?;
             let key = serde_json::to_value(&observed).map_err(anyhow::Error::from)?;
             observed = serde_json::from_value(with_last_source(key, last.map(|(key, _)| key)))

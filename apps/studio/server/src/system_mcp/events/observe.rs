@@ -191,10 +191,11 @@ pub struct ThreadKey {
     /// What a running thread last reported.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub progress: String,
-    /// Where the thread's change stands once it is in review: an Our Git submission pending,
-    /// approved, merged or held, or a pull request merged (one already open was never
-    /// submitted here; a pull request is only ever pending, draft, closed or merged).
-    /// Empty before that, and for a live branch no one submitted.
+    /// Where the thread's change stands: an Our Git submission pending, approved, merged or
+    /// held, or a pull request merged (one already open was never submitted here; a pull
+    /// request is only ever pending, draft, closed or merged). A live branch no one submitted
+    /// is `available` when it can be submitted and `conflict` when it conflicts with its base.
+    /// Empty before that, and while a live branch waits to be brought up to date.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
 }
@@ -256,6 +257,12 @@ impl ThreadKey {
                         state.to_owned()
                     }
                     Some("merged") if id.starts_with("github:") => "merged".to_owned(),
+                    Some("available") if id.starts_with("thread:") => "available".to_owned(),
+                    Some("held")
+                        if id.starts_with("thread:") && change["heldReason"] == "conflict" =>
+                    {
+                        "conflict".to_owned()
+                    }
                     _ => String::new(),
                 }
             },
@@ -300,7 +307,9 @@ impl ThreadKey {
                 "pending" => out.push("submitted"),
                 "approved" => out.push("approved"),
                 "merged" => out.push("merged"),
-                "held" => out.push("held"),
+                "held" | "conflict" => out.push("held"),
+                // With the thread's own state event, that event says the change is ready.
+                "available" if now.state == before.state => out.push("available"),
                 _ => {}
             }
         }
@@ -309,6 +318,17 @@ impl ThreadKey {
         }
         out
     }
+}
+
+/// Whether the thread's live branch is held with no conflict known: Studio has yet to bring
+/// it up to date, so where its change stands is not settled.
+pub fn change_unsettled(status: &Value) -> bool {
+    let change = &status["sourceChange"];
+    change["state"] == "held"
+        && change["heldReason"] != "conflict"
+        && change["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("thread:"))
 }
 
 fn answered_questions(status: &Value) -> impl Iterator<Item = &Value> {
@@ -451,11 +471,20 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
                 carried_change[key] = change[key].clone();
             }
         }
+        for key in ["canReview", "heldReason", "baseBranch"] {
+            if !change[key].is_null() {
+                carried_change[key] = change[key].clone();
+            }
+        }
         let titled = carried_change["title"].is_string();
         data["sourceChange"] = carried_change;
         if titled {
             push_untrusted(&mut data, "sourceChange");
         }
+    }
+    // The change exists but could not be read this time: the notice says so, not nothing.
+    if status[crate::team_work::CHANGE_UNAVAILABLE] == true {
+        data[crate::team_work::CHANGE_UNAVAILABLE] = json!(true);
     }
     if cut {
         data["progressTruncated"] = json!(true);
@@ -690,7 +719,10 @@ pub fn finish_summary(data: &mut Value) {
     let change = data["change"]
         .as_str()
         .or_else(|| data["sourceChange"]["state"].as_str());
-    let linked = if matches!(change, Some("submitted" | "approved" | "merged" | "held")) {
+    let linked = if matches!(
+        change,
+        Some("available" | "submitted" | "approved" | "merged" | "held")
+    ) {
         data["sourceChange"]["studioUrl"]
             .as_str()
             .filter(|url| !url.is_empty())
@@ -837,6 +869,14 @@ fn calls(
                         ),
                     )
                 }),
+        ),
+        // Open work can be asked to merge its base and resolve the conflict.
+        "held" if conflicted(data) && !finished(data) => (
+            read,
+            Some((
+                "messageWith",
+                call("message", format!("threads/{thread}?key=<key>")),
+            )),
         ),
         // Approval is the person's own, on the card or in Studio: no call acts on a change.
         _ => (read, None),
@@ -1064,7 +1104,7 @@ fn thread_notice(change: &str, data: &Value, actor: uuid::Uuid) -> (String, bool
             "was stopped and takes no more messages",
             "A member stopped a delivery thread. It takes no more messages.",
         ),
-        "submitted" | "approved" | "merged" | "held" => {
+        "available" | "submitted" | "approved" | "merged" | "held" => {
             change_notice(change, data, title.as_deref())
         }
         _ => named(title.as_deref(), "failed", "A delivery thread failed."),
@@ -1161,8 +1201,27 @@ fn ready_notice(title: Option<&str>, progress: Option<&str>) -> (String, bool) {
     }
 }
 
+/// Whether the thread's live change conflicts with its base branch.
+fn conflicted(data: &Value) -> bool {
+    data["sourceChange"]["heldReason"] == "conflict"
+}
+
+/// Whether the thread's work has finished or was stopped: it takes no more messages.
+fn finished(data: &Value) -> bool {
+    matches!(data["state"].as_str(), Some("completed" | "stopped"))
+}
+
+/// The base branch by name, or as "its base branch" when the payload does not name it.
+fn base_branch(data: &Value) -> String {
+    words(&data["sourceChange"]["baseBranch"]).unwrap_or_else(|| "its base branch".into())
+}
+
 fn completed_notice(title: Option<&str>, data: &Value) -> (String, bool) {
-    let rest = "readWith returns its pull request and, when it has any, its screenshots.";
+    let mut rest = delivered_change(data);
+    // A thread can hold screenshots with or without a pull request; this event never carries them.
+    if !data["pullRequest"].is_string() {
+        rest.push_str(" readWith returns its screenshots, when it has any.");
+    }
     let titles = result_titles(data);
     let published = if titles.is_empty() {
         String::new()
@@ -1171,14 +1230,52 @@ fn completed_notice(title: Option<&str>, data: &Value) -> (String, bool) {
     };
     match title {
         Some(title) => (
-            format!("{} finished{published}. {rest}", quoted(title)),
+            format!("{} finished{published}.{rest}", quoted(title)),
             true,
         ),
         None if !published.is_empty() => (
-            format!("A delivery thread completed{published}. {rest}"),
+            format!("A delivery thread completed{published}.{rest}"),
             true,
         ),
-        None => (format!("A delivery thread completed. {rest}"), false),
+        None => (format!("A delivery thread completed.{rest}"), false),
+    }
+}
+
+/// What a completed thread left to review, as a sentence after the notice: its pull request,
+/// or its Our Git change while no one has submitted it. A submitted change has its own event.
+fn delivered_change(data: &Value) -> String {
+    if data["pullRequest"].is_string() {
+        return " readWith returns its pull request and, when it has any, its screenshots.".into();
+    }
+    if data[crate::team_work::CHANGE_UNAVAILABLE] == true {
+        return " Studio could not read its change just now. readWith returns it.".into();
+    }
+    let change = &data["sourceChange"];
+    let live = change["id"]
+        .as_str()
+        .is_some_and(|id| id.starts_with("thread:"));
+    match change["state"].as_str() {
+        Some("available") if live => {
+            let size = change_size(change);
+            let size = if size.is_empty() {
+                size
+            } else {
+                format!(": {size}")
+            };
+            if change["canReview"] == true {
+                format!(" Its change is ready to submit for review{size}.")
+            } else {
+                format!(
+                    " Its change waits for someone with write access to Git to submit it{size}."
+                )
+            }
+        }
+        // The held event that follows says what to do about the conflict.
+        Some("held") if live && conflicted(data) => {
+            " Its change conflicts with its base branch.".into()
+        }
+        Some("held") if live => " Its change is not ready to submit yet: Studio is bringing it up to date with its base branch. readWith returns where it stands.".into(),
+        _ => String::new(),
     }
 }
 
@@ -1186,7 +1283,24 @@ fn change_notice(change: &str, data: &Value, feature: Option<&str>) -> (String, 
     let change_title = words(&data["sourceChange"]["title"]);
     let size = change_size(&data["sourceChange"]);
     let yours = data["sourceChange"]["canApprove"] == true;
+    let conflict = conflicted(data);
+    let base = base_branch(data);
+    let resolve = if finished(data) {
+        format!(
+            "conflicts with {base}, and its thread has finished and takes no more messages. Reject the change and start the work again in a new thread"
+        )
+    } else {
+        format!("conflicts with {base}. Ask the thread to merge {base} and resolve the conflicts")
+    };
     let (fallback, body) = match change {
+        "available" if data["sourceChange"]["canReview"] == true => (
+            "A delivery thread's change is ready to submit for review.",
+            "is ready to submit for review",
+        ),
+        "available" => (
+            "A delivery thread's change waits for someone with write access to Git to submit it.",
+            "waits for someone with write access to Git to submit it",
+        ),
         "submitted" if yours => (
             "A delivery thread's change is awaiting your approval.",
             "is awaiting your approval",
@@ -1200,17 +1314,26 @@ fn change_notice(change: &str, data: &Value, feature: Option<&str>) -> (String, 
             "was approved and is merging",
         ),
         "merged" => ("A delivery thread's change was merged.", "was merged"),
+        "held" if conflict && finished(data) => (
+            "A delivery thread's change conflicts with its base branch, and the thread has finished. Reject the change and start the work again in a new thread.",
+            resolve.as_str(),
+        ),
+        "held" if conflict => (
+            "A delivery thread's change conflicts with its base branch. Ask the thread to merge the base branch and resolve the conflicts.",
+            resolve.as_str(),
+        ),
         "held" => (
             "A delivery thread's change needs attention before it can merge.",
             "needs attention before it can merge",
         ),
         _ => return ("A delivery thread failed.".into(), false),
     };
-    let size = if matches!(change, "submitted" | "held") && !size.is_empty() {
-        format!(": {size}")
-    } else {
-        String::new()
-    };
+    let size =
+        if matches!(change, "available" | "submitted" | "held") && !conflict && !size.is_empty() {
+            format!(": {size}")
+        } else {
+            String::new()
+        };
     let feature = feature.filter(|name| {
         change_title
             .as_deref()
@@ -1745,7 +1868,8 @@ mod tests {
     }
 
     /// A delivered thread's change is news each time it moves once submitted: submitted,
-    /// approved, merged or held. A live change no one submitted is not.
+    /// approved, merged or held. A live change no one submitted is news when it becomes
+    /// available after the thread settled, and when it conflicts with its base.
     #[test]
     fn a_thread_change_is_news_once_submitted() {
         let done = ThreadKey::of(&delivered(None));
@@ -1790,12 +1914,35 @@ mod tests {
             ThreadKey::changes(Some(&pull("pending")), &pull("merged")),
             vec!["merged"]
         );
-        // A live branch no one submitted is never news, merged or held by its own Git history.
-        for state in ["available", "merged", "held"] {
+        // A live branch no one submitted is no news while it is merged, or held until Studio
+        // brings it up to date.
+        let live = |state: &str, reason: Option<&str>| {
             let mut status = delivered(Some((state, false)));
             status["sourceChange"]["id"] = json!("thread:t");
-            assert_eq!(ThreadKey::of(&status), done, "{state}");
+            status["sourceChange"]["heldReason"] = json!(reason);
+            ThreadKey::of(&status)
+        };
+        for (state, reason) in [("merged", None), ("held", None), ("held", Some("working"))] {
+            assert_eq!(live(state, reason), done, "{state} {reason:?}");
         }
+        // The thread's own event carries a change that is ready with it; one that becomes
+        // ready later is its own news, and so is a conflict with the base.
+        let available = live("available", None);
+        assert_eq!(ThreadKey::changes(None, &available), vec!["completed"]);
+        assert_eq!(
+            ThreadKey::changes(Some(&done), &available),
+            vec!["available"]
+        );
+        assert!(ThreadKey::changes(Some(&available), &available).is_empty());
+        let conflict = live("held", Some("conflict"));
+        assert_eq!(
+            ThreadKey::changes(Some(&available), &conflict),
+            vec!["held"]
+        );
+        assert_eq!(
+            ThreadKey::changes(Some(&conflict), &available),
+            vec!["available"]
+        );
         assert!(
             !serde_json::to_string(&ThreadKey::of(&delivered(None)))
                 .unwrap()
@@ -1897,6 +2044,84 @@ mod tests {
             thread_payload("completed", &delivered(None))
                 .get("sourceChange")
                 .is_none()
+        );
+    }
+
+    /// A completed thread's notice names what it left to review: the pull request, or the
+    /// Our Git change no one has submitted yet. It promises no pull request the thread lacks.
+    #[test]
+    fn notices_name_the_change_a_thread_has() {
+        let me = uuid::Uuid::new_v4();
+        let live = |state: &str, can_review: bool, reason: Option<&str>| {
+            let mut status = delivered(Some((state, false)));
+            status["title"] = json!("Saved carts");
+            status["sourceChange"]["id"] = json!("thread:t");
+            status["sourceChange"]["canReview"] = json!(can_review);
+            status["sourceChange"]["heldReason"] = json!(reason);
+            status["sourceChange"]["fileCount"] = json!(3);
+            status["sourceChange"]["additions"] = json!(30);
+            status["sourceChange"]["deletions"] = json!(1);
+            status
+        };
+        let said = |change: &str, status: &Value| {
+            let mut data = thread_payload(change, status);
+            describe(super::super::THREAD_UPDATED, change, &mut data, me);
+            data["summary"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(
+            said("completed", &live("available", true, None)),
+            "“Saved carts” finished, including “Delivery result”. Its change is ready to submit for review: 3 files, +30 -1. readWith returns its screenshots, when it has any."
+        );
+        assert_eq!(
+            said("completed", &live("available", false, None)),
+            "“Saved carts” finished, including “Delivery result”. Its change waits for someone with write access to Git to submit it: 3 files, +30 -1. readWith returns its screenshots, when it has any."
+        );
+        let mut plain = delivered(None);
+        plain["title"] = json!("Saved carts");
+        assert_eq!(
+            said("completed", &plain),
+            "“Saved carts” finished, including “Delivery result”. readWith returns its screenshots, when it has any."
+        );
+        plain["pullRequest"] = json!("https://github.com/acme/shop/pull/42");
+        assert_eq!(
+            said("completed", &plain),
+            "“Saved carts” finished, including “Delivery result”. readWith returns its pull request and, when it has any, its screenshots."
+        );
+        assert_eq!(
+            said("available", &live("available", true, None)),
+            "On “Saved carts”, “Fix login” is ready to submit for review: 3 files, +30 -1."
+        );
+        // Finished work takes no more messages, so a conflict there is rejected and redone;
+        // open work is asked to resolve it, with the call that sends the message.
+        let mut conflict = live("held", false, Some("conflict"));
+        conflict["sourceChange"]["baseBranch"] = json!("main");
+        assert_eq!(
+            said("held", &conflict),
+            "On “Saved carts”, “Fix login” conflicts with main, and its thread has finished and takes no more messages. Reject the change and start the work again in a new thread."
+        );
+        assert_eq!(
+            said("completed", &conflict),
+            "“Saved carts” finished, including “Delivery result”. Its change conflicts with its base branch. readWith returns its screenshots, when it has any."
+        );
+        conflict["state"] = json!("ready");
+        assert_eq!(
+            said("held", &conflict),
+            "On “Saved carts”, “Fix login” conflicts with main. Ask the thread to merge main and resolve the conflicts."
+        );
+        let mut data = thread_payload("held", &conflict);
+        describe(super::super::THREAD_UPDATED, "held", &mut data, me);
+        assert_eq!(data["messageWith"]["tool"], "message", "{data}");
+        // A change Studio has yet to bring up to date, or could not read, is said so.
+        assert_eq!(
+            said("completed", &live("held", false, Some("unavailable"))),
+            "“Saved carts” finished, including “Delivery result”. Its change is not ready to submit yet: Studio is bringing it up to date with its base branch. readWith returns where it stands. readWith returns its screenshots, when it has any."
+        );
+        let mut unread = delivered(None);
+        unread["title"] = json!("Saved carts");
+        unread[crate::team_work::CHANGE_UNAVAILABLE] = json!(true);
+        assert_eq!(
+            said("completed", &unread),
+            "“Saved carts” finished, including “Delivery result”. Studio could not read its change just now. readWith returns it. readWith returns its screenshots, when it has any."
         );
     }
 
@@ -2009,21 +2234,6 @@ mod tests {
         for field in ["pullRequest", "screenshots", "previews"] {
             assert!(quiet.get(field).is_none(), "{field}");
         }
-    }
-
-    #[test]
-    fn the_completed_notice_names_the_screenshots_the_read_returns() {
-        // A thread on Studio's own Git has screenshots and no pull request.
-        let mut status = thread("completed", json!([]), 0);
-        status["screenshots"] = json!([{"id":"a","index":0,"caption":"Green button"}]);
-        let (notice, _) = completed_notice(
-            Some("Fix the buttons"),
-            &thread_payload("completed", &status),
-        );
-        assert!(
-            notice.ends_with("when it has any, its screenshots."),
-            "{notice}"
-        );
     }
 
     fn decision(standing: &str, decider: bool) -> DecisionKey {
