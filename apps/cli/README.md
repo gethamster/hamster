@@ -119,7 +119,7 @@ A stack created before sandbox access placed its sandboxes in the old
 `supabuild-dev` workspace without placement authority; run `cargo dev reset` once.
 
 - `GOOGLE_CLOUD_PROJECT`: Google Agent Platform project for Chief and thread minions
-  (default `oss-tenant-team-systems`, global location, `gemini-4-argon`). It uses
+  (default `oss-tenant-team-systems`, global location, `gemini-4-hydrogen`). It uses
   the Application Default Credentials from the setup above. OpenShell's `google-vertex-ai`
   provider stores the ADC refresh grant in the local gateway and refreshes
   short-lived tokens automatically. Sandboxes receive only token placeholders.

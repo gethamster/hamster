@@ -6,7 +6,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const PROVIDER: &str = "google.vertex.chat";
-pub const MODEL: &str = "gemini-4-argon";
+pub const MODEL: &str = "gemini-4-hydrogen";
+pub const MODELS: [&str; 3] = [MODEL, "gemini-4-carbon", "gemini-4-argon"];
+
+pub fn supports_model(model: &str) -> bool {
+    MODELS.contains(&model)
+}
 
 /// Public model identity; credentials belong to the VM metadata source, outside Studio.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -19,7 +24,7 @@ pub struct Binding {
 }
 impl Binding {
     pub fn validate(&self) -> AppResult<()> {
-        // Match the native Agent's configured metadata source and pinned model.
+        // Match the native Agent's configured metadata source and supported model.
         let identifier = |value: &str, minimum, maximum| {
             (minimum..=maximum).contains(&value.len())
                 && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
@@ -35,7 +40,7 @@ impl Binding {
         let account = self.service_account.strip_suffix(&suffix);
         if !identifier(&self.project_id, 6, 30)
             || self.location != "global"
-            || self.model_id != MODEL
+            || !supports_model(&self.model_id)
             || account.is_none_or(|account| !identifier(account, 6, 30))
         {
             return Err(AppError::Invalid(
