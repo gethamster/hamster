@@ -51,17 +51,39 @@ pub(super) async fn ensure_platform(
     if known {
         return Ok(false);
     }
-    // Broker enrollment must precede activation; native callers carry their configured binding.
+    // Without a configured binding the connection must be enrolled first; a Vertex binding,
+    // native or brokered, supplies it.
     let Some(binding) = binding else {
         return Err(AppError::HostedModelNotEnrolled);
     };
+    let id = platform_connection_id(tenant, org, provider);
     let added = sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,is_default) VALUES($1,$2,$3,$4,'platform',$5,'active',$6,true) ON CONFLICT DO NOTHING")
-        .bind(platform_connection_id(tenant, org, provider)).bind(org).bind(tenant).bind(provider).bind(platform_label(provider)).bind(binding)
+        .bind(id).bind(org).bind(tenant).bind(provider).bind(platform_label(provider)).bind(binding)
         .execute(&mut *conn).await?.rows_affected() == 1;
-    if added {
-        tracing::info!(%org, provider, "added the operator-configured hosted model connection");
+    if !added {
+        // A concurrent first call may have added the same row; that is the normal case.
+        let ours: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM model_connections WHERE id=$1 AND org_id=$2 AND tenant_id=$3 AND provider=$4)",
+        )
+        .bind(id)
+        .bind(org)
+        .bind(tenant)
+        .bind(provider)
+        .fetch_one(&mut *conn)
+        .await?;
+        if ours {
+            return Ok(false);
+        }
+        // Another row holds the derived id or this organization's default for the provider.
+        // Only a database change outside Studio's own paths leaves that state.
+        tracing::error!(%org, provider, connection = %id, "platform model connection not added: a conflicting row exists");
+        return Err(AppError::Conflict(
+            "Studio can’t add this organization’s AI model connection. Ask your instance operator."
+                .into(),
+        ));
     }
-    Ok(added)
+    tracing::info!(%org, provider, "added the operator-configured hosted model connection");
+    Ok(true)
 }
 pub(super) async fn admin(
     state: &AppState,
@@ -76,10 +98,10 @@ pub(super) async fn admin(
 }
 /// Whether a stored connection may still be used. A platform-owned connection is
 /// authorized by the installation's operator, who configured or enrolled it, so no
-/// person's standing decides it; `authorized_by` only records who selected it, when a
-/// person did. A customer-owned connection spends the organization's own provider
-/// account, so the administrator recorded as its authorizer is revalidated on every use,
-/// independently of the workload's project grant.
+/// person's standing decides it, whoever `authorized_by` records. A customer-owned
+/// connection spends the organization's own provider account, so the administrator
+/// recorded as its authorizer (its creator, or whoever last selected it) is revalidated
+/// on every use, independently of the workload's project grant.
 pub(super) async fn authorized(
     state: &AppState,
     conn: &mut PgConnection,
@@ -203,7 +225,8 @@ pub(super) async fn enroll(
         if !same_target {
             return Err(AppError::Forbidden);
         }
-    } else if owner != "platform" || revision != 1 {
+    } else if owner != "platform" || revision != 1 || connection.get_version_num() != 4 {
+        // A new connection is named by a random (version 4) UUID, never a derived one.
         return Err(AppError::Forbidden);
     }
     validate_enrollment(args, &cfg.tenant)?;

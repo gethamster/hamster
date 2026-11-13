@@ -110,6 +110,13 @@ async fn create(
         return Err(AppError::Forbidden);
     }
     route(provider)?;
+    // A client names a new connection with a random (version 4) UUID. Studio derives the
+    // platform connection's id as a version 5 UUID, so a client can never take it.
+    if id(&args, "operationId")?.get_version_num() != 4 {
+        return Err(AppError::Invalid(
+            "The operation ID must be a random (version 4) UUID. Generate a new one and send the request again.".into(),
+        ));
+    }
     if native.as_ref().is_some_and(|cfg| cfg.brokered) && provider != vertex::PROVIDER {
         return Err(AppError::Forbidden);
     }

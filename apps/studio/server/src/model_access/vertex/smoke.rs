@@ -508,3 +508,110 @@ async fn postgres_brokered_reserve_serves_every_model_role() -> anyhow::Result<(
     scratch.drop().await?;
     outcome
 }
+
+/// A client names a connection with a random (version 4) UUID. A derived (version 5) id,
+/// this organization's or another's, is refused, so nobody can take an organization's
+/// platform connection id before its first call.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_admin_route_refuses_a_derived_connection_id() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_derived_id_refused", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, cookie, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = brokered();
+        let app = Router::new()
+            .merge(crate::auth::router())
+            .merge(super::super::routes::router_with_configs(
+                Some(cfg.admission.clone()),
+                Some(cfg.clone()),
+            ))
+            .with_state(state.clone());
+        let org = id(&session["organizations"][0], "id")?;
+        let csrf = text(&session, "csrfToken", 128)?;
+        let endpoint = format!("/api/v1/organizations/{org}/model-connections");
+        let other = Uuid::new_v4();
+        for (owner, provider) in [
+            (org, PROVIDER),
+            (other, PROVIDER),
+            (other, "openai.responses"),
+        ] {
+            let derived = connections::platform_connection_id(&cfg.admission.tenant, owner, provider);
+            let response = post(
+                &app,
+                &endpoint,
+                json!({"operationId":derived,"provider":PROVIDER,"label":"Taken"}),
+                None,
+                &cookie,
+                csrf,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                body(response).await["error"],
+                "The operation ID must be a random (version 4) UUID. Generate a new one and send the request again."
+            );
+        }
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM model_connections")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(rows, 0);
+        let created = post(
+            &app,
+            &endpoint,
+            json!({"operationId":Uuid::new_v4(),"provider":PROVIDER,"label":"Studio Vertex"}),
+            None,
+            &cookie,
+            csrf,
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::OK);
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// When a row Studio did not make holds the organization's derived id, the first call
+/// says so instead of adding nothing and failing as if no model were configured.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_occupied_derived_id_is_a_clear_refusal() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_occupied_id", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = brokered();
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
+        // Written outside Studio's paths: the derived id under another placement.
+        sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label) VALUES($1,$2,'other-placement',$3,'platform','Foreign row')")
+            .bind(derived)
+            .bind(org)
+            .bind(PROVIDER)
+            .execute(&pool)
+            .await?;
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        let refused = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&refused, AppError::Conflict(message) if message == "Studio can’t add this organization’s AI model connection. Ask your instance operator."),
+            "{refused:?}"
+        );
+        let ours: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM model_connections WHERE org_id=$1 AND tenant_id=$2",
+        )
+        .bind(org)
+        .bind(&cfg.admission.tenant)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(ours, 0);
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
