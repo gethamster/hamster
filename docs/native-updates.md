@@ -466,7 +466,8 @@ operator recovery through `system update --rollback`.
 
 Nightly updates are disabled initially. Save a UTC time to opt in; the existing
 poller attempts the channel once per UTC date after that time, including after
-a missed start. Failed selections remain held by the existing updater. Saving
+a missed start; a wait for a Studio sign-in does not use up that date's attempt.
+Failed selections remain held by the existing updater. Saving
 a disabled schedule selects manual updates. Fleet maintenance requests continue
 to take precedence. On Apple Silicon Macs, the native Studio launcher starts
 polling the same installation-owned CLI while Studio is running. A detached
