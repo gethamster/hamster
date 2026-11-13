@@ -11,7 +11,7 @@ import { PanelAddAction } from "./components/PanelAddAction";
 import { addReleaseSignal, releaseSignalsFor } from "./release-signals.mjs";
 import type { ThreadDetail } from "./thread-shapes";
 import "./release-lifecycle.css";
-import { userMessage } from "./api-errors.mjs";
+import { runAction } from "./run-action";
 
 export function ReleaseLifecycle({
   thread,
@@ -28,16 +28,14 @@ export function ReleaseLifecycle({
 }) {
   const [adding, setAdding] = useState(false);
   const [text, setText, clearText] = useLocalDraft([thread.id,"release",lifecycleFor(thread).currentVersionId,"signal"]);
+  const [error, setError] = useState("");
   const signals = releaseSignalsFor(thread).filter((signal: { revision: number }) => signal.revision === lifecycleFor(thread).versions.find((v: any) => v.id === lifecycleFor(thread).currentVersionId)?.number).slice().sort((a: { at: string }, b: { at: string }) => Date.parse(b.at) - Date.parse(a.at));
   async function save() {
-    try {
-      await command("finding",{text});
-      clearText();
-      setAdding(false);
-      onError("");
-    } catch (error) {
-      onError(userMessage(error));
-    }
+    setError("");
+    if (!await runAction(() => command("finding",{text}), { onFormError: setError })) return;
+    clearText();
+    setAdding(false);
+    onError("");
   }
   return (
     <section className="wp-release-section release-signals" aria-label="Signals">
@@ -50,6 +48,7 @@ export function ReleaseLifecycle({
           value={text}
           submitLabel="Save observation"
           onSubmit={save}
+          error={error}
           textareaProps={{
             autoFocus: adding,
             onChange: event => setText(event.target.value),

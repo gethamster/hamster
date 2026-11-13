@@ -16,13 +16,14 @@ import { jobsFor } from "./jobs.mjs";
 import type { ThreadCommand } from "./api";
 import type { ThreadDetail } from "./thread-shapes";
 import "./prototype-panel.css";
-import { userMessage } from "./api-errors.mjs";
+import { runAction } from "./run-action";
 
 export function PrototypePanel({thread,command,currentUserId}:{thread:ThreadDetail;command?:ThreadCommand;currentUserId:string}) {
   const [view,setView]=useState<"preview"|"changes">("preview");
   const [refresh,setRefresh]=useState(0);
   const [revising,setRevising]=useState(false);
   const [error,setError]=useState("");
+  const [acceptError,setAcceptError]=useState("");
   const [pending,setPending]=useState(false);
   const lifecycle=lifecycleFor(thread);
   const [selectedVersion,setSelectedVersion]=useVersionSelection(`${thread.id}:prototype`,"");
@@ -45,7 +46,8 @@ export function PrototypePanel({thread,command,currentUserId}:{thread:ThreadDeta
     <PanelContentHeader title="Prototype" titleAccessory={<VersionPicker value={version.id} onChange={setSelectedVersion} versions={lifecycle.versions.map((v:any)=>({value:v.id,label:`v${v.number}${v.id===lifecycle.currentVersionId&&executionReady?" · Current":""}`}))}/>} actions={command&&<Button size="sm" variant="ghost" disabled={!currentExecution} onClick={()=>setRevising(!revising)}>{revising?"Cancel":"Revise"}</Button>}/>
     {revising&&<ChatComposer value={revisionText} label="Describe the revision" submitLabel="Revise prototype" error={error} disabled={pending} textareaProps={{placeholder:"What should change?",onChange:event=>setRevisionText(event.target.value),maxLength:4000}} onSubmit={async()=>{
       if(!command||pending)return;setPending(true);
-      try{await command("feedback",{text:revisionText,commit:version.commit});clearRevision();setError("");setRevising(false);setSelectedVersion("");}catch(cause){setError(userMessage(cause));}finally{setPending(false);}
+      const revised=await runAction(()=>command("feedback",{text:revisionText,commit:version.commit}),{onFormError:setError});setPending(false);
+      if(revised){clearRevision();setError("");setRevising(false);setSelectedVersion("");}
     }}/>}
     <div className="prototype-toolbar"><div className="prototype-view-controls"><PageTabs ariaLabel="Prototype view" value={view} onChange={setView} items={[{value:"preview",label:"Preview"},{value:"changes",label:"Changes"}]}/></div>
       <div className="prototype-toolbar-actions panel-muted-actions">
@@ -62,8 +64,8 @@ export function PrototypePanel({thread,command,currentUserId}:{thread:ThreadDeta
       {repository&&<p className="prototype-summary"><a href={repository} target="_blank" rel="noreferrer">Source repository</a></p>}
       {changes.length===0 ? <p className="prototype-summary">Changes are unavailable for this version.</p> : <div className="prototype-change-list">{changes.map((change:any,index:number)=><article className="prototype-change" key={change.id||index}><h3>{change.title||change.path}</h3>{change.summary&&<p>{change.summary}</p>}{change.diff&&<SourceFile filename={change.path||change.title} source={change.diff}/>} {(change.files||[]).map((file:any)=><SourceFile key={file.path} filename={file.path} source={file.diff||file.content||""}/>)}</article>)}</div>}
     </section>
-    {validUrl && command && thread.permissions?.approve && <Button disabled={pending||!activePreview||acceptedPreview} onClick={async()=>{setPending(true);try{await command("accept",{commit:version.commit,validationId:version.id,previewId:version.previewId,artifactDigest:version.artifactDigest});setError("");}catch(cause){setError(userMessage(cause));}finally{setPending(false);}}}>{acceptedPreview?"Accepted":"Accept preview"}</Button>}
-    {error&&!revising&&<p role="alert">{error}</p>}
+    {validUrl && command && thread.permissions?.approve && <Button disabled={pending||!activePreview||acceptedPreview} onClick={async()=>{setPending(true);setAcceptError("");await runAction(()=>command("accept",{commit:version.commit,validationId:version.id,previewId:version.previewId,artifactDigest:version.artifactDigest}),{toastId:"prototype:accept",onUncertain:setAcceptError});setPending(false);}}>{acceptedPreview?"Accepted":"Accept preview"}</Button>}
+    {acceptError&&<p role="alert">{acceptError}</p>}
     <LifecyclePanel thread={thread} command={command} currentUserId={currentUserId} versionId={version.id}/>
   </PageContent>;
 }

@@ -1,0 +1,66 @@
+<!doctype html><html><body><div id="root"></div><script type="module">
+  // Fixture for the typed forms of the thread panels: each mounts with the real `command` and
+  // `post`, so the test answers `/api/v1/threads/<id>/commands` and the inbox's `/inputs` route.
+  // `onError` toasts `thread:action` as `ThreadDetail.tsx` does, so a failure sent there shows.
+  import '/src/index.css';
+  import React, { useState } from 'react';
+  import { createRoot } from 'react-dom/client';
+  import { command } from '/src/api.ts';
+  import { Toaster, toast } from '/src/components/ui/sonner.tsx';
+  import { LifecycleQuestions } from '/src/LifecyclePanel.tsx';
+  import { PrototypePanel } from '/src/PrototypePanel.tsx';
+  import { IntelligenceInbox } from '/src/IntelligenceInbox.tsx';
+  import { ReleaseLifecycle } from '/src/ReleaseLifecycle.tsx';
+  import { ContextPanel, ReleaseReview, ThreadArtifacts } from '/src/ThreadJobs.tsx';
+  const h = React.createElement;
+  const onError = message => { if (message) toast.error(message, { id: 'thread:action' }); else toast.dismiss('thread:action'); };
+  // The ids of the toasts still showing, so the test can tell which action a toast belongs to.
+  window.activeToastIds = () => toast.getToasts().map(item => item.id);
+  const commandFor = id => (action, payload) => command(id, 1, action, payload);
+  const members = [{ id: 'ada', name: 'Ada Lovelace', role: 'owner' }, { id: 'grace', name: 'Grace Hopper', role: 'member' }];
+  // The preview must be another origin (`isolatedPreviewUrl`), but the same site as the page: Chrome runs a
+  // cross-site iframe in its own process and routes a click sent just after a scroll by the frame's old
+  // position, so a click on Accept preview, under the iframe, could land in the preview instead.
+  const preview = 'http://127.0.0.1:9/preview/';
+  const version = { id: 'v1', number: 1, description: 'First version', commit: 'abc123', previewId: 'p1', artifactDigest: 'sha256:d1', changes: [],
+    preview: { status: 'ready', url: preview, checks: [] } };
+  const lifecycle = (status, extra = {}) => ({ currentVersionId: 'v1', versions: [version], questions: [], findings: [], reviews: [], events: [],
+    release: { versionId: 'v1', policy: 'auto', status, requiredReviewerIds: ['ada'] }, ...extra });
+  const question = { id: 'q1', versionId: 'v1', status: 'open', text: 'Which region ships first?', assigneeId: 'ada' };
+  const finding = { id: 'f1', versionId: 'v1', title: 'Checkout is slow', stage: 'preview', status: 'open', scope: 'agreed', evidence: 'p95 is 4 s.' };
+  const thread = (id, extra = {}) => ({ id, title: 'Checkout', brief: 'Make checkout fast.', revision: 1, phase: 'prototype', members,
+    records: { prototypes: [], artifacts: [], releases: [] }, lifecycle: lifecycle('awaiting-approval'), ...extra });
+  const artifact = { id: 'a1', title: 'Plan', body: '# Plan\n\nShip it.', version: 1, reviews: [{ reviewerId: 'ada', status: 'pending' }], permissions: { approve: true } };
+  const threads = {
+    questions: thread('thread-questions', { lifecycle: lifecycle('awaiting-approval', { questions: [question] }) }),
+    prototype: thread('thread-prototype', {
+      lifecycle: lifecycle('awaiting-approval', { findings: [finding] }),
+      permissions: { approve: true },
+      backend: { inputsPending: false, summary: { status: 'idle' }, acceptanceEligible: false,
+        checkpoint: { payload: { validation_id: 'v1', commit_sha: 'abc123' } },
+        preview: { state: 'ready', validation_id: 'v1', commit_sha: 'abc123', preview_id: 'p1', artifact_digest: 'sha256:d1', url: preview } },
+    }),
+    observation: thread('thread-observation', { phase: 'released', lifecycle: lifecycle('verified') }),
+    links: thread('thread-links'),
+    release: thread('thread-release'),
+    artifact: thread('thread-artifact', { records: { prototypes: [], artifacts: [artifact], releases: [] } }),
+  };
+  const input = { id: 'i1', inputRequestId: 'req-1', prompt: 'Which database should Chief use?', kind: 'question', state: 'pending', canReply: true,
+    allowFreeform: true, options: [{ id: 'postgres', label: 'Postgres' }] };
+  function Toolbar({ children }) {
+    const [toolbar, setToolbar] = useState(null);
+    return h(React.Fragment, null, h('div', { ref: setToolbar, 'data-toolbar': '' }), children(toolbar));
+  }
+  const section = (name, child) => h('div', { 'data-case': name, style: { margin: '24px 0' } }, child);
+  createRoot(document.getElementById('root')).render(h('main', { style: { maxWidth: '42rem', margin: '0 auto', padding: '32px 16px' } },
+    section('questions', h(LifecycleQuestions, { thread: threads.questions, command: commandFor('thread-questions'), currentUserId: 'ada' })),
+    section('prototype', h(PrototypePanel, { thread: threads.prototype, command: commandFor('thread-prototype'), currentUserId: 'ada' })),
+    section('inbox', h(IntelligenceInbox, { conversationId: 'chief-1', inputs: [input], onReplied: () => {} })),
+    section('observation', h(ReleaseLifecycle, { thread: threads.observation, command: commandFor('thread-observation'), currentUserId: 'ada', onError, onFollowUp: () => {} })),
+    section('links', h(ContextPanel, { thread: threads.links, command: commandFor('thread-links'), currentUserId: 'ada', onError })),
+    section('release', h(Toolbar, null, toolbar => h(ReleaseReview, { thread: threads.release, command: commandFor('thread-release'), currentUserId: 'ada', onError, toolbar,
+      onOpenArtifact: () => {}, onFollowUp: () => {} }))),
+    section('artifact', h(Toolbar, null, toolbar => h(ThreadArtifacts, { thread: threads.artifact, command: commandFor('thread-artifact'), currentUserId: 'ada', onError, toolbar,
+      selectedRecordId: 'a1', onOpenRecord: () => {}, onOpenGuidance: () => {}, onAddReviewer: () => {} }))),
+    h(Toaster)));
+</script></body></html>

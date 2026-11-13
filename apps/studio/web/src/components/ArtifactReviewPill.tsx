@@ -1,10 +1,11 @@
 import { useLocalDraft } from "./useLocalDraft";
 import { FieldShell } from "./FieldShell";
 import { Popover } from "@base-ui/react/popover";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Check, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { overlayPositioning } from "./overlay";
+import { runAction } from "../run-action";
 
 export type ArtifactReview = {
   reviewerId: string;
@@ -19,15 +20,19 @@ type Props = {
   own: boolean;
   editable: boolean;
   cancellable?: boolean;
-  onDecision: (status: "approved" | "changes_requested" | "pending", comment: string) => boolean | Promise<boolean>;
+  /** Resolves once the decision is saved; a rejection's sentence shows in the popover, linked to the comment. */
+  onDecision: (status: "approved" | "changes_requested" | "pending", comment: string) => Promise<void>;
   onCancel: () => void;
 };
 
 export function ArtifactReviewPill({ draftIdentity, review, name, own, editable, cancellable = true, onDecision, onCancel }: Props) {
   const [open, setOpen] = useState(false);
   const [comment, setComment, clearComment] = useLocalDraft(draftIdentity,review.comment || "");
+  const [error, setError] = useState("");
+  const errorId = useId();
   async function decide(status: "approved" | "changes_requested" | "pending", text: string) {
-    if (await onDecision(status,text)) { clearComment(); setOpen(false); }
+    setError("");
+    if (await runAction(() => onDecision(status,text), { onFormError: setError })) { clearComment(); setOpen(false); }
   }
   const decision = review.status === "approved" ? "Approved" : review.status === "changes_requested" ? "Changes requested" : "Awaiting review";
   const hasActions = editable && (own || (cancellable && review.status === "pending"));
@@ -45,7 +50,9 @@ export function ArtifactReviewPill({ draftIdentity, review, name, own, editable,
         <Popover.Popup className="overlay-surface artifact-review-details">
           {own && editable ? <>
             <FieldShell><textarea aria-label="Review comment" placeholder="Add a comment…" maxLength={5000}
+              aria-describedby={error ? errorId : undefined}
               value={comment} onChange={(event) => setComment(event.target.value)} /></FieldShell>
+            {error && <p id={errorId} className="field-error" role="alert">{error}</p>}
             <div className="artifact-review-actions">
               <Button size="sm" onClick={() => { decide("approved", comment); }}><Check size={14} />Approve</Button>
               <Button size="sm" variant="secondary" onClick={() => { decide("changes_requested", comment); }}><X size={14} />Request changes</Button>
