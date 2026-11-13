@@ -1215,6 +1215,18 @@ async fn browser_terminal_tool(
     name: &str,
     arguments: Value,
 ) -> anyhow::Result<Value> {
+    let result = browser_terminal_call(state, token, name, arguments).await?;
+    assert_ne!(result["isError"], true, "{result}");
+    Ok(result["structuredContent"].clone())
+}
+
+/// The MCP tool result, refused or not.
+async fn browser_terminal_call(
+    state: &AppState,
+    token: &str,
+    name: &str,
+    arguments: Value,
+) -> anyhow::Result<Value> {
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
     let body = json!({
@@ -1223,21 +1235,160 @@ async fn browser_terminal_tool(
     });
     let origin = url::Url::parse(state.config.origin())?;
     let request = Request::post("/mcp")
-        .header("host", &origin[url::Position::BeforeHost..url::Position::AfterPort])
+        .header(
+            "host",
+            &origin[url::Position::BeforeHost..url::Position::AfterPort],
+        )
         .header("authorization", format!("Bearer {token}"))
         .header("content-type", "application/json")
         .header("accept", "application/json, text/event-stream")
         .header("mcp-protocol-version", "2025-06-18")
         .body(Body::from(body.to_string()))?;
-    let response = crate::system_mcp::router(state.clone()).with_state(state.clone())
-        .oneshot(request).await?;
+    let response = crate::system_mcp::router(state.clone())
+        .with_state(state.clone())
+        .oneshot(request)
+        .await?;
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
-    assert_eq!(status, StatusCode::OK, "MCP {name} {arguments}: {}", String::from_utf8_lossy(&bytes));
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "MCP {name} {arguments}: {}",
+        String::from_utf8_lossy(&bytes)
+    );
     let result: Value = serde_json::from_slice(&bytes)?;
     assert!(result.get("error").is_none(), "{result}");
-    assert_ne!(result["result"]["isError"], true, "{result}");
-    Ok(result["result"]["structuredContent"].clone())
+    Ok(result["result"].clone())
+}
+
+/// One approved device code is enough to choose a repository it reaches, even when GitHub
+/// does not answer for that account at the moment of the save.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL, loopback GitHub and credential gateway"]
+async fn postgres_one_device_approval_is_enough_to_choose_a_repository() -> anyhow::Result<()> {
+    const CHILD: &str = "STUDIO_TEST_ONE_APPROVAL_CHILD";
+    const TEST: &str =
+        "github::flows::tests::postgres_one_device_approval_is_enough_to_choose_a_repository";
+    if std::env::var_os(CHILD).is_none() {
+        // The installed App is process-wide, so the test runs in its own process.
+        let gateway = super::super::tokens::tests::Gateway::serve().await?;
+        let mut command = tokio::process::Command::new(std::env::current_exe()?);
+        command
+            .args(["--exact", TEST, "--ignored", "--nocapture"])
+            .env(CHILD, "1");
+        gateway.configure(&mut command);
+        let status = command.status().await?;
+        anyhow::ensure!(status.success(), "one-approval child failed: {status}");
+        return Ok(());
+    }
+    studio_db::test_util::isolated("github_one_approval", |pool| async move {
+        use axum::{Router, response::IntoResponse, routing::any};
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+        let member: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'One approval','one-approval')")
+            .bind(project).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(member).execute(&pool).await?;
+        state.authz.check(member, org, org, "manage_org").await?;
+        let token = "a".repeat(43);
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','One approval',$5,now()+interval '1 hour')")
+            .bind(Uuid::new_v4()).bind(member).bind(org).bind(project).bind(hash(&token))
+            .execute(&pool).await?;
+        // The App is already installed on GitHub (installation 7), where `writer`, who
+        // approves the fake's device code, pushes to acme/two. The member has no link and the
+        // organization no connected installation yet. GitHub answers through a relay that can
+        // stop answering for installation 7 alone.
+        let (github, upstream) = system_github_authority::fake::GitHub::serve().await?;
+        let outage = Arc::new(AtomicBool::new(false));
+        let down = outage.clone();
+        let client = reqwest::Client::new();
+        let relay = Router::new().route("/{*path}", any(move |
+            method: axum::http::Method,
+            axum::extract::Path(path): axum::extract::Path<String>,
+            axum::extract::RawQuery(query): axum::extract::RawQuery,
+            headers: axum::http::HeaderMap,
+            body: axum::body::Bytes,
+        | {
+            let (upstream, client, down) = (upstream.clone(), client.clone(), down.clone());
+            async move {
+                if down.load(Ordering::SeqCst) && path == "app/installations/7/access_tokens" {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                let url = match query {
+                    Some(query) => format!("{upstream}/{path}?{query}"),
+                    None => format!("{upstream}/{path}"),
+                };
+                let mut request = client.request(method, url).body(body);
+                for name in ["authorization", "content-type", "accept"] {
+                    if let Some(value) = headers.get(name) { request = request.header(name, value); }
+                }
+                match request.send().await {
+                    Ok(response) => {
+                        let status = response.status();
+                        match response.bytes().await {
+                            Ok(bytes) => (status, bytes).into_response(),
+                            Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+                        }
+                    }
+                    Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+                }
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let api = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move { axum::serve(listener, relay).await });
+        super::super::app::GitHub::new(
+            super::super::app::Source::Key(GitHubApp::fixture(&api)),
+            "http://localhost",
+        ).install()?;
+
+        let started = browser_terminal_tool(&state, &token, "update", json!({"path": "github/installations"})).await?;
+        assert!(started["userCode"].is_string(), "{started}");
+        // The person approves at once; the poller redeems the code on its next tick.
+        sqlx::query("UPDATE github_device_codes SET poll_seconds=1,next_poll_at=now()-interval '1 second' WHERE org_id=$1 AND user_id=$2")
+            .bind(org).bind(member).execute(&pool).await?;
+        let _poller = PollingRun(tokio::spawn(super::super::device::run_for_test(state.clone())));
+        let read = browser_terminal_tool(&state, &token, "read", json!({"path": "source?wait=github"})).await?;
+        assert_eq!(read["githubConnected"], true, "{read}");
+        assert_eq!(read["githubMemberAuthorized"], true, "{read}");
+        let listed = browser_terminal_tool(&state, &token, "read", json!({"path": "source/repositories"})).await?;
+        assert!(
+            listed["available"].as_array().unwrap().iter()
+                .any(|repository| repository["fullName"] == "acme/two" && repository["selected"] == false),
+            "{listed}"
+        );
+        assert!(listed["refreshStep"].is_null(), "{listed}");
+
+        // Seconds later GitHub does not answer for installation 7 while the save lists it.
+        outage.store(true, Ordering::SeqCst);
+        let refused = browser_terminal_call(
+            &state, &token, "update", json!({"path": "source/repositories", "body": "acme/two@main"}),
+        ).await?;
+        assert_eq!(refused["isError"], true, "{refused}");
+        let error = &refused["structuredContent"]["error"];
+        assert!(
+            !error.to_string().contains("github/installations"),
+            "An unanswered account is not a stale authorization: {error}"
+        );
+        assert!(error["refreshStep"].is_null(), "{error}");
+        assert_eq!(error["retryable"], true, "{error}");
+
+        // Calling again once GitHub answers saves it, with the one approval.
+        outage.store(false, Ordering::SeqCst);
+        let saved = browser_terminal_tool(
+            &state, &token, "update", json!({"path": "source/repositories", "body": "acme/two@main"}),
+        ).await?;
+        assert!(
+            saved["available"].as_array().unwrap().iter()
+                .any(|repository| repository["fullName"] == "acme/two" && repository["selected"] == true),
+            "{saved}"
+        );
+        assert_eq!(github.calls("POST", "login/device/code").len(), 1, "One approval only");
+        Ok(())
+    }).await
 }
 
 #[tokio::test]
