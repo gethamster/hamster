@@ -399,6 +399,31 @@ fn started_threads(turn: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+/// Documents a turn published, from the results of its `knowledge_files` calls that published.
+/// A saved draft (`published: false`) has no `publication` and is not one. The IDs, revisions
+/// and links are Studio's own receipt, not agent-written text; the agent-chosen paths stay out.
+fn published(turn: &[Value]) -> Vec<Value> {
+    turn.iter()
+        .filter(|e| e["type"] == "action.result")
+        .filter(|e| e["data"]["result"]["toolName"] == "knowledge_files")
+        .flat_map(|e| {
+            let receipt = &e["data"]["result"]["output"]["publication"];
+            let revision = receipt["revision"].clone();
+            receipt["changed"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(move |document| {
+                    Some(json!({
+                        "documentId": document["id"].as_str()?,
+                        "revision": revision,
+                        "studioUrl": document["studioUrl"],
+                    }))
+                })
+        })
+        .collect()
+}
+
 /// For a turn that failed after Chief had worked on the ask.
 const CONTINUE: &str = r#"Chief received this ask and worked on it, so do not ask again: a new ask starts the work a second time. Continue it in the same conversation (message discovery/<invocationId>?key=<key>), for example with "Continue"."#;
 /// For a turn that failed before Chief did anything.
@@ -486,6 +511,7 @@ pub(crate) async fn invocation(
         ("completed", reply) => {
             value["status"] = json!("completed");
             value["result"] = result(reply.unwrap_or(Value::Null));
+            value["published"] = json!(published(events));
         }
         _ => {
             let facts =
@@ -811,6 +837,25 @@ mod tests {
         );
         assert!(started.is_empty());
         assert!(CONTINUE.contains("do not ask again") && ASK_AGAIN.contains("Ask again"));
+    }
+
+    /// A capture's card says "proposed" only from what the turn published: each changed document
+    /// of a `knowledge_files` publication, with Studio's revision and link. A saved draft
+    /// (`published: false`), another tool's result, or a turn with no call publishes nothing.
+    #[test]
+    fn a_turn_reports_only_the_documents_it_published() {
+        let document = "7b3a0c1e-2f4d-4a6b-8c9d-0e1f2a3b4c5d";
+        let draft = json!({"type":"action.result","data":{"result":{"toolName":"knowledge_files","output":{"draftCheckpoint":{"checkpointId":"c"},"published":false,"baseRevision":"r0"}}}});
+        let publication = json!({"type":"action.result","data":{"result":{"toolName":"knowledge_files","output":{"publication":{"revision":"r1","manifest":{},"studioUrl":"https://s/#knowledge","changed":[{"id":document,"path":"decisions/csv.md","studioUrl":"https://s/#knowledge&doc=d"}]},"accepted":false}}}});
+        let other = json!({"type":"action.result","data":{"result":{"toolName":"team_status","output":{"publication":{"revision":"r2","changed":[{"id":"x","studioUrl":"u"}]}}}}});
+        assert_eq!(
+            published(&[draft.clone(), publication, other.clone()]),
+            vec![
+                json!({"documentId":document,"revision":"r1","studioUrl":"https://s/#knowledge&doc=d"})
+            ]
+        );
+        assert!(published(&[draft, other]).is_empty());
+        assert!(published(&[json!({"type":"message.received"})]).is_empty());
     }
 
     #[test]

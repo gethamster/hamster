@@ -65,6 +65,7 @@ export const SURFACES = [
       { id: "question", label: "Question", result: "capture-input-required.shaped", calls: { read: "hold" } },
       { id: "answering", label: "Answering", result: "capture-input-required.shaped", act: { click: "Keep both" }, calls: { read: "hold", update: "hold" } },
       { id: "completed", label: "Completed", result: "capture-completed.shaped", input: { title: "Hold EU-Frankfurt at the 25% step through Resolve week" } },
+      { id: "nothing-proposed", label: "Nothing proposed", result: "capture-completed-nothing.shaped", input: { title: "Hold EU-Frankfurt at the 25% step through Resolve week" } },
       { id: "failed", label: "Failed", result: "capture-failed.shaped" },
     ],
   },

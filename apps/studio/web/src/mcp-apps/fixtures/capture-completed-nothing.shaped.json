@@ -1,0 +1,19 @@
+{
+  "structuredContent": {
+    "invocationId": "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4e",
+    "createdAt": "2026-11-04T07:30:00.000Z",
+    "status": "completed",
+    "result": {
+      "text": "I didn't save this. An accepted decision already holds EU-Frankfurt at the 25% step through Resolve week, so a second record would only repeat it."
+    },
+    "published": [],
+    "studioUrl": "{origin}/#knowledge&project={project}"
+  },
+  "isError": false,
+  "_meta": {
+    "supabuild/card": {
+      "kind": "capture",
+      "title": "Capture"
+    }
+  }
+}

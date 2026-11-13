@@ -98,14 +98,27 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
         <h2 className="mcp-apps-title">Chief has a question</h2>
         <Answer key={card.requests[0]?.requestId} card={card} />
       </>;
-    // Chief's reply names paths and revisions; it reaches only the model context.
+    // "Proposed" only when Studio's receipt lists a published document. Chief's reply names paths and
+    // revisions, so it reaches only the model context, unless nothing was proposed: then it is the answer.
     case "completed":
-      return <>
+      if (card.proposed?.length) return <>
         <div className="mcp-apps-stack-tight">
           <h2 className="mcp-apps-title" dir="auto">{card.title || "Proposal ready for review"}</h2>
           <p className="mcp-apps-muted">Proposed, waiting for a person to review</p>
         </div>
-        {!full && <Actions actions={[studioAction(card.studioUrl, "Review in Studio")]} />}
+        {!full && <Actions actions={[studioAction(card.proposed[0].studioUrl || card.studioUrl, "Review in Studio")]} />}
+      </>;
+      if (card.proposed) return <div className="mcp-apps-stack-tight">
+        <h2 className="mcp-apps-title" dir="auto">{card.title || "Capture"}</h2>
+        <p className="mcp-apps-muted">{card.resultText ? "Chief finished without proposing anything. Ask again, or read what Chief said:" : "Chief finished without proposing anything. Ask again in other words."}</p>
+        {card.resultText && <p className="mcp-apps-prose" dir="auto">{card.resultText}</p>}
+      </div>;
+      return <>
+        <div className="mcp-apps-stack-tight">
+          <h2 className="mcp-apps-title" dir="auto">{card.title || "Capture finished"}</h2>
+          <p className="mcp-apps-muted">Chief finished. Open Studio to see whether it saved a proposal.</p>
+        </div>
+        {!full && <Actions actions={[studioAction(card.studioUrl)]} />}
       </>;
     case "failed":
       return <div role="alert" className="mcp-apps-stack-tight">
@@ -117,5 +130,5 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
 }
 
 export function Capture({ card, full }: { card: CaptureCard; full: boolean }) {
-  return <CardFrame full={full} studioUrl={card.studioUrl} studioLabel="Review in Studio"><Body card={card} full={full} /></CardFrame>;
+  return <CardFrame full={full} studioUrl={card.studioUrl} studioLabel={card.proposed?.length || card.status !== "completed" ? "Review in Studio" : "Open in Studio"}><Body card={card} full={full} /></CardFrame>;
 }

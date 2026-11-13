@@ -782,6 +782,7 @@ impl Kind {
                     "createdAt": string(),
                     "status": {"type":"string","description":"completed, failed, input_required or working"},
                     "result": {},
+                    "published": {"type":"array","description":"Documents the completed turn published: documentId, revision, studioUrl"},
                     "error": {},
                     "inputRequests": {"type":"object","description":"Open questions, keyed by requestId"},
                     "progress": {},

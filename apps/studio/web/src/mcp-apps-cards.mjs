@@ -377,6 +377,12 @@ export function captureCard(data, input) {
     activity: captureActivity(source.progress),
     pollAfterMs: typeof source.pollAfterMs === "number" ? source.pollAfterMs : 0,
     studioUrl: text(source.studioUrl),
+    // What a completed turn published (Studio's receipt): a list, empty when it published nothing,
+    // or null for a result from before Studio reported it, which says neither.
+    proposed: Array.isArray(source.published)
+      ? source.published.map(object).filter(item => text(item.documentId))
+        .map(item => ({ documentId: text(item.documentId), studioUrl: text(item.studioUrl) }))
+      : null,
   };
 }
 
@@ -978,7 +984,13 @@ export function captureContext(card) {
       const open = card.requests.map(request => `${request.requestId}: ${fence(request.prompt)}`).join("; ");
       return `${capture} is input_required. Open requests: ${open}. Answer with update discovery/${card.invocationId}/requests/<requestId>, the answer as body.`;
     }
-    case "completed": return `${capture} completed. Chief's reply: ${fence(card.resultText)}. Review the proposal in Studio: ${card.studioUrl}.`;
+    case "completed": {
+      const reply = `Chief's reply: ${fence(card.resultText)}.`;
+      if (card.proposed === null) return `${capture} completed. ${reply} Check in Studio whether it saved a proposal: ${card.studioUrl}.`;
+      if (!card.proposed.length) return `${capture} completed without proposing anything; nothing waits for review. ${reply} Tell the person, and offer to ask again.`;
+      const where = card.proposed.map(item => item.studioUrl || item.documentId).join(", ");
+      return `${capture} completed and proposed ${card.proposed.length === 1 ? "1 document" : `${card.proposed.length} documents`}, waiting for a person to review: ${where}. ${reply}`;
+    }
     case "failed": return `${capture} failed: ${fence(card.errorMessage)}. No question is open.`;
     case "working": return `${capture} is working. Chief is drafting the proposal; no question is open.`;
     default: return `${capture} is waiting to start. No question is open.`;

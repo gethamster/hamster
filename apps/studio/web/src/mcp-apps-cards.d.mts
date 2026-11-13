@@ -38,6 +38,8 @@ export type CaptureCard = {
   activity: string;
   pollAfterMs: number;
   studioUrl: string;
+  /** Documents the completed turn published; empty when it published none; null when the result does not say. */
+  proposed: { documentId: string; studioUrl: string }[] | null;
 };
 export type MessageState = "pending" | "replied" | "acknowledged";
 export type MessagePerson = { memberId: string; name: string };
