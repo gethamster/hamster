@@ -28,7 +28,7 @@ impl Telemetry {
             );
             let path = std::env::var_os("SYSTEM_INFERENCE_TELEMETRY_TOKEN_FILE")
                 .ok_or_else(|| anyhow::anyhow!("inference telemetry credential is missing"))?;
-            let token = crate::config::private_file(std::path::Path::new(&path), 512)?;
+            let token = crate::config::private_text(std::path::Path::new(&path), 512)?;
             let token = zeroize::Zeroizing::new(token.trim().to_string());
             anyhow::ensure!(token.len() == 43, "invalid telemetry credential");
             let client = reqwest::Client::builder()

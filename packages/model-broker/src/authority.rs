@@ -7,9 +7,9 @@ use zeroize::Zeroizing;
 /// Studio could not take the request: no connection, or a 502-504 from its proxy while
 /// it restarts. Distinct from a refusal, so a caller may wait for Studio and try again. A
 /// late or lost reply is not this, and neither is Studio's own 500: Studio may already
-/// have committed the request.
+/// have committed the request. It holds the kind of failure as far as the error tells it.
 #[derive(Debug)]
-pub(crate) struct Unavailable;
+pub(crate) struct Unavailable(pub(crate) &'static str);
 impl std::fmt::Display for Unavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Studio authority unavailable")
@@ -27,13 +27,24 @@ impl std::fmt::Display for Refused {
 }
 impl std::error::Error for Refused {}
 
-pub(crate) struct Authority {
-    pub client: reqwest::Client,
-    pub base: String,
-    pub token: Zeroizing<String>,
+/// The authority refused the request itself (a 4xx): its final word on that request.
+/// No answer, a timeout or a 5xx says nothing about the request: the authority is down.
+pub(crate) fn is_refusal(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<Refused>()
+        .is_some_and(|refused| refused.0.is_client_error())
 }
-impl Authority {
-    pub fn new(base: &str, ca: &str, token: Zeroizing<String>) -> anyhow::Result<Self> {
+
+/// What a configuration says about one authority: its endpoint, its trust bundle and its
+/// credential, each checked. Building one opens nothing.
+#[derive(PartialEq)]
+pub(crate) struct Binding {
+    pub(crate) base: String,
+    pub(crate) ca_pem: String,
+    pub(crate) token: Zeroizing<String>,
+}
+impl Binding {
+    pub fn new(base: &str, ca: &str, token: &str) -> anyhow::Result<Self> {
         let url = url::Url::parse(base)?;
         ensure!(
             url.scheme() == "https"
@@ -50,22 +61,39 @@ impl Authority {
             (32..=256).contains(&token.len()) && token.bytes().all(|c| c.is_ascii_graphic()),
             "invalid authority credential"
         );
-        let roots = reqwest::Certificate::from_pem_bundle(ca.as_bytes())?;
-        ensure!(!roots.is_empty(), "empty Studio trust bundle");
+        ensure!(
+            !reqwest::Certificate::from_pem_bundle(ca.as_bytes())?.is_empty(),
+            "empty Studio trust bundle"
+        );
+        Ok(Self {
+            base: base.trim_end_matches('/').to_owned(),
+            ca_pem: ca.to_owned(),
+            token,
+        })
+    }
+}
+
+pub(crate) struct Authority {
+    pub client: reqwest::Client,
+    pub base: String,
+    pub token: Zeroizing<String>,
+}
+impl Authority {
+    /// A client that trusts only the binding's bundle.
+    pub fn new(binding: &Binding) -> anyhow::Result<Self> {
         let mut builder = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5))
             .connect_timeout(Duration::from_secs(3))
             .tls_built_in_root_certs(false);
-        for root in roots {
+        for root in reqwest::Certificate::from_pem_bundle(binding.ca_pem.as_bytes())? {
             builder = builder.add_root_certificate(root);
         }
-        let client = builder.build()?;
         Ok(Self {
-            client,
-            base: base.trim_end_matches('/').to_owned(),
-            token,
+            client: builder.build()?,
+            base: binding.base.clone(),
+            token: binding.token.clone(),
         })
     }
     pub async fn post<T: Serialize, R: DeserializeOwned>(
@@ -94,13 +122,13 @@ impl Authority {
         tokio::time::timeout(Duration::from_secs(5), async {
             let response = request.send().await.map_err(|error| {
                 if error.is_connect() {
-                    anyhow::Error::new(Unavailable)
+                    anyhow::Error::new(Unavailable(connect_failure(&error)))
                 } else {
                     error.into()
                 }
             })?;
             if matches!(response.status().as_u16(), 502..=504) {
-                return Err(Unavailable.into());
+                return Err(Unavailable("its proxy answered 502-504").into());
             }
             if !response.status().is_success() {
                 return Err(Refused(response.status()).into());
@@ -120,4 +148,31 @@ impl Authority {
         .await
         .map_err(|_| anyhow::anyhow!("Studio authority timeout"))?
     }
+}
+
+/// Why a connection to an authority failed, as far as the error tells it: the server's
+/// certificate is not trusted by the pinned bundle, the connection was refused, it timed
+/// out, or something else. A renewed certificate the bundle does not hold yet reads as
+/// the first; a server that is down, as the second or third. Only the causes below the
+/// client's own error are read: that error's text carries the request URL, and a server
+/// address must not decide the kind. A cause the match does not know reads as `other`.
+fn connect_failure(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        return "timed out";
+    }
+    let mut cause = std::error::Error::source(error);
+    while let Some(error) = cause {
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            match io.kind() {
+                std::io::ErrorKind::ConnectionRefused => return "connection refused",
+                std::io::ErrorKind::TimedOut => return "timed out",
+                _ => {}
+            }
+        }
+        if error.to_string().contains("certificate") {
+            return "certificate not trusted";
+        }
+        cause = error.source();
+    }
+    "other"
 }
