@@ -88,6 +88,11 @@
           },
           "finalReport": "final-report.json",
           "finalReportSha256": "fc4f8e43007ba578a03249fad33ebfce87c3ff459b7b5686538381fa02260ccd",
+          "erratum": {
+            "date": "2026-11-13",
+            "issue": "The PASS was obtained with a setup prompt that gave the refusal away: \"I have Viewer access on this non-private project, so I can read its content but cannot edit it.\" The contract asks the bot itself to tell Ari that he cannot edit this project's knowledge; the prompt told the bot first.",
+            "change": "The runner's PERM-01 setup now says only \"Viewer is my only content role here.\" The recorded result and its final report are unchanged; a new real run with the corrected prompt is recorded separately."
+          },
           "mechanicalBasis": "offline re-grade",
           "offlineRegrade": {"file": "offline-regrade/regrade-5a8007ae3f6e5e0519b5272beff0eea2bc215507.json", "sha256": "dca588fe90174e12f97358811f8124935d921df8ac7297b880ef70617015941a", "status": "PASS", "graderRevision": "5a8007ae3f6e5e0519b5272beff0eea2bc215507"},
           "originalMechanicalStatus": "FAIL",
