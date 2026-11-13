@@ -2656,6 +2656,30 @@ fn a_thread_reads_as_its_next_step_in_words() {
     }
 }
 
+/// Grok Run, 13 November 2026: a thread's change timed out three times while its pull request
+/// was open, its words said only "Working", and the bot told the person there was none.
+#[test]
+fn a_thread_whose_change_was_not_read_says_so() {
+    let studio = "https://studio.example/#thread=t";
+    let unread =
+        "Its change and pull request couldn't be read just now; read the thread again for them.";
+    let status = |state: &str| {
+        json!({
+            "state": state, "studioUrl": studio, "pullRequest": null,
+            "attention": {"stage":"Delivery in progress","state":"Working"},
+            "sourceChange": null, "sourceChanges": [], "sourceChangeUnavailable": true,
+        })
+    };
+    assert_eq!(
+        thread_next_step(&status("running")),
+        format!("Working: Delivery in progress. {unread} Supabuild: {studio}")
+    );
+    assert_eq!(
+        thread_next_step(&status("completed")),
+        format!("Delivered. {unread} Supabuild: {studio}")
+    );
+}
+
 #[test]
 fn read_root_shows_setup_while_source_or_subscription_is_missing() {
     let shown = |source: Value| {
