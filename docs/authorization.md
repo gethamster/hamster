@@ -199,7 +199,9 @@ release loses its `thread_screenshot` and `walkthrough_base` tools. When the
 request asks for screenshots, the coding session captures them and lists them in
 its report, and `delivery_run` sends each with `team.delivery_screenshot`, which
 no agent tool offers, to the thread before completion, for every repository, with
-or without a pull request. A screenshot that is not attached is named with its
+or without a pull request. Studio cannot tell `delivery_run` from the delivery
+agent's model on this operation: that the model takes no screenshots rests on the
+agent offering it no tool for it. A screenshot that is not attached is named with its
 file and the reason in the completion summary. Each is a PNG of at most 1 MiB at
 an index from 0 to 7, with a one-line plain-text caption and an optional before or
 after side. An item sent again at the same index replaces it. Studio stores it in
