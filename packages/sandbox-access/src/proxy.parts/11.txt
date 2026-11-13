@@ -1,0 +1,82 @@
+"sandbox_ref".into(), json!(operation.sandbox_ref));
+    if !operation.providers.is_empty() {
+        object.insert("providers".into(), json!(operation.providers));
+    }
+    object.insert("tenant_id".into(), json!(binding.tenant_id));
+    Ok(body)
+}
+
+/// Re-read enrollment and ask the owning Studio for current authorization.
+pub async fn authorize(
+    app: &App,
+    binding: &Binding,
+    context: &ContextClaims,
+    operation: &Operation,
+    token: &str,
+) -> anyhow::Result<()> {
+    let current = app
+        .store
+        .binding(&binding.tenant_id)?
+        .context("tenant no longer enrolled")?;
+    ensure!(current == *binding, "tenant identity changed");
+    let mut body = authorize_body(&app.config, binding, context, operation)?;
+    let endpoint = studio_endpoint(&app.config, binding);
+    let mut client = reqwest::Client::builder()
+        .tls_built_in_root_certs(false)
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5));
+    match &binding.studio_ca_pem {
+        Some(certificate) => {
+            client = client
+                .add_root_certificate(reqwest::Certificate::from_pem(certificate.as_bytes())?);
+        }
+        // Enrollment admits a missing pin only for a local loopback Studio.
+        None => ensure!(
+            app.config.deployment_profile == crate::config::DeploymentProfile::Local
+                && endpoint.starts_with("http://"),
+            "tenant authorization certificate missing"
+        ),
+    }
+    let client = client.build()?;
+    let (mut status, mut bytes) = post_authorization(&client, &endpoint, token, &body).await?;
+    // Keep the existing preview-field negotiation for older Studio instances.
+    for _ in 0..2 {
+        let Some(fields) = rejected_fields(status, &bytes) else {
+            break;
+        };
+        let object = body.as_object_mut().context("invalid context")?;
+        for field in fields {
+            object.remove(*field);
+        }
+        (status, bytes) = post_authorization(&client, &endpoint, token, &body).await?;
+    }
+    if status.is_server_error() {
+        return Err(anyhow::Error::new(Denied(status)).context(Unavailable));
+    }
+    if !status.is_success() {
+        return Err(Denied(status).into());
+    }
+    let result: serde_json::Value = serde_json::from_slice(&bytes)?;
+    ensure!(
+        result.get("authorized") == Some(&json!(true)),
+        "authorization denied"
+    );
+    Ok(())
+}
+
+/// Studio answered an authorization request with an error status. A 401 says Studio no
+/// longer accepts the caller's token, which is how an expired one reads.
+#[derive(Debug)]
+pub struct Denied(pub reqwest::StatusCode);
+impl std::fmt::Display for Denied {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "authorization denied ({})", self.0)
+    }
+}
+impl std::error::Error for Denied {}
+
+/// Studio gave no decision on an authorization request: it was not reached, its answer
+/// did not arrive, or it failed with a 5xx status. Nothing new is known about the
+/// caller. A request for a new call is answered 503 (`authorization_refusal`); an open
+/// call is asked ab

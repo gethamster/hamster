@@ -1,0 +1,83 @@
+;
+    match status.code() {
+        Code::ResourceExhausted => LookupRefusal::Gateway(tonic::Status::resource_exhausted(
+            "the gateway declined the sandbox identity lookup",
+        )),
+        Code::Unavailable
+        | Code::DeadlineExceeded
+        | Code::Unknown
+        | Code::Internal
+        | Code::Cancelled
+        | Code::Aborted => {
+            LookupRefusal::Access(ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))
+        }
+        _ => LookupRefusal::Access(ApiError(
+            StatusCode::CONFLICT,
+            "sandbox_identity_unavailable",
+        )),
+    }
+}
+
+fn lookup_reason(code: tonic::Code) -> &'static str {
+    use tonic::Code;
+    match code {
+        Code::Ok => "gateway_ok",
+        Code::Cancelled => "gateway_cancelled",
+        Code::Unknown => "gateway_unknown",
+        Code::InvalidArgument => "gateway_invalid_argument",
+        Code::DeadlineExceeded => "gateway_deadline_exceeded",
+        Code::NotFound => "gateway_not_found",
+        Code::AlreadyExists => "gateway_already_exists",
+        Code::PermissionDenied => "gateway_permission_denied",
+        Code::ResourceExhausted => "gateway_resource_exhausted",
+        Code::FailedPrecondition => "gateway_failed_precondition",
+        Code::Aborted => "gateway_aborted",
+        Code::OutOfRange => "gateway_out_of_range",
+        Code::Unimplemented => "gateway_unimplemented",
+        Code::Internal => "gateway_internal",
+        Code::Unavailable => "gateway_unavailable",
+        Code::DataLoss => "gateway_data_loss",
+        Code::Unauthenticated => "gateway_unauthenticated",
+    }
+}
+
+// Keep policy bytes intact: generated response types discard unknown protobuf fields.
+#[derive(Clone, PartialEq, prost::Message)]
+struct PreflightResponse {
+    #[prost(message, optional, tag = "1")]
+    sandbox: Option<PreflightSandbox>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct PreflightSandbox {
+    #[prost(message, optional, tag = "1")]
+    metadata: Option<crate::proto::openshell::datamodel::v1::ObjectMeta>,
+    #[prost(message, optional, tag = "2")]
+    spec: Option<PreflightSpec>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct PreflightSpec {
+    #[prost(bytes = "vec", optional, tag = "7")]
+    policy: Option<Vec<u8>>,
+}
+
+/// The Studio authorization request for one operation.
+fn authorize_body(
+    _config: &crate::config::Config,
+    binding: &Binding,
+    context: &ContextClaims,
+    operation: &Operation,
+) -> anyhow::Result<serde_json::Value> {
+    let mut body = context.value();
+    let object = body.as_object_mut().context("invalid context")?;
+    object.insert("action".into(), json!(operation.action));
+    // Studio admits a member who did not start a thread to its sandbox only for a
+    // preview's `GetSandbox` and a `ForwardTcp` to a declared port, so it needs the
+    // method and the port itself.
+    object.insert("method".into(), json!(operation.method));
+    if let Some(port) = operation.forward_port {
+        object.insert("forward_port".into(), json!(port));
+    }
+    if let Some(config) = &operation.our_git_profile_config {
+        object.insert("our_git_profile_config".into(), config.clone());
+    }
+    object.insert
