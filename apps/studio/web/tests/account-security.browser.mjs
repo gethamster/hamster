@@ -40,18 +40,19 @@ async function open(path, routes = {}) {
 
 try {
   {
-    // A failed provider return toasts once, and the cleaned address keeps it from showing again.
+    // A failed provider return stays as an alert on Security without a toast, and the cleaned address keeps it from showing again.
     const page = await open('?identityConnectionError=conflict#settings/security');
     const sentence = 'This provider is already connected to another account.';
-    await toastWith(page, sentence).waitFor();
-    assert.equal(await inlineAlert(page, sentence).count(), 0, 'The return failure is not also shown inline.');
+    await inlineAlert(page, sentence).waitFor();
+    await settle(page);
+    assert.equal(await toastWith(page, sentence).count(), 0, 'The return failure does not toast as well.');
     assert.equal(await page.getByRole('tab', { name: 'Connected accounts', exact: true }).getAttribute('aria-selected'), 'true', 'The return opens Connected accounts.');
     assert.ok(!page.url().includes('identityConnectionError'), 'The return code is removed from the address.');
     await page.reload();
     await page.getByRole('heading', { name: 'Security', exact: true }).waitFor();
     await page.getByRole('tab', { name: 'Password', exact: true }).waitFor();
     await settle(page);
-    assert.equal(await toastWith(page, sentence).count(), 0, 'A reload does not show the return failure again.');
+    assert.equal(await inlineAlert(page, sentence).count(), 0, 'A reload does not show the return failure again.');
     await page.close();
   }
   {
@@ -141,14 +142,15 @@ try {
     await page.close();
   }
   {
-    // Setup that runs out toasts once and closes the form.
+    // Setup that runs out closes the form and stays as an alert on Security without a toast.
     const page = await open('#settings/security', { totp: route => reply(route, { flowId: 'flow-1', secret: 'SECRET', expiresIn: 1 }) });
     await page.getByRole('tab', { name: 'Authenticator', exact: true }).click();
     await page.getByRole('button', { name: 'Set up', exact: true }).click();
     await page.getByRole('form', { name: 'Set up authenticator', exact: true }).waitFor();
-    await toastWith(page, 'Authenticator setup expired. Start setup again.').waitFor();
+    await inlineAlert(page, 'Authenticator setup expired. Start setup again.').waitFor();
     await page.getByRole('form', { name: 'Set up authenticator', exact: true }).waitFor({ state: 'detached' });
-    assert.equal(await inlineAlert(page, 'Authenticator setup expired.').count(), 0, 'The expiry is not also an inline alert.');
+    await settle(page);
+    assert.equal(await toastWith(page, 'Authenticator setup expired.').count(), 0, 'The expiry does not toast.');
     await page.close();
   }
   {
@@ -185,12 +187,13 @@ try {
     await page.close();
   }
   {
-    // An appearance that applies but cannot be stored toasts.
+    // An appearance that applies but cannot be stored toasts, and a later save that is stored dismisses that toast.
     const page = await open('#settings/appearance', {
       init: () => {
         const setItem = Storage.prototype.setItem;
+        window.failAppearanceSave = true;
         Storage.prototype.setItem = function (key, value) {
-          if (key === 'studio.appearance') throw new DOMException('Storage is full.', 'QuotaExceededError');
+          if (key === 'studio.appearance' && window.failAppearanceSave) throw new DOMException('Storage is full.', 'QuotaExceededError');
           return setItem.call(this, key, value);
         };
       },
@@ -200,10 +203,14 @@ try {
     await toastWith(page, sentence).waitFor();
     assert.equal(await inlineAlert(page, sentence).count(), 0, 'The save failure is not also an inline alert.');
     assert.ok(await page.evaluate(() => document.documentElement.classList.contains('dark')), 'The appearance still changes.');
+    await page.evaluate(() => { window.failAppearanceSave = false; });
+    await page.getByRole('group', { name: 'Appearance mode', exact: true }).getByRole('button', { name: 'Light', exact: true }).click();
+    await settle(page);
+    assert.ok(await toastWith(page, sentence).evaluateAll(toasts => toasts.every(toast => toast.dataset.removed === 'true')), 'A stored save dismisses the earlier failure.');
     await page.close();
   }
   assert.deepEqual(errors, []);
-  console.log('Security and Appearance toasts passed: return code, connected return, passkey reload, password, action failure, setup expiry, verification rejection, reauthentication sign-out and appearance save.');
+  console.log('Security and Appearance toasts passed: return code, connected return, passkey reload, password, action failure, setup expiry, verification rejection, reauthentication sign-out, appearance save and its dismissal.');
 } finally {
   await browser.close();
   await server.close();

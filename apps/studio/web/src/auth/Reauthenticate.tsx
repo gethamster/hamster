@@ -11,7 +11,7 @@ export function Reauthenticate({ message = 'Sign in again to continue managing i
     <p className="text-sm">{message}</p>
     <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={() => {
       setBusy(true);
-      void logout().catch(e => { toast.error(userMessage(e, 'Could not sign out. Try again.'), { id: 'auth:sign-out' }); setBusy(false); });
+      void logout().then(() => toast.dismiss('auth:sign-out'), e => { toast.error(userMessage(e, 'Could not sign out. Try again.'), { id: 'auth:sign-out' }); setBusy(false); });
     }}>{busy ? 'Signing out…' : 'Sign in again'}</Button>
   </div>;
 }

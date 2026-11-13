@@ -39,7 +39,10 @@ export function AccountSecurity() {
   });
   const [reauthenticate, setReauthenticate] = useState(false);
   const [reauthenticateMessage, setReauthenticateMessage] = useState<string>();
-  const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [busy, setBusy] = useState(false), [error, setError] = useState(() => {
+    const value = new URLSearchParams(window.location.search).get('identityConnectionError');
+    return value === 'conflict' ? 'This provider is already connected to another account.' : value === 'reauthenticate' ? 'Sign in again before connecting an account.' : value ? 'The account could not be connected. Try again.' : '';
+  });
   const [providers, setProviders] = useState<{id: string; name: string; connected: boolean}[] | null>(null), [providersError, setProvidersError] = useState('');
   const [current, setCurrent] = useState(''), [next, setNext] = useState(''), [passwordError, setPasswordError] = useState('');
   const [policy, setPolicy] = useState<PasswordPolicy | null>(null), [policyError, setPolicyError] = useState('');
@@ -54,8 +57,6 @@ export function AccountSecurity() {
     alive.current = true;
     const url = new URL(window.location.href), connected = url.searchParams.has('identityConnected');
     if (url.searchParams.has('identityConnected') || url.searchParams.has('identityConnectionError')) {
-      const failure = url.searchParams.get('identityConnectionError');
-      if (failure) toast.error(failure === 'conflict' ? 'This provider is already connected to another account.' : failure === 'reauthenticate' ? 'Sign in again before connecting an account.' : 'The account could not be connected. Try again.', { id: 'security:connect' });
       url.searchParams.delete('identityConnected'); url.searchParams.delete('identityConnectionError');
       window.history.replaceState(null, '', url);
     }
@@ -96,22 +97,23 @@ export function AccountSecurity() {
   }
   useEffect(() => {
     if (!totp) return;
-    const timer = window.setTimeout(() => { clearEnrollment(); toast.error('Authenticator setup expired. Start setup again.', { id: 'security:action' }); }, Math.max(0, totp.expiresAt - Date.now()));
+    const timer = window.setTimeout(() => { clearEnrollment(); setError('Authenticator setup expired. Start setup again.'); }, Math.max(0, totp.expiresAt - Date.now()));
     return () => window.clearTimeout(timer);
   }, [totp]);
-  /** `inline`: the work is a form's own submission, so its rejection shows at the top of Security as on main. */
-  async function act(work: () => Promise<void>, inline = false) {
+  /** Runs one change at a time. A button passes `toastId`: its failure toasts under that id and its success dismisses it.
+   * Without one, the work is a form submission and its failure shows in the alert above the tabs, which every change clears. */
+  async function act(work: () => Promise<void>, toastId?: string) {
     if (operating.current) return;
     operating.current = true; setBusy(true); setError('');
-    try { await work(); toast.dismiss('security:action'); }
+    try { await work(); if (toastId) toast.dismiss(toastId); }
     catch (e) {
       const reauthenticate = e instanceof ApiError && e.code === 'reauthentication_required';
       const expired = e instanceof ApiError && (e.code === 'flow_expired' || e.code === 'login_expired');
       if (alive.current) { if (reauthenticate) setReauthenticate(true); if (expired) clearEnrollment(); }
       const message = expired ? 'Security verification expired. Start setup again.' : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? 'Passkey registration was cancelled or timed out. Start again when you are ready.' : userMessage(e, 'The change could not be completed.');
-      if (inline) { if (alive.current) setError(message); }
+      if (!toastId) { if (alive.current) setError(message); }
       // A reauthentication refusal of a button is shown by <Reauthenticate> in place, so it does not toast as well.
-      else if (!reauthenticate) toast.error(message, { id: 'security:action' });
+      else if (!reauthenticate) toast.error(message, { id: toastId });
     } finally { operating.current = false; if (alive.current) setBusy(false); }
   }
   async function connectProvider(provider: {id: string; name: string}) {
@@ -126,7 +128,7 @@ export function AccountSecurity() {
         }
         throw e;
       }
-    });
+    }, 'security:connect');
   }
   async function addPasskey() {
     await act(async () => {
@@ -145,7 +147,7 @@ export function AccountSecurity() {
       if (alive.current) setPasskeyName('');
       // The refreshed list or the saved-but-stale warning confirms the new passkey; the toast is only for when neither shows.
       if (!alive.current || !await refreshPasskeys(true)) toast.success('Passkey registered.', { id: 'security:passkey' });
-    }, true);
+    });
     passkeyAbort.current = null; if (alive.current) setPasskeyPending(false);
   }
   function changePassword(event: FormEvent) {
@@ -186,14 +188,14 @@ export function AccountSecurity() {
           const value = await request('/api/v1/identity/me/totp', { method: 'POST', body: '{}' });
           if (!value.flowId || !value.secret) throw new Error('Authenticator setup could not start. Try again.');
           if (alive.current) setTotp({ flowId: value.flowId, secret: value.secret, expiresAt: expiry(value.expiresIn) });
-        })}>Set up</Button>} /></DividedList>}
+        }, 'security:totp-setup')}>Set up</Button>} /></DividedList>}
       {totp && <form className={formClass} aria-label="Set up authenticator" onSubmit={e => {
         e.preventDefault(); void act(async () => {
           if (Date.now() >= totp.expiresAt) { clearEnrollment(); throw new Error('Authenticator setup expired. Start setup again.'); }
           try { await request('/api/v1/identity/me/totp/verify', { method: 'POST', body: JSON.stringify({ code, flowId: totp.flowId }) }); }
           finally { if (alive.current) clearEnrollment(); }
           if (alive.current) { clearEnrollment(); setTotpConfigured(true); }
-        }, true);
+        });
       }}>
         <p className="text-sm">Add this secret to your authenticator, then enter its code. Setup expires after five minutes.</p>
         <fieldset className="grid min-w-0 gap-3" disabled={busy}>

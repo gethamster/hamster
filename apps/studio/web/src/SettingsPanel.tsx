@@ -215,7 +215,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
                   <SettingsRow label="Mode" control={<PageTabs ariaLabel="Appearance mode" value={mode} onChange={value => {
                     let saved = false;
                     try { saved = setAppearance(value, window, document); } catch { /* reported below as not saved */ }
-                    if (!saved) toast.error("Appearance changed, but could not be saved.", { id: "settings:appearance" });
+                    if (saved) toast.dismiss("settings:appearance"); else toast.error("Appearance changed, but could not be saved.", { id: "settings:appearance" });
                   }} items={[
                     { value: "system", label: <><Monitor size={16} />System</> },
                     { value: "light", label: <><Sun size={16} />Light</> },

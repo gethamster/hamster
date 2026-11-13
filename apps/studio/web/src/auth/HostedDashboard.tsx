@@ -26,7 +26,7 @@ export function HostedDashboard() {
     return () => { current = false; };
   }, []);
   return <PageShell screenKey="hosted-dashboard">
-    <ListPanel title="Your teams" actions={<Button variant="ghost" onClick={() => void logout().catch(failure => toast.error(userMessage(failure, 'Could not sign out. Try again.'), { id: 'auth:sign-out' }))}>Sign out</Button>}>
+    <ListPanel title="Your teams" actions={<Button variant="ghost" onClick={() => void logout().then(() => toast.dismiss('auth:sign-out'), failure => toast.error(userMessage(failure, 'Could not sign out. Try again.'), { id: 'auth:sign-out' }))}>Sign out</Button>}>
       {loading && <LoadingPulse label="Loading…" />}
       {error && <p role="alert">{error}</p>}
       {!loading && !error && tenants.length === 0 && <p>You have not been added to a team.</p>}
