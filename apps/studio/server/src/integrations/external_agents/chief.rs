@@ -893,7 +893,7 @@ mod tests {
         assert!(CONTINUE.contains("do not ask again") && ASK_AGAIN.contains("Ask again"));
     }
 
-    /// A capture's card says "proposed" only from what the turn published: each changed document
+    /// A capture's card says "saved" only from what the turn published: each changed document
     /// of a `knowledge_files` publication, with Studio's revision and link. A saved draft
     /// (`published: false`), another tool's result, or a turn with no call publishes nothing.
     #[test]

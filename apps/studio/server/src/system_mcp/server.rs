@@ -854,9 +854,8 @@ impl SystemMcp {
                 ));
             }
         };
-        // A capture's one effect is a proposal Chief publishes as the person, under their own
-        // edit permission. Without it the ask could only fail while the card showed a proposal
-        // waiting for review, so it is refused before Chief.
+        // A capture's one effect is a document Chief saves as the person, under their own
+        // edit permission. Without it the ask could only fail, so it is refused before Chief.
         if card == mcp_apps::Card::Capture {
             match acceptance::member_may(&self.state, &access.grant, "edit").await {
                 Ok(Some(_)) => {}

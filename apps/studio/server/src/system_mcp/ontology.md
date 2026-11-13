@@ -204,7 +204,9 @@ and you continue with another call. The ask's `status` is one of:
   per document at the turn's latest revision of it, each with `documentId`, `revision` and
   `studioUrl`; it is empty when the turn published nothing.
 - `failed`: `error.recovery` says what to do. `published` lists what the turn published before
-  it failed, as for `completed`: a proposal it lists exists, so do not ask again.
+  it failed, as for `completed`: Chief saved each document it lists, and Studio shows where it
+  stands, including whether it still needs a decision. Do not ask again with a new key: check
+  them in Studio first.
 - `input_required`: `inputRequests` holds the agent's questions by `requestId`, each with any
   `options`. Questions routed to a teammate also give the asker `outreach` with
   `respondentId`, `routeId`, `routeAvailable`, `notificationConfigured`, and `guidance`.
@@ -253,7 +255,7 @@ doing the work.
 | read | `threads/<threadId>/deliveries` | none | Only the thread's `deliveries`. |
 | message | `threads/<threadId>?key=<key>` | required: guidance for the thread's agent | Steers the thread: its agent continues the same work with your message, including while clarification questions remain pending. Steering does not answer or withdraw those questions. Finished, failed or blocked work takes no message (`conflict`): follow the refusal's `recovery`, which names a retry only when the thread has a delivery to retry. |
 | update | `threads/<threadId>/questions/<questionId>?key=<key>` | required: your answer | Answers a question the thread's agent asked you; the work then continues. Only the asked respondent can answer. A question with `waitForAnswer: false` remains open through completion; its late answer is recorded without reopening the completed thread. Assess the answer against delivered behavior and explicitly request linked follow-up when needed. |
-| create | `threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>` | none | Retries a delivery that exhausted its attempts or was blocked on authority, or a failed execution, which continues in a new session. The thread owner's sign-in must still be active. |
+| create | `threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>` | none | Retries a delivery that exhausted its attempts or was blocked on authority or on its starting member's access, or a failed execution, which continues in a new session. The member who started the thread must still have a live connection, an active account and access to the thread. A thread whose starting connection ended cannot be retried: start new work. |
 | update | `threads/<threadId>/cancellation?key=<key>` | none | Stops the thread's work for good, as the person asks: messages not yet sent are withdrawn, it takes no more messages, answers or retries, and its environment is scheduled for deletion (work not pushed is lost). Its history and last progress stay. Stopping a stopped thread changes nothing; a completed one is refused. Needs `execute` on the thread. |
 
 To start a thread, `create discovery` with the delivery request in the body.

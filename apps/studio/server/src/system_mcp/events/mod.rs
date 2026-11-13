@@ -533,7 +533,7 @@ async fn named_project(
 /// `events/subscribe`: validate, prove the callback with a signed challenge unless this grant
 /// proved it with this secret within `VERIFIED_FOR` and the subscription has no delivery
 /// error, then activate. `state` is Studio unscoped and `grant` the connection's home grant:
-/// the subscription observes every project it covers unless its arguments name one.
+/// the subscription observes every project the connection covers unless its arguments name one.
 pub async fn subscribe(
     state: &AppState,
     grant: &Grant,

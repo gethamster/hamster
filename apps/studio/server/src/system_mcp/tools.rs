@@ -775,7 +775,7 @@ const KEY_RECOVERY: &str = "Add ?key= with a stable ID you make up for this one 
 pub(super) const KNOWLEDGE_EDIT_RECOVERY: &str = "The person cannot change this project's knowledge. In an active project an Editor or a Content steward can; nobody can change an archived project's knowledge. Asking Chief does not help: Chief changes knowledge as the person. Tell the person; nothing changed.";
 
 /// A capture refused before Chief, as the card and the model see it: the person cannot edit
-/// this project's knowledge, so no proposal could be published.
+/// this project's knowledge, so Chief could save nothing.
 pub(super) fn knowledge_edit_refused() -> Value {
     result(
         error(
