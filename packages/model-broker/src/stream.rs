@@ -13,22 +13,50 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// How often an admitted call asks Studio whether it may go on.
+const CHECK_EVERY: Duration = Duration::from_secs(20);
+/// How long a call runs on while Studio gives no answer. A release restarts Studio, and
+/// a stream cut then reaches the person as an interrupted turn that nothing sends again.
+/// A refusal still stops the call at once, and the lease deadline always does.
+const UNANSWERED_GRACE: Duration = Duration::from_secs(90);
+
 pub(crate) fn watch(
     tenant: Arc<Tenant>,
     lease: Lease,
     cancel: CancellationToken,
+) -> JoinHandle<()> {
+    watch_every(tenant, lease, cancel, CHECK_EVERY, UNANSWERED_GRACE)
+}
+
+fn watch_every(
+    tenant: Arc<Tenant>,
+    lease: Lease,
+    cancel: CancellationToken,
+    every: Duration,
+    grace: Duration,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let deadline = tokio::time::sleep(Duration::from_millis(
             lease.deadline_unix_ms.saturating_sub(proxy::now_ms()),
         ));
         tokio::pin!(deadline);
+        let mut answered = tokio::time::Instant::now();
         loop {
-            tokio::select! { biased; _=cancel.cancelled()=>break, _=&mut deadline=>{cancel.cancel();break;}, _=tokio::time::sleep(Duration::from_secs(20))=>{} }
-            let live = tokio::select! { biased; _=cancel.cancelled()=>break,_=&mut deadline=>false,live=proxy::authorized(&tenant,&lease)=>live, };
-            if !live {
-                cancel.cancel();
-                break;
+            tokio::select! { biased; _=cancel.cancelled()=>break, _=&mut deadline=>{cancel.cancel();break;}, _=tokio::time::sleep(every)=>{} }
+            let liveness = tokio::select! { biased; _=cancel.cancelled()=>break,_=&mut deadline=>proxy::Liveness::Revoked,liveness=proxy::liveness(&tenant,&lease)=>liveness, };
+            match liveness {
+                proxy::Liveness::Live => answered = tokio::time::Instant::now(),
+                proxy::Liveness::Unanswered if answered.elapsed() < grace => {
+                    tracing::warn!(
+                        call_id = %lease.call_id,
+                        unanswered_ms = answered.elapsed().as_millis() as u64,
+                        "Studio did not answer a model call's authorization check; the call goes on"
+                    );
+                }
+                proxy::Liveness::Unanswered | proxy::Liveness::Revoked => {
+                    cancel.cancel();
+                    break;
+                }
             }
         }
     })
@@ -396,5 +424,77 @@ mod content_tests {
         }
         usage.push(b"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\n","anthropic.messages").unwrap();
         assert!(usage.first_content);
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use crate::tests::Fixture;
+    use std::time::Duration;
+    use wiremock::{Mock, ResponseTemplate, matchers::path};
+
+    const EVERY: Duration = Duration::from_millis(50);
+
+    /// Runs the watchdog of one admitted call while Studio answers its checks with
+    /// `answer`, and returns whether it stopped the call within `within`.
+    async fn stopped(answer: ResponseTemplate, grace: Duration, within: Duration) -> bool {
+        let fixture = Fixture::new().await;
+        Mock::given(path("/internal/models/authorize"))
+            .respond_with(answer)
+            .mount(&fixture.studio)
+            .await;
+        let tenant = fixture.broker.table().tenants[0].clone();
+        let lease = serde_json::from_value(fixture.lease()).unwrap();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let watchdog = super::watch_every(tenant, lease, cancel.clone(), EVERY, grace);
+        let stopped = tokio::time::timeout(within, cancel.cancelled())
+            .await
+            .is_ok();
+        watchdog.abort();
+        stopped
+    }
+
+    #[tokio::test]
+    async fn a_call_studio_authorizes_goes_on() {
+        let live = ResponseTemplate::new(200).set_body_json(serde_json::json!({"authorized":true}));
+        assert!(!stopped(live, Duration::ZERO, Duration::from_millis(400)).await);
+    }
+
+    #[tokio::test]
+    async fn a_call_studio_refuses_stops_at_the_next_check() {
+        for refusal in [
+            ResponseTemplate::new(403),
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"authorized":false})),
+        ] {
+            assert!(stopped(refusal, Duration::from_secs(60), Duration::from_millis(400)).await);
+        }
+    }
+
+    /// A Studio that restarts or answers slowly says nothing about the call, so the
+    /// call goes on, but not past the grace.
+    #[tokio::test]
+    async fn a_call_goes_on_while_studio_does_not_answer_until_the_grace_ends() {
+        for unanswered in [
+            ResponseTemplate::new(503),
+            ResponseTemplate::new(500),
+            ResponseTemplate::new(200).set_delay(Duration::from_secs(6)),
+        ] {
+            assert!(
+                !stopped(
+                    unanswered.clone(),
+                    Duration::from_secs(60),
+                    Duration::from_millis(400)
+                )
+                .await
+            );
+            assert!(
+                stopped(
+                    unanswered,
+                    Duration::from_millis(300),
+                    Duration::from_secs(8)
+                )
+                .await
+            );
+        }
     }
 }

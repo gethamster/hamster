@@ -470,12 +470,34 @@ pub(crate) fn now_ms() -> u64 {
         .try_into()
         .unwrap_or(u64::MAX)
 }
-pub(crate) async fn authorized(tenant: &Tenant, lease: &Lease) -> bool {
-    tenant
+/// Studio's answer to whether an admitted call may go on.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Liveness {
+    Live,
+    /// Studio answered and refused: a 4xx, or an answer other than `authorized`.
+    Revoked,
+    /// Studio gave no answer: no connection, a timeout, a 5xx, or a reply cut off.
+    /// A restarting or slow Studio says nothing about the call.
+    Unanswered,
+}
+
+pub(crate) async fn liveness(tenant: &Tenant, lease: &Lease) -> Liveness {
+    match tenant
         .authority
         .post::<_, Value>("/internal/models/authorize", &lease.binding())
         .await
-        .is_ok_and(|v| v == serde_json::json!({"authorized":true}))
+    {
+        Ok(v) if v == serde_json::json!({"authorized":true}) => Liveness::Live,
+        Ok(_) => Liveness::Revoked,
+        Err(error)
+            if error
+                .downcast_ref::<crate::authority::Refused>()
+                .is_some_and(|refused| refused.0.is_client_error()) =>
+        {
+            Liveness::Revoked
+        }
+        Err(_) => Liveness::Unanswered,
+    }
 }
 
 pub(crate) fn selected_connection(
