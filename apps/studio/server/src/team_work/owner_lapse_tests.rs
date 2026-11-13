@@ -424,3 +424,311 @@ async fn postgres_a_member_retrying_for_an_inactive_owner_reads_why() -> anyhow:
     })
     .await
 }
+
+/// The owner's side, put in one state while another member calls.
+#[derive(Clone, Copy, Debug)]
+enum OwnerState {
+    Inactive,
+    Revoked,
+    Expired,
+    HomeArchived,
+    MembershipLost,
+    ReadLost,
+    ExecuteLost,
+    CoverageLost,
+    RecheckRefused,
+}
+
+/// The organization's admin, with their own client homed in the thread's project.
+async fn member_grant(f: &Fixture) -> anyhow::Result<agent_access::Grant> {
+    let project: Uuid = sqlx::query_scalar("SELECT project_id FROM team_work WHERE thread_id=$1")
+        .bind(f.thread)
+        .fetch_one(&f.pool)
+        .await?;
+    let connection = Uuid::new_v4();
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Admin',$5,now()+interval '1 hour')")
+        .bind(connection).bind(f.admin).bind(f.org).bind(project).bind(Uuid::new_v4().to_string()).execute(&f.pool).await?;
+    Ok(agent_access::home_grant(&f.state, connection).await?)
+}
+
+/// Moves the owner's connection to a home project of its own that covers the thread's.
+async fn home_elsewhere(f: &Fixture) -> anyhow::Result<Uuid> {
+    let home = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Home',$1::text)")
+        .bind(home)
+        .bind(f.org)
+        .execute(&f.pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(home).bind(f.org).bind(f.admin).execute(&f.pool).await?;
+    sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) SELECT id,org_id,project_id FROM agent_connections WHERE id=$1")
+        .bind(f.grant)
+        .execute(&f.pool)
+        .await?;
+    sqlx::query("UPDATE agent_connections SET project_id=$2 WHERE id=$1")
+        .bind(f.grant)
+        .bind(home)
+        .execute(&f.pool)
+        .await?;
+    Ok(home)
+}
+
+/// Removes the owner's grants of `roles` and makes authorization read them again.
+async fn drop_roles(f: &Fixture, roles: &[&str]) -> anyhow::Result<()> {
+    let roles: Vec<String> = roles.iter().map(|role| role.to_string()).collect();
+    sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND g.subject_id=$2 AND r.name=ANY($3)")
+        .bind(f.org).bind(f.owner).bind(&roles).execute(&f.pool).await?;
+    sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+        .bind(f.org)
+        .execute(&f.pool)
+        .await?;
+    Ok(())
+}
+
+/// A stand-in identity provider for tenant role sync, as the role-sync admission test
+/// serves one: the admin's grant reads as an administrator's, and the owner's grant read
+/// is refused, as a rejected service credential is.
+async fn refusing_provider(
+    f: &Fixture,
+) -> anyhow::Result<(
+    crate::integrations::conversations::fake_harness::Environment,
+    tempfile::NamedTempFile,
+    tokio::task::JoinHandle<std::io::Result<()>>,
+)> {
+    use axum::{Json, http::StatusCode, routing::post};
+    let provider = axum::Router::new().route(
+        "/management/v1/users/grants/_search",
+        post(|Json(body): Json<Value>| async move {
+            let subject = body["queries"][0]["userIdQuery"]["userId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if subject == "owner-subject" {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({"message":"rejected"})),
+                );
+            }
+            (
+                StatusCode::OK,
+                Json(
+                    json!({"result":[{"userId":subject,"projectId":"fixture-project",
+                    "state":"USER_GRANT_STATE_ACTIVE","roleKeys":["tenant_admin"]}]}),
+                ),
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let served = tokio::spawn(async move { axum::serve(listener, provider).await });
+    let mut token = tempfile::NamedTempFile::new()?;
+    std::io::Write::write_all(&mut token, b"disposable-provider-fixture-service-token")?;
+    for (user, subject) in [(f.admin, "admin-subject"), (f.owner, "owner-subject")] {
+        sqlx::query(
+            "INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,$3,$4)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(user)
+        .bind(&origin)
+        .bind(subject)
+        .execute(&f.pool)
+        .await?;
+    }
+    let environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_IDENTITY_ROLE_SYNC",
+        "STUDIO_BOOTSTRAP_ORGANIZATION_ID",
+        "STUDIO_OIDC_ISSUER",
+        "STUDIO_ZITADEL_API_URL",
+        "STUDIO_ZITADEL_SERVICE_TOKEN_FILE",
+        "STUDIO_OIDC_CLIENT_ID",
+        "STUDIO_ZITADEL_ORG_ID",
+        "STUDIO_ZITADEL_PROJECT_ID",
+        "STUDIO_IDENTITY_MODE",
+    ]);
+    // SAFETY: database tests run one per process; `environment` restores these on drop.
+    unsafe {
+        std::env::set_var("STUDIO_IDENTITY_ROLE_SYNC", "true");
+        std::env::set_var("STUDIO_BOOTSTRAP_ORGANIZATION_ID", f.org.to_string());
+        std::env::set_var("STUDIO_OIDC_ISSUER", &origin);
+        std::env::set_var("STUDIO_ZITADEL_API_URL", &origin);
+        std::env::set_var("STUDIO_ZITADEL_SERVICE_TOKEN_FILE", token.path());
+        std::env::set_var("STUDIO_OIDC_CLIENT_ID", "fixture-client");
+        std::env::set_var("STUDIO_ZITADEL_ORG_ID", "fixture-org");
+        std::env::set_var("STUDIO_ZITADEL_PROJECT_ID", "fixture-project");
+        std::env::set_var("STUDIO_IDENTITY_MODE", "hosted");
+    }
+    Ok((environment, token, served))
+}
+
+/// Another member's retry, answer and message, and the web composer's send, each reach the
+/// owner check and read `expected`; the owner's own client reads `own` for its retry.
+async fn owner_state_case(state_of: OwnerState) -> anyhow::Result<()> {
+    probe("team_owner_check", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let member = member_grant(&f).await?;
+        if matches!(state_of, OwnerState::HomeArchived | OwnerState::CoverageLost) {
+            home_elsewhere(&f).await?;
+        }
+        // The owner's own client, acting in the thread's project (the member's home).
+        let owner = agent_access::active_grant(&f.state, f.grant, member.project_id).await?;
+        let mut _provider = None;
+        match state_of {
+            OwnerState::Inactive => {
+                sqlx::query("UPDATE users SET active=false WHERE id=$1")
+                    .bind(f.owner)
+                    .execute(&pool)
+                    .await?;
+            }
+            OwnerState::Revoked => {
+                sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
+                    .bind(f.grant)
+                    .execute(&pool)
+                    .await?;
+            }
+            OwnerState::Expired => {
+                sqlx::query("UPDATE agent_connections SET expires_at=now()-interval '1 second' WHERE id=$1")
+                    .bind(f.grant)
+                    .execute(&pool)
+                    .await?;
+            }
+            OwnerState::HomeArchived => {
+                sqlx::query("UPDATE projects SET archived_at=now() WHERE id=(SELECT project_id FROM agent_connections WHERE id=$1)")
+                    .bind(f.grant)
+                    .execute(&pool)
+                    .await?;
+            }
+            OwnerState::MembershipLost => f.member(false).await?,
+            OwnerState::ReadLost => drop_roles(&f, &["Editor", "Executor"]).await?,
+            OwnerState::ExecuteLost => drop_roles(&f, &["Executor"]).await?,
+            OwnerState::CoverageLost => {
+                sqlx::query("DELETE FROM agent_connection_projects WHERE connection_id=$1")
+                    .bind(f.grant)
+                    .execute(&pool)
+                    .await?;
+            }
+            OwnerState::RecheckRefused => _provider = Some(refusing_provider(&f).await?),
+        }
+        let (status, sentence) = match state_of {
+            OwnerState::Inactive => (axum::http::StatusCode::CONFLICT, OWNER_INACTIVE),
+            OwnerState::Revoked | OwnerState::Expired | OwnerState::HomeArchived => {
+                (axum::http::StatusCode::CONFLICT, CONNECTION_ENDED)
+            }
+            OwnerState::MembershipLost
+            | OwnerState::ReadLost
+            | OwnerState::ExecuteLost
+            | OwnerState::CoverageLost => (axum::http::StatusCode::CONFLICT, OWNER_ACCESS_LAPSED),
+            OwnerState::RecheckRefused => {
+                (axum::http::StatusCode::SERVICE_UNAVAILABLE, OWNER_UNCONFIRMED)
+            }
+        };
+        let delivery: Uuid =
+            sqlx::query_scalar("SELECT id FROM team_deliveries WHERE thread_id=$1")
+                .bind(f.thread)
+                .fetch_one(&pool)
+                .await?;
+        let calls = [
+            ("team.retry", json!({"threadId":f.thread,"deliveryId":delivery,"operationId":"member-retry"})),
+            ("team.answer", json!({"threadId":f.thread,"questionId":Uuid::new_v4(),"operationId":"member-answer","answer":"CSV"})),
+            ("team.message", json!({"threadId":f.thread,"operationId":"member-message","message":"Carry on."})),
+        ];
+        let mut answers = Vec::new();
+        for (operation, args) in calls {
+            answers.push((operation, f.call(&member, operation, args).await));
+        }
+        answers.push((
+            "composer",
+            crate::team_work::takes_composer_message(
+                &f.state,
+                f.admin,
+                f.org,
+                f.thread,
+                "Carry on.",
+                false,
+                "composer-message",
+            )
+            .await
+            .map(|_| Value::Null),
+        ));
+        for (operation, answer) in answers {
+            let error = answer.expect_err(operation);
+            assert!(
+                matches!(error, AppError::Conflict(_) | AppError::Unavailable(_)),
+                "{state_of:?} {operation}: {error:?}"
+            );
+            assert_eq!(error.to_string(), sentence, "{state_of:?} {operation}");
+            let response = axum::response::IntoResponse::into_response(error);
+            assert_eq!(response.status(), status, "{state_of:?} {operation}");
+        }
+        // The owner's own client is refused on its own sign-in or access, as before.
+        let own = f
+            .call(&owner, "team.retry", json!({"threadId":f.thread,"deliveryId":delivery,"operationId":"owner-retry"}))
+            .await;
+        let own_expected = match state_of {
+            OwnerState::Inactive
+            | OwnerState::Revoked
+            | OwnerState::Expired
+            | OwnerState::HomeArchived
+            | OwnerState::RecheckRefused => matches!(own, Err(AppError::Unauthorized)),
+            OwnerState::MembershipLost
+            | OwnerState::ReadLost
+            | OwnerState::ExecuteLost
+            | OwnerState::CoverageLost => matches!(own, Err(AppError::Forbidden)),
+        };
+        assert!(own_expected, "{state_of:?} owner's own client: {own:?}");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_owner_check_inactive_account() -> anyhow::Result<()> {
+    owner_state_case(OwnerState::Inactive).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_owner_check_revoked_connection() -> anyhow::Result<()> {
+    owner_state_case(OwnerState::Revoked).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_owner_check_expired_connection() -> anyhow::Result<()> {
+    owner_state_case(OwnerState::Expired).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_owner_check_archived_home_project() -> anyhow::Result<()> {
+    owner_state_case(OwnerState::HomeArchived).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_owner_check_membership_lost() -> anyhow::Result<()> {
+    owner_state_case(OwnerState::MembershipLost).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_owner_check_read_lost() -> anyhow::Result<()> {
+    owner_state_case(OwnerState::ReadLost).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_owner_check_execute_lost() -> anyhow::Result<()> {
+    owner_state_case(OwnerState::ExecuteLost).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_owner_check_coverage_lost() -> anyhow::Result<()> {
+    owner_state_case(OwnerState::CoverageLost).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_owner_check_recheck_refused() -> anyhow::Result<()> {
+    owner_state_case(OwnerState::RecheckRefused).await
+}
