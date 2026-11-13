@@ -406,7 +406,7 @@ fn source_steps(readiness: &Value) -> String {
 }
 
 /// Setup is finished: the project's repositories and this member's coding subscription.
-const DONE_STEP: &str = "Setup is finished. If the person asked for work, start it with create discovery; otherwise tell them they can deliver now and ask what to build, and never start a practice delivery. Also search memory?q=Waiting for setup: start each request found there with create discovery, and delete that fact only after create discovery accepted it; if it failed, keep the fact and tell the person.";
+const DONE_STEP: &str = "Setup is finished. If the person asked for work, start it with create discovery; otherwise tell them they can deliver now and ask what to build, and never start a practice delivery. Also search memory?q=Waiting for setup: start each request found there with create discovery, and forget that fact with update memory/<factId>/removal only after create discovery accepted it; if it failed, keep the fact and tell the person.";
 /// A thread can start before setup, so `ready` stays true. Every thread needs the member's
 /// coding subscription to do work, and a thread checks out project repositories only when
 /// its work needs them, so repositories hold back only work that needs one.
