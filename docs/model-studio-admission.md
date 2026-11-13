@@ -21,6 +21,19 @@ Its `STUDIO_VERTEX_POLICY_JSON` takes the policy shape below. Studio adds the
 platform connection from that configuration with a derived id; that page says
 which id each profile's broker entry names.
 
+The binding's optional `platform_connection` field has one value, `"derived"`, and
+one meaning: the broker serving this installation lists only the derived platform
+connection. The hosted blueprint and release setup set it; the standalone runtime
+never does, because its host scripts and Studio image update at different
+moments. With the field set, Studio refuses a call whose selected Vertex connection
+is not the derived one, and refuses to create or enroll a Vertex connection
+([details](native-vertex-models.md#platform_connection-in-the-binding)). A Studio
+from before the field refuses to start with it, so every hosted release track must
+carry the newer Studio before a blueprint emits it. An older Studio that receives
+it does not start its new pod; the previous pod keeps serving, and the instance
+heals when its track carries the newer Studio. Those last two facts are read from
+the tenant blueprint and manager code, not run.
+
 The `STUDIO_MODEL_*` hosted mode remains for operator-enrolled OpenAI and
 Anthropic connections through the broker. It cannot run beside the Vertex binding
 and requires all three values:
@@ -133,6 +146,9 @@ These rules hold in every profile, self-hosted included:
   connection whose id is not version 4. Existing rows of any version keep working
   for listing, selection, revocation, reservation, an exact enroll replay and the
   self-hosted broker sync.
+- **The enroll route in the brokered Vertex mode.** It answers with the Vertex
+  broker authority. With `platform_connection: "derived"` it refuses any Vertex
+  enrollment; other providers are unaffected.
 - **An occupied derived id.** If another row holds the derived id or the
   organization's selected Vertex connection, Studio logs one error line and
   refuses with HTTP 409: "Studio can’t add this organization’s AI model

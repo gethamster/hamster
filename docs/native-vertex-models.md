@@ -76,10 +76,58 @@ entry names depends on the profile:
 
 An organization that already has a platform Vertex row keeps it, whatever its id.
 Self-hosted installations can have such a row from before this rule; their sync
-publishes it, so it keeps working. A hosted instance whose connection was enrolled
-by hand earlier moves to the derived id through the operator procedure in
-[Replace an organization's Vertex connection](#replace-an-organizations-vertex-connection).
-Hosted production instances have none: their blueprint never set this mode before.
+publishes it, so it keeps working. A hosted instance that an operator enrolled by
+hand before this change holds such a row. The procedure in
+[Replace an organization's Vertex connection](#replace-an-organizations-vertex-connection)
+applies to it, once.
+
+### `platform_connection` in the binding
+
+The binding takes one optional field, `platform_connection`, whose only value is
+`"derived"`. It means one thing: the broker serving this installation lists the
+derived platform connection and nothing else.
+
+```text
+STUDIO_VERTEX_BINDING_JSON={"tenant_id":"example-project","platform_connection":"derived","binding":{…}}
+```
+
+- **Who sets it.** The hosted blueprint, and release setup for release-test
+  tenants. The standalone runtime never sets it. Its sync publishes every bound
+  row, and its host scripts and Studio image update at different moments, so a
+  newer script could meet an older Studio.
+- **Any other value**, `null` included, stops Studio at start with "Invalid native
+  Vertex configuration: Invalid native Vertex binding: platform_connection accepts
+  only "derived"."
+- **Without the field**, Studio behaves as described above, unchanged.
+- **With the field**, a call is refused when the organization's selected Vertex
+  connection is not the derived one. Studio issues no permit and logs one error
+  line with the organization, the selected id and the derived id. The refusal
+  names who can act:
+  - When the derived connection exists and is active, the person sees "This
+    organization’s selected AI model connection doesn’t work on this instance. Ask
+    an administrator to select the platform connection again." An administrator
+    selects it with the `select` operation below.
+  - Otherwise, for example a row enrolled by hand, the person sees "Studio can’t
+    add this organization’s AI model connection. Ask your instance operator." The
+    operator runs the replacement procedure.
+
+  The check runs where every role's model call selects its connection
+  (`budget.policy`, which `budget.reserve` runs first). When the derived connection
+  is selected it costs no query; a refusal costs one.
+- **With the field**, the admin create operation and the broker-authenticated
+  enroll route refuse a Vertex connection with HTTP 400, "The platform provides
+  this organization’s AI model connection. Nothing needs to be created." (or
+  "enrolled"). Other providers are unaffected.
+
+**Rollout rule.** A Studio from before this field refuses a binding that carries
+it: its binding is parsed with unknown fields refused, so it stops at start and
+writes nothing. Every hosted release track must therefore carry a Studio with this
+change before any blueprint emits the field. If an older Studio receives it, its
+new pod does not start, the previous pod keeps serving, and the instance heals
+when its track carries the new Studio. The start refusal is shown by a test
+against a copy of the earlier binding type. That the previous pod keeps serving
+and that the instance heals at release adoption are read from the tenant
+blueprint and manager code, not run.
 
 The `STUDIO_MODEL_*` hosted mode in
 [Studio model admission](model-studio-admission.md#operator-configuration) remains
@@ -139,9 +187,11 @@ Repeated creation with the same operation identity preserves the existing
 connection and never revives a revoked connection. The create operation records
 its administrator as `authorized_by`, and selecting records the selecting
 administrator. A connection made through this API can make calls only where the
-broker's entry carries its id. On hosted production and release-test tenants the
-entry carries only the derived id, so such a connection cannot make calls while it
-is selected. On the self-hosted profile its sync publishes such a row too.
+broker lists its id, so creation applies only to installations without
+`platform_connection` (self-hosted, whose sync publishes such a row). With
+`platform_connection: "derived"` (hosted production and release-test tenants) the
+create operation refuses a Vertex connection, and `select` is how an administrator
+returns to the platform connection.
 
 An active connection denotes authorization to use the configured VM model. It
 does not claim that a credential lookup or inference succeeded. Studio writes no
@@ -156,8 +206,14 @@ Studio adds the derived connection only while the organization has no Vertex
 connection row at all, in any state. It never replaces or reactivates an existing
 row, so a revocation stays final in the product. Two cases need an operator:
 
-- a hosted instance whose connection was enrolled by hand with another id;
+- a hosted instance whose connection an operator enrolled by hand with another id;
 - an organization whose administrator revoked its platform connection.
+
+Until the operator acts, every model call of that organization is refused. With
+`platform_connection: "derived"`, a hand-enrolled row gives "Studio can’t add this
+organization’s AI model connection. Ask your instance operator." A revoked
+connection leaves nothing selected, which gives "This organization has no hosted
+model turned on. Ask your Supabuild administrator to turn one on."
 
 Both use this procedure, and only this one. On a hosted instance, first make sure
 the broker's entry names the derived id, because the next call uses it.
