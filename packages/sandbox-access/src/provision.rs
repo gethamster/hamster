@@ -49,6 +49,7 @@ pub struct Enrollment {
     pub identity: Option<crate::store::Registration>,
     pub studio_endpoint: Option<String>,
     pub studio_ca_pem: Option<String>,
+    pub hosted_vertex_secret: Option<String>,
 }
 impl Enrollment {
     fn validate(&self, b: &Binding) -> Result<(), ApiError> {
@@ -299,6 +300,12 @@ pub async fn enroll(
     } else {
         (docker_version.clone(), docker_owners.clone())
     };
+    if let Some(secret) = input.hosted_vertex_secret.as_deref() {
+        crate::hosted_vertex::ensure(&app, &binding, secret).await?;
+        if app.config.standard_runtime.is_some() {
+            crate::hosted_vertex::ensure(&default_app, &binding, secret).await?;
+        }
+    }
     app.store
         .publish(binding.clone())
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "store_unavailable"))?;

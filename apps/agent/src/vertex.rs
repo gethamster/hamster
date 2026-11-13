@@ -268,7 +268,8 @@ impl ModelCredentialSource for GatewaySource {
         _: Option<&'a CancelToken>,
     ) -> BoxFuture<'a, ModelResult<DevelopmentModelCredential>> {
         Box::pin(async {
-            let token = std::env::var("GOOGLE_VERTEX_AI_TOKEN").map_err(|_| ModelError::config("Connect Google Application Default Credentials to the local OpenShell Vertex provider."))?;
+            let token = std::env::var("GOOGLE_VERTEX_AI_TOKEN")
+                .map_err(|_| ModelError::config("The OpenShell Vertex provider is unavailable."))?;
             if token.is_empty() {
                 return Err(ModelError::config("OpenShell Vertex token is missing."));
             }
@@ -284,7 +285,7 @@ impl ModelCredentialSource for GatewaySource {
     clippy::result_large_err,
     reason = "Preserve Adam model errors at the adapter boundary."
 )]
-fn install_local() -> ModelResult<()> {
+fn install_provider() -> ModelResult<()> {
     let project =
         std::env::var("GOOGLE_CLOUD_PROJECT").unwrap_or_else(|_| "oss-tenant-team-systems".into());
     let location = std::env::var("VERTEX_AI_REGION").unwrap_or_else(|_| "global".into());
@@ -298,7 +299,7 @@ fn install_local() -> ModelResult<()> {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         })
     {
-        return Err(ModelError::config("Invalid local Google project/location."));
+        return Err(ModelError::config("Invalid Google project/location."));
     }
     let host = if location == "global" {
         "aiplatform.googleapis.com".into()
@@ -323,12 +324,15 @@ fn install_local() -> ModelResult<()> {
     reason = "Preserve Adam's public structured model error at this adapter boundary."
 )]
 pub(crate) fn install() -> ModelResult<()> {
+    if std::env::var_os("GOOGLE_VERTEX_AI_TOKEN").is_some() {
+        return install_provider();
+    }
     if crate::execution::ExecutionConfig::from_env()
         .map_err(|_| ModelError::config("Invalid model configuration."))?
         .profile
         == crate::execution::ExecutionProfile::Local
     {
-        return install_local();
+        return install_provider();
     }
     if crate::model_broker::enabled() {
         adam::model::resolve::install_host_model_factory(Some(Arc::new(|instance| {
