@@ -14,6 +14,7 @@ COPY apps/agent/extensions/service-lifecycle ./apps/agent/extensions/service-lif
 # Enrollment imports these provider profiles; the access binary compiles them in.
 COPY apps/studio/server/examples/thread-minion/github-user.profile.yaml ./apps/studio/server/examples/thread-minion/github-user.profile.yaml
 COPY apps/studio/server/examples/thread-minion/github-installation.profile.yaml ./apps/studio/server/examples/thread-minion/github-installation.profile.yaml
+COPY apps/studio/server/examples/thread-minion/hosted-vertex.profile.yaml ./apps/studio/server/examples/thread-minion/hosted-vertex.profile.yaml
 # The registry and target caches outlive this layer, one pair per architecture, so a
 # source change recompiles these crates instead of every dependency. The binaries
 # leave the target cache in the same step. Source snapshots can preserve mtimes

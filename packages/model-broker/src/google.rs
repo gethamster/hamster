@@ -48,6 +48,14 @@ pub struct Source {
     root: String,
 }
 impl Source {
+    #[cfg(test)]
+    pub(crate) fn for_test(root: String) -> Self {
+        Self {
+            client: reqwest::Client::new(),
+            email: "models@project.iam.gserviceaccount.com".into(),
+            root,
+        }
+    }
     pub fn new(email: String) -> Result<Self> {
         Ok(Self { client: super::config::client()?, email,
             root: "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default".into() })
@@ -78,6 +86,9 @@ impl Source {
         Ok(bytes)
     }
     pub async fn resolve(&self, cancel: &CancellationToken) -> Result<Zeroizing<String>> {
+        Ok(self.issue(cancel).await?.0)
+    }
+    pub async fn issue(&self, cancel: &CancellationToken) -> Result<(Zeroizing<String>, u64)> {
         let operation = async {
             let email = self.read("email").await?;
             ensure!(
@@ -102,7 +113,10 @@ impl Source {
                     && token.bytes().all(|b| b.is_ascii_graphic()),
                 "invalid Google access token"
             );
-            Ok(Zeroizing::new(token.to_owned()))
+            Ok((
+                Zeroizing::new(token.to_owned()),
+                value["expires_in"].as_u64().unwrap(),
+            ))
         };
         tokio::select! { biased; _=cancel.cancelled()=>anyhow::bail!("Google request cancelled"), result=tokio::time::timeout(Duration::from_secs(5),operation)=>result.context("Google metadata timed out")?, }
     }

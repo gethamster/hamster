@@ -76,7 +76,15 @@ impl OwnerRules {
             runtime: config.selected_runtime,
             provider_execution_scope: config.provider_execution_scope,
             policies: config.owner_policies.clone(),
-            installation_providers: config.owner_installation_providers.clone(),
+            installation_providers: config
+                .owner_installation_providers
+                .iter()
+                .cloned()
+                .chain(
+                    (config.deployment_profile == crate::config::DeploymentProfile::Hosted)
+                        .then(|| "hosted-vertex".into()),
+                )
+                .collect(),
         }
     }
 }

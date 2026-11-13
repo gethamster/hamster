@@ -391,7 +391,22 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
     .iter()
     .map(|(name, value)| format!("{name}={}\n", shell_quote(value)))
     .collect::<String>();
-    if crate::model_broker::owner_config()?.is_some() {
+    if std::env::var_os("SYSTEM_AGENT_OPENSHELL_VERTEX_PROVIDER").is_some() {
+        let execution = ExecutionConfig::from_env()?;
+        for (name, value) in [
+            ("SYSTEM_AGENT_PROFILE", "studio"),
+            ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex"),
+            ("SYSTEM_AGENT_MODEL_ID", execution.model_id.as_str()),
+            ("SYSTEM_AGENT_NATIVE_BUDGETS", "0"),
+        ] {
+            environment.push_str(&format!("{name}={}\n", shell_quote(value)));
+        }
+        for name in ["GOOGLE_CLOUD_PROJECT", "VERTEX_AI_REGION"] {
+            if let Ok(value) = std::env::var(name) {
+                environment.push_str(&format!("{name}={}\n", shell_quote(&value)));
+            }
+        }
+    } else if crate::model_broker::owner_config()?.is_some() {
         environment.push_str(&model_relay_environment(&ExecutionConfig::from_env()?));
     }
     // Only the installation operator admits reviewed prior builds. Project variables

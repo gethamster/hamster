@@ -162,7 +162,7 @@ fn profile_fields_this_lowering_does_not_carry_are_refused() {
         ),
         (user.replacen("version: 1", "version: 2", 1), "version"),
         (
-            user.replacen("oauth2_refresh_token", "oauth2_client_credentials", 1),
+            user.replacen("oauth2_refresh_token", "unsupported_strategy", 1),
             "strategy",
         ),
     ] {

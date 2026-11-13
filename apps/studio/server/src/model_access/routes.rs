@@ -57,6 +57,7 @@ pub(super) fn router_with_configs(
             post(change),
         )
         .route("/internal/agent/model/authorize", post(authorize_sandbox))
+        .route("/api/models/vertex-token", post(super::sessions::issue))
         .route("/internal/models/claim", post(claim))
         .route("/internal/models/authorize", post(authorize))
         .route("/internal/models/complete", post(complete))
