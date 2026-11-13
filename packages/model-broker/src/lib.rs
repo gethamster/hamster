@@ -9,10 +9,10 @@ mod identity;
 mod outbox;
 mod policy;
 mod proxy;
+mod reload;
 mod stream;
 mod telemetry;
 
-pub use config::Config;
 pub use proxy::Broker;
 
 #[cfg(test)]

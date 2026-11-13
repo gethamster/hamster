@@ -143,7 +143,7 @@ async fn slowdown_github_with_answers(
     // holder's existing startup safety margin, not the adaptive implementation.
     let clock = system_github_authority::TestClock::default();
     let state = std::sync::Arc::new(std::sync::Mutex::new(SlowdownOAuth {
-        last: Some(clock.now()), clock, demanded: 5_u64.max(5) + 5, requests: Vec::new(),
+        last: Some(clock.now()), clock, demanded: 5_u64 + 5, requests: Vec::new(),
     }));
     let observed = state.clone();
     let client = reqwest::Client::new();
@@ -409,7 +409,7 @@ async fn postgres_remote_slow_down_intervals_accumulate_and_survive_plain_pendin
         polling_due(&fixture).await?;
         holder.command("run").await?;
         for (index, expected) in [6, 11, 11, 11].into_iter().enumerate() {
-            polling_wait(async || Ok(calls.load(Ordering::SeqCst) >= index + 1)).await?;
+            polling_wait(async || Ok(calls.load(Ordering::SeqCst) > index)).await?;
             polling_wait(async || {
                 Ok(sqlx::query_scalar::<_, bool>(
                     "SELECT poll_seconds=$3
@@ -495,7 +495,7 @@ async fn postgres_repeated_oauth_slow_down_adds_five_to_the_previous_interval() 
         slowdown_due(&fixture).await?;
         holder.command("run").await?;
         for (index, expected) in [15, 20, 20].into_iter().enumerate() {
-            polling_wait(async || Ok(observed.lock().unwrap().requests.len() >= index + 1)).await?;
+            polling_wait(async || Ok(observed.lock().unwrap().requests.len() > index)).await?;
             slowdown_schedule(&fixture, expected).await?;
             assert_eq!(observed.lock().unwrap().requests.len(), index + 1);
             assert!(fixture.events.try_recv().is_err());

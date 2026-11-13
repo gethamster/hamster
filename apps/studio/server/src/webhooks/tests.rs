@@ -193,7 +193,7 @@ async fn exhausted_currency_read_errors_record_failure_without_sending() {
         let checks = AtomicUsize::new(0);
         let current = || async {
             let check = checks.fetch_add(1, Ordering::SeqCst);
-            if fail_before_post && check % 2 == 0 {
+            if fail_before_post && check.is_multiple_of(2) {
                 Ok(true)
             } else {
                 Err(crate::error::AppError::Unavailable(

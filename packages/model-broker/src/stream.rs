@@ -181,7 +181,7 @@ pub(crate) async fn complete(
 
 pub(crate) fn platform_funded(tenant: &Tenant, lease: &Lease) -> bool {
     !lease.selected_provider
-        && tenant.connections.iter().any(|c| {
+        && tenant.binding.connections.iter().any(|c| {
             c.id == lease.connection_id
                 && c.revision == lease.connection_revision
                 && c.platform_funded

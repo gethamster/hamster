@@ -8,13 +8,19 @@ from pathlib import Path
 import re
 import tempfile
 import sys
+import subprocess
+import threading
 import time
 import uuid
+import urllib.request
 
 import release_fixture_kubernetes as kube
 import release_fixture_transport as transport
 
 require = transport.require
+# The broker's Pod is ready when the /readyz read starts, so its port-forward prints its
+# port within seconds; this bounds a kubectl that never does, well inside the setup deadline.
+BROKER_READYZ_SECONDS = 30
 KNOWLEDGE = {'endpoint': 'SYSTEM_KNOWLEDGE_S3_ENDPOINT', 'bucket': 'SYSTEM_KNOWLEDGE_S3_BUCKET',
              'access_key': 'SYSTEM_KNOWLEDGE_S3_ACCESS_KEY', 'secret_key': 'SYSTEM_KNOWLEDGE_S3_SECRET_KEY',
              'region': 'SYSTEM_KNOWLEDGE_S3_REGION'}
@@ -319,6 +325,34 @@ def enroll_broker(context, config, cluster, directory, deadline, sre_root):
                 and status.get('readyReplicas') == status.get('updatedReplicas') == status.get('availableReplicas') == expected.get('replicas', 1)):
             break
         time.sleep(2)
+    # The broker binds loopback and its Service admits only tenant namespaces, so read /readyz through a port-forward.
+    forward = subprocess.Popen(cohort.prefix + ['--namespace=' + cohort.namespace, 'port-forward', '--address=127.0.0.1',
+        'deployment/cohort-model-broker', ':8080'], env=cohort.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        printed = []
+        reader = threading.Thread(target=lambda: printed.append(forward.stdout.readline()), daemon=True)
+        reader.start()
+        reader.join(BROKER_READYZ_SECONDS)
+        port = re.match(rb'Forwarding from 127\.0\.0\.1:(\d+) ', printed[0]) if printed else None
+        require(port, f'Model broker did not answer /readyz within {BROKER_READYZ_SECONDS} seconds: its port-forward did not start')
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:' + port[1].decode() + '/readyz', timeout=10) as response:
+                body = response.read(4097)
+        except urllib.request.HTTPError as error:  # an image older than this script answers 503 until a connection is enrolled
+            body = error.read(4097)
+        except OSError:
+            body = None
+    finally:
+        transport.stop(forward)
+    require(body is not None, 'Model broker did not answer /readyz within 10 seconds')
+    try:
+        ready = json.loads(body)
+    except ValueError:
+        ready = None
+    require(isinstance(ready, dict) and 'configuration_sha256' in ready and 'tenants_skipped' in ready,
+            "Model broker image is older than this script expects: its /readyz has no configuration_sha256 or tenants_skipped")
+    require(ready.get('configuration_sha256') == digest, f"Model broker loaded configuration {ready.get('configuration_sha256')} instead of the one written ({digest})")
+    require(ready.get('tenants_skipped') == 0, f"Model broker skipped {ready.get('tenants_skipped')} tenant entries of the configuration written; their tenant_skipped lines are in the broker log")
     return dict(namespace_uid=row['uid'], deployment_uid=deployment['metadata']['uid'],
                 config_sha256=digest, connection_id=connection['id'], revision=1)
 

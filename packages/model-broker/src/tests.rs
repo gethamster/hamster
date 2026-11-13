@@ -48,45 +48,47 @@ use wiremock::{
     matchers::{header, method, path},
 };
 
-struct Fixture {
-    broker: Broker,
-    studio: MockServer,
+pub(crate) struct Fixture {
+    pub(crate) broker: Broker,
+    pub(crate) studio: MockServer,
     upstream: MockServer,
     call: Uuid,
     connection: Uuid,
 }
 impl Fixture {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let studio = MockServer::start().await;
         let upstream = MockServer::start().await;
         let connection = Uuid::new_v4();
         let call = Uuid::new_v4();
-        let tenant = super::config::Tenant {
-            billing: None,
-            completions: None,
-            id: "one".to_owned(),
-            ingress_hash: hex::encode(sha2::Sha256::digest("a".repeat(64).as_bytes())),
-            authority: super::authority::Authority {
-                client: reqwest::Client::new(),
-                base: studio.uri(),
-                token: zeroize::Zeroizing::new("authority-only".to_owned()),
-            },
-            connections: vec![super::config::Connection {
+        let mut tenant = super::config::Tenant::fixture("one", studio.uri());
+        tenant
+            .binding
+            .connections
+            .push(super::config::ConnectionBinding {
                 platform_funded: false,
                 id: connection,
                 revision: 1,
                 route: "openai.responses",
                 models: vec!["gpt-test".to_owned()],
-                source: Arc::new(super::config::CredentialSource::Fixed),
                 endpoint: format!("{}/v1/responses", upstream.uri()),
-            }],
-            capacity: Arc::new(tokio::sync::Semaphore::new(4)),
-            rate: tokio::sync::Mutex::new(Vec::new()),
-        };
+                source: super::config::SourceBinding::Fixed,
+            });
+        tenant
+            .sources
+            .push(Arc::new(super::config::CredentialSource::Fixed));
         Self {
             broker: Broker {
                 telemetry: Default::default(),
-                tenants: Arc::new(vec![Arc::new(tenant)]),
+                state: Arc::new(std::sync::RwLock::new(Arc::new(super::reload::State {
+                    table: Arc::new(super::config::Table {
+                        inputs: Default::default(),
+                        tenants: vec![Arc::new(tenant)],
+                        skipped: Vec::new(),
+                    }),
+                    rejected_sha256: None,
+                }))),
+                runtime: Arc::new(super::reload::Runtime::new(None)),
                 client: reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
                     .build()
@@ -98,10 +100,10 @@ impl Fixture {
             connection,
         }
     }
-    fn lease(&self) -> serde_json::Value {
+    pub(crate) fn lease(&self) -> serde_json::Value {
         json!({"tenant_id":"one","call_id":self.call,"lease_id":Uuid::new_v4(),"organization_id":Uuid::new_v4(),"actor_id":Uuid::new_v4(),"conversation_id":Uuid::new_v4(),"session_id":"session","invocation_id":null,"provider":"openai.responses","model_id":"gpt-test","connection_id":self.connection,"connection_revision":1,"budget_kind":"bounded_calls","deadline_unix_ms":super::proxy::now_ms()+60_000,"max_input_bytes":1024,"max_output_bytes":4096,"max_output_tokens":12})
     }
-    async fn claim(&self, lease: serde_json::Value) {
+    pub(crate) async fn claim(&self, lease: serde_json::Value) {
         Mock::given(method("POST"))
             .and(path("/internal/models/claim"))
             .and(header("authorization", "Bearer authority-only"))
@@ -110,28 +112,28 @@ impl Fixture {
             .mount(&self.studio)
             .await;
     }
-    async fn completion(&self) {
+    pub(crate) async fn completion(&self) {
         Mock::given(path("/internal/models/complete"))
             .and(header("authorization", "Bearer authority-only"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"settled":true})))
             .mount(&self.studio)
             .await;
     }
-    async fn upstream(&self, body: &str) {
+    pub(crate) async fn upstream(&self, body: &str) {
         Mock::given(path("/v1/responses"))
             .and(header("authorization", "Bearer test-provider-token"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
             .mount(&self.upstream)
             .await;
     }
-    fn request(&self) -> Request<Body> {
-        Request::post("/openai/v1/responses").header("authorization","Bearer opaque-permit").header("x-model-service-authorization",format!("Bearer {}","a".repeat(64))).header("content-type","application/json").body(Body::from(json!({"model":"gpt-test","input":"hello","stream":true,"max_output_tokens":12,"store":false}).to_string())).unwrap()
+    pub(crate) fn request(&self) -> Request<Body> {
+        request_as("one")
     }
     /// The settlement the broker posted for this fixture's call. A relayed body settles in
     /// the relay's own task after the body ends, so this waits for that request. A test
     /// must not end before it: wiremock pools its servers, so a settlement still in
     /// flight would land on a later test's server and show up as a stray request there.
-    async fn receipt(&self) -> serde_json::Value {
+    pub(crate) async fn receipt(&self) -> serde_json::Value {
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
                 if let Some(request) = self
@@ -153,13 +155,20 @@ impl Fixture {
     }
 }
 
+/// The only tenant of a fixture's broker, to change before the broker serves a request.
+pub(crate) fn only_tenant(broker: &mut Broker) -> &mut super::config::Tenant {
+    let state = Arc::get_mut(&mut broker.state).unwrap().get_mut().unwrap();
+    let table = &mut Arc::get_mut(state).unwrap().table;
+    Arc::get_mut(&mut Arc::get_mut(table).unwrap().tenants[0]).unwrap()
+}
+
 /// A local address nothing listens on, so a connection to it is refused. It is fixed and
 /// below the ephemeral range, which no test server bound to port 0 is ever given. Binding
 /// and dropping a listener instead frees an ephemeral port that a server another test
 /// starts meanwhile can take, and the request meant to be refused reaches that test.
-const REFUSED: &str = "127.0.0.1:1";
+pub(crate) const REFUSED: &str = "127.0.0.1:1";
 use sha2::Digest;
-const TERMINAL: &str = "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}}\n\n";
+pub(crate) const TERMINAL: &str = "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}}\n\n";
 
 #[tokio::test]
 async fn real_http_flow_claims_once_strips_credentials_and_settles_verified_usage() {
@@ -331,8 +340,7 @@ async fn studio_down_during_claim_is_unavailable_and_a_refusal_or_late_reply_is_
             // A port nothing listens on refuses the connection, as Studio's proxy did
             // mid-restart.
             Studio::RefusesConnection => {
-                let tenants = Arc::get_mut(&mut f.broker.tenants).unwrap();
-                Arc::get_mut(&mut tenants[0]).unwrap().authority.base = format!("http://{REFUSED}");
+                only_tenant(&mut f.broker).authority.base = format!("http://{REFUSED}");
                 "Studio refuses the connection".to_owned()
             }
         };
@@ -381,18 +389,22 @@ async fn billing_down_after_the_claim_is_unavailable_and_a_refusal_is_payment_re
             ),
         };
         let outbox = tempfile::tempdir().unwrap();
-        let tenant = Arc::get_mut(&mut Arc::get_mut(&mut f.broker.tenants).unwrap()[0]).unwrap();
-        tenant.connections[0].platform_funded = true;
+        let tenant = only_tenant(&mut f.broker);
+        tenant.binding.connections[0].platform_funded = true;
         tenant.billing = Some(Arc::new(super::billing::Billing {
             authority: super::authority::Authority {
                 client: reqwest::Client::new(),
                 base,
                 token: zeroize::Zeroizing::new("billing-only".to_owned()),
             },
-            outbox: super::outbox::Outbox::at(
-                outbox.path().to_path_buf(),
-                super::outbox::Settled::Archive,
+            outbox: Arc::new(
+                super::outbox::Outbox::open(
+                    outbox.path().to_path_buf(),
+                    super::outbox::Settled::Archive,
+                )
+                .unwrap(),
             ),
+            tenant: "one".to_owned(),
         }));
         f.claim(f.lease()).await;
         Mock::given(path("/internal/models/complete"))
@@ -508,13 +520,11 @@ async fn only_a_send_the_provider_may_have_received_is_marked_outcome_unknown() 
                 "provider answers 200 without an event stream".to_owned()
             }
             Provider::DropsTheRequest => {
-                let tenants = Arc::get_mut(&mut f.broker.tenants).unwrap();
-                Arc::get_mut(&mut tenants[0]).unwrap().connections[0].endpoint = silent.clone();
+                only_tenant(&mut f.broker).binding.connections[0].endpoint = silent.clone();
                 "provider drops the request".to_owned()
             }
             Provider::RefusesConnection => {
-                let tenants = Arc::get_mut(&mut f.broker.tenants).unwrap();
-                Arc::get_mut(&mut tenants[0]).unwrap().connections[0].endpoint =
+                only_tenant(&mut f.broker).binding.connections[0].endpoint =
                     format!("http://{REFUSED}/v1/responses");
                 "provider refuses the connection".to_owned()
             }
@@ -692,7 +702,7 @@ async fn terminal_without_valid_usage_keeps_the_reservation_unknown() {
     assert!(receipt["output_tokens"].is_null());
 }
 
-const TEST_CA: &str = r#"-----BEGIN CERTIFICATE-----
+pub(crate) const TEST_CA: &str = r#"-----BEGIN CERTIFICATE-----
 MIICtDCCAZwCCQDq6fVF6hkE7DANBgkqhkiG9w0BAQsFADAcMRowGAYDVQQDDBFN
 b2RlbEJyb2tlclRlc3RDQTAeFw0yNjEwMjgxNDU0MDBaFw0zNjEwMjUxNDU0MDBa
 MBwxGjAYBgNVBAMMEU1vZGVsQnJva2VyVGVzdENBMIIBIjANBgkqhkiG9w0BAQEF
@@ -711,85 +721,9 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
 -----END CERTIFICATE-----
 "#;
 
-fn config_value(authority: &std::path::Path) -> serde_json::Value {
+pub(crate) fn config_value(authority: &std::path::Path) -> serde_json::Value {
     json!({"google_subject":"103490330938874148670","google_email":"platform-models@project.iam.gserviceaccount.com","tenants":[{"tenant_id":"one","ingress_token_sha256":hex::encode(sha2::Sha256::digest("a".repeat(64).as_bytes())),"studio_url":"https://studio.test/","studio_ca_pem":TEST_CA,"studio_authority_file":authority,"connections":[{"id":Uuid::new_v4(),"revision":1,"verified":true,"models":["gpt-test"],"federation":{"tenant":"one","owner":{"kind":"platform"},"google_subject":"103490330938874148670","google_email":"platform-models@project.iam.gserviceaccount.com","provider":{"kind":"openai","identity_provider_id":"idp_test","service_account_id":"sa_test"}}}]}]})
 }
-#[test]
-fn enrollment_is_operator_bound_and_authority_credentials_are_separate() {
-    let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), "b".repeat(64)).unwrap();
-    let valid = config_value(file.path());
-    let config: Config = serde_json::from_value(valid.clone()).unwrap();
-    assert_eq!(config.build().unwrap().len(), 1);
-    std::fs::write(file.path(), "a".repeat(64)).unwrap();
-    let config: Config = serde_json::from_value(valid.clone()).unwrap();
-    assert!(config.build().is_err());
-    std::fs::write(file.path(), "b".repeat(64)).unwrap();
-    for patch in [
-        json!({"revision":0}),
-        json!({"models":[]}),
-        json!({"federation":{"tenant":"other","owner":{"kind":"platform"},"google_subject":"103490330938874148670","google_email":"platform-models@project.iam.gserviceaccount.com","provider":{"kind":"openai","identity_provider_id":"idp_test","service_account_id":"sa_test"}}}),
-    ] {
-        let mut value = valid.clone();
-        value["tenants"][0]["connections"][0]
-            .as_object_mut()
-            .unwrap()
-            .extend(patch.as_object().unwrap().clone());
-        assert!(
-            serde_json::from_value::<Config>(value)
-                .unwrap()
-                .build()
-                .is_err()
-        );
-    }
-    let file2 = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file2.path(), "c".repeat(64)).unwrap();
-    let mut value = valid.clone();
-    let mut two = value["tenants"][0].clone();
-    two["tenant_id"] = "two".into();
-    two["ingress_token_sha256"] =
-        hex::encode(sha2::Sha256::digest("c".repeat(64).as_bytes())).into();
-    two["connections"][0]["federation"]["tenant"] = "two".into();
-    value["tenants"].as_array_mut().unwrap().push(two);
-    // The first Studio authority equals the second tenant's ingress credential.
-    std::fs::write(file.path(), "c".repeat(64)).unwrap();
-    assert!(
-        serde_json::from_value::<Config>(value)
-            .unwrap()
-            .build()
-            .is_err()
-    );
-}
-
-#[tokio::test]
-async fn pending_platform_starts_dark_and_readiness_never_advertises_activation() {
-    let config:Config=serde_json::from_value(json!({"google_subject":"103490330938874148670","google_email":"platform@project.iam.gserviceaccount.com","tenants":[]})).unwrap();
-    let broker = Broker::new(config).unwrap();
-    let response = broker
-        .clone()
-        .router()
-        .oneshot(Request::get("/readyz").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let response = broker
-        .router()
-        .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let f = Fixture::new().await;
-    assert_eq!(
-        f.broker
-            .router()
-            .oneshot(Request::get("/readyz").body(Body::empty()).unwrap())
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::OK
-    );
-}
-
 #[test]
 fn private_configuration_rejects_symlinks_shared_files_and_oversize_reads() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -797,7 +731,7 @@ fn private_configuration_rejects_symlinks_shared_files_and_oversize_reads() {
     let file = directory.path().join("config.json");
     std::fs::write(&file, "{}").unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(Config::read(&file).is_err());
+    assert!(Broker::load(&file).is_err());
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(super::config::private_file(&file, 1).is_err());
     let link = directory.path().join("symlink");
@@ -966,10 +900,8 @@ async fn revocation_closes_a_stalled_established_stream() {
     let task = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    Arc::get_mut(&mut Arc::get_mut(&mut f.broker.tenants).unwrap()[0])
-        .unwrap()
-        .connections[0]
-        .endpoint = format!("http://{address}/v1/responses");
+    only_tenant(&mut f.broker).binding.connections[0].endpoint =
+        format!("http://{address}/v1/responses");
     let response = f
         .broker
         .clone()
@@ -1007,10 +939,8 @@ async fn dropping_an_unread_backpressured_body_cancels_and_settles() {
     let task = tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    Arc::get_mut(&mut Arc::get_mut(&mut f.broker.tenants).unwrap()[0])
-        .unwrap()
-        .connections[0]
-        .endpoint = format!("http://{address}/v1/responses");
+    only_tenant(&mut f.broker).binding.connections[0].endpoint =
+        format!("http://{address}/v1/responses");
     let response = f
         .broker
         .clone()
@@ -1049,10 +979,10 @@ async fn google_stream_uses_tenant_permit_and_settles_every_finish_with_its_usag
         "CONTINUATION",
     ] {
         let mut f = Fixture::new().await;
-        let tenant = Arc::get_mut(&mut Arc::get_mut(&mut f.broker.tenants).unwrap()[0]).unwrap();
-        tenant.connections[0].route = "google.vertex.chat";
-        tenant.connections[0].models = vec!["gemini-4-argon".into()];
-        tenant.connections[0].endpoint = f.upstream.uri();
+        let tenant = only_tenant(&mut f.broker);
+        tenant.binding.connections[0].route = "google.vertex.chat";
+        tenant.binding.connections[0].models = vec!["gemini-4-argon".into()];
+        tenant.binding.connections[0].endpoint = f.upstream.uri();
         let mut lease = f.lease();
         lease["provider"] = json!("google.vertex.chat");
         lease["model_id"] = json!("gemini-4-argon");
@@ -1160,10 +1090,23 @@ async fn local_dashboard_records_only_verified_platform_usage() {
         let url = url::Url::parse(&config.url).unwrap();
         assert!(matches!(url.host_str(), Some("localhost" | "127.0.0.1")));
         let outbox = config.outbox_dir.clone();
-        let tenant = Arc::get_mut(&mut Arc::get_mut(&mut f.broker.tenants).unwrap()[0]).unwrap();
-        tenant.id = resource.clone();
-        tenant.connections[0].platform_funded = platform_funded;
-        tenant.billing = Some(config.build().unwrap());
+        let authorities: super::config::Authorities = [(
+            config.authority_file.clone(),
+            super::config::private_text(&config.authority_file, 256).map_err(|e| e.to_string()),
+        )]
+        .into();
+        let binding = config.validate(&authorities).unwrap();
+        let tenant = only_tenant(&mut f.broker);
+        tenant.binding.id = resource.clone();
+        tenant.binding.connections[0].platform_funded = platform_funded;
+        tenant.billing = Some(
+            super::billing::Billing::start(
+                &binding,
+                &resource,
+                &super::outbox::Outboxes::default(),
+            )
+            .unwrap(),
+        );
         let mut lease = f.lease();
         lease["tenant_id"] = json!(resource);
         f.claim(lease).await;
@@ -1220,14 +1163,13 @@ fn selected_provider_uses_only_fixed_endpoints_and_one_usable_key() {
         "provider_credential":"private-fixture-key"});
     let lease: contract::Lease = serde_json::from_value(value).unwrap();
     let credential = lease.provider_credential.as_ref().unwrap();
-    let connection = proxy::selected_connection(&lease, "openrouter.chat", credential).unwrap();
+    let connection = proxy::selected_connection("openrouter.chat", credential).unwrap();
     assert_eq!(
         connection.endpoint,
         "https://openrouter.ai/api/v1/chat/completions"
     );
-    assert_eq!(connection.id, lease.connection_id);
     assert!(!connection.platform_funded);
-    assert!(proxy::selected_connection(&lease, "google.vertex.chat", credential).is_err());
+    assert!(proxy::selected_connection("google.vertex.chat", credential).is_err());
 }
 
 #[test]
@@ -1276,12 +1218,11 @@ fn chat_requests_are_stateless_capped_and_meter_terminal_usage() {
 #[tokio::test]
 async fn chat_route_forwards_the_host_credential_and_settles_usage() {
     let mut fixture = Fixture::new().await;
-    let broker_tenant = Arc::get_mut(&mut fixture.broker.tenants).unwrap();
-    let tenant = Arc::get_mut(&mut broker_tenant[0]).unwrap();
-    let connection = &mut tenant.connections[0];
+    let tenant = only_tenant(&mut fixture.broker);
+    let connection = &mut tenant.binding.connections[0];
     connection.route = "openrouter.chat";
     connection.models = vec!["particle-ai/particle-1".into()];
-    connection.source = Arc::new(config::CredentialSource::Selected(
+    tenant.sources[0] = Arc::new(config::CredentialSource::Selected(
         contract::ProviderCredential("test-provider-token".into()),
     ));
     let mut lease = fixture.lease();
@@ -1314,10 +1255,8 @@ async fn chat_route_forwards_the_host_credential_and_settles_usage() {
 #[tokio::test]
 async fn selected_credential_owner_does_not_bill_colliding_platform_uuid() {
     let mut fixture = Fixture::new().await;
-    let tenants = Arc::get_mut(&mut fixture.broker.tenants).unwrap();
-    let tenant = Arc::get_mut(&mut tenants[0]).unwrap();
-    tenant.connections[0].platform_funded = true;
-    let tenant = fixture.broker.tenants[0].clone();
+    only_tenant(&mut fixture.broker).binding.connections[0].platform_funded = true;
+    let tenant = fixture.broker.table().tenants[0].clone();
     let mut lease: contract::Lease = serde_json::from_value(fixture.lease()).unwrap();
     assert!(stream::platform_funded(&tenant, &lease));
     lease.selected_provider = true;
@@ -1327,12 +1266,11 @@ async fn selected_credential_owner_does_not_bill_colliding_platform_uuid() {
 #[tokio::test]
 async fn selected_anthropic_key_uses_api_key_header() {
     let mut fixture = Fixture::new().await;
-    let tenants = Arc::get_mut(&mut fixture.broker.tenants).unwrap();
-    let tenant = Arc::get_mut(&mut tenants[0]).unwrap();
-    let connection = &mut tenant.connections[0];
+    let tenant = only_tenant(&mut fixture.broker);
+    let connection = &mut tenant.binding.connections[0];
     connection.route = "anthropic.messages";
     connection.models = vec!["claude-test".into()];
-    connection.source = Arc::new(config::CredentialSource::Selected(
+    tenant.sources[0] = Arc::new(config::CredentialSource::Selected(
         contract::ProviderCredential("selected-key".into()),
     ));
     let mut lease = fixture.lease();
@@ -1360,4 +1298,47 @@ async fn selected_anthropic_key_uses_api_key_header() {
     assert_eq!(response.status(), StatusCode::OK);
     to_bytes(response.into_body(), 4096).await.unwrap();
     assert_eq!(fixture.receipt().await["outcome"], "completed");
+}
+
+/// The tenant model ingress credential of tenant `id` in these configurations.
+pub(crate) fn ingress(id: &str) -> String {
+    match id {
+        "one" => "a",
+        "two" => "c",
+        _ => "d",
+    }
+    .repeat(64)
+}
+
+/// Writes `bytes` as the private file `path`, replacing it whole.
+pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8]) {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let temporary = path.with_extension("tmp");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)
+        .unwrap()
+        .write_all(bytes)
+        .unwrap();
+    std::fs::rename(temporary, path).unwrap();
+}
+/// Writes `config` as the broker's configuration file in `directory`.
+pub(crate) fn write_config(
+    directory: &std::path::Path,
+    config: &serde_json::Value,
+) -> std::path::PathBuf {
+    let path = directory.join("config.json");
+    write_private(&path, &serde_json::to_vec(config).unwrap());
+    path
+}
+/// A model call from tenant `id`, with a call permit.
+pub(crate) fn request_as(id: &str) -> Request<Body> {
+    Request::post("/openai/v1/responses")
+        .header("authorization", "Bearer opaque-permit")
+        .header("x-model-service-authorization", format!("Bearer {}", ingress(id)))
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"model":"gpt-test","input":"hello","stream":true,"max_output_tokens":12,"store":false}).to_string()))
+        .unwrap()
 }
