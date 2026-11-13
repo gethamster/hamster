@@ -117,6 +117,8 @@ Successful reservation retains the existing response shape and adds a real opaqu
 }
 ```
 
+`policy.maxInputBytes` is the call's input reservation, the request's own `inputBytes`; it is not a ceiling. The claim may raise the reservation to the measured wire size when the conversation and the instance have room, and refuses with 403 otherwise. The lease's `max_input_bytes` is the bound the broker enforces. The refusal is 403 like every other refused claim: the broker answers any claim Studio refuses (other than 502-504) with its own 403 and no lease, so nothing is sent or settled, and a 409 would reach the agent the same way.
+
 Permits expire after 60 seconds unless claimed. Unknown reservations remain charged. The native client never settles broker calls, never retries a consumed permit, and never receives a provider credential. A fail-closed host credential source permits model resolution but cannot send a direct provider request; only the budget wrapper constructs the permitted broker client.
 
 ## Provider transport and claim

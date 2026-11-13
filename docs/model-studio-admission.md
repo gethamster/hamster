@@ -66,7 +66,12 @@ reservation for the same request (the same request hash) from the same session
 replaces that session's earlier unclaimed reservation for it. So the agent's retries
 while Studio or the broker is unavailable hold one reservation and count one call. A
 claimed reservation is never replaced. A native call claims its reservation at once
-with its own size, so it is neither topped up nor replaced.
+with its own size, so it is neither topped up nor replaced; it is also refused above
+the current policy's `max_input_bytes`. Two identical requests running at once in one
+session would look like a retry: the first would lose its unclaimed reservation, and
+its claim would be refused. No caller does that today: Adam and the agent make one
+session's model calls one after another. Direct-provider calls are admitted against
+the same windows, counted by the same rule.
 
 Each call reserves output bytes for its stream, within what the conversation and
 aggregate windows have left. Most calls reserve 16 KiB plus 64 bytes per output token
@@ -241,13 +246,16 @@ stop on any denial, timeout or authorization outage.
 
 Only the bound broker lease may call `/internal/models/complete`. A completed
 receipt requires both valid provider token counters and a bounded byte count.
-A completed or failed receipt charges its measured output bytes. A failed receipt
-with no output byte counts nothing: no call, no input and no output. The broker sends
-one only when no provider body byte reached it: the send never left the broker, or
-the provider answered with an error status. Counting the second case as nothing
-assumes that a provider does not bill a request it answered with an error status. A
-missing receipt, a cancellation or an unknown send keeps the complete reservation
-until the call's deadline. Completion is idempotent for the exact receipt and may
+A completed receipt charges its measured output bytes, and so does a brokered call's
+failed receipt. A brokered call's failed receipt with no output byte counts nothing:
+no call, no input and no output. The broker sends one only when no provider body byte
+reached it: the send never left the broker, or the provider answered with an error
+status. Counting the second case as nothing assumes that a provider does not bill a
+request it answered with an error status. A native call's failed receipt keeps the
+complete reservation until the call's deadline: on the native path the agent reports
+its own usage, and a report that breaks a limit is settled failed whatever byte count
+it names. A missing receipt, a cancellation or an unknown send also keeps the complete
+reservation until the call's deadline. Completion is idempotent for the exact receipt and may
 record usage after revocation. It creates no new resource access. Existing native
 `budget.settle` cannot settle/refund hosted broker calls.
 
