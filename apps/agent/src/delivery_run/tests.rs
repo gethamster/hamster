@@ -24,6 +24,8 @@ struct Fake {
     unrecorded: Mutex<u32>,
     /// What the supervisor answers every steer after `unrecorded` with instead of taking it.
     steer_refusal: Option<&'static str>,
+    /// The start with this operation ID launches `att-2`, and System does not record it.
+    unrecorded_start: Option<&'static str>,
     /// The member's connected harnesses; Claude and Codex when the test says nothing.
     subscriptions: Option<Vec<Harness>>,
     progress: Mutex<Progress>,
@@ -127,7 +129,7 @@ impl Effects for Fake {
                 message,
                 ..
             } => format!("steer:{operation_id}:{message}"),
-            Session::Inspect { .. } => "inspect".into(),
+            Session::Inspect { attempt_id, .. } => format!("inspect:{attempt_id}"),
             Session::Cancel { attempt_id, .. } => format!("cancel:{attempt_id}"),
         });
         if matches!(input, Session::Cancel { .. }) {
@@ -137,13 +139,16 @@ impl Effects for Fake {
             let mut unrecorded = self.unrecorded.lock().unwrap();
             if *unrecorded > 0 {
                 *unrecorded -= 1;
-                return Err(anyhow::Error::msg(crate::coding::Applied(
-                    "Studio answered 503".into(),
-                )));
+                return Err(unrecorded_error("att-1"));
             }
             if let Some(refusal) = self.steer_refusal {
                 anyhow::bail!(refusal);
             }
+        }
+        if let Session::Start { operation_id, .. } = &input
+            && self.unrecorded_start == Some(operation_id.as_str())
+        {
+            return Err(unrecorded_error("att-2"));
         }
         self.sessions
             .lock()
@@ -208,6 +213,15 @@ impl Effects for Fake {
         *self.progress.lock().unwrap() = progress.clone();
         Ok(())
     }
+}
+
+/// What `coding::execute` returns when the session took the request and System did not
+/// record it.
+fn unrecorded_error(attempt_id: &str) -> anyhow::Error {
+    anyhow::Error::msg(crate::coding::Applied {
+        attempt_id: attempt_id.to_owned(),
+        failure: "Studio answered 503".to_owned(),
+    })
 }
 
 fn delivered() -> Result<Report, String> {
@@ -1290,4 +1304,30 @@ async fn a_session_that_cannot_be_steered_is_replaced_by_a_new_one() {
         "{:?}",
         fake.calls()
     );
+}
+
+#[tokio::test]
+async fn a_replacing_session_system_did_not_record_is_the_one_the_same_call_waits_on() {
+    let fake = Fake {
+        offered: one_repository(),
+        subscriptions: Some(vec![Harness::Codex, Harness::Claude]),
+        unrecorded_start: Some("round-1:start:3"),
+        ..Fake::default()
+    }
+    .with_sessions(&["failed", "failed", "idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let round = input("round-1", Some("Fix the tabs."));
+    let error = run(&fake, &round, LONG).await.unwrap_err();
+    assert!(error.is::<crate::coding::Applied>(), "{error:#}");
+    assert_eq!(fake.count("cancel:att-1"), 1);
+    let saved = fake.load();
+    assert_eq!(saved.attempt_id.as_deref(), Some("att-2"), "{saved:?}");
+    assert_eq!(saved.harness, Some(Harness::Claude));
+    // The same call again waits on the new session, never on the cancelled one.
+    let result = run(&fake, &round, LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("inspect:att-2"), 1, "{:?}", fake.calls());
+    assert_eq!(fake.count("inspect:att-1"), 0);
+    assert_eq!(fake.count("start:"), 2);
 }
