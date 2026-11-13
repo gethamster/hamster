@@ -242,6 +242,60 @@ try {
     await page.context().close();
   }
 
+  // Q5: a read sent while the action was in flight, answered after its uncertain outcome, does not settle it; the next read
+  // sent after the outcome does. For the thread's line (a detail read) and the pins' line (a list poll).
+  {
+    const page = await newPage();
+    fixture.setList(null);
+    fixture.set(snapshot({ pinned: true }));
+    await page.goto(`${fixture.base}#thread=${threadId}`);
+    await loaded(page).waitFor();
+    const unavailable = 'Studio is temporarily unavailable (503). Try again in a few minutes.';
+    const flush = () => settle(page).then(() => new Promise(resolve => setTimeout(resolve, 300))).then(() => settle(page));
+
+    // The header unpin is held; a detail read is sent and held meanwhile; the unpin answers 503.
+    const line = detailPane(page).locator('p.thread-uncertain').filter({ hasText: unavailable });
+    const commands = fixture.reads.commands;
+    fixture.command(snapshot({ pinned: true }), { status: 503, error: { error: unavailable }, hold: true });
+    await detailPane(page).getByRole('button', { name: 'Pin to menu' }).click();
+    await until(() => fixture.reads.commands > commands, 'The unpin is sent');
+    fixture.hold();
+    const reads = fixture.reads.detail;
+    await until(() => fixture.reads.detail > reads, 'A detail read is sent while the unpin is in flight');
+    fixture.releaseCommands();
+    await line.waitFor();
+    // Answer only the read sent before the outcome; later reads stay held.
+    fixture.release();
+    fixture.hold();
+    await flush();
+    assert.equal(await line.count(), 1, 'A detail read sent before the outcome does not clear its line');
+    const later = fixture.reads.detail;
+    fixture.release();
+    await until(() => fixture.reads.detail > later, 'A detail read is sent after the outcome');
+    await line.waitFor({ state: 'detached' });
+
+    // The same for the sidebar unpin and a list poll.
+    const pinned = page.getByRole('navigation', { name: 'Pinned' });
+    const pinsLine = pinned.locator('p.nav-uncertain').filter({ hasText: unavailable });
+    const listCommands = fixture.reads.commands;
+    fixture.command(snapshot({ pinned: true }), { status: 503, error: { error: unavailable }, hold: true });
+    await pinned.getByRole('button', { name: title, exact: true }).hover();
+    await pinned.getByRole('button', { name: `Unpin ${title}` }).click();
+    await until(() => fixture.reads.commands > listCommands, 'The sidebar unpin is sent');
+    fixture.holdList();
+    const polls = fixture.reads.list;
+    await until(() => fixture.reads.list > polls, 'A list poll is sent while the unpin is in flight');
+    fixture.releaseCommands();
+    await pinsLine.waitFor();
+    fixture.releaseList({ keepHeld: true });
+    await flush();
+    assert.equal(await pinsLine.count(), 1, 'A list poll sent before the outcome does not clear its line');
+    fixture.releaseList();
+    await pinsLine.waitFor({ state: 'detached' });
+    console.log('PASS Q5: reads sent before an uncertain outcome leave its line; the next read sent after it clears it (thread and pins).');
+    await page.context().close();
+  }
+
   // Q4: an uncertain sidebar unpin and an uncertain header pin at once, each in its own place, each settled by its own read.
   {
     const page = await newPage();

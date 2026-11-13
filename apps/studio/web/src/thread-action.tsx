@@ -48,9 +48,11 @@ export function useUncertainLines(): UncertainLinesStore {
     dismiss,
     run(scope, work, { settledBy = "read", ...options }) {
       dismiss(scope, options.toastId);
-      const after = settledBy === "nothing" ? null : scope.kind === "thread" ? lastIssued() : listPolls.current;
-      return runAction(work, { ...options, onUncertain: message =>
-        setLines(current => [...current.filter(otherThan(scope, options.toastId)), { scope, action: options.toastId, message, after }]) });
+      // `after` is taken when the outcome is said, so a read sent while the action was in flight cannot settle it.
+      return runAction(work, { ...options, onUncertain: message => {
+        const after = settledBy === "nothing" ? null : scope.kind === "thread" ? lastIssued() : listPolls.current;
+        setLines(current => [...current.filter(otherThan(scope, options.toastId)), { scope, action: options.toastId, message, after }]);
+      } });
     },
     threadRead(threadId, ticket) {
       setLines(current => current.filter(line => !(line.scope.kind === "thread" && line.scope.threadId === threadId && line.after !== null && ticket > line.after)));
