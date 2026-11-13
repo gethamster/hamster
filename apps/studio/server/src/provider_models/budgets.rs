@@ -19,7 +19,7 @@ fn config() -> AppResult<studio_core::model_access_config::Config> {
     if let Ok(policy) = studio_core::env::var("STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON") {
         let policy = serde_json::from_str(&policy).map_err(|_| {
             AppError::Invalid(
-                "Studio cannot use these model limits. Update them in Settings > Models.".into(),
+                "This installation’s model limits are not valid, so Studio can’t start the model call. Ask the people who run this Studio installation.".into(),
             )
         })?;
         // Direct OpenShell calls use admission accounting without the hosted broker transport.

@@ -1062,19 +1062,21 @@ async fn postgres_hosted_binding_refuses_a_selection_the_broker_cannot_serve() -
         let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
         assert_eq!(held, 0, "no permit for a connection the broker refuses");
 
-        // The derived connection exists but another is selected: an administrator can act.
+        // The derived connection exists but another is selected: Studio can't use the
+        // selected one, which only an operator's change to the installation or a database
+        // edit leaves behind.
         sqlx::query(insert)
             .bind(derived).bind(org).bind(&tenant).bind(PROVIDER).bind(cfg.binding.value()?).bind(false)
             .execute(&pool).await?;
         let error = execute(&state, &cfg, "budget.policy", &json!({"scope": scope}))
             .await
             .unwrap_err();
-        super::super::smoke::assert_refused(error, "platform_connection_reselect").await;
+        super::super::smoke::assert_refused(error, "platform_connection_not_added").await;
         refused(&logs, hand);
         let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
         assert_eq!(held, 0);
 
-        // The administrator selects it again through the admin API; calls work.
+        // An organization administrator selects it again through the admin API; calls work.
         let selected = post(
             &app,
             &format!("/api/v1/organizations/{org}/model-connections/{derived}"),
@@ -1096,9 +1098,9 @@ async fn postgres_hosted_binding_refuses_a_selection_the_broker_cannot_serve() -
 }
 
 /// Every state of an organization's Vertex rows answers the one sentence that names who can
-/// act. With the hosted binding an administrator can only select the derived connection, so
-/// any state where it is not active needs the operator. Self-hosted, an administrator can
-/// create or select a connection.
+/// act. With the hosted binding only the derived connection is served, so any state other
+/// than it selected needs the operator's replacement procedure, and no selection names the
+/// people who run the installation.
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_every_vertex_state_names_who_can_act() -> anyhow::Result<()> {
@@ -1113,9 +1115,8 @@ async fn postgres_every_vertex_state_names_who_can_act() -> anyhow::Result<()> {
         let tenant = hosted.admission.tenant.clone();
         let derived = connections::platform_connection_id(&tenant, org, PROVIDER);
         let hand = Uuid::new_v4();
-        let (operator, reselect, turn_on) = (
+        let (operator, turn_on) = (
             Some("platform_connection_not_added"),
-            Some("platform_connection_reselect"),
             Some("hosted_model_not_turned_on"),
         );
         // Each row is (id, state, selected).
@@ -1127,7 +1128,7 @@ async fn postgres_every_vertex_state_names_who_can_act() -> anyhow::Result<()> {
                 "derived active, another selected",
                 &hosted,
                 &[(derived, "active", false), (hand, "active", true)],
-                reselect,
+                operator,
             ),
             ("derived active, none selected", &hosted, &[(derived, "active", false)], turn_on),
             ("derived revoked, none selected", &hosted, &[(derived, "revoked", false)], operator),

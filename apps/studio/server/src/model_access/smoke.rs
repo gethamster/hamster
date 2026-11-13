@@ -249,7 +249,7 @@ async fn model_refusals_answer_their_code_and_sentence() {
             HostedModelNotEnrolled,
             "hosted_model_not_enrolled",
             false,
-            "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it.",
+            "The hosted model isn’t enrolled on this installation. Ask the people who run this Studio installation to enroll it.",
         ),
         (
             ProviderNotSupportedOnHostedTransport,
@@ -261,25 +261,19 @@ async fn model_refusals_answer_their_code_and_sentence() {
             HostedProviderTransportNotConfigured,
             "hosted_provider_transport_not_configured",
             false,
-            "Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport.",
+            "Your provider is connected, but this installation isn’t set up to use personal API keys. Ask the people who run this Studio installation to set that up.",
         ),
         (
             HostedModelNotTurnedOn,
             "hosted_model_not_turned_on",
             false,
-            "This organization has no hosted model turned on. Ask an administrator to turn one on.",
+            "This organization has no AI model selected. Ask the people who run this Studio installation.",
         ),
         (
             PlatformConnectionNotAdded,
             "platform_connection_not_added",
             false,
-            "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
-        ),
-        (
-            PlatformConnectionReselect,
-            "platform_connection_reselect",
-            false,
-            "This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again.",
+            "Studio can’t use this organization’s AI model connection. Ask the people who run this Studio installation.",
         ),
         (
             ConversationModelBudgetUsed,
@@ -291,13 +285,13 @@ async fn model_refusals_answer_their_code_and_sentence() {
             InstanceModelBudgetUsed,
             "instance_model_budget_used",
             true,
-            "This instance has used its model allowance for now. Try again later. If it keeps happening, ask your instance operator to raise it.",
+            "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Studio installation to raise it.",
         ),
         (
             ModelRequestTooLarge,
             "model_request_too_large",
             false,
-            "This message and the conversation before it are too large for one model call. It can work with fewer or smaller files. If it still fails, the conversation is too long to continue.",
+            "This message and the conversation before it are too large for one model call.",
         ),
     ];
     assert_eq!(

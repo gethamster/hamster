@@ -71,7 +71,6 @@ pub(crate) const ADMISSION_REASONS: &[&str] = &[
     "hosted_provider_transport_not_configured",
     "hosted_model_not_turned_on",
     "platform_connection_not_added",
-    "platform_connection_reselect",
     "conversation_model_budget_used",
     "instance_model_budget_used",
     "model_request_too_large",
@@ -83,11 +82,10 @@ pub(crate) const ADMISSION_REASONS: &[&str] = &[
 /// the person. Kept until every Studio serves level 3 (`contracts/interfaces.json`).
 pub(crate) const EARLIER_STUDIO_SENTENCES: &[&str] = &[
     "The hosted model budget is exhausted.",
+    "The model call or byte budget is exhausted.",
     "This organization has no hosted model turned on. Ask your Supabuild administrator to turn one on.",
     "This installation used its model budget. Ask an administrator to raise the budget.",
-    "The model call or byte budget is exhausted.",
     "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
-    "This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again.",
 ];
 
 /// This listener's immutable package affinity, never an organization-default or model choice.

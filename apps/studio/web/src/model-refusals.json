@@ -1,21 +1,19 @@
 {
   "sentences": {
-    "hosted_model_not_enrolled": "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it.",
+    "hosted_model_not_enrolled": "The hosted model isn’t enrolled on this installation. Ask the people who run this Studio installation to enroll it.",
     "provider_not_supported_on_hosted_transport": "This installation's hosted model transport does not support the selected provider yet.",
-    "hosted_provider_transport_not_configured": "Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport.",
-    "hosted_model_not_turned_on": "This organization has no hosted model turned on. Ask an administrator to turn one on.",
-    "platform_connection_not_added": "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
-    "platform_connection_reselect": "This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again.",
+    "hosted_provider_transport_not_configured": "Your provider is connected, but this installation isn’t set up to use personal API keys. Ask the people who run this Studio installation to set that up.",
+    "hosted_model_not_turned_on": "This organization has no AI model selected. Ask the people who run this Studio installation.",
+    "platform_connection_not_added": "Studio can’t use this organization’s AI model connection. Ask the people who run this Studio installation.",
     "conversation_model_budget_used": "This conversation has used its model allowance for now. Try again later.",
-    "instance_model_budget_used": "This instance has used its model allowance for now. Try again later. If it keeps happening, ask your instance operator to raise it.",
-    "model_request_too_large": "This message and the conversation before it are too large for one model call. It can work with fewer or smaller files. If it still fails, the conversation is too long to continue."
+    "instance_model_budget_used": "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Studio installation to raise it.",
+    "model_request_too_large": "This message and the conversation before it are too large for one model call."
   },
   "earlierSentences": [
     "The hosted model budget is exhausted.",
+    "The model call or byte budget is exhausted.",
     "This organization has no hosted model turned on. Ask your Supabuild administrator to turn one on.",
     "This installation used its model budget. Ask an administrator to raise the budget.",
-    "The model call or byte budget is exhausted.",
-    "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
-    "This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again."
+    "Studio can’t add this organization’s AI model connection. Ask your instance operator."
   ]
 }

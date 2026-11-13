@@ -139,19 +139,23 @@ macro_rules! model_refusals {
     };
 }
 
+// Who can act is named by the ontology's phrase for the operator, "the people who run this
+// Studio installation" (`system_mcp/ontology.md`), and the product by the name the web app
+// shows. An organization administrator is not named: no screen lets them act on these.
 model_refusals! {
     HostedModelNotEnrolled: "hosted_model_not_enrolled", false,
-        "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it.";
+        "The hosted model isn’t enrolled on this installation. Ask the people who run this Studio installation to enroll it.";
     ProviderNotSupportedOnHostedTransport: "provider_not_supported_on_hosted_transport", false,
         "This installation's hosted model transport does not support the selected provider yet.";
     HostedProviderTransportNotConfigured: "hosted_provider_transport_not_configured", false,
-        "Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport.";
+        "Your provider is connected, but this installation isn’t set up to use personal API keys. Ask the people who run this Studio installation to set that up.";
     HostedModelNotTurnedOn: "hosted_model_not_turned_on", false,
-        "This organization has no hosted model turned on. Ask an administrator to turn one on.";
+        "This organization has no AI model selected. Ask the people who run this Studio installation.";
+    /// Also answers a derived connection that is active beside another selected Vertex
+    /// connection: Studio serves only the derived one, and only the operator's replacement
+    /// procedure changes which connections exist.
     PlatformConnectionNotAdded: "platform_connection_not_added", false,
-        "Studio can’t add this organization’s AI model connection. Ask your instance operator.";
-    PlatformConnectionReselect: "platform_connection_reselect", false,
-        "This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again.";
+        "Studio can’t use this organization’s AI model connection. Ask the people who run this Studio installation.";
     /// The conversation's own window. It ends `duration_seconds` after its first call, and
     /// the next call opens a new one for the same conversation, so a later try works.
     ConversationModelBudgetUsed: "conversation_model_budget_used", true,
@@ -159,11 +163,13 @@ model_refusals! {
     /// The instance's aggregate window, shared by every conversation. Its length is
     /// configurable, so the sentence names none; the operator sets its size.
     InstanceModelBudgetUsed: "instance_model_budget_used", true,
-        "This instance has used its model allowance for now. Try again later. If it keeps happening, ask your instance operator to raise it.";
-    /// A request no call, window or policy can admit. Its input is the conversation's history
-    /// and the files of the message being sent; earlier files are named, not resent.
+        "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Studio installation to raise it.";
+    /// A request no call, window or policy can admit. Its input holds the conversation's
+    /// history, the tool results of the turn and any files sent with the message. No step
+    /// helps on every surface (only a message to Chief inside a thread carries files), so
+    /// none is named.
     ModelRequestTooLarge: "model_request_too_large", false,
-        "This message and the conversation before it are too large for one model call. It can work with fewer or smaller files. If it still fails, the conversation is too long to continue.";
+        "This message and the conversation before it are too large for one model call.";
 }
 
 impl std::fmt::Display for ModelRefusal {
@@ -177,14 +183,14 @@ impl ModelRefusal {
     /// from before `agent-harness` level 2 passes Studio's sentence on as a failed turn's
     /// `message` instead of a code, so a failed turn whose `message` is exactly one of these,
     /// or exactly one of today's sentences, is read as that sentence; any other `message` is
-    /// never shown. Kept until every agent speaks level 2 (`contracts/interfaces.json`).
+    /// never shown. The first two are the release at `31e9ab7af`'s; the rest are main's
+    /// before this table. Kept until every agent speaks level 2 (`contracts/interfaces.json`).
     pub const EARLIER_SENTENCES: &'static [&'static str] = &[
         "The hosted model budget is exhausted.",
+        "The model call or byte budget is exhausted.",
         "This organization has no hosted model turned on. Ask your Supabuild administrator to turn one on.",
         "This installation used its model budget. Ask an administrator to raise the budget.",
-        "The model call or byte budget is exhausted.",
         "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
-        "This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again.",
     ];
 
     /// The refusal Studio answers with `code`.
