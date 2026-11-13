@@ -146,7 +146,10 @@ ready, deferred the same way. A thread whose runtime never asks is suspended by
 Studio 70 minutes after its last message, completion and preview use, or 60 minutes
 into a preview's hold, and in either case only 70 minutes after its generation's last
 change of checkpointed code. A running coding session takes a checkpoint about once a
-minute, but a re-commit of unchanged code is not a change. A runtime
+minute, but a re-commit of unchanged code is not a change. Coding progress holds it
+too, and each Cursor report counts as progress, so a live Cursor session keeps its
+thread's slot until it exits, a member stops the thread, or the thread is archived.
+A runtime
 that saved no draft names no draft checkpoint,
 and Studio records the one this generation observed, else the one the thread last
 stopped with, refusing when there is neither. Every declaration names

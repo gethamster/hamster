@@ -1391,7 +1391,8 @@ async fn record(
 }
 
 /// The `team.coding` body for an inspected attempt. System counts a report as progress
-/// only when its turn, state or `outputBytes` changed (`team_work/minion.rs`).
+/// when its turn, state, generation or `outputBytes` changed, and always when it has no
+/// `outputBytes`, as every Cursor report does (`team_work/minion.rs`).
 fn coding_report(generation: u64, operation: Option<String>, result: &Value) -> Value {
     json!({"operationId":operation,"attemptId":result["attemptId"],
         "harness":result["harness"],"nativeSessionId":result["nativeSessionId"],"turn":result["turn"],
