@@ -9,12 +9,25 @@ use crate::{
 };
 use axum::http::StatusCode;
 
-pub(crate) async fn ensure(app: &App, binding: &Binding, secret: &str) -> Result<(), ApiError> {
+pub(crate) async fn ensure(
+    app: &App,
+    binding: &Binding,
+    host: &str,
+    secret: &str,
+) -> Result<(), ApiError> {
     if secret.len() < 32 || secret.len() > 256 || !secret.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "invalid_model_credential",
         ));
+    }
+    if host.is_empty()
+        || host.len() > 63
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "invalid_model_host"));
     }
     let mut gateway = crate::provision::admin_client(app).await?;
     let workspace = crate::provision::scope(&binding.workspace_id);
@@ -22,7 +35,7 @@ pub(crate) async fn ensure(app: &App, binding: &Binding, secret: &str) -> Result
         &include_str!(
             "../../../apps/studio/server/examples/thread-minion/hosted-vertex.profile.yaml"
         )
-        .replace("HOSTED_TENANT", &binding.tenant_id),
+        .replace("HOSTED_TENANT", host),
     )
     .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "invalid_vertex_profile"))?;
     if app.config.provider_execution_scope == system_provider_library::ExecutionScope::Sandbox {
@@ -41,9 +54,43 @@ pub(crate) async fn ensure(app: &App, binding: &Binding, secret: &str) -> Result
         })
         .await
     {
-        Ok(_) => {}
+        Ok(existing) => {
+            let existing = existing
+                .into_inner()
+                .profile
+                .ok_or_else(|| failure(tonic::Status::internal("missing profile")))?;
+            if existing
+                .credentials
+                .first()
+                .and_then(|c| c.refresh.as_ref())
+                .map(|r| &r.token_url)
+                != profile
+                    .credentials
+                    .first()
+                    .and_then(|c| c.refresh.as_ref())
+                    .map(|r| &r.token_url)
+            {
+                let updated = gateway
+                    .update_provider_profiles(UpdateProviderProfilesRequest {
+                        workspace_scope: workspace.clone(),
+                        id: profile.id.clone(),
+                        expected_resource_version: existing.resource_version,
+                        profile: Some(ProviderProfileImportItem {
+                            profile: Some(profile),
+                            source: "system-sandbox-access".into(),
+                        }),
+                        request_id: String::new(),
+                    })
+                    .await
+                    .map_err(failure)?
+                    .into_inner();
+                if !updated.updated {
+                    return Err(failure(tonic::Status::internal("profile update refused")));
+                }
+            }
+        }
         Err(error) if error.code() == tonic::Code::NotFound => {
-            gateway
+            let imported = gateway
                 .import_provider_profiles(ImportProviderProfilesRequest {
                     workspace_scope: workspace.clone(),
                     profiles: vec![ProviderProfileImportItem {
@@ -53,7 +100,11 @@ pub(crate) async fn ensure(app: &App, binding: &Binding, secret: &str) -> Result
                     request_id: String::new(),
                 })
                 .await
-                .map_err(failure)?;
+                .map_err(failure)?
+                .into_inner();
+            if !imported.imported {
+                return Err(failure(tonic::Status::internal("profile import refused")));
+            }
         }
         Err(error) => return Err(failure(error)),
     }

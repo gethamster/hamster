@@ -25,6 +25,12 @@
         "agent": {"speaks": 1}
       }
     },
+    "model-session-credentials": {
+      "summary": "Studio obtains a short-lived Vertex token after a credit check and sends best-effort usage to the model broker (/sessions/vertex, /sessions/usage). Enabled by the hosted tenant blueprint after provider rollout.",
+      "provider": "model-broker",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
     "openshell-gateway": {
       "summary": "Sandbox access forwards admitted calls to the OpenShell gateway (gRPC openshell.v1.OpenShell). OpenShell declares what it serves in its own repository.",
       "provider": "openshell",
@@ -96,6 +102,12 @@
       "consumers": {
         "model-broker": {"speaks": 1}
       }
+    },
+    "studio-model-session": {
+      "summary": "OpenShell refreshes the hosted Vertex provider through the tenant's OAuth client-credentials endpoint (/api/models/vertex-token), installed by sandbox access after provider rollout.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
     },
     "studio-owner-api": {
       "summary": "The thread owner reads desired state and reports lifecycle to Studio (/internal/team/minions/lifecycle), gets agent principal tokens (/internal/agent-principals/token), reads dependency preparations (/internal/dependency-preparations/) and relays the sandbox agent's Studio calls.",

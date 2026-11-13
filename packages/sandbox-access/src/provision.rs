@@ -50,6 +50,7 @@ pub struct Enrollment {
     pub studio_endpoint: Option<String>,
     pub studio_ca_pem: Option<String>,
     pub hosted_vertex_secret: Option<String>,
+    pub hosted_vertex_host: Option<String>,
 }
 impl Enrollment {
     fn validate(&self, b: &Binding) -> Result<(), ApiError> {
@@ -301,9 +302,13 @@ pub async fn enroll(
         (docker_version.clone(), docker_owners.clone())
     };
     if let Some(secret) = input.hosted_vertex_secret.as_deref() {
-        crate::hosted_vertex::ensure(&app, &binding, secret).await?;
+        let host = input
+            .hosted_vertex_host
+            .as_deref()
+            .unwrap_or(&binding.tenant_id);
+        crate::hosted_vertex::ensure(&app, &binding, host, secret).await?;
         if app.config.standard_runtime.is_some() {
-            crate::hosted_vertex::ensure(&default_app, &binding, secret).await?;
+            crate::hosted_vertex::ensure(&default_app, &binding, host, secret).await?;
         }
     }
     app.store
