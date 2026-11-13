@@ -340,9 +340,14 @@ function WorkspaceApp() {
     for(const node of conversations)if(node.ownerId===next.id)observeThreadRead(next.id,node.id,conversationContent(node,next).messages,session.user.id);
   }
   /** A full thread from a command, a re-read or a create: the list shows its summary, and the open
-   * thread shows it (`opening` seeds it, so a new thread opens without a read). An older response never wins. */
+   * thread shows it (`opening` seeds it, so a new thread opens without a read). An older response never wins.
+   * A thread that is not open takes it into its cached detail, which is what shows when it opens
+   * again: in the same step as a sent message's bubble may end, so no detail that can be shown
+   * lacks a copy the bubble stood for. */
   function applyThread(next:ThreadDetail,opening=false){
     threadActivity.observe(next);
+    const cached=detailCache.current.get(next.id);
+    if(cached)detailCache.current.set(next.id,newerThread(cached,next));
     settleSent(next);
     const place=(list:ThreadSummary[])=>{const listed=list.find(item=>item.id===next.id);return listed?list.map(item=>item===listed?newerThread(item,summaryOf(next,listed)):item):[summaryOf(next),...list];};
     itemsRef.current=place(itemsRef.current);setItems(place);

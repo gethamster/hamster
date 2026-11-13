@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { createActivityFixture, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
+import { createActivityFixture, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
 
 // The thread composer sends optimistically: the message joins the list and the field empties at
 // the click, and the server's answer alone decides what happens next.
@@ -463,6 +463,14 @@ try {
         await until(() => reads.length > 0, 'A read was issued');
         return reads.splice(0).at(-1);
       },
+      /** Opens the thread again (a hash change, as a link or the list does); returns the read it
+       * makes on opening, held. */
+      async reopen() {
+        reads.length = 0;
+        await tab.evaluate(id => { window.location.hash = `#thread=${id}`; }, threadId);
+        await until(() => reads.length > 0, 'The thread was read on opening');
+        return reads.splice(0).at(-1);
+      },
       /** The next command the page sent, held, with its body. */
       async command() {
         await until(() => commands.length > 0, 'A command was sent');
@@ -622,6 +630,67 @@ try {
     assert.deepEqual(await stopWatching(), once, 'O10 reversed: the message is shown once from the click on');
     await t.tab.close();
   }
+
+  // O12: send, leave the thread (for the list or for another thread), the send answers while
+  // away, then come back. The detail shown on return is the one cached before the send; the read
+  // made on return is held, so the gap until it answers is visible. The message shows once from
+  // the moment the thread is back on screen, through that read and after it.
+  const other = { ...detailAt(at), id: 'other-thread', title: 'Other thread' };
+  fixture.setList([detailAt(at), other]);
+  for (const away of ['list', 'other thread']) {
+    for (const answer of [200, 503]) {
+      const t = await orderedTab(detailAt(at));
+      await t.tab.route(url => url.pathname === `/api/v1/threads/${other.id}`, route => route.fulfill({ json: other }));
+      const text = `Answered ${answer} while on the ${away}`;
+      await t.input.fill(text);
+      await t.input.press('Enter');
+      const message = await t.command();
+      if (away === 'list') {
+        await t.tab.evaluate(() => { window.location.hash = ''; });
+        await t.tab.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
+      } else {
+        await t.tab.evaluate(id => { window.location.hash = `#thread=${id}`; }, other.id);
+        await t.tab.waitForFunction(name => [...document.querySelectorAll('.detail-pane h1, .detail-pane h2')].some(heading => heading.textContent.trim() === name), other.title);
+      }
+      const storedCopy = answer === 200 ? copy(message.body) : undeliveredCopy(message.body);
+      if (answer === 200) await message.route.fulfill({ json: detailAt(at + 1, [storedCopy]) });
+      else await message.route.fulfill({ status: 503, json: stored });
+      await t.tab.waitForFunction(() => !Object.keys(sessionStorage).some(key => key.includes(':operation:thread-message:')));
+      await t.settle();
+      // Counts the message's rows at every DOM change and frame while this thread is on screen.
+      await t.tab.evaluate(({ text, title }) => {
+        const onScreen = () => [...document.querySelectorAll('.detail-pane h1, .detail-pane h2')].some(heading => heading.textContent.trim() === title);
+        const count = () => [...document.querySelectorAll('.detail-pane .chat-message')].filter(row => row.textContent.includes(text)).length;
+        const seen = window.__return = { frames: 0, min: Infinity, max: 0 };
+        const record = () => {
+          if (!onScreen()) return;
+          seen.frames += 1;
+          seen.min = Math.min(seen.min, count());
+          seen.max = Math.max(seen.max, count());
+        };
+        window.__returnObserver = new MutationObserver(record);
+        window.__returnObserver.observe(document.body, { subtree: true, childList: true, characterData: true });
+        const frame = () => { record(); window.__returnFrame = requestAnimationFrame(frame); };
+        frame();
+      }, { text, title });
+      const opening = await t.reopen();
+      await t.tab.waitForTimeout(300); // the read on return stays held: the cached detail is on screen
+      const whileHeld = await t.tab.evaluate(() => ({ ...window.__return }));
+      assert.ok(whileHeld.frames > 0, `O12 (${away}, ${answer}): the thread is back on screen before its read answers`);
+      assert.deepEqual([whileHeld.min, whileHeld.max], [1, 1], `O12 (${away}, ${answer}): the message shows once while the read on return is held`);
+      await opening.fulfill({ json: detailAt(at + 2, [storedCopy]) });
+      await t.shown(`Detail response version ${at + 2}`);
+      await t.settle();
+      const after = await t.tab.evaluate(() => {
+        window.__returnObserver.disconnect();
+        cancelAnimationFrame(window.__returnFrame);
+        return window.__return;
+      });
+      assert.deepEqual([after.min, after.max], [1, 1], `O12 (${away}, ${answer}): the message shows once from the return on`);
+      await t.tab.close();
+    }
+  }
+  fixture.setList(null);
 
   // A press does what the button was when it began. Down on Stop, a refusal returns the text and
   // the button becomes Send, up: nothing is sent. Down on Send, the field empties and the button
