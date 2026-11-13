@@ -218,11 +218,33 @@ model turned on. Ask your Supabuild administrator to turn one on."
 Both use this procedure, and only this one. On a hosted instance, first make sure
 the broker's entry names the derived id, because the next call uses it.
 
-Run both deletes in one transaction. `<org>` is the organization's UUID, and
-`<tenant>` is the binding's `tenant_id`:
+Run the read and both deletes in one transaction. `<org>` is the organization's
+UUID, and `<tenant>` is the binding's `tenant_id`. The read lists exactly the rows
+the deletes remove, with the number of permits each connection holds:
 
 ```sql
 BEGIN;
+SELECT o.name, o.slug, c.tenant_id, c.id, c.provider, c.ownership, c.state,
+       c.is_default,
+       (SELECT count(*) FROM model_call_permits p
+         WHERE p.org_id = c.org_id AND p.connection_id = c.id) AS permits
+  FROM model_connections c JOIN organizations o ON o.id = c.org_id
+ WHERE c.org_id = '<org>' AND c.tenant_id = '<tenant>'
+   AND c.provider = 'google.vertex.chat'
+ ORDER BY c.id;
+```
+
+Go on only if the read shows all of this:
+
+- the organization name and slug you mean, and the tenant you mean;
+- only `google.vertex.chat` rows, all `platform`;
+- the id you expect: the hand-enrolled id, or the revoked connection's id. Expect
+  no row with the derived id unless that derived row is the revoked one.
+
+If it shows anything else, or no row, run `ROLLBACK;` and stop. Otherwise delete
+and commit:
+
+```sql
 DELETE FROM model_call_permits
  WHERE org_id = '<org>'
    AND connection_id IN (SELECT id FROM model_connections
@@ -232,6 +254,10 @@ DELETE FROM model_connections
  WHERE org_id = '<org>' AND tenant_id = '<tenant>' AND provider = 'google.vertex.chat';
 COMMIT;
 ```
+
+These statements, the read included, are tested as written:
+`postgres_operator_replacement_yields_the_derived_connection` in
+`apps/studio/server/src/model_access/vertex/smoke.rs`.
 
 The permits go first. `model_call_permits` refers to the connection through
 `(org_id, connection_id)` with no delete action, so PostgreSQL refuses to delete

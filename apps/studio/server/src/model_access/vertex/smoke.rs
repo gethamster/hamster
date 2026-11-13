@@ -466,10 +466,39 @@ async fn postgres_brokered_revoked_connection_stays_revoked() -> anyhow::Result<
     outcome
 }
 
-/// The operator replacement in docs/native-vertex-models.md ("Replace an organization's
-/// Vertex connection"), applied to an organization whose selected Vertex row has a random id
-/// and permits (a connection enrolled by hand): the documented deletes, then the next call
-/// adds the derived connection and gets a permit for it.
+/// The SQL blocks of "Replace an organization's Vertex connection" in
+/// docs/native-vertex-models.md, read from the document itself: the read, the deletes and
+/// the confirmation, with `<org>` and `<tenant>` filled in.
+fn replacement_procedure(org: Uuid, tenant: &str) -> anyhow::Result<Vec<String>> {
+    let doc = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../docs/native-vertex-models.md"
+    ))?;
+    let section = doc
+        .split("\n## Replace an organization's Vertex connection\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## ").next())
+        .ok_or_else(|| anyhow::anyhow!("the replacement section is missing"))?;
+    Ok(section
+        .split("```sql\n")
+        .skip(1)
+        .filter_map(|block| block.split("```").next())
+        .map(|block| {
+            block
+                .replace("'<org>'", &format!("'{org}'"))
+                .replace("'<tenant>'", &format!("'{tenant}'"))
+        })
+        .collect())
+}
+/// Each statement of one documented block, in order.
+fn statements(block: &str) -> impl Iterator<Item = &str> {
+    block.split(';').map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// The operator replacement in docs/native-vertex-models.md, run as written, on an
+/// organization whose selected Vertex row has a random id and a permit (a connection
+/// enrolled by hand): the read shows exactly that row and its permit count, the deletes
+/// remove it, and the next call adds the derived connection, which the confirmation shows.
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_operator_replacement_yields_the_derived_connection() -> anyhow::Result<()> {
@@ -495,26 +524,76 @@ async fn postgres_operator_replacement_yields_the_derived_connection() -> anyhow
         let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
         assert_eq!(held, 1);
 
-        let mut tx = pool.begin().await?;
-        sqlx::query("DELETE FROM model_call_permits WHERE org_id = $1 AND connection_id IN (SELECT id FROM model_connections WHERE org_id = $1 AND tenant_id = $2 AND provider = 'google.vertex.chat')")
-            .bind(org).bind(&tenant).execute(&mut *tx).await?;
-        sqlx::query("DELETE FROM model_connections WHERE org_id = $1 AND tenant_id = $2 AND provider = 'google.vertex.chat'")
-            .bind(org).bind(&tenant).execute(&mut *tx).await?;
-        tx.commit().await?;
+        let [read, delete, confirm] = <[String; 3]>::try_from(replacement_procedure(org, &tenant)?)
+            .map_err(|blocks| anyhow::anyhow!("expected three SQL blocks, found {}", blocks.len()))?;
+        let (name, slug): (String, String) =
+            sqlx::query_as("SELECT name, slug FROM organizations WHERE id=$1")
+                .bind(org)
+                .fetch_one(&pool)
+                .await?;
+        let mut conn = pool.acquire().await?;
+        let mut shown = Vec::new();
+        for statement in statements(&read) {
+            shown = sqlx::raw_sql(statement).fetch_all(&mut *conn).await?;
+        }
+        let shown: Vec<_> = shown
+            .iter()
+            .map(|row| {
+                (
+                    row.get::<String, _>("name"),
+                    row.get::<String, _>("slug"),
+                    row.get::<String, _>("tenant_id"),
+                    row.get::<Uuid, _>("id"),
+                    row.get::<String, _>("provider"),
+                    row.get::<String, _>("ownership"),
+                    row.get::<String, _>("state"),
+                    row.get::<bool, _>("is_default"),
+                    row.get::<i64, _>("permits"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            vec![(
+                name,
+                slug,
+                tenant.clone(),
+                hand,
+                PROVIDER.to_owned(),
+                "platform".to_owned(),
+                "active".to_owned(),
+                true,
+                1
+            )],
+            "the read shows the hand-made row and its permit"
+        );
+        for statement in statements(&delete) {
+            sqlx::raw_sql(statement).execute(&mut *conn).await?;
+        }
+        drop(conn);
 
         let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
         assert_eq!(permit["connectionId"], json!(derived));
         assert_eq!(permit["connectionRevision"], 1);
-        let confirmed: (Uuid, i64, String, String, bool, Option<Uuid>) = sqlx::query_as(
-            "SELECT id, revision, ownership, state, is_default, authorized_by FROM model_connections WHERE org_id = $1 AND tenant_id = $2 AND provider = 'google.vertex.chat'",
-        )
-        .bind(org)
-        .bind(&tenant)
-        .fetch_one(&pool)
-        .await?;
+        let confirmed = sqlx::raw_sql(confirm.trim().trim_end_matches(';'))
+            .fetch_all(&pool)
+            .await?;
+        let confirmed: Vec<(Uuid, i64, String, String, bool, Option<Uuid>)> = confirmed
+            .iter()
+            .map(|row| {
+                (
+                    row.get("id"),
+                    row.get("revision"),
+                    row.get("ownership"),
+                    row.get("state"),
+                    row.get("is_default"),
+                    row.get("authorized_by"),
+                )
+            })
+            .collect();
         assert_eq!(
             confirmed,
-            (derived, 1, "platform".into(), "active".into(), true, None)
+            vec![(derived, 1, "platform".into(), "active".into(), true, None)]
         );
         let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
         assert_eq!(held, 1, "only the new call's permit");
