@@ -523,11 +523,13 @@ async fn settle<E: Effects>(
     }
 }
 
-/// The completion summary: the session's words, then as many of the `unattached` screenshot
-/// lines as fit in [`SUMMARY_BYTES`] and how many more there are, then where the work is.
-/// Where the work is comes last and is never cut: Studio takes the last pull request URL in
-/// the summary as the thread's. The words give way to the count of unattached screenshots,
-/// so a member always learns of every screenshot that was not attached.
+/// The completion summary: the session's words, then the `unattached` screenshot lines, then
+/// where the work is. Where the work is comes last and is never cut: Studio takes the last pull
+/// request URL in the summary as the thread's. The rest shares what [`SUMMARY_BYTES`] leaves:
+/// the words give way to the unattached block, which shows as many lines as fit and how many
+/// more there are; when the block does not fit, a count alone; when that does not fit either,
+/// nothing. So the unattached screenshots never make a summary too long that fits without them,
+/// and the minion's result lists them all (`unattachedScreenshots`).
 fn summary(report: &Report, unattached: &[String]) -> String {
     let places = report
         .repositories
@@ -552,17 +554,20 @@ fn summary(report: &Report, unattached: &[String]) -> String {
         format!("\n{places}")
     };
     let more = |count: usize| format!("\n- and {count} more");
-    let reserve = if unattached.is_empty() {
-        0
-    } else {
-        UNATTACHED.len() + more(unattached.len()).len()
+    let count = format!(
+        "\n\nScreenshots not attached to the thread: {}.",
+        unattached.len()
+    );
+    let lines = UNATTACHED.len() + more(unattached.len()).len();
+    let room = SUMMARY_BYTES.saturating_sub(places.len());
+    let reserve = match unattached.len() {
+        0 => 0,
+        _ if room >= lines => lines,
+        _ if room >= count.len() => count.len(),
+        _ => 0,
     };
-    let mut summary = cut(
-        report.summary.trim(),
-        SUMMARY_BYTES.saturating_sub(places.len() + reserve),
-    )
-    .to_owned();
-    if !unattached.is_empty() {
+    let mut summary = cut(report.summary.trim(), room - reserve).to_owned();
+    if reserve == lines {
         summary.push_str(UNATTACHED);
         for (shown, line) in unattached.iter().enumerate() {
             let after = unattached.len() - shown - 1;
@@ -576,6 +581,8 @@ fn summary(report: &Report, unattached: &[String]) -> String {
             summary.push('\n');
             summary.push_str(line);
         }
+    } else if reserve > 0 {
+        summary.push_str(&count);
     }
     summary.push_str(&places);
     summary
@@ -642,10 +649,27 @@ async fn attach<E: Effects>(
         .await;
         if let Err(error) = sent {
             let name = path.map_or_else(|| format!("screenshot {}", index + 1), str::to_owned);
-            unattached.push(format!("- {name}: {}", unattached_reason(&error)));
+            unattached.push(single_slashes(&format!(
+                "- {name}: {}",
+                unattached_reason(&error)
+            )));
         }
     }
     unattached
+}
+
+/// `line` with each run of slashes as one. Studio reads the thread's pull request from the
+/// completion summary with `https://github\.com/…/pull/N` (`team_work/completion.rs`
+/// `pull_requests`), which needs `//`; a path the session named means the same file with
+/// single slashes, so no unattached line can pass for a pull request.
+fn single_slashes(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    for c in line.chars() {
+        if !(c == '/' && out.ends_with('/')) {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Why a screenshot was not attached, in words for a member: Studio's own reason when Studio
@@ -1045,7 +1069,8 @@ async fn after<E: Effects>(
     let mut next = "The delivery is complete and published. Suspend with knowledge_files action suspend, then tell the member what was delivered in one or two sentences.".to_owned();
     if !unattached.is_empty() {
         next.push_str(
-            " Also tell them which screenshots were not attached, why, and where the files are.",
+            " Also tell them which screenshots were not attached, why, and where the files are: \
+             unattachedScreenshots lists each one.",
         );
     }
     let completion = effects
@@ -1055,7 +1080,14 @@ async fn after<E: Effects>(
         )
         .await;
     Ok(Step::Done(match completion {
-        Ok(_) => json!({"state":"completed","summary":summary,"validationRuns":runs,"next":next}),
+        Ok(_) => {
+            let mut done =
+                json!({"state":"completed","summary":summary,"validationRuns":runs,"next":next});
+            if !unattached.is_empty() {
+                done["unattachedScreenshots"] = json!(unattached);
+            }
+            done
+        }
         Err(error) => failed(
             format!("The checks passed, but System refused the completion: {error:#}"),
             "Resolve what it names, then call delivery_run again with the same operationId.",

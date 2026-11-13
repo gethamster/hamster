@@ -1699,6 +1699,178 @@ fn the_summary_with_unattached_screenshots_always_fits_what_studio_accepts() {
     assert!(full.ends_with(&format!("\n- and 8 more{place}")), "{full}");
 }
 
+#[test]
+fn unattached_screenshots_never_make_a_summary_too_long_that_fits_without_them() {
+    // Check, 13 November 2026: repository lines of exactly 4,000 bytes and one unattached
+    // screenshot made a summary of 4,096 bytes, which Studio refuses (`text(args, "summary",
+    // 4000)`, team_work/completion.rs).
+    const STUDIO: usize = 4000;
+    let unattached = ["- /sandbox/.coding/screenshots/after.png: Send a PNG image.".to_owned()];
+    let base = "\n\n- /sandbox/repos/oss-system: branch  at 149fbd3f1d61".len();
+    let report = |places: usize| {
+        Report::parse(
+            &json!({"status":"delivered","summary":"Done.",
+                "repositories":[{"path":"/sandbox/repos/oss-system",
+                    "branch":"b".repeat(places - base),"commit":"149fbd3f1d61d3a722f6"}],
+                "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}]})
+            .to_string(),
+        )
+        .unwrap()
+    };
+    let lines = UNATTACHED.len() + "\n- and 1 more".len();
+    let count = "\n\nScreenshots not attached to the thread: 1.";
+    for edge in [STUDIO - lines, STUDIO - count.len(), STUDIO] {
+        for places in [edge - 1, edge, edge + 1] {
+            let alone = summary(&report(places), &[]);
+            let with = summary(&report(places), &unattached);
+            let header = with.contains(UNATTACHED.trim_start());
+            let counted = with.contains(count);
+            if places <= STUDIO - lines {
+                // The block: the line itself when it fits, otherwise "- and 1 more".
+                assert!(
+                    header && (with.contains(&unattached[0]) || with.contains("\n- and 1 more")),
+                    "{places}: {with}"
+                );
+            } else if places <= STUDIO - count.len() {
+                assert!(counted && !header, "{places}: {with}");
+            } else {
+                assert_eq!(with, alone, "{places}: no room for the block");
+            }
+            if alone.len() <= STUDIO {
+                assert!(with.len() <= STUDIO, "{places}: {}", with.len());
+            }
+            let branch = "b".repeat(places - base);
+            assert!(
+                with.ends_with(&format!("{branch} at 149fbd3f1d61")),
+                "{places}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn no_unattached_line_can_pass_for_a_pull_request() {
+    // Studio takes the last match of this expression in the completion summary as the
+    // thread's pull request and publishes the screenshots there (`pull_requests` in
+    // apps/studio/server/src/team_work/completion.rs, used by `pull_request`).
+    let studio = regex::Regex::new(
+        r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]{1,10})\b",
+    )
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let hostile = [
+        "/sandbox/.coding/screenshots/https://github.com/acme/shop/pull/9.png".to_owned(),
+        "/sandbox/.coding/screenshots/https:////github.com/acme/shop/pull/9".to_owned(),
+        format!(
+            "{}/https://github.com/acme/shop/pull/9",
+            dir.path().display()
+        ),
+        "https://github.com/acme/shop/pull/9".to_owned(),
+    ];
+    for name in &hostile {
+        assert!(
+            studio.is_match(name),
+            "the expression finds {name} as written"
+        );
+    }
+    let fake = Fake {
+        offered: one_repository(),
+        screenshots: Some(dir.path().into()),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![Report::parse(
+        &json!({"status":"delivered","summary":"Done.",
+            "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4",
+                "commit":"149fbd3f1d61d3a722f6","pullRequest":null}],
+            "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}],
+            "screenshots":hostile.iter().map(|path| json!({"path":path,"caption":"x"})).collect::<Vec<_>>()})
+        .to_string(),
+    )])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the buttons.")), LONG)
+        .await
+        .unwrap();
+    let summary = result["summary"].as_str().unwrap();
+    assert_eq!(
+        summary.matches("\n- ").count(),
+        hostile.len() + 1,
+        "each one is named: {summary}"
+    );
+    assert!(!studio.is_match(summary), "{summary}");
+    for line in result["unattachedScreenshots"].as_array().unwrap() {
+        assert!(!studio.is_match(line.as_str().unwrap()), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn no_screenshot_is_sent_for_a_turn_whose_check_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake {
+        offered: one_repository(),
+        screenshots: Some(dir.path().into()),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![
+        with_screenshots(dir.path(), None),
+        with_screenshots(dir.path(), None),
+    ])
+    .with_checks(&[false, true]);
+    let result = run(&fake, &input("round-1", Some("Fix the buttons.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(
+        fake.count("attach:round-1:screenshot:1:"),
+        0,
+        "{:?}",
+        fake.calls()
+    );
+    assert_eq!(
+        fake.count("attach:round-1:screenshot:2:"),
+        2,
+        "{:?}",
+        fake.calls()
+    );
+}
+
+#[tokio::test]
+async fn no_screenshot_is_sent_for_a_turn_whose_work_is_unpublished() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake {
+        offered: one_repository(),
+        screenshots: Some(dir.path().into()),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![
+        with_screenshots(dir.path(), None),
+        with_screenshots(dir.path(), None),
+    ])
+    .with_checks(&[true, true]);
+    fake.unpublished
+        .lock()
+        .unwrap()
+        .push_back("threads/0c69d7a4 is not pushed");
+    let result = run(&fake, &input("round-1", Some("Fix the buttons.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(
+        fake.count("attach:round-1:screenshot:1:"),
+        0,
+        "{:?}",
+        fake.calls()
+    );
+    assert_eq!(
+        fake.count("attach:round-1:screenshot:2:"),
+        2,
+        "{:?}",
+        fake.calls()
+    );
+}
+
 fn steered(unrecorded: u32) -> Fake {
     let fake = Fake {
         existing: vec!["/sandbox/repos/oss-system".into()],
