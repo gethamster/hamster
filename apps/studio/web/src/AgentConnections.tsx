@@ -52,7 +52,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   // Why no list is loaded: the first load failed (Try again), or a read was refused and the list was dropped (no retry can pass; kept until a good load).
   const [loadError, setLoadError] = useState('');
   const [refusal, setRefusal] = useState('');
-  // Why a form's own submission failed (Create token, rename, Save projects), shown where main showed it.
+  // Why a form's own submission failed (Create token, rename, Save projects); shown under the header.
   const [formError, setFormError] = useState('');
   const listLoaded = useRef(false);
   const [copied, setCopied] = useState(false);
@@ -87,13 +87,13 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     return () => { mounted.current = false; controller.abort(); window.clearInterval(timer); };
   }, []);
 
-  /** Runs one change at a time. Its failure toasts, or goes to `fail` when the change is a form's own submission. */
-  async function act(operation: () => Promise<void>, fail?: (message: string) => void) {
+  /** Runs one change at a time. A button's failure toasts under its own `toastId`, which its success dismisses; without one it is a form's submission and fails at the form. */
+  async function act(operation: () => Promise<void>, toastId?: string) {
     if (mutating.current) return;
     mutating.current = true; ++loadGeneration.current;
     setBusy(true); setFormError('');
-    try { await operation(); toast.dismiss('agents:action'); }
-    catch (failure) { if (!fail) toast.error(userMessage(failure), { id: 'agents:action' }); else if (mounted.current) fail(userMessage(failure)); }
+    try { await operation(); if (toastId) toast.dismiss(toastId); }
+    catch (failure) { if (toastId) toast.error(userMessage(failure), { id: toastId }); else if (mounted.current) setFormError(userMessage(failure)); }
     finally { mutating.current = false; if (mounted.current) setBusy(false); }
   }
   async function refresh(signal?: AbortSignal) {
@@ -136,7 +136,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     if (!renaming || mutating.current) return;
     const next = renaming.label.trim();
     if (!next || next === connection.label) { setRenaming(null); return; }
-    void act(async () => { const { connection: accepted } = await renameAgentConnection(connection.id, next); if (mounted.current) { setRenaming(null); show(accepted); } await reload(); }, setFormError);
+    void act(async () => { const { connection: accepted } = await renameAgentConnection(connection.id, next); if (mounted.current) { setRenaming(null); show(accepted); } await reload(); });
   }
   function toggle(connection: AgentConnection, mode: RowMode) {
     setAccess(null); setRenaming(null); setFormError('');
@@ -145,11 +145,11 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     if (mode !== 'webhook') { setOpen({ id: connection.id, mode }); return; }
     // Open at full height with the saved webhook: no loading line and no growth after opening.
     const id = connection.id;
-    prefetchWebhook(id).then(webhook => { if (mounted.current) setOpen(current => current?.id === id && current.mode === 'webhook' ? current : { id, mode, webhook }); })
+    prefetchWebhook(id).then(webhook => { toast.dismiss('agents:open-webhook'); if (mounted.current) setOpen(current => current?.id === id && current.mode === 'webhook' ? current : { id, mode, webhook }); })
       .catch(failure => {
         webhooks.current.delete(id);
         // The panel never opened, so even a refusal leaves the list and only toasts.
-        if (mounted.current) toast.error(userMessage(failure), { id: 'agents:action' });
+        if (mounted.current) toast.error(userMessage(failure), { id: 'agents:open-webhook' });
       });
   }
   function prefetchWebhook(id: string) {
@@ -186,7 +186,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
               .catch(failure => { throw new Error(`Couldn't change the projects of ${connection.label}: ${userMessage(failure)}`); });
             if (mounted.current) { close(); show(accepted); }
             await reload();
-          }, setFormError)}>Save projects</Button>
+          })}>Save projects</Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={close}>Cancel</Button>
         </div>
       </section>;
@@ -198,12 +198,12 @@ export function AgentConnections({ orgId }: { orgId: string }) {
         catch (failure) { throw new Error(`Couldn't revoke ${connection.label}: ${userMessage(failure)}`); }
         if (mounted.current) { close(); show({ ...connection, status: 'revoked' }); }
         await reload();
-      })} />;
+      }, 'agents:revoke')} />;
     return <section aria-label="Replace token" className="grid gap-3 text-sm" onKeyDown={onKeyDown}>
       <h3 className="font-medium">Replace token</h3>
       <p className="text-muted-foreground">Studio creates a new token. The current token stops working immediately. Put the new token in your agent. The webhook stays.</p>
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" disabled={busy} onClick={() => void act(async () => { setProvider('other'); await saveAccess(() => reconnectAgentAccess(connection.id)); })}>Replace token</Button>
+        <Button size="sm" disabled={busy} onClick={() => void act(async () => { setProvider('other'); await saveAccess(() => reconnectAgentAccess(connection.id)); }, 'agents:replace-token')}>Replace token</Button>
         <Button size="sm" variant="ghost" autoFocus disabled={busy} onClick={close}>Cancel</Button>
       </div>
     </section>;
@@ -223,8 +223,8 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   const tokenBlock = access && <div role="group" aria-label="New access token" className="grid grid-cols-1 gap-3">
     <SettingsRow label="Token" control={
       <Button variant="outline" size="sm" className="max-w-full gap-2 font-mono" disabled={busy} aria-label={copied ? 'Token copied' : 'Copy token'} title={copied ? 'Copied' : 'Copy token'} onClick={() => void act(async () => {
-        try { await navigator.clipboard.writeText(access.token); if (mounted.current) setCopied(true); }
-        catch { if (mounted.current) setTokenShown(true); toast.error('Studio cannot copy the token. Select the token and copy it.', { id: 'agents:copy' }); }
+        try { await navigator.clipboard.writeText(access.token); toast.dismiss('agents:copy-token'); if (mounted.current) setCopied(true); }
+        catch { if (mounted.current) setTokenShown(true); toast.error('Studio cannot copy the token. Select the token and copy it.', { id: 'agents:copy-token' }); }
       })}><code className="min-w-0 truncate select-all">{tokenShown ? access.token : '•'.repeat(32)}</code>{copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</Button>} />
     <p className="text-muted-foreground">Copy the token now. Studio shows the token only one time.</p>
     <div className="grid gap-2">
@@ -249,8 +249,8 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       {!data.mcpUrl ? <SettingsStatus label="Agent connections" description="Not configured" /> : <div className="grid grid-cols-1 gap-4 text-sm">
         <DividedList as="div" card><SettingsRow label="MCP server" control={
           <Button variant="outline" size="sm" className="max-w-full gap-2 font-mono" aria-label={copiedUrl ? 'MCP server copied' : 'Copy MCP server'} title={copiedUrl ? 'Copied' : 'Copy MCP server'} onClick={async () => {
-            try { await navigator.clipboard.writeText(data.mcpUrl!); if (mounted.current) setCopiedUrl(true); }
-            catch { toast.error('Studio cannot copy the MCP server address. Select the address and copy it.', { id: 'agents:copy' }); }
+            try { await navigator.clipboard.writeText(data.mcpUrl!); toast.dismiss('agents:copy-address'); if (mounted.current) setCopiedUrl(true); }
+            catch { toast.error('Studio cannot copy the MCP server address. Select the address and copy it.', { id: 'agents:copy-address' }); }
           }}><code className="min-w-0 truncate">{data.mcpUrl}</code>{copiedUrl ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</Button>
         } /></DividedList>
         {adding && <div role="group" aria-label="Connect agent" className={formClass}>
@@ -261,7 +261,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
             <Choice label="Project" items={projects} value={project?.id ?? ''} disabled={busy || !projects.length} empty={!projects.length ? 'No authorized projects' : undefined} onValueChange={setProjectId} />
             {project && projects.length > 1 && <ProjectChecks projects={projects.filter(item => item.id !== project.id)} value={alsoNew.filter(id => id !== project.id)} disabled={busy} onChange={setAlsoNew} />}
             <p className="text-muted-foreground">The agent uses your permissions in each project you select. It works in the first project unless it names another.</p>
-            <Button className="justify-self-start" disabled={busy || !project || !label.trim()} onClick={() => { if (project) void act(() => saveAccess(() => createAgentAccess(project.id, alsoNew.filter(id => id !== project.id), provider, label.trim())), setFormError); }}>Create token</Button>
+            <Button className="justify-self-start" disabled={busy || !project || !label.trim()} onClick={() => { if (project) void act(() => saveAccess(() => createAgentAccess(project.id, alsoNew.filter(id => id !== project.id), provider, label.trim()))); }}>Create token</Button>
           </>)}
           {tokenBlock}
         </div>}

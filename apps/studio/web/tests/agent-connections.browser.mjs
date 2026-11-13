@@ -7,7 +7,7 @@ import { createServer } from 'vite';
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
-const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+const page = await browser.newPage({ viewport: { width: 1280, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'] });
 page.setDefaultTimeout(15000);
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
@@ -37,7 +37,11 @@ await page.route('**/auth/session', route => reply(route, {
   organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }],
   projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project', canManageAccess: true }],
 }));
-await page.route('**/api/v1/agent-connections', route => reply(route, list.body, list.status));
+await page.route('**/api/v1/agent-connections', route => {
+  if (route.request().method() !== 'POST') return reply(route, list.body, list.status);
+  list = { status: 403, body: { error: 'You no longer have access to these agent connections.' } };
+  return reply(route, { connection: { ...connection, id: 'agent-2', label: 'Bot', status: 'pending' }, token: 'agent-token-1' });
+});
 await page.route('**/api/v1/agent-connections/agent-1', route => route.request().method() === 'DELETE' ? reply(route, revokeReply.body, revokeReply.status) : reply(route, {}));
 await page.route('**/api/v1/agent-connections/agent-1/webhook', route => route.request().method() === 'PUT' ? reply(route, webhookSave.body, webhookSave.status)
   : route.request().method() === 'DELETE' ? reply(route, { error: 'Fixture webhook remove failure' }, 409) : reply(route, webhookRead.body, webhookRead.status));
@@ -76,9 +80,17 @@ try {
   revokeReply = { status: 409, body: { error: 'Fixture revoke failure' } };
   await agents.getByRole('button', { name: 'Revoke', exact: true }).click();
   await page.getByRole('region', { name: 'Revoke Fixture agent', exact: true }).getByRole('button', { name: 'Revoke access', exact: true }).click();
-  await toastWith(page, 'Couldn\'t revoke Fixture agent: Fixture revoke failure').waitFor();
+  const revokeFailed = toastWith(page, 'Couldn\'t revoke Fixture agent: Fixture revoke failure');
+  await revokeFailed.waitFor();
   assert.equal(await alertWith('Fixture revoke failure').count(), 0, 'A failed revoke leaves no inline alert.');
-  await page.getByRole('region', { name: 'Revoke Fixture agent', exact: true }).getByRole('button', { name: 'Cancel', exact: true }).click();
+
+  // A later successful revoke dismisses that error at once: with the clock held, the toast's own 4 s cannot have run out.
+  revokeReply = { status: 200, body: {} };
+  const reloadedAfterRevoke = responded(listPath, 200);
+  await page.getByRole('region', { name: 'Revoke Fixture agent', exact: true }).getByRole('button', { name: 'Revoke access', exact: true }).click();
+  await reloadedAfterRevoke;
+  await revokeFailed.and(page.locator('[data-removed="true"]')).waitFor({ state: 'attached' });
+  await row.waitFor();
 
   // Opening the webhook reads it first: a failed read, even a refusal, toasts; the panel stays closed and the list stays.
   const webhook = page.getByRole('group', { name: 'Event webhook', exact: true });
@@ -135,6 +147,21 @@ try {
   await failedAfterRefusal;
   await settle();
   assert.equal(await alertWith('You no longer have access to these agent connections.').count(), 1, 'A later failure keeps the refusal.');
+
+  // A once-shown token stays beside a refusal of the reload after Create token, and still copies.
+  list = { status: 200, body: listed };
+  await poll();
+  await row.waitFor();
+  await agents.getByRole('button', { name: 'Connect agent', exact: true }).click();
+  await agents.getByLabel('Name', { exact: true }).fill('Bot');
+  await agents.getByRole('button', { name: 'Create token', exact: true }).click();
+  await agents.getByRole('alert').filter({ hasText: 'You no longer have access to these agent connections.' }).waitFor();
+  const token = agents.getByRole('group', { name: 'New access token', exact: true });
+  assert.equal(await token.isVisible(), true, 'The token stays beside the refusal.');
+  assert.equal(await token.getByText(listed.mcpUrl, { exact: true }).isVisible(), true, 'Its address stays with it.');
+  await token.getByRole('button', { name: 'Copy token', exact: true }).click();
+  await token.getByRole('button', { name: 'Token copied', exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'agent-token-1');
 
   // Connection requests: a failed revoke toasts; a failed reload keeps the list; a refused reload replaces it.
   await page.goto(`${server.resolvedUrls.local[0]}tests/connection-requests.html`);

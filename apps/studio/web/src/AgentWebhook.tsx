@@ -29,11 +29,11 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
   const [error, setError] = useState('');
   const [removing, setRemoving] = useState(false);
 
-  /** As in AgentConnections: a failure toasts, or goes to `fail` when it is the form's own submission. */
-  async function act(operation: () => Promise<void>, fail?: (message: string) => void) {
+  /** As in AgentConnections: a button's failure toasts under its own `toastId`, which its success dismisses; without one it fails at the form. */
+  async function act(operation: () => Promise<void>, toastId?: string) {
     setBusy(true); setError('');
-    try { await operation(); toast.dismiss('agent-webhook:action'); }
-    catch (failure) { if (fail) fail(userMessage(failure)); else toast.error(userMessage(failure), { id: 'agent-webhook:action' }); }
+    try { await operation(); if (toastId) toast.dismiss(toastId); }
+    catch (failure) { if (toastId) toast.error(userMessage(failure), { id: toastId }); else setError(userMessage(failure)); }
     finally { setBusy(false); }
   }
   const toggle = (value: WebhookEvent) => setEvents(chosen => chosen.includes(value) ? chosen.filter(item => item !== value) : [...chosen, value]);
@@ -42,7 +42,7 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
 
   return <form role="group" aria-label="Event webhook" className={formClass} onSubmit={event => {
     event.preventDefault();
-    void act(async () => { setCurrent((await saveAgentWebhook(connectionId, url.trim(), authorization.trim(), events)).webhook); setUrl(''); setAuthorization(''); }, setError);
+    void act(async () => { setCurrent((await saveAgentWebhook(connectionId, url.trim(), authorization.trim(), events)).webhook); setUrl(''); setAuthorization(''); });
   }}>
     <p className="text-muted-foreground">Studio sends an event here when work needs you or makes progress. Use this for agents that cannot subscribe, such as a Grok routine.</p>
     {current && <p role="status">Sending {current.events.join(', ')} to <code>{current.host}</code>{current.authorization ? ' with an Authorization header' : ''}.</p>}
@@ -61,6 +61,6 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
       <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={onClose}>Close</Button>
     </div>
     {current && removing && <ConfirmInline label="Remove webhook" message={`Remove the webhook to ${current.host}? Studio stops sending events there. You cannot undo this.`} confirmLabel="Remove webhook" busy={busy}
-      onConfirm={() => void act(async () => { await removeAgentWebhook(connectionId); setCurrent(null); setRemoving(false); })} onCancel={() => setRemoving(false)} />}
+      onConfirm={() => void act(async () => { await removeAgentWebhook(connectionId); setCurrent(null); setRemoving(false); }, 'agent-webhook:remove')} onCancel={() => setRemoving(false)} />}
   </form>;
 }

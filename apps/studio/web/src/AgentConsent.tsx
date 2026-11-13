@@ -68,7 +68,7 @@ export function AgentConsent() {
       window.location.assign(result.redirectUrl);
     } catch (failure) {
       const message = userMessage(failure, 'Studio couldn’t connect the agent. Try again.');
-      if (approve) setError(message); else toast.error(message, { id: 'agent-consent:connect' }); setBusy(false);
+      if (approve) setError(message); else toast.error(message, { id: 'agent-consent:cancel' }); setBusy(false);
     }
   }
   // An organization admin with no project creates the one this agent connects to.
