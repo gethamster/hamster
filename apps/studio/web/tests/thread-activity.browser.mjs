@@ -3,7 +3,6 @@ import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { activeLabel, createActivityFixture, evidence, staleSuffix, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
 
-const detailOnly = process.argv.includes('--detail-only');
 const fixture = await createActivityFixture();
 let browser;
 const errors = [];
@@ -104,145 +103,143 @@ try {
   await evidence(page, 'completed.png');
   console.log('PASS active -> completed: both surfaces remove their marks and say Execution complete.');
 
-  if (!detailOnly) {
-    // Even a later-dated active response cannot resurrect an execution that already ended.
-    await refresh({ kind: 'active' });
-    await expectActivity(false, 'Execution complete');
-    console.log('PASS terminal memory: a stale active snapshot for the same execution does not reanimate.');
+  // Even a later-dated active response cannot resurrect an execution that already ended.
+  await refresh({ kind: 'active' });
+  await expectActivity(false, 'Execution complete');
+  console.log('PASS terminal memory: a stale active snapshot for the same execution does not reanimate.');
 
-    await mount({ kind: 'terminal', reason: 'failed', state: 'failed', stage: 'Execution failed', progress: '' });
-    await expectActivity(false, 'Execution failed');
-    // A viewer explicitly asks for a retry; its command response is a fresh observation of a new execution.
-    generation++;
-    const retry = snapshot();
-    fixture.command(retry);
-    fixture.hold();
-    const beforeCommand = fixture.commands.length;
-    await page.getByRole('combobox', { name: 'Message the thread' }).fill('Retry this work in a new execution.');
-    await page.getByRole('button', { name: 'Send message' }).click();
-    await until(() => fixture.commands.length > beforeCommand, 'The retry request uses the actual App command path');
-    assert.equal(fixture.commands.at(-1).action, 'message');
-    await page.locator('.detail-pane').getByText(retry.messages.at(-1).text, { exact: true }).waitFor();
-    await expectActivity(true, activeLabel);
-    fixture.release();
-    console.log('PASS explicit retry: a command response with a new execution identity can animate.');
+  await mount({ kind: 'terminal', reason: 'failed', state: 'failed', stage: 'Execution failed', progress: '' });
+  await expectActivity(false, 'Execution failed');
+  // A viewer explicitly asks for a retry; its command response is a fresh observation of a new execution.
+  generation++;
+  const retry = snapshot();
+  fixture.command(retry);
+  fixture.hold();
+  const beforeCommand = fixture.commands.length;
+  await page.getByRole('combobox', { name: 'Message the thread' }).fill('Retry this work in a new execution.');
+  await page.getByRole('button', { name: 'Send message' }).click();
+  await until(() => fixture.commands.length > beforeCommand, 'The retry request uses the actual App command path');
+  assert.equal(fixture.commands.at(-1).action, 'message');
+  await page.locator('.detail-pane').getByText(retry.messages.at(-1).text, { exact: true }).waitFor();
+  await expectActivity(true, activeLabel);
+  fixture.release();
+  console.log('PASS explicit retry: a command response with a new execution identity can animate.');
 
-    const outcomes = [
-      { name: 'failed', options: { kind: 'terminal', reason: 'failed', state: 'failed', stage: 'Execution failed', progress: '' }, label: 'Execution failed' },
-      { name: 'stopped', options: { kind: 'terminal', reason: 'stopped', state: 'stopped', stage: 'Execution stopped', progress: '' }, label: 'Execution stopped' },
-      { name: 'merged', options: { kind: 'terminal', reason: 'merged', state: 'failed', stage: 'Merged', progress: '' }, label: 'Merged' },
-      { name: 'waiting', options: { kind: 'waiting', reason: 'question', state: 'waiting', stage: 'Waiting for your answer', progress: '' }, label: 'Waiting for your answer' },
-      { name: 'parked-other-person', options: { kind: 'waiting', reason: 'question', state: 'waiting', attentionState: 'Working', stage: 'Waiting for an answer', progress: '' }, label: 'Waiting for an answer' },
-      { name: 'failed-turn-with-progress-heading', options: { kind: 'waiting', reason: 'failed_turn', state: 'running', attentionState: 'Working', stage: 'Execution in progress', progress: 'Editing files' }, label: 'Execution needs attention' },
-      { name: 'ready-with-progress-heading', options: { kind: 'waiting', reason: 'ready', state: 'ready', attentionState: 'Working', stage: 'Execution in progress', progress: 'Editing files' }, label: 'Waiting for a message' },
-      { name: 'suspended', options: { kind: 'asleep', reason: 'suspended', state: 'running', workspace: { phase: 'suspended' } }, label: 'Paused' },
-    ];
-    for (const { name, options, label } of outcomes) {
-      await mount();
-      await expectActivity(true, activeLabel);
-      const observed = await refresh(options);
-      if (name === 'merged') {
-        assert.equal(observed.teamWork.state, 'failed');
-        assert.equal(observed.teamWork.attention.state, 'Done');
-        assert.equal(observed.teamWork.attention.stage, 'Merged');
-      }
-      if (name.endsWith('-with-progress-heading')) {
-        assert.equal(observed.teamWork.state, options.state);
-        assert.equal(observed.teamWork.attention.state, 'Working');
-        assert.equal(observed.teamWork.attention.stage, 'Execution in progress');
-        assert.equal(observed.teamWork.progress, 'Editing files');
-        assert.equal(observed.teamWork.activity.kind, 'waiting');
-        assert.equal(observed.teamWork.activity.reason, options.reason);
-      }
-      await expectActivity(false, label);
-      console.log(`PASS active -> ${name}: correct static label and no mark above the composer.`);
-    }
-
-    await mount({ kind: 'terminal', reason: 'completed', state: 'completed', stage: 'Execution complete', progress: '' });
-    await expectActivity(false, 'Execution complete');
-    console.log('PASS terminal-at-mount: both surfaces are static on their first successful observation.');
-
+  const outcomes = [
+    { name: 'failed', options: { kind: 'terminal', reason: 'failed', state: 'failed', stage: 'Execution failed', progress: '' }, label: 'Execution failed' },
+    { name: 'stopped', options: { kind: 'terminal', reason: 'stopped', state: 'stopped', stage: 'Execution stopped', progress: '' }, label: 'Execution stopped' },
+    { name: 'merged', options: { kind: 'terminal', reason: 'merged', state: 'failed', stage: 'Merged', progress: '' }, label: 'Merged' },
+    { name: 'waiting', options: { kind: 'waiting', reason: 'question', state: 'waiting', stage: 'Waiting for your answer', progress: '' }, label: 'Waiting for your answer' },
+    { name: 'parked-other-person', options: { kind: 'waiting', reason: 'question', state: 'waiting', attentionState: 'Working', stage: 'Waiting for an answer', progress: '' }, label: 'Waiting for an answer' },
+    { name: 'failed-turn-with-progress-heading', options: { kind: 'waiting', reason: 'failed_turn', state: 'running', attentionState: 'Working', stage: 'Execution in progress', progress: 'Editing files' }, label: 'Execution needs attention' },
+    { name: 'ready-with-progress-heading', options: { kind: 'waiting', reason: 'ready', state: 'ready', attentionState: 'Working', stage: 'Execution in progress', progress: 'Editing files' }, label: 'Waiting for a message' },
+    { name: 'suspended', options: { kind: 'asleep', reason: 'suspended', state: 'running', workspace: { phase: 'suspended' } }, label: 'Paused' },
+  ];
+  for (const { name, options, label } of outcomes) {
     await mount();
     await expectActivity(true, activeLabel);
-    for (const status of [401, 403, 404, 500, 'network']) {
-      const before = fixture.reads.detail;
-      fixture.fail(status);
-      await until(() => fixture.reads.detail > before, `App attempts the ${status} detail refresh`);
-      await expectActivity(false, activeLabel + staleSuffix);
-      console.log(`PASS refresh failure ${status}: retained label gains stale suffix and both marks disappear.`);
-      await refresh({});
-      await expectActivity(true, activeLabel);
-      console.log(`PASS recovery after ${status}: a fresh successful read restores both active marks.`);
+    const observed = await refresh(options);
+    if (name === 'merged') {
+      assert.equal(observed.teamWork.state, 'failed');
+      assert.equal(observed.teamWork.attention.state, 'Done');
+      assert.equal(observed.teamWork.attention.stage, 'Merged');
     }
-
-    // Reopen the same detail without remounting App: its observation is judged by its own age, not by
-    // the navigation. Inside the limit it keeps its state and mark while the reopening read is held.
-    await page.evaluate(() => { window.location.hash = ''; });
-    await page.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
-    fixture.hold();
-    const beforeReopen = fixture.reads.detail;
-    await page.getByRole('button', { name: new RegExp(`^${title}`) }).click();
-    await until(() => fixture.reads.detail > beforeReopen, 'Reopening the detail starts a fresh read');
-    await page.getByText('Thread detail loaded', { exact: true }).first().waitFor();
-    await expectActivity(true, activeLabel);
-    await page.waitForTimeout(150);
-    await expectActivity(true, activeLabel);
-    fixture.release();
-    await expectActivity(true, activeLabel);
-    console.log('PASS reopen: a recent observation keeps its state across navigation while the new read is held.');
-
-    // A wake starts a read at once and changes nothing else: an observation inside the limit stays fresh.
-    fixture.hold();
-    const beforeFocus = fixture.reads.detail;
-    await page.evaluate(() => {
-      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
-      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
-      document.dispatchEvent(new Event('visibilitychange'));
-      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
-      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
-      document.dispatchEvent(new Event('visibilitychange'));
-      window.dispatchEvent(new Event('focus'));
-    });
-    await until(() => fixture.reads.detail > beforeFocus, 'A wake starts a real App detail read at once');
-    await page.waitForTimeout(150);
-    await expectActivity(true, activeLabel);
-    fixture.release();
-    await expectActivity(true, activeLabel);
-    // A return after longer than the limit is out of date by its age until the read it starts answers.
-    fixture.hold();
-    await page.evaluate(() => {
-      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
-      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
-      document.dispatchEvent(new Event('visibilitychange'));
-    });
-    await page.waitForTimeout(15500);
-    const beforeWake = fixture.reads.detail;
-    await page.evaluate(() => {
-      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
-      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
-      document.dispatchEvent(new Event('visibilitychange'));
-      window.dispatchEvent(new Event('focus'));
-    });
-    await until(() => fixture.reads.detail > beforeWake, 'Tab wake starts a fresh real App detail read');
-    await expectActivity(false, activeLabel + staleSuffix);
-    fixture.release();
-    await expectActivity(true, activeLabel);
-    await page.evaluate(() => {
-      delete document.visibilityState;
-      delete document.hidden;
-    });
-    console.log('PASS wake: a fresh observation keeps its mark across a wake; a long absence is out of date until the read answers.');
-
-    fixture.hold();
-    await page.waitForTimeout(15500);
-    await expectActivity(false, activeLabel + staleSuffix);
-    fixture.release();
-    await expectActivity(true, activeLabel);
-    console.log('PASS freshness expiry: a pending refresh cannot keep an old active observation animated.');
+    if (name.endsWith('-with-progress-heading')) {
+      assert.equal(observed.teamWork.state, options.state);
+      assert.equal(observed.teamWork.attention.state, 'Working');
+      assert.equal(observed.teamWork.attention.stage, 'Execution in progress');
+      assert.equal(observed.teamWork.progress, 'Editing files');
+      assert.equal(observed.teamWork.activity.kind, 'waiting');
+      assert.equal(observed.teamWork.activity.reason, options.reason);
+    }
+    await expectActivity(false, label);
+    console.log(`PASS active -> ${name}: correct static label and no mark above the composer.`);
   }
 
+  await mount({ kind: 'terminal', reason: 'completed', state: 'completed', stage: 'Execution complete', progress: '' });
+  await expectActivity(false, 'Execution complete');
+  console.log('PASS terminal-at-mount: both surfaces are static on their first successful observation.');
+
+  await mount();
+  await expectActivity(true, activeLabel);
+  for (const status of [401, 403, 404, 500, 'network']) {
+    const before = fixture.reads.detail;
+    fixture.fail(status);
+    await until(() => fixture.reads.detail > before, `App attempts the ${status} detail refresh`);
+    await expectActivity(false, activeLabel + staleSuffix);
+    console.log(`PASS refresh failure ${status}: retained label gains stale suffix and both marks disappear.`);
+    await refresh({});
+    await expectActivity(true, activeLabel);
+    console.log(`PASS recovery after ${status}: a fresh successful read restores both active marks.`);
+  }
+
+  // Reopen the same detail without remounting App: its observation is judged by its own age, not by
+  // the navigation. Inside the limit it keeps its state and mark while the reopening read is held.
+  await page.evaluate(() => { window.location.hash = ''; });
+  await page.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
+  fixture.hold();
+  const beforeReopen = fixture.reads.detail;
+  await page.getByRole('button', { name: new RegExp(`^${title}`) }).click();
+  await until(() => fixture.reads.detail > beforeReopen, 'Reopening the detail starts a fresh read');
+  await page.getByText('Thread detail loaded', { exact: true }).first().waitFor();
+  await expectActivity(true, activeLabel);
+  await page.waitForTimeout(150);
+  await expectActivity(true, activeLabel);
+  fixture.release();
+  await expectActivity(true, activeLabel);
+  console.log('PASS reopen: a recent observation keeps its state across navigation while the new read is held.');
+
+  // A wake starts a read at once and changes nothing else: an observation inside the limit stays fresh.
+  fixture.hold();
+  const beforeFocus = fixture.reads.detail;
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  await until(() => fixture.reads.detail > beforeFocus, 'A wake starts a real App detail read at once');
+  await page.waitForTimeout(150);
+  await expectActivity(true, activeLabel);
+  fixture.release();
+  await expectActivity(true, activeLabel);
+  // A return after longer than the limit is out of date by its age until the read it starts answers.
+  fixture.hold();
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.waitForTimeout(15500);
+  const beforeWake = fixture.reads.detail;
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  await until(() => fixture.reads.detail > beforeWake, 'Tab wake starts a fresh real App detail read');
+  await expectActivity(false, activeLabel + staleSuffix);
+  fixture.release();
+  await expectActivity(true, activeLabel);
+  await page.evaluate(() => {
+    delete document.visibilityState;
+    delete document.hidden;
+  });
+  console.log('PASS wake: a fresh observation keeps its mark across a wake; a long absence is out of date until the read answers.');
+
+  fixture.hold();
+  await page.waitForTimeout(15500);
+  await expectActivity(false, activeLabel + staleSuffix);
+  fixture.release();
+  await expectActivity(true, activeLabel);
+  console.log('PASS freshness expiry: a pending refresh cannot keep an old active observation animated.');
+
   assert.deepEqual(errors, [], 'No App page errors');
-  console.log(`PASS thread activity ${detailOnly ? 'detail baseline mode' : 'D1 scenarios'}`);
+  console.log('PASS thread detail activity: fresh, terminal, failed, waiting, wake and expiry states');
 } finally {
   try { await browser?.close(); } finally { await fixture.close(); }
 }

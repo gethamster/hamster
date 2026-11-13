@@ -426,7 +426,7 @@ try {
     assert.equal(await surface.locator('[role="status"], [aria-live]').count(), 0, 'List rows are not live regions');
   }
   assert.deepEqual(errors, [], 'No App page errors');
-  console.log(`PASS list activity D2 scenarios`);
+  console.log('PASS thread list activity: row freshness, terminal facts, wake, paging and live regions');
 } finally {
   try { await browser?.close(); } finally { await fixture.close(); }
 }
