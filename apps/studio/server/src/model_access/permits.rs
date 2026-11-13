@@ -235,8 +235,10 @@ pub(crate) fn reserve_output(remaining: i64, max_tokens: i64) -> i64 {
 /// Vertex's: its framed need, but at most the larger of a third of the conversation's
 /// output window (`window`, its `max_output_bytes`) and what `reserve_output` would
 /// reserve. Always within what the budgets have left. So `⌊window / r⌋` such calls of
-/// reservation `r` fit at once: three when the Vertex rule for the call is at most a third
-/// of the window, and one when the Vertex rule reaches the window, as for Vertex itself.
+/// reservation `r` fit at once: at least three when the Vertex rule for the call is at
+/// most a third of the window (exactly three when the framed need is at least a third,
+/// more when it is smaller), fewer when the Vertex rule is above a third, and one when it
+/// reaches the window, as for Vertex itself.
 /// The broker stops a stream that outgrows its reservation.
 fn reserve_framed_output(
     remaining: i64,
