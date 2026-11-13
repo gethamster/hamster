@@ -235,15 +235,17 @@ try{
   assert.equal(await feed.locator('form.vocabulary-correct').getAttribute('aria-describedby'),await correctAlert.getAttribute('id'));
   await feed.getByRole('button',{name:'Cancel',exact:true}).click();
   actionStatus=200;
-  // A reload that fails after a successful action keeps the feed, shows the change from the action's response,
+  // A reload that fails after a successful action keeps the feed exactly as it was,
   // and a toast says the feed may be out of date.
   await page.waitForFunction(()=>![...document.querySelectorAll('[data-sonner-toast]')].some(toast=>toast.textContent.includes('Studio is temporarily unavailable')));
   feedStatus=503;
+  const entriesBefore=await feed.getByRole('listitem').count();
   const failedReload=page.waitForResponse(response=>response.url().includes('/vocabulary/changes')&&response.status()===503);
   await notATerm.click();
   await failedReload;
   await toastWith('Studio is temporarily unavailable (503). Try again in a few minutes.').waitFor();
-  assert.ok(await feed.getByRole('button',{name:'Owner marked as not a term Project',exact:true}).isVisible(),'the action shows its change without the reload');
+  assert.equal(await feed.getByRole('listitem').count(),entriesBefore,'a failed reload adds no entry the server did not return');
+  assert.equal(await feed.getByRole('button',{name:'Owner marked as not a term Project',exact:true}).count(),0,'the client makes no feed entry of its own');
   assert.ok(await feedItem.isVisible(),'a failed reload keeps the feed on screen');
   assert.equal(await feed.getByRole('status').filter({hasText:'Learning is on.'}).count(),1);
   assert.equal(await page.getByRole('alert').count(),0,'a failed reload with the feed on screen replaces nothing');

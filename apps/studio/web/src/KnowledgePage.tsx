@@ -156,6 +156,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
       setRationale("");
       // The server's standing for a decision (okf.rs `standing`): rejected and retired documents are historical.
       const revision = decided.revision ?? view.revision;
+      // The action is the decision the server just confirmed, so this standing is the one it accepted.
       client.setQueryData(documentOptions(view.document.id).queryKey, { ...view, revision, head: revision, document: { ...view.document, revision, standing: action === "accept" ? "accepted" as const : "historical" as const } });
       if (current.current.active && current.current.route === route) open(view.document.id);
       await refresh();

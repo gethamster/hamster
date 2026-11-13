@@ -29,20 +29,20 @@ export function KnowledgeEditor({ projectId, onCreated, onClose }: { projectId: 
 
   async function importFile(selected: File) {
     setError("");
-    if (!/\.(md|markdown|txt)$/i.test(selected.name)) { setError("Choose a Markdown or text document."); return; }
-    if (selected.size > maxBytes) { setError("Choose a document smaller than 256 KB."); return; }
-    let bytes: ArrayBuffer;
-    try { bytes = await selected.arrayBuffer(); }
-    catch (failure) { if (alive.current) setError(userMessage(failure)); return; }
-    let text: string;
-    try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
-    catch { if (alive.current) setError("Save the file as UTF-8 and try again."); return; }
-    if (!alive.current) return;
-    setTitle(selected.name.replace(/\.(md|markdown|txt)$/i, "").slice(0, 200));
-    const normalized = text.replace(/\r\n/g, "\n");
-    const { body } = splitFrontmatter(normalized);
-    setMetadata(normalized.slice(0, normalized.length - body.length));
-    setContent(body);
+    try {
+      if (!/\.(md|markdown|txt)$/i.test(selected.name)) throw new Error("Choose a Markdown or text document.");
+      if (selected.size > maxBytes) throw new Error("Choose a document smaller than 256 KB.");
+      const bytes = await selected.arrayBuffer();
+      let text: string;
+      try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+      catch { throw new Error("Save the file as UTF-8 and try again."); }
+      if (!alive.current) return;
+      setTitle(selected.name.replace(/\.(md|markdown|txt)$/i, "").slice(0, 200));
+      const normalized = text.replace(/\r\n/g, "\n");
+      const { body } = splitFrontmatter(normalized);
+      setMetadata(normalized.slice(0, normalized.length - body.length));
+      setContent(body);
+    } catch (failure) { if (alive.current) setError(userMessage(failure)); }
   }
 
   async function create() {
