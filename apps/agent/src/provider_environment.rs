@@ -19,6 +19,7 @@ const TOKEN_KEYS: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "SYSTEM_CODEX_ACCESS_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN",
+    "CURSOR_AUTH_TOKEN",
 ];
 const GITHUB_TOKEN_KEYS: &[&str] = &["GITHUB_INSTALLATION_TOKEN", "GITHUB_USER_TOKEN"];
 const ACCOUNT_KEY: &str = "CODEX_ACCOUNT_ID";
@@ -199,6 +200,10 @@ mod tests {
                 "CLAUDE_CODE_OAUTH_TOKEN".into(),
                 "openshell:resolve:env:v2_CLAUDE_CODE_OAUTH_TOKEN".into(),
             ),
+            (
+                "CURSOR_AUTH_TOKEN".into(),
+                "openshell:resolve:env:v2_CURSOR_AUTH_TOKEN".into(),
+            ),
         ]);
         write(&path, &replacement).unwrap();
         // A subscription connected after boot reaches coding sessions through the snapshot.
@@ -207,6 +212,12 @@ mod tests {
             Some(Some(
                 "openshell:resolve:env:v2_CLAUDE_CODE_OAUTH_TOKEN".into()
             ))
+        );
+        // Foundry, 13 November 2026: a member who connected Cursor after the thread
+        // started was offered only Codex; the snapshot dropped Cursor's reference.
+        assert_eq!(
+            read(&path, "CURSOR_AUTH_TOKEN").unwrap(),
+            Some(Some("openshell:resolve:env:v2_CURSOR_AUTH_TOKEN".into()))
         );
         assert_eq!(read(&path, TOKEN_KEYS[0]).unwrap(), Some(None));
         assert_eq!(
