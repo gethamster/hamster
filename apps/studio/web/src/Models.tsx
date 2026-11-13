@@ -10,6 +10,7 @@ import { LoadingPulse } from './components/LoadingPulse';
 import { effectiveModel, loadModelCatalog, loadModelSettings, saveModelDefault, type AvailableModel, type EffectiveModel, type ModelDefault, type ModelRole, type ModelSettings, type ModelSettingsConnection, type UnusableConnection } from './model-settings';
 import type { ProviderConnection, ProviderScope } from './provider-connections';
 import { userMessage } from "./api-errors.mjs";
+import { toast } from './components/ui/sonner';
 
 type Choice = { connectionId: string; modelId: string };
 const roles: {id:ModelRole;name:string}[] = [{id:'system',name:'Default'},{id:'discovery',name:'Discovery'},{id:'delivery',name:'Delivery'}];
@@ -56,7 +57,7 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
     if(!settings||applying.current||(selected.connectionId&&(!selected.modelId||settings.connections.find(item=>item.id===selected.connectionId)?.usable===false)))return;
     const previous=choice(settings.defaults,scope,role);
     if(selected.connectionId===previous.connectionId&&selected.modelId===previous.modelId)return;
-    applying.current=true;setBusy(role);setError('');
+    applying.current=true;setBusy(role);
     try {
       await saveModelDefault(scope,role,selected.connectionId,selected.modelId);
       setSettings(current=>current?{...current,defaults:[
@@ -65,7 +66,7 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
       ]}:current);
       setDrafts(current=>({...current,[key(scope,role)]:selected}));
     } catch(failure) {
-      setError(userMessage(failure));
+      toast.error(userMessage(failure),{id:'models:save'});
       setDrafts(current=>({...current,[key(scope,role)]:previous}));
     } finally {applying.current=false;setBusy(undefined);}
   }
@@ -76,7 +77,7 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
     {loading&&<LoadingPulse label="Loading models…" />}
     {settings&&<>
-      <PageTabs variant="tabs" ariaLabel="Model settings scope" value={scope} onChange={value=>{setScope(value);setError('');}} items={[
+      <PageTabs variant="tabs" ariaLabel="Model settings scope" value={scope} onChange={setScope} items={[
         {value:'personal',label:'Personal',disabled:!!busy},
         {value:'instance',label:'Instance',disabled:!!busy},
       ]}>

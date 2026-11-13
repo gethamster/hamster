@@ -16,10 +16,12 @@ const complete = { defaults: [], connections: [], unusable: [], canManageInstanc
 const connection = { id: 'mine', libraryId: 'openrouter', name: 'OpenRouter', scope: 'personal', state: 'active', selected: true, usable: true };
 let settings = complete;
 const writes = [];
+let saveFailure = '';
 await page.route('**/api/**', route => reply(route, []));
 const catalogRequests = [];
 await page.route('**/api/v1/models/settings', route => {
   if (route.request().method() === 'POST') {
+    if (saveFailure) return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: saveFailure }) });
     const input = route.request().postDataJSON();
     writes.push(input);
     settings = { ...settings, defaults: [
@@ -98,6 +100,15 @@ try {
   assert.equal(await defaultModel.getByText('particle-ai/particle-1', { exact: true }).count(), 0);
 
   await dialog.getByRole('tab', { name: 'Personal', exact: true }).click();
+  // A failed save toasts, leaves no inline alert and puts the saved choice back.
+  saveFailure = 'Reload the changed model default.';
+  await provider.click();
+  await page.getByRole('option', { name: 'Use instance default · Vertex AI', exact: true }).click();
+  await page.locator('[data-sonner-toaster] [data-sonner-toast]').filter({ hasText: 'Reload the changed model default.' }).waitFor();
+  await provider.filter({ hasText: 'OpenRouter' }).waitFor();
+  assert.equal(await dialog.getByRole('alert').count(), 0, 'a failed save leaves no inline alert');
+  assert.deepEqual(writes, []);
+  saveFailure = '';
   await provider.click();
   await page.getByRole('option', { name: 'Use instance default · Vertex AI', exact: true }).click();
   await defaultModel.getByText('gemini-4-argon', { exact: true }).waitFor();

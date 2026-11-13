@@ -13,6 +13,7 @@ import { StatusRegion } from './components/StatusRegion';
 import { LoadingPulse } from './components/LoadingPulse';
 import { deleteSecret, saveSecret, deleteVariable, loadVariables, saveVariable, saveDeliveryVariableEnvironment, type DeliveryVariableEnvironment, type ProjectVariable, type VariableConsumer, type VariableInput } from './variables';
 import { userMessage } from "./api-errors.mjs";
+import { toast } from './components/ui/sonner';
 
 const consumers: { value: VariableConsumer; label: string }[] = [
   { value: 'delivery', label: 'Delivery' }, { value: 'build', label: 'Build' },
@@ -34,27 +35,27 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
   const [secret, setSecret] = useState(false);
   const [secretsAvailable, setSecretsAvailable] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
     const controller = new AbortController();
     loadVariables(orgId, projectId, controller.signal).then(data => { if (mounted.current) { setRecords(data.variables); setSecretsAvailable(!!data.buildSecretsAvailable); setDeliveryEnvironment(data.deliveryEnvironment); setEnvironmentName(data.deliveryEnvironment.name); } })
-      .catch(failure => { if (!controller.signal.aborted) setError(userMessage(failure)); });
+      .catch(failure => { if (!controller.signal.aborted) setLoadError(userMessage(failure)); });
     return () => { mounted.current = false; controller.abort(); };
   }, [orgId, projectId]);
 
-  async function act(operation: () => Promise<void>, message: string) {
+  async function act(operation: () => Promise<void>, message?: string) {
     if (busy) return;
-    setBusy(true); setError(''); setNotice('');
-    try { await operation(); if (mounted.current) setNotice(message); }
-    catch (failure) { if (mounted.current) setError(userMessage(failure)); }
+    setBusy(true); setNotice('');
+    try { await operation(); if (mounted.current && message) setNotice(message); }
+    catch (failure) { if (mounted.current) toast.error(userMessage(failure), { id: 'variables:action' }); }
     finally { if (mounted.current) setBusy(false); }
   }
   function begin(record?: ProjectVariable, isSecret = false) {
     setSecret(record?.kind === 'secret' || isSecret);
-    setError(''); setNotice('');
+    setNotice('');
     setForm(record ? { name: record.name, environment: record.environment, value: record.value ?? '', consumers: [...record.consumers], expectedRevision: record.revision }
       : { name: '', environment: '', value: '', consumers: isSecret ? ['build'] : [] });
   }
@@ -71,7 +72,8 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
     {deliveryEnvironment && <form className={formClass} onSubmit={event => { event.preventDefault(); void act(async () => {
       const saved = await saveDeliveryVariableEnvironment(orgId, projectId, environmentName, deliveryEnvironment.revision);
       if (mounted.current) { setDeliveryEnvironment(saved); setEnvironmentName(saved.name); }
-    }, 'Delivery environment saved.'); }}>
+      toast.success('Delivery environment saved.', { id: 'variables:environment' });
+    }); }}>
       <Field label="Delivery environment"><Input value={environmentName} placeholder="Project default"
         maxLength={128} pattern="[a-zA-Z0-9_.-]*" disabled={busy} list={`delivery-environments-${projectId}`}
         onChange={event => setEnvironmentName(event.target.value)} /></Field>
@@ -81,9 +83,9 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
     </form>}
     <PanelAddAction label="Add variable" open={form !== null} disabled={busy || !records} onToggle={() => form ? setForm(null) : begin()} />
     {secretsAvailable && !form && <div><Button variant="outline" size="sm" onClick={() => begin(undefined, true)} disabled={busy}>Add secret</Button></div>}
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {loadError && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
     <StatusRegion className={notice ? 'text-sm' : 'sr-only'}>{notice}</StatusRegion>
-    {form && <form className={formClass} onSubmit={event => { event.preventDefault(); void act(save, secret ? 'Secret saved. Save Releases settings to bind this version.' : 'Variable saved.'); }}>
+    {form && <form className={formClass} onSubmit={event => { event.preventDefault(); void act(save, secret ? 'Secret saved. Save Releases settings to bind this version.' : undefined); }}>
       <Field label="Name"><Input required autoFocus maxLength={128} pattern="[A-Z_][A-Z0-9_]*" value={form.name}
         disabled={busy || form.expectedRevision !== undefined} onChange={event => setForm({ ...form, name: event.target.value })} /></Field>
       <Field label="Environment"><Input maxLength={128} placeholder="Project default" value={form.environment}
@@ -100,7 +102,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
       {form.consumers.includes('delivery') && <p className="text-sm text-muted-foreground">Delivery values apply when a new delivery environment starts.</p>}
       <div className="settings-form-actions"><Button type="submit" size="sm" disabled={busy}>{secret ? 'Save secret' : 'Save variable'}</Button></div>
     </form>}
-    {!records && !error && <LoadingPulse label="Loading…" />}
+    {!records && !loadError && <LoadingPulse label="Loading…" />}
     {records?.length === 0 && !form && <SettingsStatus label="No variables configured" />}
     {!!records?.length && <DividedList card>{[...records].sort((a, b) => a.environment.localeCompare(b.environment) || a.name.localeCompare(b.name)).map(record =>
       <DetailRow key={record.id} icon={record.kind === 'secret' ? <KeyRound size={16} /> : <Braces size={16} />} title={record.name}
@@ -108,7 +110,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
         actions={(record.kind === 'variable' || secretsAvailable) && <><Button variant="ghost" size="sm" disabled={busy} onClick={() => begin(record)}>{record.kind === 'secret' ? 'Replace' : 'Edit'}</Button>
           <Button variant="ghost" size="sm" disabled={busy} aria-expanded={deleting === record.id} onClick={() => setDeleting(deleting === record.id ? null : record.id)}>Delete</Button></>}
         panel={deleting === record.id && <ConfirmInline label={`Delete ${record.name}`} message={`Delete ${record.name}? You cannot undo this.`} confirmLabel="Delete" busy={busy}
-          onConfirm={() => void act(() => remove(record), record.kind === 'secret' ? 'Secret revoked.' : 'Variable deleted.')} onCancel={() => setDeleting(null)} />}>
+          onConfirm={() => void act(() => remove(record))} onCancel={() => setDeleting(null)} />}>
         {record.kind === 'variable' && <code className="break-all whitespace-pre-wrap text-sm">{record.value}</code>}
       </DetailRow>)}</DividedList>}
   </div>;

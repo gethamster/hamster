@@ -45,17 +45,19 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/variables**',ro
 });
 try{
   const open=()=>page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
+  const toasts=page.locator('[data-sonner-toaster] [data-sonner-toast]');
   await open();
   await page.getByText('No variables configured').waitFor();
   assert.equal(await page.getByRole('button',{name:'Save environment',exact:true}).isDisabled(),true);
   await page.getByLabel('Delivery environment',{exact:true}).fill('preview');
   await page.getByRole('button',{name:'Save environment',exact:true}).click();
-  await page.getByText('Delivery environment saved.',{exact:true}).waitFor();
+  await toasts.filter({hasText:'Delivery environment saved.'}).waitFor();
   assert.deepEqual(environments['project-1'],{name:'preview',revision:2});
   await page.getByLabel('Delivery environment',{exact:true}).fill('early-access');
   environments['project-1'].revision++;
   await page.getByRole('button',{name:'Save environment',exact:true}).click();
-  await page.getByRole('alert').waitFor();
+  await toasts.filter({hasText:'Reload the delivery environment.'}).waitFor();
+  assert.equal(await page.getByRole('alert').filter({hasText:'Reload the delivery environment.'}).count(),0,'a failed save toasts instead of an inline alert');
   assert.equal(environments['project-1'].name,'preview');
   await page.getByRole('button',{name:'Add variable',exact:true}).click();
   await page.getByLabel('Name',{exact:true}).fill('API_ORIGIN');
@@ -66,7 +68,8 @@ try{
   await page.getByText('Delivery values apply when a new delivery environment starts.',{exact:true}).waitFor();
   await page.getByLabel('Delivery',{exact:true}).uncheck();
   await page.getByRole('button',{name:'Save variable',exact:true}).click();
-  await page.getByText('Variable saved.',{exact:true}).waitFor();
+  await page.getByText('production · Build',{exact:true}).waitFor();
+  assert.equal(await page.getByText('Variable saved.',{exact:true}).count(),0,'the saved row is the confirmation');
   assert.equal(records['project-1'][0].environment,'production');
   assert.deepEqual(records['project-1'][0].consumers,['build']);
   await page.getByRole('button',{name:'Edit',exact:true}).click();
@@ -74,7 +77,8 @@ try{
   await page.getByLabel('Value',{exact:true}).fill('https://second.example.test');
   records['project-1'][0].revision++;
   await page.getByRole('button',{name:'Save variable',exact:true}).click();
-  await page.getByRole('alert').waitFor();
+  await toasts.filter({hasText:'Reload the changed variable.'}).waitFor();
+  assert.equal(await page.getByRole('alert').filter({hasText:'Reload the changed variable.'}).count(),0,'a failed save toasts instead of an inline alert');
   assert.equal(records['project-1'][0].value,'https://first.example.test');
   await open();
   await page.getByText('API_ORIGIN',{exact:true}).waitFor();
@@ -84,7 +88,9 @@ try{
   assert.equal(await confirm.getByRole('button',{name:'Cancel',exact:true}).evaluate(element=>element===document.activeElement),true);
   assert.equal(records['project-1'].length,1);
   await confirm.getByRole('button',{name:'Delete',exact:true}).click();
-  await page.getByText('Variable deleted.',{exact:true}).waitFor();
+  await page.getByText('No variables configured').waitFor();
+  assert.equal(await page.getByText('API_ORIGIN',{exact:true}).count(),0);
+  assert.equal(await page.getByText('Variable deleted.',{exact:true}).count(),0,'the row leaving the list is the confirmation');
   assert.equal(records['project-1'].length,0);
   await page.getByRole('region',{name:'Project',exact:true}).getByRole('combobox',{name:'Project',exact:true}).click();
   await page.getByRole('option',{name:'Second project',exact:true}).click();
