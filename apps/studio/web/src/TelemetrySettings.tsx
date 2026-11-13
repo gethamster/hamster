@@ -34,6 +34,8 @@ export function TelemetrySettings({ orgId, projectId }: { orgId: string; project
   const [revoking, setRevoking] = useState<string | null>(null);
   const operation = useRef(crypto.randomUUID());
   const generation = useRef(0);
+  // The endpoints the shown-once token was issued with, so a failed or refused reload cannot take the token off screen.
+  const issued = useRef<Data | null>(null);
   const base = `/api/v1/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(projectId)}/telemetry`;
   const selection = `${base}?view=credentials`;
   const data = loaded?.selection === selection ? loaded : null;
@@ -64,7 +66,7 @@ export function TelemetrySettings({ orgId, projectId }: { orgId: string; project
     try { await work(); if (toastId) toast.dismiss(toastId); } catch (failure) { if (toastId) toast.error(userMessage(failure), { id: toastId }); else if (current === generation.current) setError(userMessage(failure)); }
     finally { if (current === generation.current) setBusy(false); }
   }
-  const snippet = data && token ? `OTEL_EXPORTER_OTLP_ENDPOINT=${protocol === 'grpc' ? data.grpc_endpoint : data.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=${protocol}\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20${token}\nOTEL_SERVICE_NAME=${name || 'my-application'}` : '';
+  const snippet = issued.current && token ? `OTEL_EXPORTER_OTLP_ENDPOINT=${protocol === 'grpc' ? issued.current.grpc_endpoint : issued.current.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=${protocol}\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20${token}\nOTEL_SERVICE_NAME=${name || 'my-application'}` : '';
   const visible = data?.items.filter(item => (!filterEnvironment.length || filterEnvironment.includes(item.environment ?? ''))) ?? [];
   const environments = [...new Set([...filterEnvironment, ...(data?.items.map(item => item.environment).filter((value): value is string => Boolean(value)) ?? [])])];
   const noMatches = !!data?.items.length && visible.length === 0;
@@ -84,7 +86,7 @@ export function TelemetrySettings({ orgId, projectId }: { orgId: string; project
       {adding && <form className={formClass} onSubmit={event => { event.preventDefault(); const current = generation.current; void act(async () => {
         const result = await post<{ token?: string }>(base, { operationId: operation.current, environment, name });
         if (current !== generation.current) return;
-        setToken(result.token ?? ''); setCopied(false); setAdding(false);
+        issued.current = data; setToken(result.token ?? ''); setCopied(false); setAdding(false);
         if (!result.token) setError('This credential was already created. Create a new credential if you did not save its token.');
         await reload();
       }); }}>
@@ -92,8 +94,8 @@ export function TelemetrySettings({ orgId, projectId }: { orgId: string; project
         <Field label="Environment"><Input required maxLength={128} pattern="[A-Za-z0-9][A-Za-z0-9._:-]*" value={environment} onChange={event => { setEnvironment(event.target.value); operation.current = crypto.randomUUID(); }} /></Field>
         <div className="settings-form-actions"><Button type="submit" disabled={busy}>Create credential</Button><Button variant="ghost" type="button" disabled={busy} onClick={() => setAdding(false)}>Cancel</Button></div>
       </form>}
-      {token && <div className="grid gap-2"><p className="text-sm">Save this configuration now. The token is shown once.</p><pre className="overflow-x-auto rounded-lg border p-3 text-xs">{snippet}</pre><div className="flex gap-2"><Button size="sm" variant="secondary" onClick={() => void navigator.clipboard.writeText(snippet).then(() => setCopied(true), () => toast.error('Studio can’t copy the configuration. Select it and copy it.', { id: 'telemetry:copy' }))}><Copy size={14} />{copied ? 'Copied' : 'Copy configuration'}</Button><Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button></div></div>}
     </>}
+    {token && <div className="grid gap-2"><p className="text-sm">Save this configuration now. The token is shown once.</p><pre className="overflow-x-auto rounded-lg border p-3 text-xs">{snippet}</pre><div className="flex gap-2"><Button size="sm" variant="secondary" onClick={() => void navigator.clipboard.writeText(snippet).then(() => setCopied(true), () => toast.error('Studio can’t copy the configuration. Select it and copy it.', { id: 'telemetry:copy' }))}><Copy size={14} />{copied ? 'Copied' : 'Copy configuration'}</Button><Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button></div></div>}
     {!configured ? <SettingsStatus label="Telemetry" description="Not configured" /> : data && !adding && !token && !data.items.length ? <SettingsStatus label="No application credentials" action={<Button size="sm" variant="secondary" disabled={busy} onClick={() => { setAdding(true); operation.current = crypto.randomUUID(); }}>Add application</Button>} /> : noMatches && !adding && <SettingsStatus label="No matching application credentials" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
     {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={`${item.environment} · ${item.revoked_at ? 'Revoked' : item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`}
       actions={!item.revoked_at && <Button size="sm" variant="outline" disabled={busy || item.scope !== 'product'} aria-expanded={revoking === item.id} onClick={() => setRevoking(revoking === item.id ? null : item.id)}>Revoke</Button>}

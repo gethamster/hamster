@@ -6,7 +6,7 @@ import { createServer } from 'vite';
 const server = await createServer({root:fileURLToPath(new URL('..',import.meta.url)),server:{host:'127.0.0.1',port:0}});
 await server.listen();
 const browser = await chromium.launch({executablePath:process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
-const page = await browser.newPage({viewport:{width:1280,height:1000}});
+const page = await browser.newPage({viewport:{width:1280,height:1000},permissions:['clipboard-read','clipboard-write']});
 page.setDefaultTimeout(10000);
 const errors=[];
 page.on('pageerror',error=>errors.push(error.message));
@@ -44,10 +44,13 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/variables**',ro
   if(prior)list.splice(list.indexOf(prior),1,saved);else list.push(saved);
   return reply(route,saved);
 });
+let telemetryCreated=false;
 await page.route('**/api/v1/organizations/org-1/projects/project-2/telemetry**',route=>{
-  if(route.request().method()==='GET')return reply(route,{items:[{id:'credential-1',name:'web',scope:'product',environment:'development'}],endpoint:'https://otel.example.test',grpc_endpoint:'https://otel-grpc.example.test'});
+  if(route.request().method()==='GET')return telemetryCreated?reply(route,{error:'You no longer have access to this project.'},403):reply(route,{items:[{id:'credential-1',name:'web',scope:'product',environment:'development'}],endpoint:'https://otel.example.test',grpc_endpoint:'https://otel-grpc.example.test'});
   if(new URL(route.request().url()).pathname.endsWith('/revoke'))return reply(route,{error:'This credential changed. Reload the page.'},409);
-  return reply(route,{error:'Choose another application name.'},422);
+  if(route.request().postDataJSON().name==='api')return reply(route,{error:'Choose another application name.'},422);
+  telemetryCreated=true;
+  return reply(route,{token:'otel-token-1'});
 });
 try{
   const open=()=>page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
@@ -113,6 +116,14 @@ try{
   await telemetry.getByRole('button',{name:'Create credential',exact:true}).click();
   await telemetry.getByRole('alert').filter({hasText:'Choose another application name.'}).waitFor();
   assert.equal(await toastWith(page,'Choose another application name.').count(),0,'a rejected create is not toasted');
+  // A refused reload after Create shows the refusal beside the shown-once token, which stays copyable.
+  await telemetry.getByLabel('Application name',{exact:true}).fill('worker');
+  await telemetry.getByRole('button',{name:'Create credential',exact:true}).click();
+  await telemetry.getByRole('alert').filter({hasText:'You no longer have access to this project.'}).waitFor();
+  assert.ok(await telemetry.getByText(/Bearer%20otel-token-1/).isVisible(),'a refused reload keeps the token on screen');
+  await telemetry.getByRole('button',{name:'Copy configuration',exact:true}).click();
+  await telemetry.getByRole('button',{name:'Copied',exact:true}).waitFor();
+  assert.match(await page.evaluate(()=>navigator.clipboard.readText()),/Bearer%20otel-token-1/);
   await page.getByRole('button',{name:'Variables and secrets',exact:true}).click();
   await page.setViewportSize({width:390,height:844});
   await page.getByRole('heading',{name:'Variables and secrets',exact:true}).waitFor();
