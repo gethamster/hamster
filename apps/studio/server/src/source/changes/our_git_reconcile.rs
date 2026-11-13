@@ -102,7 +102,8 @@ pub(in crate::source::changes) async fn merge(
         .ok_or_else(unreadable)?;
     let date = DateTime::from_timestamp(seconds, 0).ok_or_else(unreadable)?;
     let message = format!(
-        "Merge {base_branch} into threads/{thread}\n\nStudio brought this thread up to date with {base_branch} at {base}.\n"
+        "{}\n\nStudio brought this thread up to date with {base_branch} at {base}.\n",
+        merge_subject(base_branch, thread)
     );
     let commit = checkout
         .run(
@@ -192,6 +193,48 @@ pub(crate) async fn pass(state: &AppState) -> AppResult<()> {
     failure.map_or(Ok(()), Err)
 }
 
+/// What a reader's request to bring a held thread up to date came to.
+pub(in crate::source::changes) enum Update {
+    /// The thread's turn is still running, so its branch stays its own until it settles.
+    Working,
+    /// The merge was tried: see [`Merge`].
+    Tried(Merge),
+}
+
+/// Bring a held thread up to date for a reader who waits on it, instead of leaving it to the
+/// next pass: a held change can be neither reviewed nor submitted. `checkout` holds the base
+/// and the thread, and comes back with the merge commit when one was made. The work runs on
+/// its own task, so a reader who gives up cannot stop it between the push and the
+/// submission's new revision.
+pub(in crate::source::changes) async fn bring_up_to_date_now(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    binding: &RepositoryBinding,
+    checkout: Checkout,
+) -> (Option<Checkout>, AppResult<Update>) {
+    let (state, binding) = (state.clone(), binding.clone());
+    let task = tokio::spawn(async move {
+        let outcome = async {
+            let working: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1 AND state IN ('queued','running','waiting'))")
+                .bind(thread).fetch_one(&state.pool).await?;
+            if working {
+                return Ok(Update::Working);
+            }
+            bring_up_to_date_in(&state, org, project, thread, &binding, &checkout)
+                .await
+                .map(Update::Tried)
+        }
+        .await;
+        (checkout, outcome)
+    });
+    match task.await {
+        Ok((checkout, outcome)) => (Some(checkout), outcome),
+        Err(error) => (None, Err(AppError::Internal(error.into()))),
+    }
+}
+
 /// Bring one thread branch up to date with its base. A pending or held submission at the
 /// thread's head is frozen again at the new base, head and tree, and waits for approval of
 /// that exact revision; an approved one is left to the merge worker.
@@ -202,30 +245,45 @@ pub(in crate::source::changes) async fn bring_up_to_date(
     thread: Uuid,
     binding: &RepositoryBinding,
 ) -> AppResult<Merge> {
-    let repository: Uuid = binding
-        .repository_id
-        .parse()
-        .map_err(|_| AppError::NotFound)?;
-    let branch = format!("threads/{thread}");
     let Some(checkout) = Checkout::fetch_if_exists(
         binding.remote.as_deref().ok_or(AppError::Forbidden)?,
         &binding.base_branch,
-        &branch,
+        &format!("threads/{thread}"),
     )
     .await?
     else {
         return Err(AppError::NotFound);
     };
+    bring_up_to_date_in(state, org, project, thread, binding, &checkout).await
+}
+
+/// [`bring_up_to_date`] on a checkout that already holds the base and the thread.
+async fn bring_up_to_date_in(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    binding: &RepositoryBinding,
+    checkout: &Checkout,
+) -> AppResult<Merge> {
+    let repository: Uuid = binding
+        .repository_id
+        .parse()
+        .map_err(|_| AppError::NotFound)?;
+    let branch = format!("threads/{thread}");
     let base = checkout
         .run(&["rev-parse", "refs/heads/base"], None, None)
         .await?;
     let head = checkout
         .run(&["rev-parse", "refs/heads/submission"], None, None)
         .await?;
-    let outcome = merge(&checkout, &binding.base_branch, thread, &base, &head).await?;
+    let outcome = merge(checkout, &binding.base_branch, thread, &base, &head).await?;
     let Merge::Clean { commit, tree } = &outcome else {
-        if let Merge::Conflict(_) = outcome {
+        if let Merge::Conflict(_) = outcome
+            && !known_conflict(&binding.repository_id, thread, &base, &head)
+        {
             remember_conflict(&binding.repository_id, thread, &base, &head);
+            announce(state, thread).await;
         }
         return Ok(outcome);
     };
@@ -262,5 +320,31 @@ pub(in crate::source::changes) async fn bring_up_to_date(
     }
     tx.commit().await?;
     tracing::info!(%thread, repository = %binding.repository_id, %commit, "Brought a delivery thread up to date with its base");
+    // The thread's own work is current for the first time, so its change may now be ready
+    // to submit. A later merge of the base onto Studio's own merge is no news.
+    let merged_before = checkout
+        .run(&["show", "-s", "--format=%s", &head], None, None)
+        .await
+        .is_ok_and(|subject| subject == merge_subject(&binding.base_branch, thread));
+    if !merged_before {
+        announce(state, thread).await;
+    }
     Ok(outcome)
+}
+
+/// The first line of the commit Studio makes when it merges the base into a thread.
+fn merge_subject(base_branch: &str, thread: Uuid) -> String {
+    format!("Merge {base_branch} into threads/{thread}")
+}
+
+/// Mark the thread changed so the events sweep reads it again and tells its subscribers:
+/// a conflict, or a change that became current, is Git's news and moves no team work.
+async fn announce(state: &AppState, thread: Uuid) {
+    if let Err(error) = sqlx::query("UPDATE team_work SET updated_at=now() WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&state.pool)
+        .await
+    {
+        tracing::warn!(%thread, %error, "A thread's change could not be marked for its subscribers");
+    }
 }

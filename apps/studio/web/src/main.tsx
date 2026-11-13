@@ -1,4 +1,4 @@
-import { ActionFeedbackProvider } from "./components/ActionFeedback"
+import { Toaster } from "./components/ui/sonner"
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
@@ -16,5 +16,5 @@ try { if (!consent) migrateBrowserStorage(window) } catch {
 }
 if (storageReady) {
   initializeAppearance(window, document)
-  ReactDOM.createRoot(document.getElementById('root')!).render(<React.StrictMode>{<ActionFeedbackProvider>{consent ? <AgentConsent /> : <AuthBoundary><App /></AuthBoundary>}</ActionFeedbackProvider>}</React.StrictMode>)
+  ReactDOM.createRoot(document.getElementById('root')!).render(<React.StrictMode>{consent ? <AgentConsent /> : <AuthBoundary><App /></AuthBoundary>}<Toaster /></React.StrictMode>)
 }

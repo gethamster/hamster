@@ -986,11 +986,17 @@ impl Supervisor {
         } else {
             "idle"
         };
-        let heartbeat = std::fs::metadata(&output)
-            .ok()
+        let metadata = std::fs::metadata(&output).ok();
+        let heartbeat = metadata
+            .as_ref()
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs());
+        // Growth of this size is the session's progress; liveness alone is not. Cursor
+        // (`--output-format json`) prints only when its turn ends, so it gives no size
+        // and System counts each of its reports as progress.
+        let output_bytes =
+            (attempt.harness != Harness::Cursor).then(|| metadata.map_or(0, |m| m.len()));
         if summary.session.is_some() && attempt.native_session_id.is_some() {
             ensure!(
                 summary.session == attempt.native_session_id,
@@ -1001,7 +1007,7 @@ impl Supervisor {
             "turn":attempt.turns,"state":state,"pid":turn.pid,"generation":turn.generation,
             "exitCode":turn.exit_code,"exitSignal":turn.exit_signal,"cancelled":turn.cancelled,
             "cancelOutcome":turn.cancel_outcome,"pgid":turn.pgid,
-            "heartbeatAt":heartbeat,"events":summary.events,"completed":summary.completed,
+            "heartbeatAt":heartbeat,"outputBytes":output_bytes,"events":summary.events,"completed":summary.completed,
             "lastMessage":summary.last_message,
             "note":"A heartbeat or exit is liveness, not validation or delivery."});
         if state == "failed" {
@@ -1378,11 +1384,19 @@ async fn record(
     operation: Option<String>,
     result: &Value,
 ) -> anyhow::Result<()> {
-    client.execute("team.coding", json!({"operationId":operation,"attemptId":result["attemptId"],
+    client
+        .execute("team.coding", coding_report(generation, operation, result))
+        .await?;
+    Ok(())
+}
+
+/// The `team.coding` body for an inspected attempt. System counts a report as progress
+/// only when its turn, state or `outputBytes` changed (`team_work/minion.rs`).
+fn coding_report(generation: u64, operation: Option<String>, result: &Value) -> Value {
+    json!({"operationId":operation,"attemptId":result["attemptId"],
         "harness":result["harness"],"nativeSessionId":result["nativeSessionId"],"turn":result["turn"],
         "state":result["state"],"generation":generation,"exitCode":result["exitCode"],
-        "cancelled":result["cancelled"]})).await?;
-    Ok(())
+        "cancelled":result["cancelled"],"outputBytes":result["outputBytes"]})
 }
 
 /// A start, steer or cancel had its effect on `attempt_id`, and what followed failed:
@@ -2007,6 +2021,10 @@ mod tests {
                 ..Default::default()
             },
         );
+        // What the process printed before it went quiet. Each report carries its
+        // unchanged size, so Studio reads liveness apart from progress.
+        let printed = "{\"type\":\"thread.started\",\"thread_id\":\"session-att-quiet\"}\n";
+        std::fs::write(s.output_path("att-quiet", 1), printed).unwrap();
         let mut watcher = CaptureWatcher::default();
         let at = tokio::time::Instant::now();
         let mut reports = 0;
@@ -2019,6 +2037,10 @@ mod tests {
                 .report(&s, at + std::time::Duration::from_secs(seconds), |result| {
                     reports += 1;
                     assert_eq!(result["state"], "running");
+                    assert_eq!(
+                        coding_report(3, None, &result)["outputBytes"],
+                        printed.len()
+                    );
                     std::future::ready(Ok(()))
                 })
                 .await

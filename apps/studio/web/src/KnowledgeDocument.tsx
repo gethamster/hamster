@@ -9,7 +9,7 @@ import { knowledgeTypeLabel } from "./knowledge.mjs";
 import { InlineDocumentField } from "./components/InlineDocumentField";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PeopleList } from "./components/PeopleList";
-import { useActionFeedback } from "./components/ActionFeedback";
+import { toast } from "./components/ui/sonner";
 import { Button } from "./components/ui/button";
 import { useKnowledgeDraft } from "./useKnowledgeDraft";
 import type { DocumentView } from "./knowledge-types";
@@ -25,7 +25,6 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
   const [requestedSection, setSection] = useState<View>("document");
   const [copied, setCopied] = useState(false);
   useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1800); return () => clearTimeout(timer); }, [copied]);
-  const feedback = useActionFeedback();
   const draft = useKnowledgeDraft(projectId, view, onSaved);
   const atHead = view.revision === view.head;
   const decidable = atHead && view.canDecide && view.document.standing === "proposed";
@@ -34,7 +33,7 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
   const contributors = view.contributors ?? [...new Map(view.history.filter(entry => entry.actorId).map(entry => [entry.actorId!, { id: entry.actorId!, name: entry.actor }])).values()];
   async function copyId() {
     try { await navigator.clipboard.writeText(view.document.id); setCopied(true); }
-    catch { feedback("The document ID could not be copied."); }
+    catch { toast.error("The document ID could not be copied.", { id: "knowledge:copy-id" }); }
   }
   return <section className="knowledge-document">
     <div className="knowledge-reader-toolbar">

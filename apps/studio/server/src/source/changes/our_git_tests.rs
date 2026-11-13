@@ -460,9 +460,28 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
     git(&repo, &["checkout", "-q", "main"])?;
     let moved = write(&repo, "owner.rs", "stopped in error first")?;
 
+    // While the thread's turn still runs its branch is its own: the change stays held and
+    // says when Studio brings it up to date.
+    let (grant, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Clarify the README','Clarify the README')")
+        .bind(thread).execute(&pool).await?;
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'fixture','Reader',now()+interval '1 hour')")
+        .bind(grant).bind(actor).bind(org).bind(project).execute(&pool).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
+        .bind(conversation).bind(org).bind(project).bind(thread).bind(actor).execute(&pool).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,'reader-conversation')")
+        .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'reader-start',repeat('a',64),'running')")
+        .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(&pool).await?;
     let held = detail(format!("thread:{thread}")).await?.0;
     assert_eq!(held.state, "held");
     assert_eq!(held.head_sha, change);
+    assert_eq!(held.held_reason.as_deref(), Some("working"));
+    assert!(
+        held.blockers[0].contains("when its current turn ends"),
+        "{:?}",
+        held.blockers
+    );
     let files: Vec<_> = held
         .files
         .as_ref()
@@ -480,8 +499,14 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "main's newer commits are not shown as removals"
     );
     assert!(held.can_reject);
+    assert_eq!(git(&repo, &["rev-parse", &branch])?, change);
+    sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
 
-    // The Source worker merges main into the thread branch with a deterministic commit.
+    // Once the thread settles, reading its held change merges main into the thread branch
+    // with a deterministic commit: the reader does not wait for the Source worker's pass.
     let listed = changes::list(
         State(state.clone()),
         user,
@@ -494,9 +519,32 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         listed["errors"].as_array().unwrap().is_empty(),
         "a held thread lists without errors"
     );
-    super::reconcile::pass(&state).await?;
+    let settled: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT updated_at FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(&pool)
+            .await?;
+    let read = detail(format!("thread:{thread}")).await?.0;
+    assert_eq!(read.state, "available");
+    let announced: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT updated_at FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(&pool)
+            .await?;
+    assert!(
+        announced > settled,
+        "the thread is marked changed so its subscribers hear the change is ready"
+    );
+    assert!(read.blockers.is_empty() && read.held_reason.is_none());
     let current = git(&repo, &["rev-parse", &branch])?;
+    assert_eq!(read.head_sha, current);
     assert_ne!(current, change);
+    super::reconcile::pass(&state).await?;
+    assert_eq!(
+        git(&repo, &["rev-parse", &branch])?,
+        current,
+        "the worker's pass finds nothing left to do"
+    );
     assert_eq!(git(&repo, &["rev-parse", &format!("{current}^1")])?, change);
     assert_eq!(git(&repo, &["rev-parse", &format!("{current}^2")])?, moved);
     let checkout = Checkout::fetch(&remote, "main", &branch).await?;
@@ -522,6 +570,7 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // A real conflict stays held, saying where and what to do next.
     let conflict = detail(format!("thread:{conflicting}")).await?.0;
     assert_eq!(conflict.state, "held");
+    assert_eq!(conflict.held_reason.as_deref(), Some("conflict"));
     assert!(
         conflict.blockers[0].contains("conflicts with the current main in owner.rs"),
         "{:?}",
