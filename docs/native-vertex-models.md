@@ -219,20 +219,43 @@ Both use this procedure, and only this one. On a hosted instance, first make sur
 the broker's entry names the derived id, because the next call uses it.
 
 Run the lock, the read and both deletes in one transaction. `<org>` is the
-organization's UUID, and `<tenant>` is the binding's `tenant_id`.
+organization's UUID, and `<tenant>` is the binding's `tenant_id`. Run the
+statements one after the other, without pausing, and never leave the transaction
+open. While it is open, every model call of that organization that selects a
+locked row waits. Each waiting call holds one of Studio's database connections,
+and enough of them waiting can hold up the whole instance.
 
-The first statement locks the connection rows the deletes will remove. A permit
-refers to its connection by a foreign key, so a new permit for one of those rows
-waits until the transaction ends and is then refused, because its connection is
-gone. A model call that selects one of those rows waits the same way. The lock
-also waits for any call already writing a permit for them, so the read that
-follows counts every permit.
+The two `SET LOCAL` lines bound that wait, for this transaction only:
+
+- **`idle_in_transaction_session_timeout = '60s'`.** If the session sits idle
+  inside the transaction for 60 seconds, PostgreSQL ends the session and releases
+  the lock. That is long enough to read the rows and paste the deletes, and short
+  enough that a forgotten session cannot hold the instance. When it happens, your
+  next statement reports that the connection was terminated, and nothing was
+  deleted. Reconnect and start again from `BEGIN;`.
+- **`lock_timeout = '5s'`.** A statement that waits more than 5 seconds for a
+  lock fails, so the procedure never hangs behind a running call. The transaction
+  is then aborted and nothing was deleted. Run `ROLLBACK;` and start again from
+  `BEGIN;`, at a quieter moment if it keeps failing.
+
+The `FOR UPDATE` statement locks the connection rows the deletes will remove. A
+permit refers to its connection by a foreign key, so a new permit for one of
+those rows waits until the transaction ends and is then refused, because its
+connection is gone. A model call that selects one of those rows waits the same
+way. The lock also waits for any call already writing a permit for them, so the
+read that follows counts every permit.
 
 The read lists exactly the rows the deletes remove, with the number of permits
-each connection holds:
+each connection holds. The lock does not cover a connection row added after the
+read. Without `platform_connection`, an administrator could create or enroll one
+for the organization in that moment, and the deletes would remove it unshown (it
+has no permits). So make no connection changes for that organization while you
+run the procedure.
 
 ```sql
 BEGIN;
+SET LOCAL idle_in_transaction_session_timeout = '60s';
+SET LOCAL lock_timeout = '5s';
 SELECT id FROM model_connections
  WHERE org_id = '<org>' AND tenant_id = '<tenant>' AND provider = 'google.vertex.chat'
    FOR UPDATE;
@@ -270,9 +293,11 @@ COMMIT;
 If any statement fails, PostgreSQL aborts the transaction and nothing is deleted:
 run `ROLLBACK;` and start again from `BEGIN;`.
 
-These statements, the lock and the read included, are tested as written:
-`postgres_operator_replacement_yields_the_derived_connection` in
-`apps/studio/server/src/model_access/vertex/smoke.rs`.
+These statements, the `SET LOCAL` lines, the lock and the read included, are
+tested as written: `postgres_operator_replacement_yields_the_derived_connection`
+in `apps/studio/server/src/model_access/vertex/smoke.rs`. Its idle case changes
+one thing: the idle timeout is shortened from 60 to 3 seconds, so the test does
+not wait a minute.
 
 The permits go first. `model_call_permits` refers to the connection through
 `(org_id, connection_id)` with no delete action, so PostgreSQL refuses to delete

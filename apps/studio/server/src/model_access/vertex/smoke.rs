@@ -556,10 +556,70 @@ async fn postgres_operator_replacement_yields_the_derived_connection() -> anyhow
                 .bind(org)
                 .fetch_one(&pool)
                 .await?;
+
+        // Left idle inside the transaction: the session ends by itself and releases the
+        // lock, a waiting model call proceeds, and nothing is deleted. The document's
+        // statements run unchanged except the idle timeout, shortened from 60 to 3 seconds.
+        let documented = "SET LOCAL idle_in_transaction_session_timeout = '60s'";
+        assert_eq!(read.matches(documented).count(), 1, "{read}");
+        let shortened = read.replace(
+            documented,
+            "SET LOCAL idle_in_transaction_session_timeout = '3s'",
+        );
+        let mut idle = pool.acquire().await?.detach();
+        for statement in statements(&shortened) {
+            sqlx::raw_sql(statement).fetch_all(&mut idle).await?;
+        }
+        let waiting_call = tokio::spawn({
+            let (state, cfg, args) = (state.clone(), cfg.clone(), json!({"scope": scope}));
+            async move { execute(&state, &cfg, "budget.policy", &args).await }
+        });
+        let mut waiting = 0;
+        for _ in 0..40 {
+            waiting = sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3%'",
+            )
+            .fetch_one(&pool)
+            .await?;
+            if waiting == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(waiting, 1, "the organization's model call waits on the locked row");
+        let policy = tokio::time::timeout(std::time::Duration::from_secs(15), waiting_call)
+            .await??
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        assert_eq!(policy["connectionId"], json!(hand), "the call proceeds");
+        assert!(
+            sqlx::raw_sql("SELECT 1").execute(&mut idle).await.is_err(),
+            "the idle session was ended"
+        );
+        drop(idle);
+        let still: i64 = sqlx::query_scalar("SELECT count(*) FROM model_connections WHERE id=$1")
+            .bind(hand)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(still, 1, "nothing was deleted");
+        let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
+        assert_eq!(held, 1, "nothing was deleted");
+
         let mut conn = pool.acquire().await?;
         let mut shown = Vec::new();
         for statement in statements(&read) {
             shown = sqlx::raw_sql(statement).fetch_all(&mut *conn).await?;
+        }
+        for (setting, value) in [
+            ("idle_in_transaction_session_timeout", "1min"),
+            ("lock_timeout", "5s"),
+        ] {
+            let show = format!("SHOW {setting}");
+            let row = sqlx::raw_sql(&show).fetch_one(&mut *conn).await?;
+            assert_eq!(
+                row.get::<String, _>(0),
+                value,
+                "{setting} is in force inside the transaction"
+            );
         }
         let shown: Vec<_> = shown
             .iter()
