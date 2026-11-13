@@ -860,12 +860,30 @@ async fn wake_for_follow_up(
     // transaction's earlier reads because it locks team_work, not the resource.
     let queued = sqlx::query(&format!("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state<>'blocked' AND state NOT IN {ENDED}"))
         .bind(thread).execute(&mut **tx).await?;
-    if queued.rows_affected() != 1 {
-        return Ok(Some(AppError::Conflict(
-            "The agent has not finished the last message. Wait a moment, then send again.".into(),
-        )));
+    if queued.rows_affected() == 1 {
+        return Ok(None);
     }
-    Ok(None)
+    // Nothing was woken: say which lifecycle refused the message and what continues it.
+    let lifecycle: Option<String> =
+        sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_optional(&mut **tx)
+            .await?;
+    Ok(Some(match lifecycle.as_deref() {
+        Some("completed") => AppError::ThreadEnded(
+            "This thread's work is complete, so it takes no more messages. Ask Chief for follow-up work.".into(),
+        ),
+        Some("stopped") => AppError::ThreadEnded(
+            "This thread was stopped, so it takes no more messages. Ask Chief for new work.".into(),
+        ),
+        Some("failed") => AppError::Conflict(
+            "This thread's work failed. Retry it, then send the message again.".into(),
+        ),
+        Some(_) => AppError::Conflict(
+            "This thread's delivery is blocked. Retry the delivery, then send the message again.".into(),
+        ),
+        None => AppError::NotFound,
+    }))
 }
 
 /// Queues follow-up work from `actor`, through their client grant when they have
@@ -2364,6 +2382,8 @@ mod continuation_link_tests;
 mod delegation_tests;
 #[cfg(test)]
 mod delivery_tests;
+#[cfg(test)]
+mod finished_message_tests;
 pub(crate) mod knowledge_bundle;
 pub mod minion;
 pub mod oauth_vault;

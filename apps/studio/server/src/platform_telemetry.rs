@@ -151,6 +151,7 @@ pub(crate) fn result<T>(
         }
         Err(
             AppError::Conflict(_)
+            | AppError::ThreadEnded(_)
             | AppError::BinderWaiting(_)
             | AppError::MustLinkGitHub
             | AppError::LoginExpired,

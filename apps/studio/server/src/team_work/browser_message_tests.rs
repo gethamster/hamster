@@ -21,8 +21,9 @@ async fn deliveries(pool: &PgPool, thread: Uuid) -> anyhow::Result<Vec<(Uuid, St
     .await?)
 }
 
-async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
-    let state = AppState {
+/// Studio's state for a contract probe on `pool`, with no provider configured.
+pub(super) async fn contract_state(pool: &PgPool, url: String) -> anyhow::Result<AppState> {
+    Ok(AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
             local_auth: Default::default(),
@@ -41,7 +42,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             harness_service_secret: None,
         }),
         authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
-    };
+    })
+}
+
+async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
+    let state = contract_state(pool, url).await?;
     let (owner, executor, commenter) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let mut tx = pool.begin().await?;
     for (user, name) in [
@@ -343,7 +348,7 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     changed["operationId"] = json!("after-completion");
     assert!(matches!(
         message_native(&state, &chief, &changed).await,
-        Err(AppError::Conflict(_))
+        Err(AppError::ThreadEnded(_))
     ));
     // An identical retry remains a receipt even when the original work has ended.
     assert_eq!(message_native(&state, &chief, &adjustment).await?, receipt);

@@ -2473,24 +2473,16 @@ async fn stopped_thread(
         Err(AppError::Conflict(_))
     ));
     // Nothing moves stopped work again; a second stop replays.
-    for (operation, args) in [
-        (
-            "team.retry",
-            json!({"threadId":thread,"deliveryId":told,"operationId":"retry-stopped"}),
-        ),
-        (
-            "team.message",
-            json!({"threadId":thread,"operationId":"message-stopped","message":"go on"}),
-        ),
-    ] {
-        assert!(
-            matches!(
-                external(state, &owner, operation, &args).await,
-                Err(AppError::Conflict(_))
-            ),
-            "{operation}"
-        );
-    }
+    let retry = json!({"threadId":thread,"deliveryId":told,"operationId":"retry-stopped"});
+    assert!(matches!(
+        external(state, &owner, "team.retry", &retry).await,
+        Err(AppError::Conflict(_))
+    ));
+    let message = json!({"threadId":thread,"operationId":"message-stopped","message":"go on"});
+    assert!(matches!(
+        external(state, &owner, "team.message", &message).await,
+        Err(AppError::ThreadEnded(_))
+    ));
     assert_eq!(
         external(state, &owner, "team.stop", &stop).await?["progress"],
         stopped["progress"]

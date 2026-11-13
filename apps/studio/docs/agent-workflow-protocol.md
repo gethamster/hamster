@@ -334,7 +334,10 @@ session has used 10M input or 1M output tokens. At that point the thread is `blo
 progress says where the agent stopped.
 
 `message threads/<threadId>?key=<key>` steers the thread's delivery agent with
-the guidance in `body`. `update threads/<threadId>/questions/<questionId>?key=<key>`
+the guidance in `body`. Completed or stopped work takes no message: the call is refused
+as `gone`, and follow-up work starts as a new ask (`create discovery?key=<key>`). Blocked
+or failed work refuses it as `conflict` until it is retried.
+`update threads/<threadId>/questions/<questionId>?key=<key>`
 answers the agent's question with the answer in `body`; only the asked respondent can
 answer. `create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>`, with no
 body, retries an exhausted or authority-blocked delivery, or a failed execution; the

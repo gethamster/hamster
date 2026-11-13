@@ -1720,6 +1720,19 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
         .contains("read threads/<threadId>")
     );
     assert!(recovery(&ask, AppError::AgentSessionEnded).contains("create discovery?key=<new key>"));
+    let ended = outcome(&steer, Err(AppError::ThreadEnded("Complete.".into())));
+    let ended = &ended["structuredContent"]["error"];
+    assert_eq!(
+        (ended["code"].as_str(), ended["retryable"].as_bool()),
+        (Some("gone"), Some(false))
+    );
+    assert!(
+        ended["recovery"]
+            .as_str()
+            .unwrap()
+            .contains("create discovery?key=<new key>"),
+        "{ended}"
+    );
     let correct = call(
         Verb::Update,
         &format!("memory/{D}?key=c-1&version=2"),
