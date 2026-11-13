@@ -10,8 +10,10 @@ const origin = server.resolvedUrls.local[0];
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const errors = [];
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-const toastWith = (page, text) => page.locator('[data-sonner-toaster] [data-sonner-toast]').filter({ hasText: text });
+const toastWith = (page, text) => page.locator('li[data-sonner-toast]').filter({ hasText: text });
 const inlineAlert = (page, text) => page.locator('[role="alert"]').filter({ hasText: text });
+/** Two frames: anything the last response rendered is on screen. */
+const settle = page => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
 
 /** Opens Studio at `path` with Security's reads mocked; `routes` overrides a write per test. */
 async function open(path, routes = {}) {
@@ -29,15 +31,16 @@ async function open(path, routes = {}) {
   await page.route('**/api/v1/identity/me/providers', route => reply(route, { providers: [{ id: 'github', name: 'GitHub', connected: true }] }));
   await page.route('**/api/v1/identity/me/password-policy', route => reply(route, { minLength: 8, hasUppercase: false, hasLowercase: false, hasNumber: false, hasSymbol: false }));
   await page.route('**/api/v1/identity/me/password', route => route.request().method() === 'POST' && routes.password ? routes.password(route) : reply(route, { configured: true }));
-  await page.route('**/api/v1/identity/me/passkeys', route => reply(route, { passkeys: [] }));
+  await page.route('**/api/v1/identity/me/passkeys', route => routes.passkeys ? routes.passkeys(route) : reply(route, { passkeys: [] }));
   await page.route('**/api/v1/identity/me/totp', route => route.request().method() === 'POST' && routes.totp ? routes.totp(route) : reply(route, { configured: false }));
+  await page.route('**/api/v1/identity/me/totp/verify', route => routes.verify ? routes.verify(route) : reply(route, {}));
   await page.goto(`${origin}${path}`);
   return page;
 }
 
 try {
   {
-    // B6a: the provider return code toasts once, and the cleaned URL keeps it from showing again.
+    // A failed provider return toasts once, and the cleaned address keeps it from showing again.
     const page = await open('?identityConnectionError=conflict#settings/security');
     const sentence = 'This provider is already connected to another account.';
     await toastWith(page, sentence).waitFor();
@@ -47,19 +50,47 @@ try {
     await page.reload();
     await page.getByRole('heading', { name: 'Security', exact: true }).waitFor();
     await page.getByRole('tab', { name: 'Password', exact: true }).waitFor();
+    await settle(page);
     assert.equal(await toastWith(page, sentence).count(), 0, 'A reload does not show the return failure again.');
     await page.close();
   }
   {
-    // B7a: a successful return says nothing; the provider row already reads connected.
+    // A successful provider return says nothing more: the provider row already reads connected.
     const page = await open('?identityConnected=1#settings/security');
     await page.getByRole('button', { name: 'GitHub connected', exact: true }).waitFor();
+    await settle(page);
     assert.equal(await page.getByText('Account connected.', { exact: true }).count(), 0, 'No connected notice duplicates the row.');
     assert.equal(await toastWith(page, 'Account connected.').count(), 0, 'No connected toast duplicates the row.');
     await page.close();
   }
   {
-    // B9 stays under the fields; B10 toasts.
+    // A passkey added before the list reload fails still reads registered; the list stays and the reload's sentence is a warning.
+    let added = false;
+    const sentence = 'The passkey list is temporarily unavailable.';
+    const page = await open('#settings/security', {
+      init: () => {
+        const bytes = () => new Uint8Array([1, 2, 3]).buffer;
+        window.PublicKeyCredential ??= function PublicKeyCredential() {};
+        navigator.credentials.create = async () => ({ id: 'new', rawId: bytes(), type: 'public-key', response: { clientDataJSON: bytes(), attestationObject: bytes(), getTransports: () => [] }, getClientExtensionResults: () => ({}) });
+      },
+      passkeys: route => {
+        if (route.request().method() === 'POST') { added = true; return reply(route, { flowId: 'flow-1', passkeyId: 'passkey-2', publicKeyCredentialCreationOptions: { challenge: 'AQID', user: { id: 'AQID', name: 'owner' } } }); }
+        return added ? reply(route, { error: sentence }, 500) : reply(route, { passkeys: [{ id: 'passkey-1', name: 'Laptop' }] });
+      },
+    });
+    await page.getByRole('tab', { name: 'Passkeys', exact: true }).click();
+    await page.getByText('Laptop', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Add a passkey', exact: true }).click();
+    await toastWith(page, 'Passkey registered.').waitFor();
+    await toastWith(page, sentence).waitFor();
+    assert.equal(await toastWith(page, sentence).getAttribute('data-type'), 'warning', 'The reload failure is a warning, not an error.');
+    assert.ok(await page.getByText('Laptop', { exact: true }).isVisible(), 'The list on screen stays after the reload fails.');
+    assert.equal(await inlineAlert(page, 'Passkeys are unavailable. Try reopening Security.').count(), 0, 'The reload failure does not replace the list.');
+    assert.equal(await toastWith(page, 'The change could not be completed.').count(), 0, 'The reload failure is not reported as the add failing.');
+    await page.close();
+  }
+  {
+    // A rejected password stays under its fields; a saved one toasts.
     let accept = false;
     const page = await open('#settings/security', {
       password: route => accept ? reply(route, {}) : reply(route, { error: 'Your current password is incorrect.' }, 400),
@@ -70,6 +101,7 @@ try {
     const rejected = inlineAlert(page, 'Your current password is incorrect.');
     await rejected.waitFor();
     assert.ok((await page.getByLabel('New password', { exact: true }).getAttribute('aria-describedby')).includes(await rejected.getAttribute('id')), 'The rejection is tied to the password field.');
+    await settle(page);
     assert.equal(await toastWith(page, 'Your current password is incorrect.').count(), 0, 'A field rejection does not toast.');
     accept = true;
     await page.getByLabel('Current password', { exact: true }).fill('old-password');
@@ -81,7 +113,7 @@ try {
     await page.close();
   }
   {
-    // (a) B6b: a failed security action toasts the server sentence and leaves no inline alert.
+    // A failed button action toasts the server sentence and leaves no inline alert.
     const sentence = 'Authenticator setup is turned off for this installation.';
     const page = await open('#settings/security', { totp: route => reply(route, { error: sentence }, 409) });
     await page.getByRole('tab', { name: 'Authenticator', exact: true }).click();
@@ -91,7 +123,7 @@ try {
     await page.close();
   }
   {
-    // B6c: setup that runs out toasts once and closes the form.
+    // Setup that runs out toasts once and closes the form.
     const page = await open('#settings/security', { totp: route => reply(route, { flowId: 'flow-1', secret: 'SECRET', expiresIn: 1 }) });
     await page.getByRole('tab', { name: 'Authenticator', exact: true }).click();
     await page.getByRole('button', { name: 'Set up', exact: true }).click();
@@ -102,7 +134,23 @@ try {
     await page.close();
   }
   {
-    // B8 stays in place without a toast; B90: a failed sign-out from it toasts.
+    // A rejected verification code is the form's own submission, so it shows as an alert on Security, not as a toast.
+    const sentence = 'The verification code is incorrect.';
+    const page = await open('#settings/security', {
+      totp: route => reply(route, { flowId: 'flow-1', secret: 'SECRET' }),
+      verify: route => reply(route, { error: sentence }, 400),
+    });
+    await page.getByRole('tab', { name: 'Authenticator', exact: true }).click();
+    await page.getByRole('button', { name: 'Set up', exact: true }).click();
+    await page.getByLabel('Verification code', { exact: true }).fill('123456');
+    await page.getByRole('button', { name: 'Verify', exact: true }).click();
+    await inlineAlert(page, sentence).waitFor();
+    await settle(page);
+    assert.equal(await toastWith(page, sentence).count(), 0, 'The rejection does not toast as well.');
+    await page.close();
+  }
+  {
+    // A reauthentication refusal stays in place without a toast; a failed sign-out from it toasts.
     const page = await open('#settings/security', {
       totp: route => reply(route, { error: 'Sign in again to continue.', code: 'reauthentication_required' }, 403),
       signOut: route => reply(route, {}, 500),
@@ -110,6 +158,7 @@ try {
     await page.getByRole('tab', { name: 'Authenticator', exact: true }).click();
     await page.getByRole('button', { name: 'Set up', exact: true }).click();
     await page.getByText('Sign in again to continue managing identity security.', { exact: true }).waitFor();
+    await settle(page);
     assert.equal(await toastWith(page, 'Sign in again to continue.').count(), 0, 'The reauthentication refusal does not toast as well.');
     await page.getByRole('button', { name: 'Sign in again', exact: true }).click();
     await toastWith(page, 'Could not sign out. Try again.').waitFor();
@@ -118,7 +167,7 @@ try {
     await page.close();
   }
   {
-    // B62: an appearance that applies but cannot be stored toasts.
+    // An appearance that applies but cannot be stored toasts.
     const page = await open('#settings/appearance', {
       init: () => {
         const setItem = Storage.prototype.setItem;
@@ -136,7 +185,7 @@ try {
     await page.close();
   }
   assert.deepEqual(errors, []);
-  console.log('Security and Appearance toasts passed: return code, connected return, password, action failure, setup expiry, reauthentication sign-out and appearance save.');
+  console.log('Security and Appearance toasts passed: return code, connected return, passkey reload, password, action failure, setup expiry, verification rejection, reauthentication sign-out and appearance save.');
 } finally {
   await browser.close();
   await server.close();
