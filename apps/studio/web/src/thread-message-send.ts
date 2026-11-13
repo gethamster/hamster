@@ -1,14 +1,20 @@
-import { apiSession, post } from "./api";
+import { ApiError, post } from "./api";
 import { clearOperation, pendingOperation, reserveOperation } from "./agent-intelligence";
-import { commandBody, copied, createMessageOutbox, messageValue, outcome, reservationName, reservedMessage, type MessageReservation, type MessageValue } from "./message-outbox.mjs";
-import { isSessionExpired, keepExpiredDraft } from "./session-expiry.mjs";
+import { commandBody, createMessageOutbox, messageValue, outcome, reservationName, type MessageValue, type SendAnswer } from "./message-outbox.mjs";
 import type { ConversationMessage, ThreadDetail } from "./thread-shapes";
 
 /** Shared by every view of a conversation, so it outlives navigation. */
-export const threadMessages = createMessageOutbox();
+export const threadMessages = createMessageOutbox({
+  get: name => pendingOperation<MessageValue>(name),
+  reserve: (name, value) => reserveOperation(name, value),
+  clear: clearOperation,
+});
 
-export const reservedThreadMessage = (threadId: string, conversationId: string) =>
-  pendingOperation<MessageValue>(reservationName(threadId, conversationId));
+/** The server's answer to a failed send; no status when there was no answer. */
+const answerOf = (error: unknown): SendAnswer => error instanceof ApiError ? error : {};
+
+/** What the server's answer to a failed send decides. */
+export const sendOutcome = (error: unknown) => outcome(answerOf(error));
 
 /** Reserves the message and sends it. Resolves with the thread's detail when the server
  * accepts it; rejects with the server's error after recording the outcome. Returns null,
@@ -19,43 +25,33 @@ export function sendThreadMessage(
   message: Parameters<typeof messageValue>[0],
 ): Promise<ThreadDetail> | null {
   const name = reservationName(threadId, conversationId);
-  if (pendingOperation(name)) return null;
-  return deliver(threadId, conversationId, reserveOperation(name, messageValue(message)));
+  return threadMessages.reserve(name, messageValue(message)) ? deliver(threadId, name) : null;
 }
 
 /** Resends an unconfirmed message with its reserved operation ID and body. */
 export function retryThreadMessage(threadId: string, conversationId: string): Promise<ThreadDetail> | null {
   const name = reservationName(threadId, conversationId);
-  const reservation = pendingOperation<MessageValue>(name);
-  if (!reservation || threadMessages.snapshot(name).sending) return null;
-  return deliver(threadId, conversationId, reservation);
+  const { reserved, sending } = threadMessages.snapshot(name);
+  return reserved && !sending ? deliver(threadId, name) : null;
 }
 
-/** A poll read of the conversation: a copy takes over its accepted message, and over an
- * unconfirmed reservation, which is then released. */
-export function observeThreadRead(threadId: string, conversationId: string, messages: readonly ConversationMessage[], authorId: string) {
+/** A read of the conversation: an unconfirmed message whose copy it holds is settled, and a poll
+ * read also stops keeping accepted messages whose copy it holds. */
+export function observeThreadRead(threadId: string, conversationId: string, messages: readonly ConversationMessage[], authorId: string, { poll }: { poll: boolean }) {
   const name = reservationName(threadId, conversationId);
-  const reservation = pendingOperation<MessageValue>(name);
-  if (reservation && !threadMessages.snapshot(name).sending && copied(reservation, messages, authorId)) clearOperation(name);
-  threadMessages.observePoll(name, messages, authorId);
+  threadMessages.settleFromRead(name, messages, authorId);
+  if (poll) threadMessages.forgetShown(name, messages, authorId);
 }
 
-async function deliver(threadId: string, conversationId: string, reservation: MessageReservation): Promise<ThreadDetail> {
-  const name = reservationName(threadId, conversationId);
-  const message = reservedMessage(reservation);
-  threadMessages.begin(name, reservation.operationId);
-  let detail: ThreadDetail;
+async function deliver(threadId: string, name: string): Promise<ThreadDetail> {
+  const reserved = threadMessages.snapshot(name).reserved!;
+  threadMessages.begin(name);
   try {
-    detail = await post<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(threadId)}/commands`, commandBody(reservation));
+    const detail = await post<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(threadId)}/commands`, commandBody(reserved));
+    threadMessages.finish(name);
+    return detail;
   } catch (error) {
-    // Release before the store notifies, so its listeners read the reservation as it now stands.
-    const failed = error as { status?: number; stored?: boolean };
-    if (outcome(failed) !== "unconfirmed") clearOperation(name);
-    if (isSessionExpired(error)) keepExpiredDraft(sessionStorage, apiSession()?.user.id, conversationId, message.text);
-    threadMessages.finish(name, message, failed);
+    threadMessages.finish(name, answerOf(error));
     throw error;
   }
-  clearOperation(name);
-  threadMessages.finish(name, message);
-  return detail;
 }

@@ -11,9 +11,9 @@ import { PreviewLine } from "./PreviewLine";
 import { walkthroughs } from "./walkthrough-line.mjs";
 import { WalkthroughLine } from "./WalkthroughLine";
 import { useAgentConversation } from "./useAgentConversation";
-import { apiSession, type ThreadCommand, type Session, type UploadedAttachment } from "./api";
-import { pendingMessages, reservationName } from "./message-outbox.mjs";
-import { reservedThreadMessage, threadMessages } from "./thread-message-send";
+import { apiSession, type ThreadCommand, type Session } from "./api";
+import { pendingBubbles, reservationName } from "./message-outbox.mjs";
+import { sendOutcome, threadMessages } from "./thread-message-send";
 import { useMountEffect } from "./hooks/useMountEffect";
 import { toast } from "./components/ui/sonner";
 import { LifecycleQuestions } from "./LifecyclePanel";
@@ -129,7 +129,7 @@ export function Detail({
   onCreateChild: (title: string, handoff: string) => Promise<void>;
   onSend: (destinationId: string, text: string) => Promise<void>;
   /** Sends a message optimistically; null, sending nothing, while the conversation has one reserved. */
-  onMessage: (text: string, files: UploadedAttachment[]) => Promise<ThreadDetail> | null;
+  onMessage: (text: string, files: MessageAttachment[]) => Promise<ThreadDetail> | null;
   /** Resends the conversation's unconfirmed message with its reserved operation. */
   onResend: () => Promise<ThreadDetail> | null;
   /** Resends a stored message that Chief did not receive, with its original operation. */
@@ -203,14 +203,13 @@ export function Detail({
     useCallback((listener: () => void) => threadMessages.subscribe(outboxScope, listener), [outboxScope]),
     () => threadMessages.snapshot(outboxScope),
   );
-  const reserved = reservedThreadMessage(thread.id, conversation.id);
-  const pendingBubbles = pendingMessages(reserved, outbox, conversation.messages, currentUserId);
+  const bubbles = pendingBubbles(outbox, conversation.messages, currentUserId);
   // A refused message's text and files go back to the field, also when it was refused while elsewhere.
   useMountEffect(() => {
     const restore = () => {
       const returned = threadMessages.takeReturned(outboxScope);
       if (!returned) return;
-      setDraft(current => [returned.text, current].filter(text => text.trim()).join("\n\n"));
+      setDraft(current => joinDrafts(returned.text, current));
       files.restore(returned.attachments);
     };
     restore();
@@ -341,11 +340,14 @@ export function Detail({
   const latestDraft = useRef(draft);
   latestDraft.current = draft;
   function failed(error: unknown, sentText: string) {
-    if (!isSessionExpired(error)) return setError(userMessage(error));
-    // The sign-in screen replaces this page; keep the message, and what was typed since, for after sign-in.
-    keepExpiredDraft(sessionStorage, apiSession()?.user.id, conversation.id, [sentText, latestDraft.current].filter(text => text.trim()).join("\n\n"));
-    setSessionExpired(true);
-    setError("");
+    if (isSessionExpired(error)) {
+      // The sign-in screen replaces this page; keep the message, and what was typed since, for after sign-in.
+      keepExpiredDraft(sessionStorage, apiSession()?.user.id, conversation.id, joinDrafts(sentText, latestDraft.current));
+      setSessionExpired(true);
+      setError("");
+    }
+    // A message the server did not confirm says so once, inline under it, with Retry.
+    else if (sendOutcome(error) !== "unconfirmed") setError(userMessage(error));
   }
   // The message joins the list and the field empties in the same commit; the server answers later.
   function send() {
@@ -359,12 +361,13 @@ export function Detail({
     });
     const scroller = scrollRef.current;
     if (scroller) scroller.scrollTop = scroller.scrollHeight;
-    // As on main, an earlier error clears when a send succeeds: a dismissal at the click could
-    // land after a fast refusal's toast (sonner dismisses on the next frame) and hide it.
+    // An earlier error clears when a send succeeds, not at the click: sonner dismisses on the
+    // next frame, so a dismissal at the click could hide a fast refusal's toast.
     sent.then(() => setError(""), error => failed(error, text.trim()));
   }
   function resend() {
-    onResend()?.then(() => setError(""), error => failed(error, reserved?.value.payload.text ?? ""));
+    const sentText = outbox.reserved?.value.payload.text ?? "";
+    onResend()?.then(() => setError(""), error => failed(error, sentText));
   }
   // A pending message reads as its stored copy will: the author's name, mentions marked.
   const ownName = thread.members.find(member => member.id === currentUserId)?.name ?? apiSession()?.user.name ?? "You";
@@ -546,10 +549,7 @@ export function Detail({
                     </> : undefined}
                   </MessageBubble>
                   {m.undelivered && (
-                    <p className="message-undelivered" role="status">
-                      Chief has not received this message.
-                      <Button variant="outline" size="sm" disabled={pending} onClick={() => void retry(m.undelivered!)}>Retry</Button>
-                    </p>
+                    <RetryRow sentence="Chief has not received this message." disabled={pending} onRetry={() => void retry(m.undelivered!)} />
                   )}
                   </Fragment>
                 ),
@@ -557,7 +557,7 @@ export function Detail({
               {startImagesAt(displayedConversation.messages.length)}
               {previewsAt(displayedConversation.messages.length)}
               {screenshotsAt(displayedConversation.messages.length)}
-              {pendingBubbles.map((message, index) => (
+              {bubbles.map((message, index) => (
                 <Fragment key={`pending:${message.operationId}`}>
                   <MessageBubble
                     showAuthor={!sameMessageAuthor(index ? { author: ownName } : displayedConversation.messages.at(-1), { author: ownName })}
@@ -568,10 +568,7 @@ export function Detail({
                     {message.text ? mentionText(message.text) : undefined}
                   </MessageBubble>
                   {message.state === "unconfirmed" && (
-                    <p className="message-undelivered" role="status">
-                      Studio has not confirmed this message.
-                      <Button variant="outline" size="sm" disabled={!!outbox.sending} onClick={resend}>Retry</Button>
-                    </p>
+                    <RetryRow sentence="Studio has not confirmed this message." disabled={outbox.sending} onRetry={resend} />
                   )}
                 </Fragment>
               ))}
@@ -586,7 +583,7 @@ export function Detail({
               onFiles={files.attach}
               attachments={<ComposerAttachments items={files.items} onRemove={files.remove} />}
               canSubmitEmpty={files.items.length > 0 && files.canSend(draft)}
-              submitDisabled={files.busy || !!reserved}
+              submitDisabled={files.busy || !!outbox.reserved}
               submitLabel={outbox.sending ? "Sending…" : undefined}
               stopAction={stopSurface === "composer" ? {
                 disabled: workActions.stopping,
@@ -863,5 +860,18 @@ export function Detail({
         </Panel>
       </ReorderablePanels>
     </article>
+  );
+}
+
+/** A sent message with what the person typed since, as one draft. */
+const joinDrafts = (...texts: string[]) => texts.filter(text => text.trim()).join("\n\n");
+
+/** Under a message whose delivery is not settled: why, and Retry. */
+function RetryRow({ sentence, disabled, onRetry }: { sentence: string; disabled: boolean; onRetry: () => void }) {
+  return (
+    <p className="message-undelivered" role="status">
+      {sentence}
+      <Button variant="outline" size="sm" disabled={disabled} onClick={onRetry}>Retry</Button>
+    </p>
   );
 }

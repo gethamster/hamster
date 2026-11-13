@@ -84,7 +84,7 @@ try {
   /** Waits for the shown (not dismissed) toast with `text` and hovers it, which pauses its timer. */
   const holdToast = text => page.locator('[data-sonner-toast][data-removed="false"]').filter({ hasText: text }).hover();
   // A send that succeeds dismisses the earlier error toast; a new toast with the same id during the
-  // dismissal's exit (main's `thread:action` toast, about 200 ms) is dismissed with it, so a test's
+  // dismissal's exit (the `thread:action` toast, about 200 ms) is dismissed with it, so a test's
   // next failure waits until the toast is gone (a real reply takes far longer than that exit).
   const noToast = () => page.waitForFunction(() => !document.querySelector('[data-sonner-toast]'));
   /** Light and dark screenshots; `toast` is hovered first, which holds it open for the capture. */
@@ -225,7 +225,7 @@ try {
   await settle();
   assert.deepEqual(await stopWatchingEarly(), { min: 1, max: 1 }, 'The early copy takes over without a second row');
 
-  // An attachment still uploading: Send is not offered until the upload finishes, as on main.
+  // An attachment still uploading: Send is not offered until the upload finishes.
   const file = { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Export columns') };
   fixture.holdUploads();
   await form.locator('input[type="file"]').setInputFiles(file);
@@ -298,21 +298,21 @@ try {
   await undelivered.waitFor({ state: 'detached' });
   settled.push(copy(undeliveredSent));
 
-  // Not confirmed (500 or more, no `stored`): the bubble stays with Retry; a reload in the same tab
-  // keeps it; Retry resends the same operation and body.
+  // Not confirmed (500 or more, no `stored`): the bubble stays with Retry, and says so once,
+  // inline, with no toast; a reload in the same tab keeps it; Retry resends the same operation.
   await noToast();
   const unconfirmedText = 'Keep the old export for a week';
-  const notConfirmed = 'Studio hit an unexpected error (500). Refresh the page.';
-  fixture.command(snapshot({}, settled), { status: 500, error: { error: notConfirmed } });
+  fixture.command(snapshot({}, settled), { status: 500, error: { error: 'Studio hit an unexpected error (500). Refresh the page.' } });
   await input.fill(unconfirmedText);
   await input.press('Enter');
   await until(() => fixture.commands.length === 10, 'The unconfirmed message was sent');
   const unconfirmedSent = fixture.commands[9];
-  await holdToast(notConfirmed);
   await unconfirmed.waitFor();
+  await settle();
+  assert.equal(await page.locator('[data-sonner-toast]').count(), 0, 'A message that is not confirmed shows no toast');
   assert.equal(await rows(unconfirmedText).count(), 1);
   assert.equal(await input.inputValue(), '', 'An unconfirmed message does not come back to the field');
-  await capture('unconfirmed', notConfirmed);
+  await capture('unconfirmed');
   await input.fill('A later message');
   await noCommandsDuring(() => input.press('Enter'), 'Nothing else sends while a message is unconfirmed');
   await input.fill('');
@@ -328,7 +328,7 @@ try {
   assert.equal(await rows(unconfirmedText).count(), 1);
   settled.push(copy(unconfirmedSent));
 
-  // Stop: with work moving, an empty field shows Stop right after a send, as main's rule says.
+  // Stop: with work moving, an empty field shows Stop right after a send.
   // A second Enter never stops; a second click meant as Send opens the confirmation only.
   await read(snapshot({}, settled));
   const moving = snapshot({ kind: 'active', reason: 'running', state: 'running', stage: 'Execution in progress', progress: 'Editing files' }, settled);
@@ -364,6 +364,51 @@ try {
   await confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
   await confirmation.waitFor({ state: 'detached' });
   assert.equal(fixture.commands.filter(sent => sent.action === 'stop').length, 0, 'No stop was sent');
+
+  // An answer that is not a poll read (here, pinning the thread) can carry an unconfirmed
+  // message's stored copy: it settles the message at once, and Send is offered again without
+  // waiting for a poll. Poll reads are held, so none answers during this step.
+  await answered();
+  const settledByAnswer = 'Keep the CSV header row';
+  fixture.command(snapshot({}, settled), { status: 502, error: { error: 'Studio didn’t answer in time (502).' } });
+  await input.fill(settledByAnswer);
+  await input.press('Enter');
+  await unconfirmed.waitFor();
+  fixture.hold();
+  settled.push(copy(fixture.commands.at(-1)));
+  fixture.command(snapshot({}, settled));
+  await page.getByRole('button', { name: 'Pin to menu' }).click();
+  await until(() => fixture.commands.at(-1).action === 'pin', 'The pin command was sent');
+  await unconfirmed.waitFor({ state: 'detached' });
+  assert.equal(await rows(settledByAnswer).count(), 1, 'The stored copy shows once');
+  await input.fill('Send is offered again');
+  assert.equal(await sendButton.isEnabled(), true, 'Send is offered without waiting for a poll');
+  await input.fill('');
+  fixture.release();
+
+  // Files that come back with a refused message pass the limits an attached file passes: past
+  // eight files, a returned file comes back as a failed chip that says why, and Send is not offered.
+  const filesNamed = names => names.map(name => ({ name, mimeType: 'text/plain', buffer: Buffer.from(name) }));
+  const chips = status => page.evaluate(status => document.querySelectorAll(`.detail-pane .composer-attachment[data-status="${status}"]`).length, status);
+  await form.locator('input[type="file"]').setInputFiles(filesNamed(['a.txt', 'b.txt']));
+  await page.waitForFunction(() => document.querySelectorAll('.detail-pane .composer-attachment[data-status="ready"]').length === 2);
+  const withFiles = 'Use these two files';
+  await input.fill(withFiles);
+  await noToast();
+  const beforeFiles = fixture.commands.length;
+  fixture.command(snapshot({}, settled), { hold: true, status: 400, error: { error: 'The thread does not take this message. Change it and send it again.' } });
+  await input.press('Enter');
+  await until(() => fixture.commands.length === beforeFiles + 1, 'The message with two files was sent');
+  await form.locator('input[type="file"]').setInputFiles(filesNamed(['c.txt', 'd.txt', 'e.txt', 'f.txt', 'g.txt', 'h.txt', 'i.txt']));
+  await page.waitForFunction(() => document.querySelectorAll('.detail-pane .composer-attachment[data-status="ready"]').length === 7);
+  fixture.releaseCommands();
+  await page.waitForFunction(() => document.querySelectorAll('.detail-pane .composer-attachment[data-status="error"]').length === 1);
+  assert.equal(await chips('ready'), 8, 'Eight files fit; the ninth does not');
+  await form.getByText('Attach up to 8 files per message.').first().waitFor();
+  assert.equal(await sendButton.isDisabled(), true, 'Send is not offered past the limit');
+  await noCommandsDuring(() => input.press('Enter'), 'Enter sends nothing past the limit');
+  await form.locator('.composer-attachment[data-status="error"]').getByRole('button', { name: /^Remove / }).click();
+  assert.equal(await sendButton.isEnabled(), true, 'Send is offered once the extra file is removed');
 
   assert.deepEqual(errors, [], 'No page errors');
 } finally {

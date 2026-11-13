@@ -1,4 +1,5 @@
 import { NetworkError } from "./api-errors.mjs";
+import type { MessageAttachment } from "./components/MessageAttachments";
 export { isTransientError } from "./api-errors.mjs";
 export type Session = {
   federationMode?: 'off' | 'dashboard' | 'tenant';
@@ -50,12 +51,11 @@ export function post<T = any>(path: string, body: unknown) {
 }
 /** A file is uploaded to its thread, or on the new-thread page to the organization. */
 export type AttachmentTarget = { threadId: string } | { orgId: string; projectId?: string };
-export type UploadedAttachment = { id: string; name: string; mediaType: string; size: number };
 /** Sends the file's bytes as the body. */
-export async function uploadAttachment(target: AttachmentTarget, file: File): Promise<UploadedAttachment> {
+export async function uploadAttachment(target: AttachmentTarget, file: File): Promise<MessageAttachment> {
   const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(target).filter(([, value]) => value)), name: file.name });
   try {
-    return await request<UploadedAttachment>(`/api/v1/attachments?${query}`, {
+    return await request<MessageAttachment>(`/api/v1/attachments?${query}`, {
       method: 'POST', body: file, headers: { 'Content-Type': file.type || 'application/octet-stream' },
     });
   } catch (error) {

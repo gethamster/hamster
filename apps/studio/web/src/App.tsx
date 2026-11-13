@@ -333,10 +333,16 @@ function WorkspaceApp() {
     catch(error){setNotice(userMessage(error));}
   }
   function openPin(target:PinTarget){if(target.section==="Threads")openThread(target.id);else openRecord(target.threadId,target.section==="Artifacts"?"artifact":target.section==="Prototypes"?"prototype":"release",target.id);}
+  /** A read of a thread settles its sent messages whose copy it holds, before a merge may keep
+   * an older detail; only a poll read stops keeping accepted ones (see `forgetShown`). */
+  function settleSent(next:ThreadDetail,poll:boolean){
+    for(const node of conversations)if(node.ownerId===next.id)observeThreadRead(next.id,node.id,conversationContent(node,next).messages,session.user.id,{poll});
+  }
   /** A full thread from a command, a re-read or a create: the list shows its summary, and the open
    * thread shows it (`opening` seeds it, so a new thread opens without a read). An older response never wins. */
   function applyThread(next:ThreadDetail,opening=false){
     threadActivity.observe(next);
+    settleSent(next,false);
     const place=(list:ThreadSummary[])=>{const listed=list.find(item=>item.id===next.id);return listed?list.map(item=>item===listed?newerThread(item,summaryOf(next,listed)):item):[summaryOf(next),...list];};
     itemsRef.current=place(itemsRef.current);setItems(place);
     setDetail(previous=>previous?.id===next.id?newerThread(previous,next):opening?next:previous);
@@ -534,8 +540,7 @@ function WorkspaceApp() {
         {threadsActive && openId && <ThreadActivityRead key={activityRoute} id={openId}
           onRead={next => {
             threadActivity.observe(next);
-            // The raw read settles sent messages, before the merge below may keep an older detail.
-            for (const node of conversations) if (node.ownerId === next.id) observeThreadRead(next.id, node.id, conversationContent(node, next).messages, session.user.id);
+            settleSent(next, true);
             setDetail(previous => previous?.id === next.id ? newerThread(previous, next) : next);
           }}
           onFailure={(id, error) => { threadActivity.fail(id, error); setNotice(userMessage(error)); }}

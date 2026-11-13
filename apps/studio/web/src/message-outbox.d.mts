@@ -8,20 +8,30 @@ export type MessageValue = {
 };
 export type MessageReservation = { operationId: string; value: MessageValue };
 export type OutboxMessage = { operationId: string; text: string; attachments: MessageAttachment[] };
-export type PendingMessage = OutboxMessage & { state: 'sending' | 'unconfirmed' | 'accepted' };
-export type MessageOutcome = 'accepted' | 'stored' | 'refused' | 'unconfirmed';
+export type PendingBubble = OutboxMessage & { state: 'sending' | 'unconfirmed' | 'accepted' };
+export type MessageOutcome = 'accepted' | 'refused' | 'unconfirmed';
+/** The server's answer to a failed send: its status and `stored`; `{}` when there was no answer. */
+export type SendAnswer = { status?: number; stored?: boolean };
 export type OutboxSnapshot = {
-  sending: string | null;
+  reserved: MessageReservation | null;
+  sending: boolean;
   accepted: readonly OutboxMessage[];
   returned: OutboxMessage | null;
 };
 type ReadMessage = Pick<ConversationMessage, 'authorId' | 'operationId'>;
+export type MessageReservations = {
+  get(name: string): MessageReservation | null;
+  reserve(name: string, value: MessageValue): MessageReservation;
+  clear(name: string): void;
+};
 export type MessageOutbox = {
   snapshot(scope: string): OutboxSnapshot;
   subscribe(scope: string, listener: () => void): () => void;
-  begin(scope: string, operationId: string): void;
-  finish(scope: string, message: OutboxMessage, error?: { status?: number; stored?: boolean }): MessageOutcome;
-  observePoll(scope: string, messages: readonly ReadMessage[], authorId: string): void;
+  reserve(scope: string, value: MessageValue): MessageReservation | null;
+  begin(scope: string): void;
+  finish(scope: string, answer?: SendAnswer): void;
+  settleFromRead(scope: string, messages: readonly ReadMessage[], authorId: string): void;
+  forgetShown(scope: string, messages: readonly ReadMessage[], authorId: string): void;
   takeReturned(scope: string): OutboxMessage | null;
 };
 export function reservationName(threadId: string, conversationId: string): string;
@@ -38,12 +48,7 @@ export function commandBody(reservation: MessageReservation): {
   payload: MessageValue['payload'];
 };
 export function reservedMessage(reservation: MessageReservation): OutboxMessage;
-export function outcome(error?: { status?: number; stored?: boolean }): MessageOutcome;
+export function outcome(answer?: SendAnswer): MessageOutcome;
 export function copied(message: { operationId: string }, messages: readonly ReadMessage[], authorId: string): boolean;
-export function pendingMessages(
-  reservation: MessageReservation | null,
-  snapshot: OutboxSnapshot,
-  messages: readonly ReadMessage[],
-  authorId: string,
-): PendingMessage[];
-export function createMessageOutbox(): MessageOutbox;
+export function pendingBubbles(snapshot: OutboxSnapshot, messages: readonly ReadMessage[], authorId: string): PendingBubble[];
+export function createMessageOutbox(reservations: MessageReservations): MessageOutbox;
