@@ -26,6 +26,8 @@ export type OutboxSnapshot = {
   shown: boolean;
   accepted: readonly AcceptedMessage[];
   returned: ReturnedMessage | null;
+  /** The last refused message's reason, once its text went back to the field; cleared by the next reserve. */
+  refusal: string | null;
 };
 type ReadMessage = Pick<ConversationMessage, 'authorId' | 'operationId'>;
 export type MessageReservations = {

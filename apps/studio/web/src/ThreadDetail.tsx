@@ -77,7 +77,7 @@ import {
   insertMention,
   mentionSegments,
 } from "./mentions.mjs";
-import { isTransientError, userMessage } from "./api-errors.mjs";
+import { userMessage } from "./api-errors.mjs";
 type View =
   | "conversation"
   | "brief"
@@ -206,15 +206,15 @@ export function Detail({
     () => threadMessages.snapshot(outboxScope),
   );
   const bubbles = pendingBubbles(outbox, conversation.messages, currentUserId);
-  // A refused message's text and files go back to the field with the server's reason, also when it
-  // was refused while elsewhere.
+  // A refused message's text and files go back to the field, also when it was refused while
+  // elsewhere; its reason stays in the outbox (`outbox.refusal`) for every visit until the next Send.
   useMountEffect(() => {
     const restore = () => {
       const returned = threadMessages.takeReturned(outboxScope);
       if (!returned) return;
       setDraft(current => joinDrafts(returned.text, current));
       files.restore(returned.attachments);
-      setComposerError({ message: returned.reason });
+      setComposerError(null);
     };
     restore();
     return threadMessages.subscribe(outboxScope, restore);
@@ -246,9 +246,10 @@ export function Detail({
   }, [navigationKey]);
   const actor = currentUserId;
   const [pending,setPending] = useState(false);
-  // The composer's own error: a refused message's reason, an expired session, or a mention that
-  // does not fit. A refusal and an expired session last until the next Send; the mention error
-  // also ends at the next edit, since the input it rejected was the choice, not the text.
+  // The composer's own error: an expired session, or a mention that does not fit. The composer
+  // shows it, else the last refusal's reason (`outbox.refusal`); both last until the next Send,
+  // and the mention error also ends at the next edit, since the input it rejected was the choice,
+  // not the text.
   const [composerError,setComposerError] = useState<{ message: string; untilEdit?: boolean } | null>(null);
   useEffect(() => {
     const kept = takeExpiredDraft(sessionStorage, apiSession()?.user.id, conversation.id);
@@ -336,16 +337,20 @@ export function Detail({
     setView(next);
   }
   /** Retry of a stored message Chief did not receive. A definite failure toasts under its own id,
-   * which the next good Retry dismisses; an uncertain one says nothing more, since its Retry row
-   * stays; an expired session says so in the composer. */
+   * which the next good Retry dismisses; an uncertain one says so at its Retry row (`retryUncertain`,
+   * keyed by its operation) until the next Retry or delivery removes the row; an expired session
+   * says so in the composer. */
+  const [retryUncertain, setRetryUncertain] = useState<{ operationId: string; message: string } | null>(null);
   async function retry(message: UndeliveredMessage) {
     if(pending)return;
     setPending(true);
+    setRetryUncertain(null);
     await runAction(() => onRetryMessage(message), {
       toastId: "thread:retry-delivery",
+      onUncertain: sentence => setRetryUncertain({ operationId: message.operationId, message: sentence }),
       describe: failure => {
         if (isSessionExpired(failure)) setComposerError({ message: SESSION_EXPIRED_MESSAGE });
-        return isSessionExpired(failure) || isTransientError(failure) ? null : userMessage(failure);
+        return isSessionExpired(failure) ? null : userMessage(failure);
       },
     });
     setPending(false);
@@ -560,7 +565,7 @@ export function Detail({
                     </> : undefined}
                   </MessageBubble>
                   {m.undelivered && (
-                    <RetryRow sentence="Chief has not received this message." disabled={pending} onRetry={() => void retry(m.undelivered!)} />
+                    <RetryRow sentence="Chief has not received this message." uncertain={retryUncertain?.operationId === m.undelivered.operationId ? retryUncertain.message : undefined} disabled={pending} onRetry={() => void retry(m.undelivered!)} />
                   )}
                   </Fragment>
                 ),
@@ -594,6 +599,7 @@ export function Detail({
             <PageContent width="conversation" className="conversation-composer">
             <ThreadActivityIndicator {...activity} surface="conversation" />
             <ChatComposer
+              liftToasts
               onFiles={files.attach}
               attachments={<ComposerAttachments items={files.items} onRemove={files.remove} />}
               canSubmitEmpty={files.items.length > 0 && files.canSend(draft)}
@@ -618,7 +624,7 @@ export function Detail({
                 },
               ]}
               value={draft}
-              error={composerError?.message}
+              error={composerError?.message ?? outbox.refusal ?? undefined}
               label="Message the thread"
               textareaRef={composer}
               onSubmit={send}
@@ -880,11 +886,12 @@ export function Detail({
 /** A sent message with what the person typed since, as one draft. */
 const joinDrafts = (...texts: string[]) => texts.filter(text => text.trim()).join("\n\n");
 
-/** Under a message whose delivery is not settled: why, and Retry. */
-function RetryRow({ sentence, disabled, onRetry }: { sentence: string; disabled: boolean; onRetry: () => void }) {
+/** Under a message whose delivery is not settled: why, what the last Retry may have done, and Retry. */
+function RetryRow({ sentence, uncertain, disabled, onRetry }: { sentence: string; uncertain?: string; disabled: boolean; onRetry: () => void }) {
   return (
     <p className="message-undelivered" role="status">
       {sentence}
+      {uncertain && ` ${uncertain}`}
       <Button variant="outline" size="sm" disabled={disabled} onClick={onRetry}>Retry</Button>
     </p>
   );

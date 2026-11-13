@@ -103,19 +103,20 @@
 .conversation[data-empty] > .messages {
   flex: none;
 }
-/* While a docked composer is on screen, toasts sit above its one-line bar instead of on its field
-   and Send button: the page's bottom inset (8 px margin, 1 px border and 32 px padding; 8 px
-   padding where panes stack under 700 px) plus the 50 px bar and an 8 px gap. A draft taller than
-   about three lines grows the bar past that line. A hidden page (Chief while Threads shows)
-   does not count. */
-body:has(.conversation:not([data-empty]) > .conversation-composer:not([hidden] *)) {
-  --toast-offset-bottom: 99px;
-  --toast-mobile-offset-bottom: 75px;
-}
 .conversation-empty {
   margin: 0;
   color: var(--text-muted);
   text-align: center;
+}
+/* An awaited reply whose reads stopped: the sentence, then the control that restarts them. */
+.conversation-stalled {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.conversation-stalled p {
+  margin: 0;
 }
 .chat-composer .chat-composer-bar {
   --field-inset: var(--space-2);

@@ -1,4 +1,4 @@
-import type { ReactNode, RefObject } from "react";
+import type { ReactNode, Ref, RefObject } from "react";
 import { Popover } from "@base-ui/react/popover";
 import { overlayPositioning } from "./overlay";
 import "./overlay.css";
@@ -11,7 +11,7 @@ import "./overlay.css";
  * closes the composer's confirmation and keeps focus there), and the confirmation focuses its own
  * safe choice. Give the button `confirmButtonProps`.
  */
-export function ConfirmPopover({ button, anchor, open, onOpenChange, label, side, align, children }: {
+export function ConfirmPopover({ button, anchor, open, onOpenChange, label, side, align, popupRef, children }: {
   button: RefObject<HTMLButtonElement | null>;
   /** Where the popover is placed; the button by default. */
   anchor?: () => Element | null;
@@ -20,6 +20,8 @@ export function ConfirmPopover({ button, anchor, open, onOpenChange, label, side
   label: string;
   side: "top" | "bottom";
   align: "start" | "end";
+  /** The open popup, for a caller that measures it. */
+  popupRef?: Ref<HTMLDivElement>;
   children: ReactNode;
 }) {
   return <Popover.Root open={open} onOpenChange={(next, details) => {
@@ -29,7 +31,7 @@ export function ConfirmPopover({ button, anchor, open, onOpenChange, label, side
   }}>
     <Popover.Portal>
       <Popover.Positioner anchor={anchor ?? button} side={side} align={align} {...overlayPositioning} className="action-menu-positioner">
-        <Popover.Popup className="overlay-surface confirm-popover" aria-label={label} initialFocus={false} finalFocus={() => {
+        <Popover.Popup ref={popupRef} className="overlay-surface confirm-popover" aria-label={label} initialFocus={false} finalFocus={() => {
           const active = document.activeElement;
           return !active || active === document.body || active.closest(".confirm-popover") ? button.current : false;
         }}>

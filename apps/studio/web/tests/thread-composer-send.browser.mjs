@@ -723,7 +723,8 @@ try {
     await t.tab.close();
   }
   // Refused while the person is in another thread: on return the text is in the field and the
-  // reason in the slot, before the read made on return answers.
+  // reason in the slot, before the read made on return answers; leaving and returning again keeps
+  // both, until the next Send.
   {
     const t = await orderedTab(detailAt(at));
     const text = 'Refused while on the list';
@@ -740,6 +741,13 @@ try {
     assert.equal(await linkedAlertText(t.input), refusal);
     await noToast(t.tab);
     await opening.fulfill({ json: detailAt(at) });
+    await t.tab.evaluate(() => { window.location.hash = ''; });
+    await t.tab.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
+    const again = await t.reopen();
+    await again.fulfill({ json: detailAt(at) });
+    await slot(t).filter({ hasText: refusal }).waitFor();
+    assert.equal(await t.input.inputValue(), text, 'The refused text is still in the field on the second return');
+    assert.equal(await linkedAlertText(t.input), refusal, 'The reason is still in the slot on the second return');
     await t.tab.close();
   }
   // With the Stop confirmation open: a refusal puts the text and its reason back while the
@@ -789,21 +797,25 @@ try {
   }
   fixture.setList(null);
 
-  // Retry of a stored message Chief did not receive: an uncertain failure (503) adds no toast, as
-  // its Retry row stays; a definite one (400) toasts under `thread:retry-delivery`; the next good
-  // Retry dismisses that toast.
+  // Retry of a stored message Chief did not receive: an uncertain failure (503) says so at its
+  // Retry row, with no toast, and the row and its Retry stay; the next Retry clears that sentence;
+  // a definite failure (400) toasts under `thread:retry-delivery`; the next good Retry dismisses
+  // that toast.
   {
     const waitingMessage = { operationId: 'stored-earlier', expectedVersion: at, payload: { text: 'Stored before Chief could take it' } };
     const t = await orderedTab(detailAt(at, [undeliveredCopy(waitingMessage)]));
     await t.undelivered.waitFor();
     const retryButton = t.undelivered.getByRole('button', { name: 'Retry', exact: true });
+    const unavailable = 'Studio is temporarily unavailable (503). Try again in a few minutes.';
     await retryButton.click();
-    await (await t.command()).route.fulfill({ status: 503, json: { error: 'Studio is temporarily unavailable (503). Try again in a few minutes.' } });
-    await t.tab.waitForFunction(() => !document.querySelector('.detail-pane .message-undelivered button')?.disabled);
+    await (await t.command()).route.fulfill({ status: 503, json: { error: unavailable } });
+    await t.undelivered.filter({ hasText: unavailable }).waitFor();
     await noToast(t.tab, 'An uncertain Retry failure adds no toast');
-    await t.undelivered.waitFor();
+    await t.tab.waitForFunction(() => !document.querySelector('.detail-pane .message-undelivered button')?.disabled); // Retry stays, usable, beside the sentence
+    await capture('retry-uncertain', t.tab);
     const refusedRetry = 'The thread does not take this message. Change it and send it again.';
     await retryButton.click();
+    assert.equal(await t.undelivered.filter({ hasText: unavailable }).count(), 0, 'The next Retry clears the uncertain sentence');
     await (await t.command()).route.fulfill({ status: 400, json: { error: refusedRetry } });
     const failedRetry = toastWith(t.tab, refusedRetry);
     await failedRetry.waitFor();
@@ -877,39 +889,66 @@ try {
     await t.tab.close();
   }
 
-  // A toast while the composer is docked, with a message on its way: at 1440, 900 and 390 px the
-  // toast sits above the composer's bar, so it covers neither the field nor its button. A page
-  // with no docked composer keeps sonner's own offsets.
-  for (const viewport of [{ width: 1440, height: 900 }, { width: 900, height: 900 }, { width: 390, height: 844 }]) {
-    const waitingMessage = { operationId: `stored-${viewport.width}`, expectedVersion: at, payload: { text: 'Stored before Chief could take it' } };
-    const t = await orderedTab(detailAt(at, [undeliveredCopy(waitingMessage)]), viewport);
-    const text = `On its way at ${viewport.width} px`;
-    await t.input.fill(text);
+  // Toasts over the docked composer sit above it by its measured height. At five widths, with a
+  // one-line draft, a six-line draft, the error line from a real refusal, the attachment row, and
+  // the Stop confirmation open, the gap from the lowest toast to the composer's form (or to the
+  // open confirmation, the higher of the two) is never negative. A toast already showing moves with
+  // the composer as it grows and shrinks, as the same element. A page with no docked composer
+  // keeps sonner's own offsets: 24 px from the bottom, 16 px under 600 px.
+  const longToast = 'The thread does not take this message. Change it and send it again before Chief starts the next step.';
+  // The app's own `toast`, kept open so each state is measured under it.
+  const showToast = t => t.tab.evaluate(async text => (await import('/src/components/ui/sonner.tsx')).toast.error(text, { id: 'geometry', duration: Infinity }), longToast);
+  async function expectClear(t, state) {
+    await t.settle();
+    await t.tab.waitForFunction(() => !document.getAnimations().some(animation => animation.playState === 'running' && animation.effect?.target?.closest?.('[data-sonner-toaster]')));
+    await t.settle();
+    const gap = await t.tab.evaluate(() => {
+      const toasts = [...document.querySelectorAll('li[data-sonner-toast]:not([data-removed="true"])')].map(toast => toast.getBoundingClientRect().bottom);
+      const covered = [document.querySelector('.detail-pane form.chat-composer'), document.querySelector('.confirm-popover')].filter(Boolean).map(element => element.getBoundingClientRect().top);
+      return Math.min(...covered) - Math.max(...toasts);
+    });
+    assert.ok(gap >= 0, `${state}: the toast clears the composer (gap ${gap} px)`);
+  }
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 900, height: 900 }, { width: 600, height: 900 }, { width: 599, height: 900 }, { width: 390, height: 844 }]) {
+    const at = `At ${viewport.width} px`;
+    const t = await orderedTab(detailAt(50), viewport);
+    await showToast(t);
+    const shown = toastWith(t.tab, longToast);
+    await shown.evaluate(toast => { toast.dataset.geometry = 'first'; });
+    await expectClear(t, `${at}, a one-line draft`);
+    if (viewport.width === 1440 || viewport.width === 390) await capture(`toast-over-composer-${viewport.width}`, t.tab);
+    await t.input.fill(['One', 'two', 'three', 'four', 'five', 'six'].join('\n'));
+    await expectClear(t, `${at}, a six-line draft typed under the toast`);
+    if (viewport.width === 390) await capture('toast-over-six-line-draft-390', t.tab);
+    await t.input.fill('');
+    await expectClear(t, `${at}, the draft emptied again`);
+    assert.equal(await t.tab.locator('li[data-sonner-toast][data-geometry="first"]').count(), 1, `${at} the toast that moved is the same element`);
+    await t.input.fill('Refused under the toast');
     await t.input.press('Enter');
-    const message = await t.command();
-    assert.equal(await t.rows(text).count(), 1, 'A bubble is on screen');
-    const longRefusal = 'The thread does not take this message. Change it and send it again before Chief starts the next step.';
-    await t.undelivered.getByRole('button', { name: 'Retry', exact: true }).click();
-    await (await t.command()).route.fulfill({ status: 400, json: { error: longRefusal } });
-    const shown = toastWith(t.tab, longRefusal);
-    await shown.waitFor();
-    await shown.hover();
-    await t.tab.waitForFunction(() => !document.getAnimations().some(animation => animation.playState === 'running'));
-    const [toastBox, barBox, buttonBox] = await Promise.all([
-      shown.boundingBox(),
-      t.form.locator('.chat-composer-bar').boundingBox(),
-      t.form.locator('.chat-composer-bar button.field-submit').boundingBox(),
-    ]);
-    const overlaps = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
-    assert.equal(overlaps(toastBox, barBox), false, `At ${viewport.width} px the toast does not cover the composer's bar`);
-    assert.equal(overlaps(toastBox, buttonBox), false, `At ${viewport.width} px the toast does not cover the button`);
-    assert.ok(toastBox.y + toastBox.height <= barBox.y, `At ${viewport.width} px the toast sits above the bar`);
-    if (viewport.width !== 900) await capture(`toast-over-composer-${viewport.width}`, t.tab);
-    await message.route.fulfill({ json: detailAt(at + 1, [undeliveredCopy(waitingMessage), copy(message.body)]) });
-    await t.tab.evaluate(() => { window.location.hash = ''; });
-    await t.tab.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
-    assert.equal(await t.tab.evaluate(() => getComputedStyle(document.body).getPropertyValue('--toast-offset-bottom').trim()), '', 'The thread list keeps sonner’s own toast offsets');
+    await refusedWith((await t.command()).route);
+    await t.form.locator('p.chat-composer-error').waitFor();
+    await expectClear(t, `${at}, the error line`);
+    if (viewport.width === 1440 || viewport.width === 390) await capture(`toast-over-error-line-${viewport.width}`, t.tab);
+    await t.form.locator('input[type="file"]').setInputFiles(filesNamed(['a.txt', 'b.txt', 'c.txt', 'd.txt']));
+    await t.form.locator('.composer-attachment[data-status="ready"]').nth(3).waitFor();
+    await expectClear(t, `${at}, the attachment row with the error line`);
+    if (viewport.width === 390) await capture('toast-over-attachments-390', t.tab);
+    if (viewport.width === 1440 || viewport.width === 390) {
+      await t.tab.evaluate(() => { window.location.hash = ''; });
+      await t.tab.getByRole('button', { name: new RegExp(`^${title}`) }).waitFor();
+      await t.settle();
+      const fromBottom = await t.tab.evaluate(() => Math.max(...[...document.querySelectorAll('li[data-sonner-toast]:not([data-removed="true"])')].map(toast => window.innerHeight - toast.getBoundingClientRect().bottom)));
+      assert.equal(Math.round(fromBottom), viewport.width < 600 ? 16 : 24, `${at} the thread list keeps sonner’s own offset`);
+    }
     await t.tab.close();
+    const s = await orderedTab(detailAt(50, [], runningWork), viewport);
+    await s.stop.click();
+    await s.confirmation.waitFor();
+    await showToast(s);
+    await toastWith(s.tab, longToast).waitFor();
+    await expectClear(s, `${at}, the Stop confirmation open`);
+    if (viewport.width === 1440 || viewport.width === 390) await capture(`toast-over-stop-confirmation-${viewport.width}`, s.tab);
+    await s.tab.close();
   }
 
   // A press does what the button was when it began. Down on Stop, a refusal returns the text and

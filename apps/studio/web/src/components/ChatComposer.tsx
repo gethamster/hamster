@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useId,
   useImperativeHandle,
   useLayoutEffect,
@@ -17,6 +18,7 @@ import { ConfirmPopover } from "./ConfirmPopover";
 import { Button } from "@/components/ui/button";
 import { shouldSubmitOnEnter } from "../composer-keyboard.mjs";
 import { FieldShell, FieldSubmit, useFieldError } from "./FieldShell";
+import { liftToastsAbove } from "./toast-lift";
 import "./chat.css";
 
 type ComposerAction = { label: string; icon?: ReactNode; onSelect: () => void };
@@ -58,6 +60,9 @@ type ChatComposerProps = {
   attachments?: ReactNode;
   /** Lets a message of only attachments send with empty text. */
   canSubmitEmpty?: boolean;
+  /** Docked at the bottom of the page: toasts sit above the form and its open stop confirmation,
+   * following their height. */
+  liftToasts?: boolean;
 };
 
 export function ChatComposer({
@@ -79,6 +84,7 @@ export function ChatComposer({
   onFiles,
   attachments,
   canSubmitEmpty = false,
+  liftToasts = false,
 }: ChatComposerProps) {
   const filePicker = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -87,6 +93,9 @@ export function ChatComposer({
   const focusAfterSubmit = useRef(false);
   const focusFrame = useRef<number | undefined>(undefined);
   const submitButton = useRef<HTMLButtonElement>(null);
+  const form = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => (liftToasts ? liftToastsAbove(form.current!) : undefined), [liftToasts]);
+  const liftAboveConfirmation = useCallback((popup: HTMLDivElement | null) => (popup && liftToasts ? liftToastsAbove(popup) : undefined), [liftToasts]);
   const hintId = useId();
   const fieldError = useFieldError(error, "chat-composer-error");
   useImperativeHandle(textareaRef, () => input.current!, []);
@@ -194,6 +203,7 @@ export function ChatComposer({
   const edited = () => { if (stopAction?.confirming) stopAction.onConfirmingChange(false); };
   return (
     <form
+      ref={form}
       className={`chat-composer${dragging ? " chat-composer-dragging" : ""}`}
       onSubmit={(event) => {
         event.preventDefault();
@@ -301,7 +311,7 @@ export function ChatComposer({
         />
         {stopAction && (
           // Placed against the whole bar, end-aligned at the stop button's corner, so the text field is never covered.
-          <ConfirmPopover button={submitButton} anchor={() => submitButton.current?.closest(".field-shell") ?? null}
+          <ConfirmPopover button={submitButton} anchor={() => submitButton.current?.closest(".field-shell") ?? null} popupRef={liftAboveConfirmation}
             open={stopAction.confirming} onOpenChange={stopAction.onConfirmingChange} label="Stop work" side="top" align="end">
             {stopAction.confirmation}
           </ConfirmPopover>

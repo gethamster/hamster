@@ -56,7 +56,7 @@ export function pendingBubbles(snapshot, messages, authorId) {
     .filter(message => !copied(message, messages, authorId));
 }
 
-const EMPTY = Object.freeze({ reserved: null, sending: false, shown: false, accepted: Object.freeze([]), returned: null });
+const EMPTY = Object.freeze({ reserved: null, sending: false, shown: false, accepted: Object.freeze([]), returned: null, refusal: null });
 
 /**
  * @param {{ get: (name: string) => any, reserve: (name: string, value: any) => any, clear: (name: string) => void }} reservations
@@ -75,7 +75,7 @@ export function createMessageOutbox(reservations, lastIssued) {
   };
   const write = (scope, change) => {
     const next = { ...snapshot(scope), ...change };
-    if (!next.reserved && !next.sending && !next.accepted.length && !next.returned) scopes.delete(scope);
+    if (!next.reserved && !next.sending && !next.accepted.length && !next.returned && !next.refusal) scopes.delete(scope);
     else scopes.set(scope, next);
     listeners.get(scope)?.forEach(listener => listener());
   };
@@ -103,11 +103,12 @@ export function createMessageOutbox(reservations, lastIssued) {
         if (!set.size) listeners.delete(scope);
       };
     },
-    /** Reserves the conversation's message; null while it already has one. */
+    /** Reserves the conversation's message; null while it already has one. A new message ends the
+     * last refusal's reason. */
     reserve(scope, value) {
       if (snapshot(scope).reserved) return null;
       const reserved = reservations.reserve(scope, value);
-      write(scope, { reserved });
+      write(scope, { reserved, refusal: null });
       return reserved;
     },
     /** The reserved message's request is in flight. */
@@ -147,10 +148,11 @@ export function createMessageOutbox(reservations, lastIssued) {
       const kept = accepted.filter(message => !copied(message, messages, authorId) || !answeredThrough(message.issuedBefore));
       if (kept.length !== accepted.length) write(scope, { accepted: kept });
     },
-    /** The refused message's text and files, once. */
+    /** The refused message's text and files, once; its reason stays as `refusal`, for every visit
+     * to the conversation, until the next message is reserved. */
     takeReturned(scope) {
       const { returned } = snapshot(scope);
-      if (returned) write(scope, { returned: null });
+      if (returned) write(scope, { returned: null, refusal: returned.reason });
       return returned;
     },
   };

@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { chromium, webkit } from 'playwright';
 import { createServer } from 'vite';
 import { evidence } from './thread-activity-fixture.mjs';
-import { toastWith } from './toasts.mjs';
+import { noToast } from './toasts.mjs';
 
 const requests = [];
 const streams = [];
@@ -449,11 +449,34 @@ try {
   await input.fill('Next authorized message');
   assert.equal(await page.getByRole('button', { name: 'Send message', exact: true }).isEnabled(), true, 'Delivery and turn completion together release admission for the next draft.');
 
-  // The status read after the person's own send fails with an error that is neither transient nor
-  // a refusal: its sentence shows in a toast (the conversation stays on screen), not in the composer.
+  /** Light and dark full-page captures, when evidence was asked for; back to light after. */
+  async function themed(name) {
+    const appearance = async theme => {
+      await page.evaluate(async theme => (await import('/src/appearance.mjs')).setAppearance(theme, window, document), theme);
+      await settle();
+      await page.waitForFunction(() => !document.getAnimations().some(animation => animation instanceof CSSTransition && animation.playState === 'running'));
+    };
+    for (const theme of ['light', 'dark']) {
+      await appearance(theme);
+      await evidence(page, `${name}-${theme}.png`);
+    }
+    await appearance('light');
+  }
+  const stopped = 'Studio stopped checking for Chief’s reply.';
+  const checkAgain = page.getByRole('button', { name: 'Check again', exact: true });
+  const sendEnabled = async message => {
+    await input.fill('A second message');
+    assert.equal(await page.getByRole('button', { name: 'Send message', exact: true }).isEnabled(), true, message);
+    await input.fill('');
+  };
+
+  // The reads after the person's own send stop on a failure that is neither transient nor a
+  // refusal: the message-status read (500), or the snapshot read (500, 409, 400). The conversation
+  // says so in place, beside "Check again", with no toast; Send is released; "Check again" runs the
+  // focus recovery, whose good read clears the line.
   {
     const failure = 'Studio hit an unexpected error (500). Refresh the page.';
-    await freshOwnScenario();
+    const fixture = await freshOwnScenario();
     await page.route(url => new URL(url).pathname === '/api/v1/conversations/old/messages', async route => {
       const { operationId } = route.request().postDataJSON();
       await route.fulfill({ json: { conversationId: 'old', operationId, state: 'accepted' } });
@@ -461,10 +484,48 @@ try {
     await page.route(url => new URL(url).pathname.startsWith('/api/v1/conversations/old/messages/'), route => route.fulfill({ status: 500, json: { error: failure } }));
     await input.fill('Is the export ready?');
     await page.getByRole('button', { name: 'Send message', exact: true }).click();
-    await toastWith(page, failure).waitFor();
+    await conversationAlert(`${stopped} ${failure}`).waitFor();
+    await noToast(page, 'A stopped read is said in place, not in a toast');
     assert.equal(await composerAlerts(), 0, 'A failed read after a send is not in the composer’s error slot');
     assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getByText('Is the export ready?', { exact: true }).count(), 1, 'The sent message stays on screen');
+    await sendEnabled('The status read stopped: Send is released');
     await page.unrouteAll();
+    const snapshots = fixture.contacts.snapshot;
+    await checkAgain.click();
+    await conversationAlert(stopped).waitFor({ state: 'detached' });
+    assert.ok(fixture.contacts.snapshot > snapshots, '"Check again" reads the conversation again');
+  }
+  for (const status of [500, 409, 400]) {
+    const fixture = await freshOwnScenario();
+    await input.fill(`Snapshot ${status} after this message`);
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    await waitFor(() => fixture.posts.length === 1 && fixture.streams.length > 1);
+    fixture.status.snapshot = status;
+    fixture.error = `Studio answered ${status}. Refresh the page.`;
+    fixture.streams.at(-1).end();
+    await conversationAlert(`${stopped} ${fixture.error}`).waitFor();
+    await noToast(page);
+    await checkAgain.waitFor();
+    await sendEnabled(`The snapshot read stopped (${status}): Send is released`);
+    if (status === 500) {
+      await themed('chief-stopped');
+      // Chief with messages docks its composer: a toast sits above it at every width.
+      for (const viewport of [{ width: 1440, height: 900 }, { width: 900, height: 900 }, { width: 600, height: 900 }, { width: 599, height: 900 }, { width: 390, height: 844 }]) {
+        await page.setViewportSize(viewport);
+        await page.evaluate(async () => (await import('/src/components/ui/sonner.tsx')).toast.error('A toast over Chief’s composer, two lines long at the narrowest width.', { id: 'geometry', duration: Infinity }));
+        await settle();
+        await page.waitForFunction(() => !document.getAnimations().some(animation => animation.playState === 'running' && animation.effect?.target?.closest?.('[data-sonner-toaster]')));
+        await settle();
+        const gap = await page.evaluate(() => document.querySelector('.conversation form.chat-composer').getBoundingClientRect().top
+          - Math.max(...[...document.querySelectorAll('li[data-sonner-toast]:not([data-removed="true"])')].map(toast => toast.getBoundingClientRect().bottom)));
+        assert.ok(gap >= 0, `Chief at ${viewport.width} px: the toast clears the composer (gap ${gap} px)`);
+      }
+      await page.evaluate(async () => (await import('/src/components/ui/sonner.tsx')).toast.dismiss('geometry'));
+      await page.setViewportSize({ width: 1280, height: 720 });
+    }
+    fixture.status.snapshot = 0;
+    await checkAgain.click();
+    await conversationAlert(stopped).waitFor({ state: 'detached' });
   }
 
   // A failed conversation-list read with nothing on screen shows its reason in place of the empty
@@ -475,13 +536,29 @@ try {
     await freshOwnScenario();
     await conversationAlert(failure).waitFor();
     assert.equal(await page.getByText('What’s on your mind?', { exact: true }).count(), 0, 'The empty state does not hide the failure');
-    await input.fill('Still here?');
-    assert.equal(await page.getByRole('button', { name: 'Send message', exact: true }).isEnabled(), true);
+    await sendEnabled('A failed list read leaves Send available');
     await page.unrouteAll();
   }
 
-  // A reply still awaited when the reads give up: the last failure's sentence shows in the
-  // conversation, and "Reconnecting to Studio…" does not stay on screen.
+  // A refused conversation with nothing in it: the refusal replaces the empty state.
+  {
+    const fixture = await freshOwnScenario([], { hold: { snapshot: true } });
+    // Every snapshot read is refused, the ones held so far (development mode reads twice) and any later one.
+    fixture.error = 'You no longer have access to this conversation.';
+    fixture.status.snapshot = 403;
+    fixture.hold = {};
+    for (const { response } of fixture.held.splice(0)) {
+      response.statusCode = 403;
+      json(response, { code: 'access_revoked', error: fixture.error });
+    }
+    await conversationAlert('You no longer have access to this conversation.').waitFor();
+    assert.equal(await page.getByText('What’s on your mind?', { exact: true }).count(), 0, 'The refusal replaces the empty state');
+    await themed('chief-refused-empty');
+  }
+
+  // A reply still awaited when the reads give up: the conversation says so in place of
+  // "Reconnecting to Studio…", with the last failure's sentence; Send is released, nothing reads
+  // until "Check again", which restarts the reads.
   {
     const stalledFixture = await freshOwnScenario();
     await consumed(stalledFixture, event('turn.started', 'stalled-turn'));
@@ -492,10 +569,17 @@ try {
       await settle();
       await page.clock.fastForward(wait);
     }
-    await conversationAlert(stalledFixture.error).waitFor();
+    await conversationAlert(`${stopped} ${stalledFixture.error}`).waitFor();
+    await sendEnabled('After the give-up Send is released');
+    const contacts = { ...stalledFixture.contacts };
     await page.clock.fastForward(16001);
     await settle();
     assert.equal(await page.getByText('Reconnecting to Studio…', { exact: true }).count(), 0, 'The given-up wait does not say it is reconnecting');
+    assert.deepEqual(stalledFixture.contacts, contacts, 'Nothing reads after the give-up until the person asks');
+    stalledFixture.status.stream = 0;
+    await checkAgain.click();
+    await conversationAlert(stopped).waitFor({ state: 'detached' });
+    assert.ok(stalledFixture.contacts.snapshot > contacts.snapshot, '"Check again" restarts the reads');
   }
 
   assert.deepEqual(errors, []);

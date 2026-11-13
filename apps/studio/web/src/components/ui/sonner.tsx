@@ -8,8 +8,8 @@ function Toaster() {
       theme={theme}
       position="bottom-right"
       gap={8}
-      // Sonner's own bottom offsets (24 px, 16 px under 600 px) unless a page sets the variables:
-      // a docked chat composer lifts toasts above its bar (components/chat.css).
+      // Sonner's own bottom offsets (24 px, 16 px under 600 px) unless the variables are set:
+      // a docked chat composer lifts toasts above itself by its measured height (components/toast-lift.ts).
       offset={{ bottom: "var(--toast-offset-bottom, 24px)" }}
       mobileOffset={{ bottom: "var(--toast-mobile-offset-bottom, 16px)" }}
       // sonner injects its stylesheet outside the cascade layers: a utility applies only where sonner
