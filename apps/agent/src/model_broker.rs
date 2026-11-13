@@ -381,6 +381,8 @@ fn validate_receipt(receipt: &Receipt, call: &str, input: usize) -> ModelResult<
         || receipt.policy.kind != "bounded_calls"
         || receipt.policy.deadline_unix_ms <= now_ms()
         || receipt.policy.deadline_unix_ms > now_ms().saturating_add(MAX_CALL_MS + CLOCK_SKEW_MS)
+        // `maxInputBytes` is the call's input reservation, the request's own size; it is
+        // not the bound the broker enforces, which the claim may raise to the wire size.
         || receipt.policy.max_input_bytes < input as u64
         || receipt.output_bytes == 0
         || receipt.output_bytes > receipt.policy.max_output_bytes
@@ -943,14 +945,14 @@ mod tests {
     async fn a_two_second_broker_outage_is_waited_out_with_one_request_hash() {
         use futures::StreamExt;
         use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::path};
-        const ANSWER: &str = concat!(
-            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-test\",\"content\":[],\"usage\":{\"input_tokens\":2,\"output_tokens\":1}}}\n\n",
-            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
-            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"answered\"}}\n\n",
+        // The fixture's opening, then the events that finish the message.
+        let answer = [
+            super::stream_fixture::OPENING,
             "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
             "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
             "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
-        );
+        ]
+        .concat();
         let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
         let studio = MockServer::start().await;
         let broker = MockServer::start().await;
@@ -975,7 +977,7 @@ mod tests {
                     ResponseTemplate::new(503).set_body_json(json!({"error":{
                         "message":"Model request denied or unavailable.","type":"unavailable"}}))
                 } else {
-                    ResponseTemplate::new(200).set_body_raw(ANSWER, "text/event-stream")
+                    ResponseTemplate::new(200).set_body_raw(answer.clone(), "text/event-stream")
                 }
             })
             .mount(&broker)
@@ -1839,7 +1841,7 @@ pub(crate) mod stream_fixture {
     /// a port freed by dropping a listener could be taken by another test's server.
     pub(crate) const REFUSED: &str = "127.0.0.1:1";
 
-    const OPENING: &str = concat!(
+    pub(crate) const OPENING: &str = concat!(
         "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-test\",\"content\":[],\"usage\":{\"input_tokens\":2,\"output_tokens\":1}}}\n\n",
         "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
         "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\n\n",
