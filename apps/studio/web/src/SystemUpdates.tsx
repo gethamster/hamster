@@ -10,6 +10,7 @@ import { Choice, Field, formClass } from './admin/AdminControls';
 import { singleFlight } from './single-flight.mjs';
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
+import { runAction } from './run-action';
 
 type Schedule = { enabled: boolean; minute_utc: number };
 type UpdatePolicy = 'automatic' | 'nightly' | 'manual';
@@ -105,17 +106,13 @@ export function SystemUpdates() {
     revision.current += 1;
     setSending(true); setFormError(null);
     try {
-      const accepted = await post<{requestId: string}>('/api/v1/system/updates', action);
-      setReport(current => ({ status: current?.status ?? null, pending: accepted.requestId, supported_actions: current?.supported_actions }));
-      if (action.action === 'schedule' || action.action === 'automatic') setScheduleRequest(accepted.requestId);
-      if (action.action === 'track') setTrackRequest(accepted.requestId);
-      if (!form) toast.dismiss('updates:action');
-    } catch (e) {
-      const message = userMessage(e, 'The update request could not be saved. Refresh the page.');
-      if (form) setFormError({ form, message });
-      else toast.error(message, { id: 'updates:action' });
-    }
-    finally { setSending(false); }
+      await runAction(async () => {
+        const accepted = await post<{requestId: string}>('/api/v1/system/updates', action);
+        setReport(current => ({ status: current?.status ?? null, pending: accepted.requestId, supported_actions: current?.supported_actions }));
+        if (action.action === 'schedule' || action.action === 'automatic') setScheduleRequest(accepted.requestId);
+        if (action.action === 'track') setTrackRequest(accepted.requestId);
+      }, { toastId: form ? undefined : 'updates:action', onFormError: message => setFormError({ form: form!, message }), describe: e => userMessage(e, 'The update request could not be saved. Refresh the page.') });
+    } finally { setSending(false); }
   }
   useEffect(() => {
     if (scheduleRequest && report?.status?.request_id === scheduleRequest && report.status.phase === 'saved') {

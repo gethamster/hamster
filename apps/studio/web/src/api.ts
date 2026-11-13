@@ -1,4 +1,5 @@
 import { NetworkError } from "./api-errors.mjs";
+import type { MessageAttachment } from "./components/MessageAttachments";
 export { isTransientError } from "./api-errors.mjs";
 export type Session = {
   federationMode?: 'off' | 'dashboard' | 'tenant';
@@ -13,7 +14,8 @@ let session: Session | null = null;
 export function setApiSession(value: Session | null) { session = value; }
 export function apiSession() { return session; }
 export class ApiError extends Error {
-  constructor(message: string, public status: number, public code?: string) { super(message); }
+  /** `stored`: a thread message command failed after the message was stored in the thread. */
+  constructor(message: string, public status: number, public code?: string, public stored = false) { super(message); }
 }
 /** `fetch` rejects with a TypeError when the network or server is unreachable; say so in words. */
 async function studioFetch(path: string, options: RequestInit) {
@@ -31,7 +33,7 @@ async function responseError(response: Response): Promise<ApiError> {
     : response.status === 403 ? 'You don’t have access to this. Ask an organization admin for access.'
     : response.status === 404 ? 'Studio can’t find this. Refresh the page.'
     : `Studio couldn’t complete that request (${response.status}). Refresh the page.`;
-  return new ApiError(typeof error?.error === 'string' ? error.error : fallback, response.status, typeof error?.code === 'string' ? error.code : undefined);
+  return new ApiError(typeof error?.error === 'string' ? error.error : fallback, response.status, typeof error?.code === 'string' ? error.code : undefined, error?.stored === true);
 }
 export async function request<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
@@ -49,12 +51,11 @@ export function post<T = any>(path: string, body: unknown) {
 }
 /** A file is uploaded to its thread, or on the new-thread page to the organization. */
 export type AttachmentTarget = { threadId: string } | { orgId: string; projectId?: string };
-export type UploadedAttachment = { id: string; name: string; mediaType: string; size: number };
 /** Sends the file's bytes as the body. */
-export async function uploadAttachment(target: AttachmentTarget, file: File): Promise<UploadedAttachment> {
+export async function uploadAttachment(target: AttachmentTarget, file: File): Promise<MessageAttachment> {
   const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(target).filter(([, value]) => value)), name: file.name });
   try {
-    return await request<UploadedAttachment>(`/api/v1/attachments?${query}`, {
+    return await request<MessageAttachment>(`/api/v1/attachments?${query}`, {
       method: 'POST', body: file, headers: { 'Content-Type': file.type || 'application/octet-stream' },
     });
   } catch (error) {

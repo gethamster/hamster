@@ -95,7 +95,10 @@ export async function createActivityFixture({ chief = false } = {}) {
   let commandSnapshot = null;
   let commandHeld = false;
   let commandStatus = 200;
+  let commandError = null;
   const pendingCommands = new Set();
+  let uploadsHeld = false;
+  const pendingUploads = new Set();
   let listed = null;
   let listFailure = null;
   let listHeld = false;
@@ -171,18 +174,31 @@ export async function createActivityFixture({ chief = false } = {}) {
             response.on('close', () => pendingList.delete(response));
             return;
           }
+          if (path === '/api/v1/attachments' && request.method === 'POST') {
+            const name = new URL(request.url, 'http://fixture').searchParams.get('name');
+            let size = 0;
+            for await (const chunk of request) size += chunk.length;
+            const answerUpload = () => json(response, { id: `upload-${name}`, name, mediaType: request.headers['content-type'], size });
+            if (!uploadsHeld) return answerUpload();
+            pendingUploads.add(answerUpload);
+            response.on('close', () => pendingUploads.delete(answerUpload));
+            return;
+          }
           if (path === `/api/v1/threads/${threadId}/commands`) {
             reads.commands++;
             let body = '';
             for await (const chunk of request) body += chunk;
-            commands.push(JSON.parse(body));
+            const received = JSON.parse(body);
+            commands.push(received);
             assert.ok(commandSnapshot, 'A command response must be explicitly configured');
-            const next = commandSnapshot;
+            // A function builds the response from the command, as the server's includes the stored message.
+            const next = typeof commandSnapshot === 'function' ? commandSnapshot(received) : commandSnapshot;
             const status = commandStatus;
+            const error = commandError;
             commandSnapshot = null;
             const answerCommand = () => {
               if (response.destroyed) return;
-              if (status >= 400) return json(response, { error: 'The work could not be stopped. Refresh the page.' }, status);
+              if (status >= 400) return json(response, error ?? { error: 'The work could not be stopped. Refresh the page.' }, status);
               snapshot = next;
               json(response, snapshot);
             };
@@ -238,10 +254,18 @@ export async function createActivityFixture({ chief = false } = {}) {
         pendingList.delete(response);
       }
     },
-    command(next, { hold = false, status = 200 } = {}) {
+    /** `error` replaces the error body of a failed command, e.g. `{ error, stored: true }`. */
+    command(next, { hold = false, status = 200, error = null } = {}) {
       commandSnapshot = next;
       commandHeld = hold;
       commandStatus = status;
+      commandError = error;
+    },
+    holdUploads() { uploadsHeld = true; },
+    releaseUploads() {
+      uploadsHeld = false;
+      for (const answerUpload of pendingUploads) answerUpload();
+      pendingUploads.clear();
     },
     releaseCommands() {
       commandHeld = false;
