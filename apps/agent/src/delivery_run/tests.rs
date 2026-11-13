@@ -1438,6 +1438,62 @@ fn a_screenshot_is_read_only_from_a_regular_file_in_the_screenshot_directory() {
     }
 }
 
+#[test]
+fn the_summary_with_unattached_screenshots_always_fits_what_studio_accepts() {
+    // Studio refuses a team.complete summary over 4000 bytes (`text(args, "summary", 4000)`
+    // in apps/studio/server/src/team_work/completion.rs; `text` in team_work.rs measures
+    // `len()`), and a retry with the same operationId builds the same summary again.
+    const STUDIO: usize = 4000;
+    let report = |words: &str| {
+        Report::parse(
+            &json!({"status":"delivered","summary":words,
+                "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4",
+                    "commit":"149fbd3f1d61d3a722f6",
+                    "pullRequest":"https://github.com/gethamster/oss-system/pull/7"}],
+                "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}]})
+            .to_string(),
+        )
+        .unwrap()
+    };
+    let place = "\n\n- /sandbox/repos/oss-system: branch threads/0c69d7a4 at 149fbd3f1d61, \
+                 pull request https://github.com/gethamster/oss-system/pull/7\n\nScreenshots";
+    let unattached: Vec<String> = (0..8)
+        .map(|index| {
+            format!(
+                "- /sandbox/.coding/screenshots/{index}.png: {}",
+                "refused ".repeat(40)
+            )
+        })
+        .collect();
+
+    let roomy = summary(&report("Done."), &unattached);
+    assert!(
+        roomy.starts_with("Done.") && roomy.contains(place),
+        "{roomy}"
+    );
+    assert!(roomy.ends_with(&unattached[7]), "every line fits: {roomy}");
+
+    let words = "w".repeat(STUDIO - 1200);
+    let some = summary(&report(&words), &unattached);
+    assert!(some.len() <= STUDIO, "{}", some.len());
+    assert!(some.starts_with(&words) && some.contains(place), "{some}");
+    let shown = unattached
+        .iter()
+        .filter(|line| some.contains(line.as_str()))
+        .count();
+    assert!((1..8).contains(&shown), "{some}");
+    assert!(
+        some.ends_with(&format!("\n- and {} more", 8 - shown)),
+        "{some}"
+    );
+
+    // Words that fill the limit alone, in characters of three bytes: they give way.
+    let full = summary(&report(&"日".repeat(STUDIO)), &unattached);
+    assert!(full.len() <= STUDIO, "{}", full.len());
+    assert!(full.contains(place), "{full}");
+    assert!(full.ends_with("\n- and 8 more"), "{full}");
+}
+
 fn steered(unrecorded: u32) -> Fake {
     let fake = Fake {
         existing: vec!["/sandbox/repos/oss-system".into()],

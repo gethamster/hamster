@@ -54,7 +54,11 @@ const OUTPUT_TAIL: usize = 2000;
 /// What a session that replaces another is told about the one before it.
 const EARLIER: &str = "An earlier coding session worked on this thread and stopped. Any commits \
                        it made are in the checkouts: keep what serves the scope.";
-const SUMMARY_CHARS: usize = 4000;
+/// The longest summary `team.complete` accepts, in bytes: Studio's `team_work/completion.rs`
+/// reads it with `text(args, "summary", 4000)`, and `text` (`team_work.rs`) measures `len()`.
+const SUMMARY_BYTES: usize = 4000;
+const UNATTACHED: &str =
+    "\n\nScreenshots that were not attached to the thread (the files stay in the sandbox):";
 /// Most screenshots a thread shows for one sandbox generation (Studio's indexes 0 to 7).
 const SCREENSHOTS: usize = 8;
 /// The largest screenshot Studio stores.
@@ -542,8 +546,11 @@ async fn settle<E: Effects>(
     }
 }
 
-/// The completion summary: the session's words, then where the work is.
-fn summary(report: &Report) -> String {
+/// The completion summary: the session's words, then where the work is, then as many of the
+/// `unattached` screenshot lines as fit in [`SUMMARY_BYTES`] and how many more there are.
+/// The words give way to that count, so a member always learns of every screenshot that
+/// was not attached.
+fn summary(report: &Report, unattached: &[String]) -> String {
     let places = report
         .repositories
         .iter()
@@ -551,23 +558,57 @@ fn summary(report: &Report) -> String {
             let commit: String = delivered.commit.chars().take(12).collect();
             match &delivered.pull_request {
                 Some(url) => format!(
-                    "- {}: branch {} at {commit}, pull request {url}",
+                    "\n- {}: branch {} at {commit}, pull request {url}",
                     delivered.path, delivered.branch
                 ),
                 None => format!(
-                    "- {}: branch {} at {commit}",
+                    "\n- {}: branch {} at {commit}",
                     delivered.path, delivered.branch
                 ),
             }
         })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let words: String = report.summary.trim().chars().take(SUMMARY_CHARS).collect();
-    if places.is_empty() {
-        words
+        .collect::<String>();
+    let places = if places.is_empty() {
+        places
     } else {
-        format!("{words}\n\n{places}")
+        format!("\n{places}")
+    };
+    let more = |count: usize| format!("\n- and {count} more");
+    let reserve = if unattached.is_empty() {
+        0
+    } else {
+        UNATTACHED.len() + more(unattached.len()).len()
+    };
+    let words = cut(
+        report.summary.trim(),
+        SUMMARY_BYTES.saturating_sub(places.len() + reserve),
+    );
+    let mut summary = format!("{words}{places}");
+    if !unattached.is_empty() {
+        summary.push_str(UNATTACHED);
+        for (shown, line) in unattached.iter().enumerate() {
+            let after = unattached.len() - shown - 1;
+            let room = SUMMARY_BYTES
+                .saturating_sub(summary.len())
+                .saturating_sub(if after > 0 { more(after).len() } else { 0 });
+            if line.len() + 1 > room {
+                summary.push_str(&more(after + 1));
+                break;
+            }
+            summary.push('\n');
+            summary.push_str(line);
+        }
     }
+    cut(&summary, SUMMARY_BYTES).to_owned()
+}
+
+/// `text` cut to at most `bytes`, at a character boundary.
+fn cut(text: &str, bytes: usize) -> &str {
+    let mut end = bytes.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 /// Sends the report's screenshots to the thread, in order, through the same path for every
@@ -968,13 +1009,9 @@ async fn after<E: Effects>(
     // Before completion: on GitHub, Studio adds the thread's screenshots to the pull request
     // once the thread completes.
     let unattached = attach(effects, input, &report).await;
-    let mut summary = summary(&report);
+    let summary = summary(&report, &unattached);
     let mut next = "The delivery is complete and published. Suspend with knowledge_files action suspend, then tell the member what was delivered in one or two sentences.".to_owned();
     if !unattached.is_empty() {
-        summary.push_str(&format!(
-            "\n\nScreenshots that were not attached to the thread (the files stay in the sandbox):\n{}",
-            unattached.join("\n")
-        ));
         next.push_str(
             " Also tell them which screenshots were not attached, why, and where the files are.",
         );
