@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { toastWith } from './toasts.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const server = await createServer({ root, server: { host: '127.0.0.1', port: 0 } });
@@ -21,7 +22,6 @@ async function open({ reducedMotion = 'no-preference', appearance } = {}) {
   return { context, page };
 }
 
-const toastWith = (page, text) => page.locator('li[data-sonner-toast]').filter({ hasText: text });
 const cardColor = page => page.evaluate(() => {
   const probe = document.createElement('div');
   probe.style.background = 'var(--card)';
