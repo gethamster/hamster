@@ -1,0 +1,501 @@
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { activeLabel, createActivityFixture, staleSuffix, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
+
+const evidenceArgument = process.argv.find(argument => argument.startsWith('--evidence-dir='));
+const evidenceDirectory = resolve(evidenceArgument?.slice('--evidence-dir='.length)
+  || fileURLToPath(new URL('../../../../scratch/composer-stop', import.meta.url)));
+const warning = 'Stop this work? Its environment is deleted, unpushed changes are lost, and its agent takes no more messages.';
+const fixture = await createActivityFixture();
+let browser;
+let version = 0;
+const errors = [];
+const snapshot = options => threadSnapshot({ version: ++version, ...options });
+const until = async (predicate, message) => {
+  const deadline = Date.now() + 15000;
+  while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(predicate(), message);
+};
+
+try {
+  browser = await chromium.launch({
+    ...(process.env.CHROME_EXECUTABLE ? { executablePath: process.env.CHROME_EXECUTABLE }
+      : process.platform === 'darwin' ? { executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' } : {}),
+    headless: true,
+  });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
+  page.setDefaultTimeout(12000);
+  page.on('pageerror', error => errors.push(error.message));
+  const form = page.locator('.detail-pane form.chat-composer');
+  const input = page.getByRole('combobox', { name: 'Message the thread' });
+  const stop = form.getByRole('button', { name: 'Stop work', exact: true });
+  const send = form.getByRole('button', { name: 'Send message', exact: true });
+  const confirmation = page.getByRole('dialog', { name: 'Stop work', exact: true });
+  const cancel = confirmation.getByRole('button', { name: 'Cancel', exact: true });
+  const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  async function mount(options = {}) {
+    fixture.set(snapshot(options));
+    await page.goto('about:blank');
+    await page.goto(`${fixture.base}#thread=${threadId}`);
+    await page.getByText('Thread detail loaded', { exact: true }).first().waitFor();
+    await input.waitFor();
+  }
+  async function refresh(options) {
+    const next = snapshot(options);
+    fixture.set(next);
+    await page.locator('.detail-pane').getByText(next.messages.at(-1).text, { exact: true }).waitFor();
+    return next;
+  }
+  async function capture(state) {
+    await mkdir(evidenceDirectory, { recursive: true });
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate(async theme => (await import('/src/appearance.mjs')).setAppearance(theme, window, document), theme);
+      await page.waitForTimeout(350);
+      await settle();
+      await page.screenshot({ path: resolve(evidenceDirectory, `${state}-${theme}.png`), fullPage: true });
+    }
+    await page.evaluate(async () => (await import('/src/appearance.mjs')).setAppearance('light', window, document));
+    await page.waitForTimeout(350);
+  }
+  async function noCommandsDuring(action) {
+    const before = fixture.commands.length;
+    await action();
+    await settle();
+    // Give a mistakenly dispatched HTTP request time to reach the fixture.
+    await page.waitForTimeout(150);
+    assert.equal(fixture.commands.length, before, 'Editing/cancelling dispatches neither message nor stop');
+  }
+  async function expectStop() {
+    await stop.waitFor();
+    assert.equal(await stop.getAttribute('type'), 'button');
+    assert.equal(await stop.getAttribute('title'), 'Stop work');
+    assert.equal(await stop.isEnabled(), true);
+    assert.equal(await send.count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Stop work…', exact: true }).count(), 0);
+    assert.equal(await stop.getAttribute('aria-haspopup'), 'dialog');
+  }
+  async function expectConfirmationAboveComposer() {
+    await confirmation.waitFor();
+    assert.ok((await confirmation.textContent()).includes(warning), 'Confirmation warning is verbatim');
+    assert.equal(await stop.getAttribute('aria-expanded'), 'true');
+    assert.equal(await cancel.evaluate(button => button === document.activeElement), true, 'Cancel takes focus, so a stray Enter never stops');
+    assert.equal(await confirmation.evaluate(popup => popup.closest('.detail-pane, form')), null, 'The confirmation is a popover, not content under or inside the composer');
+    assert.equal(await confirmation.evaluate(popup => popup.classList.contains('overlay-surface')), true, 'The confirmation uses the shared overlay surface');
+    const [popup, field, button] = await Promise.all([confirmation.boundingBox(), input.boundingBox(), stop.boundingBox()]);
+    assert.ok(popup.y + popup.height <= button.y, 'The confirmation opens upward from the stop button');
+    assert.ok(popup.y + popup.height <= field.y, 'The confirmation never covers the draft');
+    assert.ok(popup.width <= 320, 'The confirmation is no wider than the other popovers');
+  }
+  async function expectConfirmationClosed(message) {
+    await confirmation.waitFor({ state: 'detached' });
+    assert.equal(await stop.getAttribute('aria-expanded'), 'false', message);
+  }
+  async function expectFocusReturned(message) {
+    // The popover returns focus once its popup has unmounted.
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Stop work', null, { timeout: 2000 })
+      .catch(async () => assert.fail(`${message}; focus is on ${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 120))}`));
+  }
+
+  await mount();
+  assert.equal(await stop.count(), 1, 'Composer exposes Stop work on running work');
+  assert.equal(await page.getByRole('button', { name: 'Stop work…', exact: true }).count(), 0, 'Summary has no separate Stop work… pill');
+  await expectStop();
+  assert.equal(await page.locator('.detail-pane [data-thread-activity]').count(), 1, 'The work status line is shown once');
+  assert.equal(await page.locator('.detail-pane .conversation-composer > [data-thread-activity="conversation"]').count(), 1, 'The status line sits above the composer');
+  assert.equal(await page.locator('[data-thread-activity="summary"]').count(), 0, 'Shared work does not repeat the status line');
+  assert.deepEqual(await stop.evaluate(button => {
+    const style = getComputedStyle(button);
+    return {
+      property: style.transitionProperty.split(',')[0].trim(),
+      duration: style.transitionDuration.split(',')[0].trim(),
+      easing: style.transitionTimingFunction.split(',')[0].trim(),
+    };
+  }), { property: 'transform', duration: '0.1s', easing: 'ease-out' }, 'Pointer feedback matches Studio Motion defaults');
+  await capture('running');
+  const originalButton = await stop.elementHandle();
+  const originalGeometry = await stop.boundingBox();
+  assert.equal(originalGeometry.width, 32, 'Existing submit geometry remains 32px');
+  assert.equal(originalGeometry.height, 32);
+  assert.equal(await stop.locator('svg').count(), 1, 'Immediate single-icon swap, not a layered crossfade');
+  assert.deepEqual(await stop.locator('svg').evaluate(icon => {
+    const style = getComputedStyle(icon);
+    return [style.width, style.height];
+  }), ['14px', '14px'], 'Stop glyph is computed 14px, not overridden by generic submit SVG CSS');
+  assert.equal(await stop.getAttribute('aria-pressed'), null);
+  assert.equal(await stop.getAttribute('aria-busy'), null);
+
+  const menuTrigger = page.getByRole('button', { name: 'Thread actions', exact: true });
+  const menuStop = page.getByRole('menuitem', { name: 'Stop work', exact: true });
+  async function openHeaderStop() {
+    await menuTrigger.click();
+    await menuStop.click();
+    await confirmation.waitFor();
+  }
+  const sendPath = async (text, message, response = {}) => {
+    fixture.command(snapshot(response));
+    const before = fixture.commands.length;
+    await input.fill(text);
+    await send.waitFor();
+    assert.equal(await stop.count(), 0, `${message}: a typed draft shows Send`);
+    await input.press('Enter');
+    await until(() => fixture.commands.length === before + 1, `${message}: Enter with text sends`);
+    assert.equal(fixture.commands.at(-1).action, 'message', `${message}: the message takes the composer's message path`);
+    assert.deepEqual(fixture.commands.at(-1).payload, { text });
+    await page.waitForFunction(() => document.querySelector('.detail-pane form.chat-composer textarea')?.value === '');
+  };
+
+  // Moving with a typed draft: the same button is Send, and the message steers the agent as on main.
+  const barHeight = () => form.locator('.chat-composer-bar').evaluate(bar => bar.getBoundingClientRect().height);
+  const emptyHeight = await barHeight();
+  await input.fill('Steer the agent');
+  await send.waitFor();
+  assert.equal(await stop.count(), 0, 'Moving work with a typed draft shows Send');
+  assert.equal(await originalButton.evaluate(button => button === document.querySelector('.detail-pane form.chat-composer button[aria-label="Send message"]')), true, 'The same button turns into Send');
+  assert.equal(await barHeight(), emptyHeight, 'An empty composer is as tall as one with one line of text');
+  await capture('moving-draft');
+  await input.fill('');
+  await expectStop();
+  assert.equal(await barHeight(), emptyHeight, 'Emptying the draft returns the one-line height');
+  await sendPath('Steer the agent', 'Moving work');
+  await expectStop();
+
+  // Enter with an empty draft does nothing and never stops; a blank line keeps Stop.
+  await noCommandsDuring(async () => {
+    await input.press('Enter');
+    assert.equal(await input.inputValue(), '');
+    assert.equal(await confirmation.count(), 0, 'Enter does not open destructive confirmation');
+    await input.press('Shift+Enter');
+    assert.equal(await input.inputValue(), '\n', 'Shift+Enter remains a newline');
+    await form.evaluate(element => element.requestSubmit());
+  });
+  // Back to a truly empty, one-line field: the captures below show the empty composer.
+  await input.fill('');
+  await expectStop();
+  await stop.hover();
+  await capture('interaction-transition');
+  await page.mouse.move(0, 0);
+  await stop.click();
+  await expectConfirmationAboveComposer();
+  await capture('confirmation');
+  // Pressing the stop button again, the anchor, keeps the confirmation open.
+  await stop.click();
+  await settle();
+  assert.equal(await confirmation.count(), 1, 'Pressing stop again does not close and reopen the confirmation');
+  await noCommandsDuring(() => cancel.click());
+  await expectConfirmationClosed('Cancel closes the confirmation');
+  await expectFocusReturned('Cancel returns focus to the stop button');
+  assert.equal(await input.inputValue(), '', 'Cancel preserves draft');
+  await noCommandsDuring(async () => {
+    await stop.click();
+    await expectConfirmationAboveComposer();
+    await page.keyboard.press('Escape');
+    await expectConfirmationClosed('Escape closes the confirmation');
+    await expectFocusReturned('Escape returns focus to the stop button');
+    await stop.click();
+    await confirmation.waitFor();
+    await page.locator('.detail-pane .messages').click({ position: { x: 4, y: 4 } });
+    await expectConfirmationClosed('An outside click closes the confirmation');
+  });
+  assert.equal(await input.inputValue(), '', 'Escape and outside click preserve draft');
+
+  // Stale activity is not moving: Send returns, and the still-stoppable work keeps its stop in the header menu.
+  fixture.fail(503);
+  await page.getByText(new RegExp(staleSuffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).first().waitFor();
+  await send.waitFor();
+  assert.equal(await stop.count(), 0, 'Work that is not moving has no composer stop');
+  await menuTrigger.waitFor();
+  fixture.set(snapshot());
+  await expectStop();
+  assert.equal(await menuTrigger.count(), 0, 'Moving work shows no header menu: its stop is the composer button');
+
+  // An attachment is a message too: it shows Send; removing it brings Stop back.
+  let uploadRoute;
+  await page.route('**/api/v1/attachments?**', route => { uploadRoute = route; });
+  await input.fill('');
+  await form.locator('input[type="file"]').setInputFiles({ name: 'pending.md', mimeType: 'text/markdown', buffer: Buffer.from('pending upload') });
+  await until(() => Boolean(uploadRoute), 'The real attachment upload is held');
+  await page.locator('.composer-attachment[data-status="uploading"]').waitFor();
+  await send.waitFor();
+  assert.equal(await stop.count(), 0, 'An uploading attachment shows Send');
+  await uploadRoute.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Fixture upload rejected' }) });
+  await page.locator('.composer-attachment[data-status="error"]').waitFor();
+  await form.getByRole('button', { name: /Remove pending.md/ }).click();
+  await expectStop();
+  await page.unroute('**/api/v1/attachments?**');
+  const dismissNotice = page.getByRole('button', { name: 'Dismiss', exact: true });
+  if (await dismissNotice.count()) await dismissNotice.click();
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await stop.hover();
+  await settle();
+  const motion = await stop.evaluate(button => [button, ...button.querySelectorAll('*')].map(element => {
+    const style = getComputedStyle(element);
+    return { animation: style.animationName, animationDuration: style.animationDuration, transitionDuration: style.transitionDuration, transform: style.transform, scale: style.scale };
+  }));
+  for (const style of motion) {
+    assert.ok(style.animation === 'none' || style.animationDuration.split(',').every(value => parseFloat(value) === 0), 'Reduced motion removes animation');
+    assert.ok(style.transitionDuration.split(',').every(value => parseFloat(value) === 0), 'Reduced motion removes transitions');
+  }
+  assert.ok(['none', 'matrix(1, 0, 0, 1, 0, 0)'].includes(motion[0].transform), 'Reduced motion removes hover transform');
+  assert.ok(['none', '1'].includes(motion[0].scale), 'Reduced motion removes hover scale');
+  await page.mouse.move(0, 0);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+  // The composer stop reaches the real durable command.
+  await stop.click();
+  const stopped = snapshot({ kind: 'terminal', reason: 'stopped', state: 'stopped', stage: 'Execution stopped', progress: '' });
+  fixture.command(stopped, { hold: true });
+  const beforeComposerStop = fixture.commands.length;
+  await confirmation.getByRole('button', { name: 'Stop work', exact: true }).click();
+  await until(() => fixture.commands.length === beforeComposerStop + 1, 'The composer stop reaches the actual API');
+  assert.equal(fixture.commands.at(-1).action, 'stop');
+  fixture.releaseCommands();
+  await send.waitFor();
+  await confirmation.waitFor({ state: 'detached' });
+  assert.equal(await menuTrigger.count(), 0, 'Stopped work has no header menu');
+  assert.deepEqual(await send.evaluate(button => {
+    const style = getComputedStyle(button);
+    return [style.transitionProperty.split(',')[0].trim(), style.transitionDuration.split(',')[0].trim()];
+  }), ['transform', '0.1s'], 'Send shares the stop state pointer feedback, as in Studio');
+  await page.mouse.move(0, 0);
+  // Let the 100ms pointer scale settle before measuring.
+  await page.waitForTimeout(200);
+  await settle();
+  const sendGeometry = await send.boundingBox();
+  assert.equal(sendGeometry.width, originalGeometry.width, 'Send retains the same 32px width');
+  assert.equal(sendGeometry.height, originalGeometry.height, 'Send retains the same 32px height');
+  assert.deepEqual(await send.locator('svg').evaluate(icon => {
+    const style = getComputedStyle(icon);
+    return [style.width, style.height];
+  }), ['16px', '16px'], 'Send retains the computed 16px ArrowUp');
+  assert.equal(await input.inputValue(), '', 'Stopping leaves the (empty) draft untouched');
+  await capture('stopped');
+  await sendPath('Message after stop', 'Stopped work');
+
+  // Only moving work offers the composer stop; failed, waiting and queued work send (a retry, an answer) as on main
+  // and keep their stop in the header menu. A new execution: the stopped one stays terminal whatever a later response says.
+  const cases = [
+    ['running', 'active'], ['queued', 'queued'], ['waiting', 'waiting'], ['failed', 'terminal'],
+    ['completed', 'terminal'], ['stopped', 'terminal'], ['', 'active'],
+  ];
+  for (const [state, kind] of cases) {
+    await refresh({ generation: 2, state, kind, reason: state || 'running' });
+    if (state === 'running') {
+      await expectStop();
+      assert.equal(await menuTrigger.count(), 0, 'Moving work shows no header menu');
+      continue;
+    }
+    await send.waitFor();
+    assert.equal(await stop.count(), 0, `${state || 'empty'} work has no composer stop`);
+    assert.equal(await send.isEnabled(), false, 'Empty send draft remains disabled');
+    const stoppable = ['queued', 'waiting', 'failed'].includes(state);
+    assert.equal(await menuTrigger.count(), stoppable ? 1 : 0, `${state || 'empty'}: header menu only for stoppable work that is not moving`);
+    if (state === 'completed') await capture('idle');
+    if (state === 'waiting' || state === 'failed') {
+      await capture(state);
+      await sendPath(`Message to ${state} work`, `${state} work`, { generation: 2, state, kind, reason: state });
+    }
+    if (!stoppable) continue;
+    await menuTrigger.click();
+    await menuStop.waitFor();
+    // The same `text-destructive` token as ConfirmInline's destructive confirm button.
+    const [itemColor, destructiveColor] = await menuStop.evaluate(item => {
+      const probe = document.createElement('span'); probe.className = 'text-destructive'; document.body.append(probe);
+      const color = getComputedStyle(probe).color; probe.remove();
+      return [getComputedStyle(item).color, color];
+    });
+    assert.equal(itemColor, destructiveColor, `Stop work is in the destructive text color (${itemColor})`);
+    if (state === 'failed') await capture('header-menu-open');
+    await page.keyboard.press('Escape');
+    await menuStop.waitFor({ state: 'detached' });
+    await openHeaderStop();
+    assert.ok((await confirmation.textContent()).includes(warning), 'The header stop opens the same confirmation');
+    assert.equal(await confirmation.evaluate(popup => popup.classList.contains('overlay-surface')), true);
+    assert.equal(await cancel.evaluate(button => button === document.activeElement), true, 'Cancel takes focus');
+    const [popup, trigger] = await Promise.all([confirmation.boundingBox(), menuTrigger.boundingBox()]);
+    assert.ok(popup.y >= trigger.y + trigger.height, 'The confirmation opens below its trigger');
+    if (state !== 'failed') {
+      await noCommandsDuring(() => cancel.click());
+      await confirmation.waitFor({ state: 'detached' });
+      continue;
+    }
+    await capture('header-confirmation');
+    // A failed stop reports in the open confirmation; the retry keeps the durable operation.
+    fixture.command(snapshot({ generation: 2, state, kind, reason: state }), { status: 503 });
+    const beforeFailure = fixture.commands.length;
+    await confirmation.getByRole('button', { name: 'Stop work', exact: true }).click();
+    await until(() => fixture.commands.length === beforeFailure + 1, 'One failed stop request recorded');
+    const failure = confirmation.getByRole('alert');
+    await failure.waitFor();
+    assert.equal(await failure.textContent(), 'The work could not be stopped. Refresh the page.');
+    assert.equal(await page.getByRole('alert').filter({ hasText: 'The work could not be stopped' }).count(), 1, 'The failure is reported once');
+    const failedCommand = fixture.commands.at(-1);
+    assert.equal(failedCommand.action, 'stop');
+    assert.deepEqual(failedCommand.payload, {});
+    assert.match(failedCommand.operationId, /^[0-9a-f-]{36}$/i);
+    fixture.command(snapshot({ generation: 2, kind: 'terminal', reason: 'stopped', state: 'stopped', stage: 'Execution stopped', progress: '' }), { hold: true });
+    const beforeStop = fixture.commands.length;
+    // Same-task clicks exercise the synchronous guard, before rerender.
+    await confirmation.getByRole('button', { name: 'Stop work', exact: true }).evaluate(button => { button.click(); button.click(); button.click(); });
+    await until(() => fixture.commands.length > beforeStop, 'The confirmed retry reaches the actual API');
+    await page.waitForTimeout(150);
+    assert.equal(fixture.commands.length, beforeStop + 1, 'Repeated confirmation cannot duplicate the stop request');
+    assert.deepEqual(fixture.commands.at(-1), failedCommand, 'Retry preserves durable operation identity and original payload/version');
+    fixture.releaseCommands();
+    await confirmation.waitFor({ state: 'detached' });
+    await menuTrigger.waitFor({ state: 'detached' });
+  }
+
+  const indicator = page.locator('.detail-pane [data-thread-activity="conversation"]');
+  const wakeWindow = () => page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+  });
+  const controls = async () => ({
+    label: (await indicator.innerText()).trim(),
+    mark: await indicator.locator('[data-thread-activity-mark]').count(),
+    stop: await stop.count(),
+    send: await send.count(),
+    menu: await menuTrigger.count(),
+  });
+
+  // A wake while work moves and the observation is fresh changes no control, and starts one read.
+  await mount();
+  await expectStop();
+  const settled = await controls();
+  assert.deepEqual(settled, { label: activeLabel, mark: 1, stop: 1, send: 0, menu: 0 });
+  // Measured against the composer bar: a failed read's notice bar can move the whole page.
+  const labelBox = () => indicator.locator('[role="status"]').evaluate(element => {
+    const box = element.getBoundingClientRect();
+    const bar = element.closest('.conversation-composer').querySelector('.chat-composer-bar').getBoundingClientRect();
+    return { x: box.x - bar.x, y: box.y - bar.y, height: box.height };
+  });
+  const movingLabel = await labelBox();
+  fixture.hold();
+  const beforeFocus = fixture.reads.detail;
+  await wakeWindow();
+  await until(() => fixture.reads.detail === beforeFocus + 1, 'A wake starts one detail read');
+  await page.waitForTimeout(300);
+  assert.deepEqual(await controls(), settled, 'A wake changes neither the status line, its mark, the composer button nor the header menu');
+  assert.equal(fixture.reads.detail, beforeFocus + 1, 'One read for one wake');
+  fixture.release();
+  await expectStop();
+
+  // An open confirmation survives a wake, and a real change to out of date, and still works.
+  await stop.click();
+  await expectConfirmationAboveComposer();
+  await wakeWindow();
+  await page.waitForTimeout(300);
+  assert.equal(await confirmation.count(), 1, 'A wake keeps the confirmation open');
+  fixture.fail(503);
+  await indicator.getByText(activeLabel + staleSuffix, { exact: true }).waitFor();
+  assert.equal(await indicator.locator('[data-thread-activity-mark]').count(), 0, 'The status is really out of date');
+  const stillLabel = await labelBox();
+  assert.deepEqual(stillLabel, movingLabel, `The label keeps exactly its position when the mark goes: ${JSON.stringify({ movingLabel, stillLabel })}`);
+  assert.equal(await confirmation.count(), 1, 'Going out of date keeps the confirmation open');
+  assert.equal(await stop.count(), 1, 'Its stop stays mounted as its anchor while it is open');
+  assert.equal(await menuTrigger.count(), 0, 'No second stop appears while it is open');
+  await noCommandsDuring(() => cancel.click());
+  await confirmation.waitFor({ state: 'detached' });
+  await menuTrigger.waitFor();
+  assert.equal(await stop.count(), 0, 'Once closed, the controls settle on the current state: not moving, so the header menu');
+  await capture('out-of-date');
+  await openHeaderStop();
+  fixture.set(snapshot());
+  await indicator.locator('[data-thread-activity-mark]').waitFor();
+  assert.equal(await confirmation.count(), 1, 'Work moving again keeps the header confirmation open');
+  assert.equal(await menuTrigger.count(), 1, 'Its header trigger stays mounted as its anchor');
+  fixture.command(snapshot({ kind: 'terminal', reason: 'stopped', state: 'stopped', stage: 'Execution stopped', progress: '' }));
+  const beforeSurvivingStop = fixture.commands.length;
+  await confirmation.getByRole('button', { name: 'Stop work', exact: true }).click();
+  await until(() => fixture.commands.length === beforeSurvivingStop + 1, 'Stop work in a surviving confirmation stops');
+  assert.equal(fixture.commands.at(-1).action, 'stop');
+  await confirmation.waitFor({ state: 'detached' });
+  await send.waitFor();
+  assert.equal(await menuTrigger.count(), 0, 'Stopped work has no stop');
+  const noStopAnywhere = async message => {
+    await send.waitFor();
+    assert.equal(await stop.count(), 0, `${message}: no composer stop`);
+    assert.equal(await menuTrigger.count(), 0, `${message}: no header menu`);
+    await input.fill('A message');
+    assert.equal(await send.isEnabled(), true, `${message}: Send behaves as on main`);
+    await input.fill('');
+  };
+
+  // A thread without delegated work has no activity: nothing above the composer, nothing out of date.
+  await mount({ delegated: false, stage: 'Shape the idea', state: '' });
+  await settle();
+  assert.equal(await indicator.count(), 0, 'No delegated work: no status line');
+  assert.equal(await page.getByText('Status may be out of date').count(), 0, 'No delegated work is never out of date');
+  await noStopAnywhere('No delegated work');
+  await capture('no-delegated-work');
+
+  // A viewer without source access is told nothing about the execution, and may not stop it.
+  await mount({ kind: 'restricted', reason: 'source_access', permissions: { comment: true, execute: false } });
+  await settle();
+  assert.equal(await indicator.count(), 0, 'Restricted viewer: no status line');
+  assert.equal(await page.getByText('Status may be out of date').count(), 0, 'Restricted viewer is never told it is out of date');
+  await noStopAnywhere('Restricted viewer');
+
+  // A comment-only member watching moving work keeps Send: stopping needs execute.
+  await mount({ permissions: { comment: true } });
+  await indicator.locator('[data-thread-activity-mark]').waitFor();
+  await noStopAnywhere('Comment-only member');
+  await capture('no-execute');
+  for (const state of ['failed', 'waiting']) {
+    await refresh({ state, kind: state === 'failed' ? 'terminal' : 'waiting', reason: state, permissions: { comment: true } });
+    await noStopAnywhere(`Comment-only member, ${state} work`);
+  }
+
+  // In a discussion messages go to Chief, not the delivery agent: its composer keeps Send while
+  // work moves, and the header menu holds the stop.
+  const discussion = { id: 'activity-discussion', ownerId: threadId, parentId: null, title: 'Side discussion', handoff: '', pinned: false, object: null, recordIds: [], messages: [], conversationId: null };
+  fixture.set(snapshot({ discussions: [discussion] }));
+  await page.goto('about:blank');
+  await page.goto(`${fixture.base}#thread=${discussion.id}`);
+  await page.locator('.detail-pane form.chat-composer').waitFor();
+  await indicator.locator('[data-thread-activity-mark]').waitFor();
+  await send.waitFor();
+  assert.equal(await stop.count(), 0, 'A discussion composer never turns into Stop');
+  await capture('discussion-moving');
+  await openHeaderStop();
+  assert.ok((await confirmation.textContent()).includes(warning), 'The header menu stops work from a discussion');
+  await noCommandsDuring(() => cancel.click());
+  await confirmation.waitFor({ state: 'detached' });
+
+  // A document's conversation also sends to Chief: Send stays, and the header menu stops the work.
+  const artifactSummary = { id: 'activity-document', documentId: 'activity-document-file', threadId, kind: 'spec', title: 'Spec document', path: null, status: 'draft', reviews: [], pinned: false, revision: 1, version: 1 };
+  const artifact = { ...artifactSummary, knowledgeRevision: 'k1', sequence: 1, body: 'Spec body', content: 'Spec body', permissions: { comment: true }, at: '2026-11-12T12:00:00.000Z', messages: [], producer: 'Owner', versions: [], reviewEvents: [], conversationId: null };
+  const withDocument = snapshot();
+  withDocument.records = { ...withDocument.records, artifacts: [artifact] };
+  fixture.set(withDocument);
+  const documentNode = await page.evaluate(async summary => {
+    const { reconcileConversations } = await import('/src/conversations.mjs');
+    return reconcileConversations([], [summary]).find(node => node.object?.kind === 'artifact')?.id;
+  }, { ...withDocument, records: { ...withDocument.records, artifacts: [artifactSummary] } });
+  assert.ok(documentNode, 'The document has its own conversation');
+  await page.goto('about:blank');
+  await page.goto(`${fixture.base}#thread=${encodeURIComponent(documentNode)}`);
+  await page.locator('.detail-pane form.chat-composer').waitFor();
+  await indicator.locator('[data-thread-activity-mark]').waitFor();
+  await send.waitFor();
+  assert.equal(await stop.count(), 0, 'A document composer never turns into Stop');
+  await capture('document-moving');
+  await openHeaderStop();
+  assert.ok((await confirmation.textContent()).includes(warning), 'The header menu stops work from a document');
+  await noCommandsDuring(() => cancel.click());
+  await confirmation.waitFor({ state: 'detached' });
+
+  // Live regions: only the open thread's status is announced; list rows are plain text.
+  assert.equal(await indicator.locator('[role="status"][aria-live="polite"]').count(), 1, 'The open thread status is a polite live region');
+  for (const row of await page.locator('[data-thread-activity="list"]').all()) {
+    assert.equal(await row.locator('[role="status"], [aria-live]').count(), 0, 'List rows are not live regions');
+  }
+  assert.deepEqual(errors, [], 'No App page errors');
+  console.log(`PASS composer stop App flow; captures: ${evidenceDirectory}`);
+} finally {
+  try { await browser?.close(); } finally { await fixture.close(); }
+}

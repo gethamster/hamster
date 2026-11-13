@@ -1,4 +1,8 @@
 import { TeamWorkSummary } from "./TeamWorkSummary";
+import { ThreadActionsMenu, useTeamWorkActions, WorkStopConfirmation, type StopSurface } from "./TeamWorkActions";
+import { canStop } from "./work-summary-text.mjs";
+import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
+import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
 import { startImagePlacements } from "./start-image.mjs";
 import { StartImageLine } from "./StartImageLine";
@@ -81,6 +85,7 @@ type View =
 
 export function Detail({
   thread,
+  activity,
   command,
   currentUserId,
   projects,
@@ -135,6 +140,7 @@ export function Detail({
   onRetryMessage: (message: UndeliveredMessage) => Promise<void>;
   onOpenRecord: (kind: string, id: string) => void;
   thread: ThreadDetail;
+  activity: ThreadActivityStatus;
   command: ThreadCommand;
   currentUserId: string;
   projects: Session["projects"];
@@ -195,6 +201,18 @@ export function Detail({
     useThreadViewState<View>(conversation.id, defaultView);
   // Files for this conversation's next message upload to the thread as they are attached.
   const files = useComposerAttachments({ threadId: thread.id }, conversation.id);
+  // Stopping needs `execute` (as accepting a preview needs `approve`); without it, Send stays Send.
+  // Moving work with an empty draft turns Send into Stop only in the thread's own conversation,
+  // where typed text steers the delivery agent; discussions and documents send to Chief and keep
+  // Send, so there (as for stoppable work that is not moving) the stop is in the thread header menu.
+  const stoppable = thread.permissions?.execute === true && canStop(thread.teamWork);
+  const ownConversation = conversation.id === thread.id;
+  const offeredStop: StopSurface | null = !stoppable ? null
+    : activity.animate && ownConversation ? (!draft.trim() && files.items.length === 0 ? "composer" : null)
+    : "header";
+  const workActions = useTeamWorkActions(command, offeredStop, stoppable);
+  // An open confirmation keeps its stop where it was opened (see useTeamWorkActions).
+  const stopSurface = workActions.stopSurface;
   const view = normalizeThreadView(storedView, thread.revision) as View;
   useEffect(() => { if (storedView !== view) setView(view); }, [storedView, view, setView]);
   useEffect(() => {
@@ -417,6 +435,7 @@ export function Detail({
                     <PanelRightOpen size={17} />
                   </Button>
                 )}
+                {stopSurface === "header" && <ThreadActionsMenu actions={workActions} />}
               </>
             }
           />
@@ -520,17 +539,24 @@ export function Detail({
               {startImagesAt(displayedConversation.messages.length)}
               {previewsAt(displayedConversation.messages.length)}
               {screenshotsAt(displayedConversation.messages.length)}
-              <TeamWorkSummary projectId={thread.projectId} work={thread.teamWork} proposals={thread.knowledgeProposals} members={thread.members} command={command} />
+              <TeamWorkSummary projectId={thread.projectId} work={thread.teamWork} proposals={thread.knowledgeProposals} members={thread.members} actions={workActions} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               </PageContent>
             </div>
             <PageContent width="conversation" className="conversation-composer">
             {agentError && <p role="alert">{agentError}</p>}
+            <ThreadActivityIndicator {...activity} surface="conversation" />
             <ChatComposer
               onFiles={files.attach}
               attachments={<ComposerAttachments items={files.items} onRemove={files.remove} />}
               canSubmitEmpty={files.items.length > 0 && files.canSend(draft)}
               submitDisabled={files.busy}
+              stopAction={stopSurface === "composer" ? {
+                disabled: workActions.stopping,
+                confirming: workActions.confirmingStop,
+                onConfirmingChange: confirming => confirming ? workActions.requestStop() : workActions.cancelStop(),
+                confirmation: <WorkStopConfirmation actions={workActions} />,
+              } : undefined}
               actions={[
                 {
                   label: "Add people",
