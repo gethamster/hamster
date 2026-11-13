@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 use crate::system_mcp::tools::{DISCOVERY_UNTRUSTED, THREAD_UNTRUSTED};
 
@@ -198,6 +199,48 @@ pub struct ThreadKey {
     /// Empty before that, and while a live branch waits to be brought up to date.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
+    /// The same for each change of a thread whose changes span several repositories, by change
+    /// ID. Only changes that stand somewhere an event names; empty for a thread of one change,
+    /// whose `source` says it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sources: BTreeMap<String, String>,
+}
+
+/// Where one change stands, as `ThreadKey::source` says it.
+fn source_of(change: &Value) -> String {
+    let id = change["id"].as_str().unwrap_or_default();
+    match change["state"].as_str() {
+        Some(state @ ("pending" | "approved" | "merged" | "held"))
+            if id.starts_with("submission:") =>
+        {
+            state.to_owned()
+        }
+        Some("merged") if id.starts_with("github:") => "merged".to_owned(),
+        Some("available") if id.starts_with("thread:") => "available".to_owned(),
+        Some("held") if id.starts_with("thread:") && change["heldReason"] == "conflict" => {
+            "conflict".to_owned()
+        }
+        _ => String::new(),
+    }
+}
+
+/// The event a change's `source` moving to it makes: submitted, approved, merged or held.
+fn source_event(source: &str) -> Option<&'static str> {
+    match source {
+        "pending" => Some("submitted"),
+        "approved" => Some("approved"),
+        "merged" => Some("merged"),
+        "held" | "conflict" => Some("held"),
+        _ => None,
+    }
+}
+
+/// The changes of a thread that spans several repositories, each with its own events.
+fn spanning_changes(status: &Value) -> &[Value] {
+    match status["sourceChanges"].as_array() {
+        Some(changes) if changes.len() > 1 => changes,
+        _ => &[],
+    }
 }
 
 impl ThreadKey {
@@ -247,25 +290,15 @@ impl ThreadKey {
                 }
                 _ => String::new(),
             },
-            source: {
-                let change = &status["sourceChange"];
-                let id = change["id"].as_str().unwrap_or_default();
-                match change["state"].as_str() {
-                    Some(state @ ("pending" | "approved" | "merged" | "held"))
-                        if id.starts_with("submission:") =>
-                    {
-                        state.to_owned()
-                    }
-                    Some("merged") if id.starts_with("github:") => "merged".to_owned(),
-                    Some("available") if id.starts_with("thread:") => "available".to_owned(),
-                    Some("held")
-                        if id.starts_with("thread:") && change["heldReason"] == "conflict" =>
-                    {
-                        "conflict".to_owned()
-                    }
-                    _ => String::new(),
-                }
-            },
+            source: source_of(&status["sourceChange"]),
+            sources: spanning_changes(status)
+                .iter()
+                .filter_map(|change| {
+                    let source = source_of(change);
+                    source_event(&source)?;
+                    Some((change["id"].as_str()?.to_owned(), source))
+                })
+                .collect(),
         }
     }
 
@@ -278,6 +311,7 @@ impl ThreadKey {
             results: 0,
             progress: String::new(),
             source: String::new(),
+            sources: BTreeMap::new(),
         };
         let before = previous.unwrap_or(&queued);
         let mut out = Vec::new();
@@ -304,19 +338,31 @@ impl ThreadKey {
         }
         if now.source != before.source {
             match now.source.as_str() {
-                "pending" => out.push("submitted"),
-                "approved" => out.push("approved"),
-                "merged" => out.push("merged"),
-                "held" | "conflict" => out.push("held"),
                 // With the thread's own state event, that event says the change is ready.
                 "available" if now.state == before.state => out.push("available"),
-                _ => {}
+                source => out.extend(source_event(source)),
             }
         }
-        if out.is_empty() && !now.progress.is_empty() && now.progress != before.progress {
+        if out.is_empty()
+            && now.sources == before.sources
+            && !now.progress.is_empty()
+            && now.progress != before.progress
+        {
             out.push("progress");
         }
         out
+    }
+}
+
+impl ThreadKey {
+    /// The change events of a thread that spans several repositories: one per change that
+    /// moved, with that change's ID.
+    pub fn moved_changes(previous: Option<&Self>, now: &Self) -> Vec<(&'static str, String)> {
+        now.sources
+            .iter()
+            .filter(|(id, source)| previous.and_then(|p| p.sources.get(*id)) != Some(*source))
+            .filter_map(|(id, source)| Some((source_event(source)?, id.clone())))
+            .collect()
     }
 }
 
@@ -475,6 +521,9 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
             if !change[key].is_null() {
                 carried_change[key] = change[key].clone();
             }
+        }
+        if !spanning_changes(status).is_empty() && change["repository"].is_string() {
+            carried_change["repository"] = change["repository"].clone();
         }
         let titled = carried_change["title"].is_string();
         data["sourceChange"] = carried_change;
@@ -1783,6 +1832,79 @@ mod tests {
             None => Value::Null,
         };
         status
+    }
+
+    /// A thread whose changes span two repositories has no `sourceChange`; each change in
+    /// `sourceChanges` still sends its own event, naming its repository and change.
+    #[test]
+    fn every_change_of_a_multi_repository_thread_sends_its_events() {
+        use crate::system_mcp::events::sweep::Observed;
+        let spanning = |one: &str, other: &str| {
+            let mut status = delivered(None);
+            let change = |id: &str, repository: &str, state: &str| json!({"id": id, "repository": repository, "state": state, "headSha": "a"});
+            status["sourceChanges"] = json!([
+                change("submission:one", "acme/one", one),
+                change("submission:two", "acme/two", other),
+            ]);
+            status
+        };
+        let since = chrono::Utc::now();
+        let events = |before: Option<&Value>, now: &Value| {
+            let before = before.map(ThreadKey::of);
+            ThreadKey::events(before.as_ref(), &ThreadKey::of(now), now, since)
+                .into_iter()
+                .map(|(kind, id, data)| {
+                    let change = &data["sourceChange"];
+                    (kind, id, change["repository"].clone(), change["id"].clone())
+                })
+                .collect::<Vec<_>>()
+        };
+        let both = |state: &str| spanning(state, state);
+        let pending = both("pending");
+        let sent =
+            |kind, id: &str, repository: &str| (kind, id.to_owned(), json!(repository), json!(id));
+        assert_eq!(
+            events(None, &pending),
+            vec![
+                ("completed", String::new(), Value::Null, Value::Null),
+                sent("submitted", "submission:one", "acme/one"),
+                sent("submitted", "submission:two", "acme/two")
+            ]
+        );
+        // Only the change that moved sends an event.
+        assert_eq!(
+            events(Some(&pending), &spanning("approved", "pending")),
+            vec![sent("approved", "submission:one", "acme/one")]
+        );
+        assert_eq!(
+            events(
+                Some(&spanning("approved", "pending")),
+                &spanning("approved", "merged")
+            ),
+            vec![sent("merged", "submission:two", "acme/two")]
+        );
+        assert_eq!(
+            events(Some(&pending), &spanning("pending", "held")),
+            vec![sent("held", "submission:two", "acme/two")]
+        );
+        assert!(events(Some(&pending), &pending).is_empty());
+        // One change of one repository sends what it did: once, without a repository.
+        let mut single = delivered(Some(("merged", true)));
+        single["sourceChanges"] = json!([single["sourceChange"].clone()]);
+        let mut named = single.clone();
+        named["sourceChange"]["repository"] = json!("acme/one");
+        assert_eq!(
+            events(None, &named),
+            vec![
+                (
+                    "completed",
+                    String::new(),
+                    Value::Null,
+                    json!("submission:s")
+                ),
+                ("merged", String::new(), Value::Null, json!("submission:s"))
+            ]
+        );
     }
 
     #[test]
