@@ -1,5 +1,5 @@
 import { TeamWorkSummary } from "./TeamWorkSummary";
-import { useTeamWorkActions, WorkStopConfirmation, type StopSurface } from "./TeamWorkActions";
+import { ThreadActionsMenu, useTeamWorkActions, WorkStopConfirmation, type StopSurface } from "./TeamWorkActions";
 import { canStop } from "./work-summary-text.mjs";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
@@ -201,10 +201,10 @@ export function Detail({
   // Files for this conversation's next message upload to the thread as they are attached.
   const files = useComposerAttachments({ threadId: thread.id }, conversation.id);
   // Moving work with an empty draft turns Send into Stop (typed text still steers the agent, as Send);
-  // stoppable work that is not moving keeps its stop in Shared work.
+  // stoppable work that is not moving keeps its stop in the thread header menu.
   const stopSurface: StopSurface | null = activity.animate
     ? (!draft.trim() && files.items.length === 0 ? "composer" : null)
-    : canStop(thread.teamWork) ? "summary" : null;
+    : canStop(thread.teamWork) ? "header" : null;
   const workActions = useTeamWorkActions(command, stopSurface);
   const view = normalizeThreadView(storedView, thread.revision) as View;
   useEffect(() => { if (storedView !== view) setView(view); }, [storedView, view, setView]);
@@ -423,6 +423,7 @@ export function Detail({
                     <PanelRightOpen size={17} />
                   </Button>
                 )}
+                {stopSurface === "header" && <ThreadActionsMenu actions={workActions} />}
               </>
             }
           />
@@ -526,7 +527,7 @@ export function Detail({
               {startImagesAt(displayedConversation.messages.length)}
               {previewsAt(displayedConversation.messages.length)}
               {screenshotsAt(displayedConversation.messages.length)}
-              <TeamWorkSummary projectId={thread.projectId} work={thread.teamWork} proposals={thread.knowledgeProposals} members={thread.members} actions={workActions} showStop={stopSurface === "summary"} />
+              <TeamWorkSummary projectId={thread.projectId} work={thread.teamWork} proposals={thread.knowledgeProposals} members={thread.members} actions={workActions} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               </PageContent>
             </div>

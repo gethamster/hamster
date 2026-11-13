@@ -13,11 +13,7 @@
   const stopped = { stage: 'Execution stopped', state: 'Done', waitingFor: null };
   const failed = { stage: 'Execution failed', state: 'Needs you', waitingFor: { kind: 'failed', message: 'The delivery session failed. An authorized teammate can retry it.', deliveryId: null, actionRequired: true, actorId: null } };
   const command = async () => ({});
-  // None of these is moving, so stoppable ones (all but stopped) keep their stop here.
-  const Summary = props => {
-    const showStop = props.work.state !== 'stopped';
-    return h(TeamWorkSummary, { ...props, members, showStop, actions: useTeamWorkActions(command, showStop ? 'summary' : null) });
-  };
+  const Summary = props => h(TeamWorkSummary, { ...props, members, actions: useTeamWorkActions(command, null) });
   createRoot(document.getElementById('root')).render(h('div', null,
     h('div', { 'data-case': 'waiting' }, h(Summary, { work: work('waiting', asked) })),
     h('div', { 'data-case': 'stopped' }, h(Summary, { work: work('stopped', stopped) })),

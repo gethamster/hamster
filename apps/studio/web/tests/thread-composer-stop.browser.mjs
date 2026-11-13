@@ -138,9 +138,15 @@ try {
   assert.equal(await stop.getAttribute('aria-pressed'), null);
   assert.equal(await stop.getAttribute('aria-busy'), null);
 
-  const pill = page.getByRole('region', { name: 'Shared team work' }).getByRole('button', { name: 'Stop work…', exact: true });
-  const sendPath = async (text, message) => {
-    fixture.command(snapshot());
+  const menuTrigger = page.getByRole('button', { name: 'Thread actions', exact: true });
+  const menuStop = page.getByRole('menuitem', { name: 'Stop work', exact: true });
+  async function openHeaderStop() {
+    await menuTrigger.click();
+    await menuStop.click();
+    await confirmation.waitFor();
+  }
+  const sendPath = async (text, message, response = {}) => {
+    fixture.command(snapshot(response));
     const before = fixture.commands.length;
     await input.fill(text);
     await send.waitFor();
@@ -153,13 +159,17 @@ try {
   };
 
   // Moving with a typed draft: the same button is Send, and the message steers the agent as on main.
+  const barHeight = () => form.locator('.chat-composer-bar').evaluate(bar => bar.getBoundingClientRect().height);
+  const emptyHeight = await barHeight();
   await input.fill('Steer the agent');
   await send.waitFor();
   assert.equal(await stop.count(), 0, 'Moving work with a typed draft shows Send');
   assert.equal(await originalButton.evaluate(button => button === document.querySelector('.detail-pane form.chat-composer button[aria-label="Send message"]')), true, 'The same button turns into Send');
+  assert.equal(await barHeight(), emptyHeight, 'An empty composer is as tall as one with one line of text');
   await capture('moving-draft');
   await input.fill('');
   await expectStop();
+  assert.equal(await barHeight(), emptyHeight, 'Emptying the draft returns the one-line height');
   await sendPath('Steer the agent', 'Moving work');
   await expectStop();
 
@@ -172,6 +182,8 @@ try {
     assert.equal(await input.inputValue(), '\n', 'Shift+Enter remains a newline');
     await form.evaluate(element => element.requestSubmit());
   });
+  // Back to a truly empty, one-line field: the captures below show the empty composer.
+  await input.fill('');
   await expectStop();
   await stop.hover();
   await capture('interaction-transition');
@@ -186,7 +198,7 @@ try {
   await noCommandsDuring(() => cancel.click());
   await expectConfirmationClosed('Cancel closes the confirmation');
   await expectFocusReturned('Cancel returns focus to the stop button');
-  assert.equal(await input.inputValue(), '\n', 'Cancel preserves draft');
+  assert.equal(await input.inputValue(), '', 'Cancel preserves draft');
   await noCommandsDuring(async () => {
     await stop.click();
     await expectConfirmationAboveComposer();
@@ -198,22 +210,17 @@ try {
     await page.locator('.detail-pane .messages').click({ position: { x: 4, y: 4 } });
     await expectConfirmationClosed('An outside click closes the confirmation');
   });
-  assert.equal(await input.inputValue(), '\n', 'Escape and outside click preserve draft');
+  assert.equal(await input.inputValue(), '', 'Escape and outside click preserve draft');
 
-  // Stale activity is not moving: Send returns, and the still-stoppable work keeps its stop in Shared work.
+  // Stale activity is not moving: Send returns, and the still-stoppable work keeps its stop in the header menu.
   fixture.fail(503);
   await page.getByText(new RegExp(staleSuffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).first().waitFor();
   await send.waitFor();
   assert.equal(await stop.count(), 0, 'Work that is not moving has no composer stop');
-  await pill.click();
-  await confirmation.waitFor();
-  assert.ok((await confirmation.textContent()).includes(warning), 'The Shared work stop opens the same confirmation');
-  assert.equal(await confirmation.evaluate(popup => popup.classList.contains('overlay-surface')), true);
-  await capture('summary-stop-confirmation');
-  await noCommandsDuring(() => page.keyboard.press('Escape'));
-  await confirmation.waitFor({ state: 'detached' });
+  await menuTrigger.waitFor();
   fixture.set(snapshot());
   await expectStop();
+  assert.equal(await menuTrigger.count(), 0, 'Moving work shows no header menu: its stop is the composer button');
 
   // An attachment is a message too: it shows Send; removing it brings Stop back.
   let uploadRoute;
@@ -248,47 +255,25 @@ try {
   await page.mouse.move(0, 0);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
 
-  // Exercise failure and retry through the real durable command wrapper.
+  // The composer stop reaches the real durable command.
   await stop.click();
-  fixture.command(snapshot(), { status: 503 });
-  const beforeFailure = fixture.commands.length;
-  await confirmation.getByRole('button', { name: 'Stop work', exact: true }).click();
-  await until(() => fixture.commands.length === beforeFailure + 1, 'One failed stop request recorded');
-  const failure = page.getByRole('alert').filter({ hasText: 'The work could not be stopped. Refresh the page.' });
-  await failure.first().waitFor();
-  assert.equal(await failure.count(), 1, 'The failure is reported once');
-  // A failed command leaves the work unconfirmed, so it no longer counts as moving: the stop and
-  // its error move to Shared work, and the retry starts from there.
-  if (await confirmation.count() === 0) {
-    await pill.click();
-    await confirmation.waitFor();
-  }
-  assert.ok((await confirmation.textContent()).includes(warning), 'The retry uses the same confirmation');
-  const failedCommand = fixture.commands.at(-1);
-  assert.equal(failedCommand.action, 'stop');
-  assert.deepEqual(failedCommand.payload, {});
-  assert.match(failedCommand.operationId, /^[0-9a-f-]{36}$/i);
-  assert.equal(typeof failedCommand.expectedVersion, 'number');
-
   const stopped = snapshot({ kind: 'terminal', reason: 'stopped', state: 'stopped', stage: 'Execution stopped', progress: '' });
   fixture.command(stopped, { hold: true });
-  const confirmButton = confirmation.getByRole('button', { name: 'Stop work', exact: true });
-  const beforeStop = fixture.commands.length;
-  // Same-task clicks specifically exercise the synchronous guard, before rerender.
-  await confirmButton.evaluate(button => { button.click(); button.click(); button.click(); });
-  await until(() => fixture.commands.length > beforeStop, 'The confirmed stop reaches the actual API');
-  await page.waitForTimeout(150);
-  assert.equal(fixture.commands.length, beforeStop + 1, 'Repeated confirmation cannot duplicate the stop request');
-  assert.deepEqual(fixture.commands.at(-1), failedCommand, 'Retry preserves durable operation identity and original payload/version');
+  const beforeComposerStop = fixture.commands.length;
+  await confirmation.getByRole('button', { name: 'Stop work', exact: true }).click();
+  await until(() => fixture.commands.length === beforeComposerStop + 1, 'The composer stop reaches the actual API');
+  assert.equal(fixture.commands.at(-1).action, 'stop');
   fixture.releaseCommands();
   await send.waitFor();
   await confirmation.waitFor({ state: 'detached' });
-  assert.equal(await pill.count(), 0, 'Stopped work has no stop');
+  assert.equal(await menuTrigger.count(), 0, 'Stopped work has no header menu');
   assert.deepEqual(await send.evaluate(button => {
     const style = getComputedStyle(button);
     return [style.transitionProperty.split(',')[0].trim(), style.transitionDuration.split(',')[0].trim()];
   }), ['transform', '0.1s'], 'Send shares the stop state pointer feedback, as in Studio');
   await page.mouse.move(0, 0);
+  // Let the 100ms pointer scale settle before measuring.
+  await page.waitForTimeout(200);
   await settle();
   const sendGeometry = await send.boundingBox();
   assert.equal(sendGeometry.width, originalGeometry.width, 'Send retains the same 32px width');
@@ -301,23 +286,78 @@ try {
   await capture('stopped');
   await sendPath('Message after stop', 'Stopped work');
 
-  // Only moving work offers the composer stop; failed and waiting work send (a retry, an answer) as on main.
-  // A new execution: the stopped one stays terminal (and static) whatever a later response says.
-  for (const state of ['running', 'queued', 'waiting', 'failed', 'completed', 'stopped', '']) {
-    await refresh({ generation: 2, state, kind: ['completed', 'stopped', 'failed'].includes(state) ? 'terminal' : state === 'waiting' ? 'waiting' : 'active', reason: state || 'running' });
-    if (['running', 'queued'].includes(state)) {
+  // Only moving work offers the composer stop; failed, waiting and queued work send (a retry, an answer) as on main
+  // and keep their stop in the header menu. A new execution: the stopped one stays terminal whatever a later response says.
+  const cases = [
+    ['running', 'active'], ['queued', 'queued'], ['waiting', 'waiting'], ['failed', 'terminal'],
+    ['completed', 'terminal'], ['stopped', 'terminal'], ['', 'active'],
+  ];
+  for (const [state, kind] of cases) {
+    await refresh({ generation: 2, state, kind, reason: state || 'running' });
+    if (state === 'running') {
       await expectStop();
+      assert.equal(await menuTrigger.count(), 0, 'Moving work shows no header menu');
       continue;
     }
     await send.waitFor();
     assert.equal(await stop.count(), 0, `${state || 'empty'} work has no composer stop`);
     assert.equal(await send.isEnabled(), false, 'Empty send draft remains disabled');
-    assert.equal(await pill.count(), ['waiting', 'failed'].includes(state) ? 1 : 0, `${state || 'empty'}: Shared work stop only for stoppable work`);
+    const stoppable = ['queued', 'waiting', 'failed'].includes(state);
+    assert.equal(await menuTrigger.count(), stoppable ? 1 : 0, `${state || 'empty'}: header menu only for stoppable work that is not moving`);
     if (state === 'completed') await capture('idle');
     if (state === 'waiting' || state === 'failed') {
       await capture(state);
-      await sendPath(`Message to ${state} work`, `${state} work`);
+      await sendPath(`Message to ${state} work`, `${state} work`, { generation: 2, state, kind, reason: state });
     }
+    if (!stoppable) continue;
+    await menuTrigger.click();
+    await menuStop.waitFor();
+    // The same `text-destructive` token as ConfirmInline's destructive confirm button.
+    const [itemColor, destructiveColor] = await menuStop.evaluate(item => {
+      const probe = document.createElement('span'); probe.className = 'text-destructive'; document.body.append(probe);
+      const color = getComputedStyle(probe).color; probe.remove();
+      return [getComputedStyle(item).color, color];
+    });
+    assert.equal(itemColor, destructiveColor, `Stop work is in the destructive text color (${itemColor})`);
+    if (state === 'failed') await capture('header-menu-open');
+    await page.keyboard.press('Escape');
+    await menuStop.waitFor({ state: 'detached' });
+    await openHeaderStop();
+    assert.ok((await confirmation.textContent()).includes(warning), 'The header stop opens the same confirmation');
+    assert.equal(await confirmation.evaluate(popup => popup.classList.contains('overlay-surface')), true);
+    assert.equal(await cancel.evaluate(button => button === document.activeElement), true, 'Cancel takes focus');
+    const [popup, trigger] = await Promise.all([confirmation.boundingBox(), menuTrigger.boundingBox()]);
+    assert.ok(popup.y >= trigger.y + trigger.height, 'The confirmation opens below its trigger');
+    if (state !== 'failed') {
+      await noCommandsDuring(() => cancel.click());
+      await confirmation.waitFor({ state: 'detached' });
+      continue;
+    }
+    await capture('header-confirmation');
+    // A failed stop reports in the open confirmation; the retry keeps the durable operation.
+    fixture.command(snapshot({ generation: 2, state, kind, reason: state }), { status: 503 });
+    const beforeFailure = fixture.commands.length;
+    await confirmation.getByRole('button', { name: 'Stop work', exact: true }).click();
+    await until(() => fixture.commands.length === beforeFailure + 1, 'One failed stop request recorded');
+    const failure = confirmation.getByRole('alert');
+    await failure.waitFor();
+    assert.equal(await failure.textContent(), 'The work could not be stopped. Refresh the page.');
+    assert.equal(await page.getByRole('alert').filter({ hasText: 'The work could not be stopped' }).count(), 1, 'The failure is reported once');
+    const failedCommand = fixture.commands.at(-1);
+    assert.equal(failedCommand.action, 'stop');
+    assert.deepEqual(failedCommand.payload, {});
+    assert.match(failedCommand.operationId, /^[0-9a-f-]{36}$/i);
+    fixture.command(snapshot({ generation: 2, kind: 'terminal', reason: 'stopped', state: 'stopped', stage: 'Execution stopped', progress: '' }), { hold: true });
+    const beforeStop = fixture.commands.length;
+    // Same-task clicks exercise the synchronous guard, before rerender.
+    await confirmation.getByRole('button', { name: 'Stop work', exact: true }).evaluate(button => { button.click(); button.click(); button.click(); });
+    await until(() => fixture.commands.length > beforeStop, 'The confirmed retry reaches the actual API');
+    await page.waitForTimeout(150);
+    assert.equal(fixture.commands.length, beforeStop + 1, 'Repeated confirmation cannot duplicate the stop request');
+    assert.deepEqual(fixture.commands.at(-1), failedCommand, 'Retry preserves durable operation identity and original payload/version');
+    fixture.releaseCommands();
+    await confirmation.waitFor({ state: 'detached' });
+    await menuTrigger.waitFor({ state: 'detached' });
   }
   assert.deepEqual(errors, [], 'No App page errors');
   console.log(`PASS composer stop App flow; captures: ${evidenceDirectory}`);

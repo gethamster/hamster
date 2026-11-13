@@ -28,14 +28,8 @@ try {
 
   // The status line lives above the thread composer, not here.
   assert.equal(await page.locator('[data-thread-activity]').count(), 0, 'Shared work does not repeat the status line');
-  // Stoppable work that is not moving keeps its stop here; ended work has none.
-  assert.equal(await panel('stopped').getByRole('button', { name: 'Stop work…' }).count(), 0);
-  await panel('waiting').getByRole('button', { name: 'Stop work…' }).click();
-  const confirmation = page.getByRole('dialog', { name: 'Stop work', exact: true });
-  await confirmation.getByText(/Its environment is deleted, unpushed changes are lost, and its agent takes no more messages\./).waitFor();
-  assert.equal(await confirmation.evaluate(popup => popup.classList.contains('overlay-surface')), true);
-  await page.keyboard.press('Escape');
-  await confirmation.waitFor({ state: 'detached' });
+  // Stop lives on the composer or in the thread header menu, never here.
+  assert.equal(await page.getByRole('button', { name: /Stop work/ }).count(), 0, 'Shared work has no stop');
   assert.deepEqual(errors, []);
   console.log('team work summary checks passed');
 } finally {
