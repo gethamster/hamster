@@ -13,10 +13,11 @@
 //! notice (`minion::replacement_continuation`). A thread that goes silent again after
 //! [`RECOVERIES`] such restarts is handed to a person instead of being restarted forever.
 //!
-//! A hung turn does not hold a sandbox either. A stop waits for a turn to finish, but
-//! not for a silent turn of work that is not running ([`hung`], used by
-//! `minion::reconcile_one`): the sandbox stops when it is idle, with its files, and the
-//! next message wakes a new generation.
+//! A hung turn does not hold a sandbox either, except while a live Cursor session runs:
+//! each of its reports counts as progress, so its thread is never silent. A stop waits
+//! for a turn to finish, but not for a silent turn of work that is not running
+//! ([`hung`], used by `minion::reconcile_one`): the sandbox stops when it is idle, with
+//! its files, and the next message wakes a new generation.
 
 use super::*;
 
