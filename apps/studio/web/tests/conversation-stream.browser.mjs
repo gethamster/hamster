@@ -556,6 +556,19 @@ try {
     await checkAgain.click();
     await conversationAlert(stopped).waitFor({ state: 'detached' });
   }
+  // The session ended while the person's own message is still awaited: the snapshot names no
+  // session, so nothing is left to follow. The conversation says the reads stopped and releases Send.
+  {
+    const fixture = await freshOwnScenario();
+    await input.fill('Is the session still there?');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    await waitFor(() => fixture.posts.length === 1 && fixture.streams.length > 1);
+    fixture.agentSessionId = null;
+    fixture.streams.at(-1).end();
+    await conversationAlert(`${stopped} Studio couldn’t finish that. Refresh the page.`).waitFor();
+    await checkAgain.waitFor();
+    await sendEnabled('The session ended while a reply was awaited: Send is released');
+  }
 
   // A failed conversation-list read with nothing on screen shows its reason in place of the empty
   // state; Send stays available (with no conversation it starts a new one).

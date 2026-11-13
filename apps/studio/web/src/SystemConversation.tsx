@@ -268,8 +268,9 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
         if(events.current!==before)refreshPanels();
         const waiting=ownResponseWaiting();
         const nextSession=latest.agentSessionId;
-        // A reply still awaited after the last retry: the reads stop, and the screen says so.
-        if(retries>=3&&waiting){stoppedFollowing(lastFailure);return;}
+        // A reply still awaited after the last retry, or with no session left to follow: the reads
+        // stop, and the screen says so.
+        if(waiting&&(retries>=3||!nextSession)){stoppedFollowing(lastFailure);return;}
         if(!nextSession||retries>=3)return;
         if(!waiting&&nextSession===sessionId&&(!interrupted||retries>0))return;
         sessionId=nextSession;
