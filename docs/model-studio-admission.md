@@ -67,6 +67,12 @@ when both windows have room for the difference, and otherwise refuses the claim.
 reservation for the same request (the same request hash) from the same session
 replaces that session's earlier unclaimed reservation for it. So the agent's retries
 while Studio or the broker is unavailable hold one reservation and count one call. A
+replacement inherits the earlier reservation's 60-second unclaimed expiry, so retrying
+never extends a hold; when that expiry is 10 seconds away or less, the earlier
+reservation is not replaced but keeps its call and stops holding bytes, and the new one
+starts a fresh 60 seconds. The agent's wait-out starts no attempt after 45 seconds, so
+its retries inherit with more than 10 seconds left for the claim: Studio's lifetime and
+floor (`permits.rs`) and the agent's wait-out must change together. A
 claimed reservation is never replaced. A native call claims its reservation at once
 with its own size, so it is neither topped up nor replaced; it is also refused above
 the current policy's `max_input_bytes`. Two identical requests running at once in one
