@@ -1311,3 +1311,53 @@ async fn postgres_hosted_binding_names_the_operator_for_a_hand_enrolled_row() ->
     scratch.drop().await?;
     outcome
 }
+
+/// Native calls are reserved and claimed by Studio itself with the request's own size. Two
+/// native calls of one request both stay (no replacement), and a native permit claimed
+/// with a wire body above its reservation is refused, never topped up.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_native_reservations_are_neither_replaced_nor_topped_up() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_native_own_bytes", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = config();
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        for _ in 0..2 {
+            let receipt = execute(&state, &cfg, "budget.reserve", &reserve(&scope)).await?;
+            let settled = json!({"scope":scope,"callId":receipt["callId"],"outputBytes":100,
+                "inputTokens":40,"outputTokens":20});
+            execute(&state, &cfg, "budget.settle", &settled).await?;
+        }
+        let rows: Vec<(i64, bool, bool)> = sqlx::query_as(
+            "SELECT input_reserved,native_call,lease_id IS NOT NULL FROM model_call_permits WHERE org_id=$1",
+        )
+        .bind(org)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(rows, [(500, true, true), (500, true, true)]);
+        let deadline = chrono::Utc::now() + chrono::Duration::minutes(5);
+        let permit =
+            super::super::permits::reserve_native(&state, &cfg.admission, &reserve(&scope), deadline)
+                .await?;
+        let claim = json!({"tenant_id":cfg.admission.tenant,"permit":permit["callPermit"],
+            "route":PROVIDER,"model_id":MODEL,"wire_sha256":"b".repeat(64),"input_bytes":501,
+            "max_output_tokens":permit["outputTokens"]});
+        let refused = super::super::permits::claim(&state, &cfg.admission, &claim).await;
+        assert!(matches!(refused, Err(AppError::Forbidden)), "{refused:?}");
+        let after: (i64, bool) = sqlx::query_as(
+            "SELECT input_reserved,lease_id IS NOT NULL FROM model_call_permits WHERE call_id=$1",
+        )
+        .bind(id(&permit, "callId")?)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(after, (500, false));
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}

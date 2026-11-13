@@ -570,6 +570,87 @@ async fn cancelled_openrouter_call(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 const BROKER_AUTHORITY: &str = "isolated-broker-authority-not-a-production-secret";
 
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_openrouter_retries_and_empty_failures_count_like_any_hosted_call()
+-> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("openrouter_retries", 8).await?;
+    let result = openrouter_retries(scratch.pool()).await;
+    scratch.drop().await?;
+    result
+}
+
+// A personal OpenRouter call's rows carry `provider_connection_id`, and retries and
+// receipts treat them as any hosted call: five attempts of one request hold one
+// reservation, and that call, claimed and settled `failed` with no output byte, counts
+// nothing.
+async fn openrouter_retries(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    studio_db::migrate(&pool).await?;
+    let cfg = crate::model_access::smoke::config();
+    let registry_tenant = "provider-registry-fixture";
+    hosted_openrouter_env(&cfg, registry_tenant)?;
+    let (state, app, _, session) = seed(pool.clone()).await?;
+    let app = app.merge(router().with_state(state.clone()));
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (provider, _) = personal_openrouter(&pool, registry_tenant, actor).await?;
+    let scope = conversation(&state, actor, org).await?;
+    let conversation_id: Uuid = serde_json::from_value(scope["conversationId"].clone())?;
+    sqlx::query("UPDATE agent_conversations SET thread_id=NULL WHERE id=$1")
+        .bind(conversation_id)
+        .execute(&pool)
+        .await?;
+    let mut call = Uuid::nil();
+    for _ in 0..5 {
+        let request = json!({"scope":scope,"hostedBroker":true,"callId":Uuid::new_v4(),
+            "requestHash":"a".repeat(64),"provider":"openrouter.chat","modelId":"particle-ai/particle-1",
+            "inputBytes":500,"requestedOutputTokens":100});
+        let receipt = budgets::try_execute(&state, "budget.reserve", &request)
+            .await?
+            .unwrap();
+        call = serde_json::from_value(receipt["callId"].clone())?;
+    }
+    let rows: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "SELECT call_id,provider_connection_id FROM model_call_permits WHERE conversation_id=$1",
+    )
+    .bind(conversation_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(rows, vec![(call, Some(provider))]);
+    assert_eq!(
+        crate::model_access::smoke::window_usage(&pool, &scope)
+            .await?
+            .0,
+        1
+    );
+    let lease = Uuid::new_v4();
+    sqlx::query("UPDATE model_call_permits SET lease_id=$2,claimed_at=now(),wire_sha256=repeat('b',64),wire_input_bytes=600 WHERE call_id=$1")
+        .bind(call)
+        .bind(lease)
+        .execute(&pool)
+        .await?;
+    let failed = json!({"tenant_id":cfg.tenant,"call_id":call,"lease_id":lease,
+        "connection_id":provider,"connection_revision":1,"outcome":"failed","output_bytes":0});
+    assert_eq!(
+        http(
+            &app,
+            "/internal/models/complete",
+            failed,
+            Some(BROKER_AUTHORITY),
+            "",
+            ""
+        )
+        .await
+        .status(),
+        axum::http::StatusCode::OK
+    );
+    assert_eq!(
+        crate::model_access::smoke::window_usage(&pool, &scope).await?,
+        (0, 0, 0)
+    );
+    Ok(())
+}
+
 /// Hosted transport through the broker, with personal providers resolved per call.
 fn hosted_openrouter_env(
     cfg: &crate::model_access::config::Config,
@@ -624,8 +705,8 @@ async fn personal_openrouter(
     Ok((provider, name))
 }
 
-/// Reserve one personal OpenRouter call and claim it, as the broker does on send. The
-/// claim replaces the call's input reservation (everything left) with its wire bytes.
+/// Reserve one personal OpenRouter call and claim it, as the broker does on send: the
+/// claim records the wire bytes, which then count in place of the reservation.
 /// Returns the call, its lease and its reserved output bytes.
 async fn reserve_and_claim(
     state: &AppState,

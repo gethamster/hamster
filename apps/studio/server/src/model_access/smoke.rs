@@ -298,6 +298,24 @@ async fn selected_customer_connection(
 ) -> anyhow::Result<(Uuid, Value)> {
     let actor = id(&session["user"], "id")?;
     let org = id(&session["organizations"][0], "id")?;
+    let connection = customer_connection(state, app, cookie, session).await?;
+    let scope = conversation(state, actor, org).await?;
+    let permit = permits::reserve(state, &config(), &reserve(&scope)).await?;
+    assert_eq!(permit["connectionId"], connection.to_string());
+    sqlx::query("UPDATE model_call_permits SET permit_expires_at=now() WHERE claimed_at IS NULL")
+        .execute(pool)
+        .await?;
+    Ok((connection, scope))
+}
+
+/// A customer connection the administrator created, enrolled and selected.
+async fn customer_connection(
+    state: &AppState,
+    app: &Router,
+    cookie: &str,
+    session: &Value,
+) -> anyhow::Result<Uuid> {
+    let org = id(&session["organizations"][0], "id")?;
     let csrf = text(session, "csrfToken", 128)?;
     let connection = Uuid::new_v4();
     let path = format!("/api/v1/organizations/{org}/model-connections");
@@ -322,13 +340,7 @@ async fn selected_customer_connection(
     )
     .await;
     assert_eq!(selected.status(), StatusCode::OK);
-    let scope = conversation(state, actor, org).await?;
-    let permit = permits::reserve(state, &config(), &reserve(&scope)).await?;
-    assert_eq!(permit["connectionId"], connection.to_string());
-    sqlx::query("UPDATE model_call_permits SET permit_expires_at=now() WHERE claimed_at IS NULL")
-        .execute(pool)
-        .await?;
-    Ok((connection, scope))
+    Ok(connection)
 }
 
 /// A customer connection spends the organization's own provider account, so it is usable
@@ -969,8 +981,9 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
             .await?;
     assert_ne!(stored, permit["callPermit"].as_str().unwrap());
     assert_eq!(stored, hash(text(&permit, "callPermit", 43)?));
+    // Another request: the same one would replace the pending reservation.
     assert!(
-        permits::reserve(&state, &cfg, &reserve(&scope))
+        permits::reserve(&state, &cfg, &request(&scope, "c", 500))
             .await
             .is_err()
     ); // pending owns full remaining conversation output
@@ -1236,4 +1249,399 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     let public = serde_json::to_string(&rows)?;
     assert!(!public.contains("google_subject") && !public.contains(AUTH));
     Ok(())
+}
+
+/// The documented example policy (`docs/model-studio-admission.md`, "Operator
+/// configuration"), as hosted instances run it: 20 calls and 4 MiB of input per
+/// conversation, 1 MiB of output.
+fn blueprint() -> config::Config {
+    policy(4_194_304, 67_108_864)
+}
+/// The example policy with a conversation and an aggregate input window of the given sizes.
+fn policy(window_input: i64, aggregate_input: i64) -> config::Config {
+    config::Config::new(
+        "tenant-fixture".into(),
+        AUTH.into(),
+        config::Policy {
+            max_calls: 20,
+            max_input_bytes: window_input,
+            max_output_bytes: 1_048_576,
+            max_output_tokens: 4096,
+            duration_seconds: 3600,
+            aggregate: config::Aggregate {
+                max_calls: 200,
+                max_input_bytes: aggregate_input,
+                max_output_bytes: 16_777_216,
+                window_seconds: 3600,
+            },
+        },
+    )
+    .unwrap()
+}
+/// A conversation of the session's organization whose selected connection is ready.
+async fn hosted_conversation(pool: &PgPool) -> anyhow::Result<(AppState, Value)> {
+    let (state, app, cookie, session) = seed(pool.clone()).await?;
+    customer_connection(&state, &app, &cookie, &session).await?;
+    let scope = conversation(
+        &state,
+        id(&session["user"], "id")?,
+        id(&session["organizations"][0], "id")?,
+    )
+    .await?;
+    Ok((state, scope))
+}
+/// One request of the agent: the same hash on every attempt of that request.
+fn request(scope: &Value, hash: &str, input_bytes: i64) -> Value {
+    let mut args = reserve(scope);
+    args["requestHash"] = json!(format!("{hash:0>64}"));
+    args["inputBytes"] = json!(input_bytes);
+    args
+}
+/// The broker's claim of a permit for a wire body of `wire` bytes.
+async fn claimed(
+    state: &AppState,
+    cfg: &config::Config,
+    permit: &Value,
+    wire: i64,
+) -> AppResult<Value> {
+    let mut args = claim(permit);
+    args["input_bytes"] = json!(wire);
+    permits::claim(state, cfg, &args).await
+}
+/// The broker's receipt for a claimed call.
+async fn settle(
+    state: &AppState,
+    cfg: &config::Config,
+    lease: &Value,
+    outcome: &str,
+    output_bytes: i64,
+) -> anyhow::Result<()> {
+    let mut args = binding(lease);
+    args["outcome"] = json!(outcome);
+    args["output_bytes"] = json!(output_bytes);
+    if outcome == "completed" {
+        args["input_tokens"] = json!(10);
+        args["output_tokens"] = json!(5);
+    }
+    permits::complete(state, cfg, &args).await?;
+    Ok(())
+}
+/// What the conversation's current window counts: (calls, input bytes, output bytes).
+pub(crate) async fn window_usage(pool: &PgPool, scope: &Value) -> anyhow::Result<(i64, i64, i64)> {
+    let window: Uuid = sqlx::query_scalar(
+        "SELECT id FROM model_interactive_budgets WHERE conversation_id=$1 AND deadline>now()",
+    )
+    .bind(id(scope, "conversationId")?)
+    .fetch_one(pool)
+    .await?;
+    let mut conn = pool.acquire().await?;
+    let usage = permits::budget_usage(&mut conn, window, false).await?;
+    Ok((usage.get("calls"), usage.get("input"), usage.get("output")))
+}
+/// The conversation's permits, oldest first: (call, request hash, claimed).
+async fn permit_rows(pool: &PgPool, scope: &Value) -> anyhow::Result<Vec<(Uuid, String, bool)>> {
+    Ok(sqlx::query_as(
+        "SELECT call_id,request_hash,lease_id IS NOT NULL FROM model_call_permits WHERE conversation_id=$1 ORDER BY created_at,call_id",
+    )
+    .bind(id(scope, "conversationId")?)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// The agent's wait-out reserves one request again on every attempt, with a new call id.
+/// Each attempt replaces the session's unclaimed reservation for that request, so 25
+/// attempts hold one reservation and count one call. A different request adds its own,
+/// and a claimed reservation is never replaced.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_retried_request_holds_one_reservation_and_one_call() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("reservation_retry", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, scope) = hosted_conversation(&pool).await?;
+        let cfg = blueprint();
+        let mut last = Uuid::nil();
+        for _ in 0..25 {
+            let permit = permits::reserve(&state, &cfg, &request(&scope, "a", 300_000)).await?;
+            last = id(&permit, "callId")?;
+        }
+        assert_eq!(
+            permit_rows(&pool, &scope).await?,
+            vec![(last, format!("{:0>64}", "a"), false)]
+        );
+        assert_eq!(window_usage(&pool, &scope).await?.0, 1);
+        assert_eq!(window_usage(&pool, &scope).await?.1, 300_000);
+        permits::reserve(&state, &cfg, &request(&scope, "c", 1000)).await?;
+        assert_eq!(permit_rows(&pool, &scope).await?.len(), 2);
+        let attempt = permits::reserve(&state, &cfg, &request(&scope, "a", 300_000)).await?;
+        claimed(&state, &cfg, &attempt, 300_000).await?;
+        permits::reserve(&state, &cfg, &request(&scope, "a", 300_000)).await?;
+        let same: Vec<bool> = permit_rows(&pool, &scope)
+            .await?
+            .into_iter()
+            .filter(|(_, hash, _)| *hash == format!("{:0>64}", "a"))
+            .map(|(_, _, claimed)| claimed)
+            .collect();
+        assert_eq!(same, [true, false], "the claimed attempt stays");
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// A call reserves its own input bytes, so two calls of 3,000 bytes fit in an 8 KiB window
+/// at once and a third is refused. An empty request or one above the per-call ceiling is
+/// refused outright.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_reservation_takes_its_own_input_bytes() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("reservation_own_bytes", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, scope) = hosted_conversation(&pool).await?;
+        let cfg = policy(8192, 16_384);
+        for hash in ["a", "c"] {
+            let permit = permits::reserve(&state, &cfg, &request(&scope, hash, 3000)).await?;
+            assert_eq!(permit["policy"]["maxInputBytes"], 3000);
+        }
+        let third = permits::reserve(&state, &cfg, &request(&scope, "d", 3000)).await;
+        assert!(matches!(third, Err(AppError::Conflict(_))), "{third:?}");
+        for size in [0, 2_097_153] {
+            let refused = permits::reserve(&state, &cfg, &request(&scope, "e", size)).await;
+            assert!(
+                matches!(refused, Err(AppError::Forbidden)),
+                "{size}: {refused:?}"
+            );
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// The broker measures the provider wire body, which can exceed the request's own size.
+/// The claim tops the reservation up to it when the conversation and the instance both
+/// have room for the difference, and the lease carries the new bound; otherwise the claim
+/// is refused and the permit stays unclaimed.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_claim_tops_up_to_the_wire_size_only_when_there_is_room() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("reservation_top_up", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, scope) = hosted_conversation(&pool).await?;
+        let cfg = policy(8192, 10_000);
+        let reserved = |call: Uuid| {
+            sqlx::query_as::<_, (i64, bool)>(
+                "SELECT input_reserved,lease_id IS NOT NULL FROM model_call_permits WHERE call_id=$1",
+            )
+            .bind(call)
+            .fetch_one(&pool)
+        };
+        let first = permits::reserve(&state, &cfg, &request(&scope, "a", 500)).await?;
+        let lease = claimed(&state, &cfg, &first, 800).await?;
+        assert_eq!(lease["max_input_bytes"], 800);
+        assert_eq!(reserved(id(&first, "callId")?).await?, (800, true));
+
+        // The conversation has 8192 - 800 - 7000 = 392 bytes left.
+        let second = permits::reserve(&state, &cfg, &request(&scope, "c", 7000)).await?;
+        let refused = claimed(&state, &cfg, &second, 7500).await;
+        assert!(matches!(refused, Err(AppError::Forbidden)), "{refused:?}");
+        assert_eq!(reserved(id(&second, "callId")?).await?, (7000, false));
+        let lease = claimed(&state, &cfg, &second, 7392).await?;
+        assert_eq!(lease["max_input_bytes"], 7392);
+
+        // Another conversation has its whole window, but the instance has
+        // 10,000 - 800 - 7392 - 1500 = 308 bytes left.
+        let actor = id(&scope, "actorId")?;
+        let org = id(&scope, "organizationId")?;
+        let other = conversation(&state, actor, org).await?;
+        let third = permits::reserve(&state, &cfg, &request(&other, "d", 1500)).await?;
+        let refused = claimed(&state, &cfg, &third, 1900).await;
+        assert!(matches!(refused, Err(AppError::Forbidden)), "{refused:?}");
+        assert_eq!(reserved(id(&third, "callId")?).await?, (1500, false));
+        let lease = claimed(&state, &cfg, &third, 1808).await?;
+        assert_eq!(lease["max_input_bytes"], 1808);
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// What each receipt charges the conversation, as (calls, input, output). A `failed`
+/// receipt with no output byte counts nothing; one with output charges it; `completed`
+/// charges its output; `unknown` and `cancelled` keep the whole output reservation; an
+/// expired unclaimed permit counts its call only.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_settled_receipts_charge_their_measured_output() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("reservation_usage", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, scope) = hosted_conversation(&pool).await?;
+        let cfg = blueprint();
+        let call = |hash: &'static str| {
+            let (state, cfg, scope) = (&state, &cfg, &scope);
+            async move {
+                let permit = permits::reserve(state, cfg, &request(scope, hash, 900)).await?;
+                anyhow::Ok(claimed(state, cfg, &permit, 1000).await?)
+            }
+        };
+        for hash in ["d", "e", "f"] {
+            settle(&state, &cfg, &call(hash).await?, "failed", 0).await?;
+        }
+        assert_eq!(window_usage(&pool, &scope).await?, (0, 0, 0));
+        settle(&state, &cfg, &call("1").await?, "failed", 500).await?;
+        assert_eq!(window_usage(&pool, &scope).await?, (1, 1000, 500));
+        settle(&state, &cfg, &call("2").await?, "completed", 700).await?;
+        assert_eq!(window_usage(&pool, &scope).await?, (2, 2000, 1200));
+        let held = call("3").await?;
+        let reserved = held["max_output_bytes"].as_i64().unwrap();
+        settle(&state, &cfg, &held, "unknown", 0).await?;
+        assert_eq!(
+            window_usage(&pool, &scope).await?,
+            (3, 3000, 1200 + reserved)
+        );
+        let held = call("4").await?;
+        settle(&state, &cfg, &held, "cancelled", 300).await?;
+        assert_eq!(
+            window_usage(&pool, &scope).await?,
+            (4, 4000, 1200 + 2 * reserved)
+        );
+        let unclaimed = permits::reserve(&state, &cfg, &request(&scope, "5", 900)).await?;
+        sqlx::query("UPDATE model_call_permits SET permit_expires_at=now() WHERE call_id=$1")
+            .bind(id(&unclaimed, "callId")?)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            window_usage(&pool, &scope).await?,
+            (5, 4000, 1200 + 2 * reserved)
+        );
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// The case that started this, with the documented policy: a ten-second broker fault, in
+/// which the agent's wait-out tries one message eight times. Four attempts get the broker's
+/// 503 before it claims, three are claimed and then refused by an unreachable billing
+/// check (settled `failed` with no output byte), one more gets the 503 before the claim.
+/// The attempt after recovery is answered, and the conversation has used one call.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_ten_second_broker_fault_leaves_the_message_answered_with_one_call()
+-> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("reservation_broker_fault", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, scope) = hosted_conversation(&pool).await?;
+        let cfg = blueprint();
+        // Every attempt is the same request with a new call id.
+        let attempt = || request(&scope, "a", 300_000);
+        for _ in 0..4 {
+            permits::reserve(&state, &cfg, &attempt()).await?;
+        }
+        for _ in 0..3 {
+            let permit = permits::reserve(&state, &cfg, &attempt()).await?;
+            let lease = claimed(&state, &cfg, &permit, 302_048).await?;
+            settle(&state, &cfg, &lease, "failed", 0).await?;
+        }
+        permits::reserve(&state, &cfg, &attempt()).await?;
+        let answered = permits::reserve(&state, &cfg, &attempt()).await?;
+        let lease = claimed(&state, &cfg, &answered, 302_048).await?;
+        settle(&state, &cfg, &lease, "completed", 4000).await?;
+        assert_eq!(window_usage(&pool, &scope).await?, (1, 302_048, 4000));
+        let outcome: String = sqlx::query_scalar(
+            "SELECT completion->>'outcome' FROM model_call_permits WHERE call_id=$1",
+        )
+        .bind(id(&answered, "callId")?)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(outcome, "completed");
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// Reserves of one request, reserves of other requests and the broker's claim of the
+/// request's earlier permit, all at once, ten times over. Nothing deadlocks or fails, one
+/// unclaimed reservation of the request remains, and the earlier permit is either claimed
+/// (the claim came first) or gone with the claim refused (a retry replaced it first).
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_concurrent_reserves_and_claims_of_one_request_never_deadlock()
+-> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("reservation_race", 16).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, scope) = hosted_conversation(&pool).await?;
+        let mut cfg = blueprint();
+        // Room for every round's unclaimed reservations of other requests: what is under
+        // test is that nothing deadlocks, not the limits.
+        cfg.policy.max_calls = 100;
+        cfg.policy.max_output_bytes = 16_777_216;
+        for round in 0..10 {
+            let earlier = permits::reserve(&state, &cfg, &request(&scope, "a", 1000)).await?;
+            let mut reserves = Vec::new();
+            for k in 0..8 {
+                let hash = if k < 6 {
+                    "a".to_owned()
+                } else {
+                    format!("{:x}", 100 * round + k)
+                };
+                let (state, cfg, args) = (state.clone(), cfg.clone(), request(&scope, &hash, 1000));
+                reserves.push(tokio::spawn(async move {
+                    permits::reserve(&state, &cfg, &args).await
+                }));
+            }
+            let claim = tokio::spawn({
+                let (state, cfg, earlier) = (state.clone(), cfg.clone(), earlier.clone());
+                async move { claimed(&state, &cfg, &earlier, 1000).await }
+            });
+            let done = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+                let mut results = Vec::new();
+                for reserve in reserves {
+                    results.push(reserve.await?);
+                }
+                anyhow::Ok((results, claim.await?))
+            })
+            .await??;
+            for result in done.0 {
+                result?;
+            }
+            let present: Option<bool> = sqlx::query_scalar(
+                "SELECT lease_id IS NOT NULL FROM model_call_permits WHERE call_id=$1",
+            )
+            .bind(id(&earlier, "callId")?)
+            .fetch_optional(&pool)
+            .await?;
+            match done.1 {
+                Ok(lease) => {
+                    assert_eq!(present, Some(true), "round {round}");
+                    settle(&state, &cfg, &lease, "failed", 0).await?;
+                }
+                Err(AppError::Forbidden) => assert_eq!(present, None, "round {round}"),
+                Err(other) => anyhow::bail!("round {round}: {other:?}"),
+            }
+            let unclaimed: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM model_call_permits WHERE conversation_id=$1 AND request_hash=$2 AND lease_id IS NULL",
+            )
+            .bind(id(&scope, "conversationId")?)
+            .bind(format!("{:0>64}", "a"))
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(unclaimed, 1, "round {round}");
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
 }
