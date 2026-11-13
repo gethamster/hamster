@@ -1,6 +1,7 @@
-export function shouldSubmitOnEnter(event, value) {
+export function shouldSubmitOnEnter(event, value, stopAvailable = false) {
   return (
     event.key === "Enter" &&
+    !stopAvailable &&
     !event.defaultPrevented &&
     !event.shiftKey &&
     !event.isComposing &&

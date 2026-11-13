@@ -16,6 +16,19 @@ export function newerThread(previous, incoming) {
   return previous.version > incoming.version ? previous : incoming;
 }
 
+/** Only accepted response payloads count as fresh observations, never retained rows.
+ * Pagination discards already loaded IDs instead of replacing them.
+ * @param {ThreadSummary[]} previous
+ * @param {ThreadSummary[]} incoming
+ * @param {boolean} [append] */
+export function acceptedThreadObservations(previous, incoming, append = false) {
+  const held = new Map(previous.map(item => [item.id, item]));
+  return incoming.filter(item => {
+    const current = held.get(item.id);
+    return !current || (!append && item.version >= current.version);
+  });
+}
+
 /** The thread list after a poll: the incoming threads, except one the page already holds at a
  * newer version, and the previous list itself when nothing changed (so nothing re-renders).
  * `createdSince` names threads this page created after the poll was issued: the poll's snapshot
@@ -49,7 +62,7 @@ export function summaryOf(detail, listed) {
     phase: listed ? listed.phase : detail.phase,
     stage: listed ? listed.stage : detail.stage,
     state: listed ? listed.state : detail.state,
-    teamWork: listed ? listed.teamWork : { attention: detail.teamWork.attention },
+    teamWork: listed ? listed.teamWork : { attention: detail.teamWork.attention, ...(detail.teamWork.activity === undefined ? {} : { activity: detail.teamWork.activity }) },
     lastMessage: detail.messages.at(-1) ?? null,
     discussions: detail.discussions.map(({ id, ownerId, parentId, title, handoff, pinned, messages }) =>
       ({ id, ownerId, parentId, title, handoff, pinned, lastMessage: messages.at(-1) ?? null })),
