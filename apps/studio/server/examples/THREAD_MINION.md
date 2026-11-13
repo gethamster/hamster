@@ -56,7 +56,9 @@ System observes the finished turn from Adam history before allowing the stop;
 validation within that turn must finish too. A thread whose history cannot be
 read is not stopped. A thread whose turn is still running is not stopped while
 it shows signs of work; a working turn is never stopped.
-A hung turn does not hold a thread. A thread is silent when it shows no sign of
+A hung turn does not hold a thread, except a hung Cursor session: each of its
+reports counts as progress, so neither the stall recovery below nor the idle
+backstop above can fire while it is alive. A thread is silent when it shows no sign of
 work for 45 minutes: no copied history event, no change of saved code and no coding
 progress since the generation started. While a coding session of the generation
 runs, history events do not count: the minion only waits on the session, so
