@@ -544,7 +544,7 @@ pub(crate) async fn invocation(
     let created: chrono::DateTime<chrono::Utc> = row.get("created_at");
     let mut value = json!({
         "invocationId": id,
-        "createdAt": created.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "createdAt": liveness::asked_at(ask, created).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
     });
     match status(events, &requests) {
         ("failed", error) => {

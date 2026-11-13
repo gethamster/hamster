@@ -257,8 +257,13 @@ pub(super) async fn facts(
         ended,
         last_event: row.get("last_event"),
         received,
-        asked_at: ask.map_or(created, |d| d.at).max(created),
+        asked_at: asked_at(ask, created),
     })
+}
+
+/// When the ask started: its delivery's latest state change, never before the conversation.
+pub(super) fn asked_at(ask: Option<&Delivery>, created: DateTime<Utc>) -> DateTime<Utc> {
+    ask.map_or(created, |d| d.at).max(created)
 }
 
 #[cfg(test)]
