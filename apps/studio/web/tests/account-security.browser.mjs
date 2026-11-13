@@ -199,14 +199,15 @@ try {
       },
     });
     const sentence = 'Appearance changed, but could not be saved.';
+    // With the clock held, the toast's own 4 s cannot run out, so only a dismissal marks it removed.
+    await page.clock.install();
     await page.getByRole('group', { name: 'Appearance mode', exact: true }).getByRole('button', { name: 'Dark', exact: true }).click();
     await toastWith(page, sentence).waitFor();
     assert.equal(await inlineAlert(page, sentence).count(), 0, 'The save failure is not also an inline alert.');
     assert.ok(await page.evaluate(() => document.documentElement.classList.contains('dark')), 'The appearance still changes.');
     await page.evaluate(() => { window.failAppearanceSave = false; });
     await page.getByRole('group', { name: 'Appearance mode', exact: true }).getByRole('button', { name: 'Light', exact: true }).click();
-    await settle(page);
-    assert.ok(await toastWith(page, sentence).evaluateAll(toasts => toasts.every(toast => toast.dataset.removed === 'true')), 'A stored save dismisses the earlier failure.');
+    await toastWith(page, sentence).and(page.locator('[data-removed="true"]')).waitFor({ state: 'attached' });
     await page.close();
   }
   assert.deepEqual(errors, []);
