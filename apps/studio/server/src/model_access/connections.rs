@@ -13,12 +13,26 @@ fn platform_label(provider: &str) -> &'static str {
     }
 }
 
+/// The id of the platform connection Studio adds from its configured binding. The broker's
+/// entry for a hosted tenant names the same id at revision 1, computed from the same
+/// values, so neither side has to tell the other. The formula is published to the broker
+/// side; changing it orphans every existing broker entry.
+pub(super) fn platform_connection_id(tenant: &str, org: Uuid, provider: &str) -> Uuid {
+    Uuid::new_v5(
+        &Uuid::NAMESPACE_URL,
+        format!(
+            "https://horde.sh/tenants/{tenant}/organizations/{org}/model-connections/{provider}"
+        )
+        .as_bytes(),
+    )
+}
+
 /// An operator who configures a hosted model for this installation has authorized it for
 /// the installation's organizations, so an organization starts with that model's platform
 /// connection selected. It is created once: an organization that has had a connection for
 /// the provider (an administrator may have revoked it) keeps its own choice. The operator's
-/// configuration authorizes it, so no person is recorded. Returns whether a connection was
-/// added.
+/// configuration authorizes it, so no person is recorded. Its id is derived, so a database
+/// that lost the row adds the same connection again. Returns whether a connection was added.
 pub(super) async fn ensure_platform(
     conn: &mut PgConnection,
     tenant: &str,
@@ -42,7 +56,7 @@ pub(super) async fn ensure_platform(
         return Err(AppError::HostedModelNotEnrolled);
     };
     let added = sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,is_default) VALUES($1,$2,$3,$4,'platform',$5,'active',$6,true) ON CONFLICT DO NOTHING")
-        .bind(Uuid::new_v4()).bind(org).bind(tenant).bind(provider).bind(platform_label(provider)).bind(binding)
+        .bind(platform_connection_id(tenant, org, provider)).bind(org).bind(tenant).bind(provider).bind(platform_label(provider)).bind(binding)
         .execute(&mut *conn).await?.rows_affected() == 1;
     if added {
         tracing::info!(%org, provider, "added the operator-configured hosted model connection");

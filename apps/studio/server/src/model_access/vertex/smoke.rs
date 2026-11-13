@@ -359,3 +359,152 @@ async fn postgres_platform_connection_outlives_every_administrator() -> anyhow::
     scratch.drop().await?;
     outcome
 }
+
+async fn connection_rows(
+    pool: &PgPool,
+    org: Uuid,
+) -> anyhow::Result<Vec<(Uuid, String, bool, i64, Option<Uuid>)>> {
+    Ok(sqlx::query_as(
+        "SELECT id,state,is_default,revision,authorized_by FROM model_connections WHERE org_id=$1 ORDER BY id",
+    )
+    .bind(org)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// A fresh hosted installation adds the derived connection on its first reserve, active and
+/// selected, and reuses it afterwards. A database that lost the row adds the same id again,
+/// which is the id the broker's entry already names.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_brokered_first_reserve_adds_the_derived_connection() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_derived_connection", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = brokered();
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        for _ in 0..2 {
+            let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+            assert_eq!(permit["connectionId"], json!(derived));
+            assert_eq!(permit["connectionRevision"], 1);
+            lapse_unclaimed_permits(&pool).await?;
+            assert_eq!(
+                connection_rows(&pool, org).await?,
+                vec![(derived, "active".to_owned(), true, 1, None)]
+            );
+        }
+        // The database loses the connection and every call that named it.
+        for table in ["model_call_permits", "model_connections"] {
+            sqlx::query(&format!("DELETE FROM {table} WHERE org_id=$1"))
+                .bind(org)
+                .execute(&pool)
+                .await?;
+        }
+        let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+        assert_eq!(permit["connectionId"], json!(derived));
+        assert_eq!(
+            connection_rows(&pool, org).await?,
+            vec![(derived, "active".to_owned(), true, 1, None)]
+        );
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// An administrator's revocation of the derived connection is the organization's lasting
+/// choice: the next reserve neither replaces nor reactivates it.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_brokered_revoked_connection_stays_revoked() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_revoked_connection", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, cookie, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = brokered();
+        let app = Router::new()
+            .merge(crate::auth::router())
+            .merge(super::super::routes::router_with_configs(
+                Some(cfg.admission.clone()),
+                Some(cfg.clone()),
+            ))
+            .with_state(state.clone());
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let csrf = text(&session, "csrfToken", 128)?;
+        let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+        lapse_unclaimed_permits(&pool).await?;
+        let revoked = post(
+            &app,
+            &format!("/api/v1/organizations/{org}/model-connections/{derived}"),
+            json!({"action":"revoke","revision":1}),
+            None,
+            &cookie,
+            csrf,
+        )
+        .await;
+        assert_eq!(revoked.status(), StatusCode::OK);
+        let refused = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope))
+            .await
+            .unwrap_err();
+        assert!(matches!(refused, AppError::Conflict(_)), "{refused:?}");
+        assert_eq!(
+            connection_rows(&pool, org).await?,
+            vec![(derived, "revoked".to_owned(), false, 2, None)]
+        );
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// Chief (system), the discovery specialists and the delivery steward reserve through the
+/// same derived connection; their role changes only which Settings choice applies.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_brokered_reserve_serves_every_model_role() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_model_roles", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = brokered();
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
+        let system = super::super::smoke::conversation(&state, actor, org).await?;
+        let specialist = |name: &str| {
+            let mut scope = system.clone();
+            scope["sessionId"] = json!(Uuid::new_v4().to_string());
+            scope["parentSessionId"] = system["rootSessionId"].clone();
+            scope["parentCallId"] = json!(format!("call-{name}"));
+            scope["specialist"] = json!(name);
+            scope
+        };
+        for scope in [
+            system.clone(),
+            specialist("researcher"),
+            specialist("delivery-steward"),
+        ] {
+            let (scoped, context) = crate::intelligence::budgets::scoped(&state, &scope).await?;
+            let choice =
+                crate::provider_models::selected(&scoped, &context, scope["specialist"].as_str())
+                    .await?;
+            assert!(choice.is_none(), "no Settings choice applies to {scope}");
+            let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+            assert_eq!(permit["connectionId"], json!(derived), "{scope}");
+            lapse_unclaimed_permits(&pool).await?;
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
