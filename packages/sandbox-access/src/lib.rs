@@ -16,7 +16,6 @@ pub mod policy;
 mod power;
 mod preparation_targets;
 pub mod provision;
-#[path = "proxy_gate.rs"]
 pub mod proxy;
 mod recheck;
 pub mod runtime;
@@ -167,12 +166,12 @@ pub fn router(app: App) -> Router {
             get(provision::verify_removed),
         )
         .route(
-            "/v1/owner/preparation-targets",
+            "/v1/device/preparation-targets",
             get(preparation_targets::targets),
         )
-        .route("/v1/owner/thread-image", get(thread_image::download))
-        .route("/v1/owner/workloads", post(owner_workloads::refresh))
-        .route("/v1/owner/model-calls", post(drain::hold))
+        .route("/v1/device/thread-image", get(thread_image::download))
+        .route("/v1/device/workloads", post(owner_workloads::refresh))
+        .route("/v1/device/model-calls", post(drain::hold))
         .route(
             route::APP,
             get(github::identity)
