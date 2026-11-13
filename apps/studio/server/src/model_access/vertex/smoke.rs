@@ -986,3 +986,117 @@ async fn postgres_hosted_binding_refuses_creating_or_enrolling_vertex() -> anyho
     scratch.drop().await?;
     outcome
 }
+
+/// A Vertex row an operator enrolled by hand through the enroll route has no binding. With
+/// the hosted binding it gets the operator sentence and the log line naming both ids, not
+/// the generic binding refusal; without the field it is refused as before.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_hosted_binding_names_the_operator_for_a_hand_enrolled_row() -> anyhow::Result<()>
+{
+    let scratch = studio_db::test_util::TestSchema::create("vertex_hand_enrolled", 4).await?;
+    let pool = scratch.pool();
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let outcome = async {
+        let (state, _, cookie, session) = super::super::smoke::seed(pool.clone()).await?;
+        let standalone = brokered();
+        let app = Router::new()
+            .merge(crate::auth::router())
+            .merge(super::super::routes::router_with_configs(
+                Some(standalone.admission.clone()),
+                Some(standalone.clone()),
+            ))
+            .with_state(state.clone());
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let csrf = text(&session, "csrfToken", 128)?;
+        let derived =
+            connections::platform_connection_id(&standalone.admission.tenant, org, PROVIDER);
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        // Enrolled by hand, then selected, as on an instance from before this change.
+        let hand = Uuid::new_v4();
+        let mut enrollment = super::super::smoke::enrollment(org, hand, "platform");
+        enrollment["provider"] = json!(PROVIDER);
+        let enrolled = post(
+            &app,
+            "/internal/models/connections/enroll",
+            enrollment,
+            Some(AUTH),
+            &cookie,
+            csrf,
+        )
+        .await;
+        assert_eq!(enrolled.status(), StatusCode::OK);
+        let selected = post(
+            &app,
+            &format!("/api/v1/organizations/{org}/model-connections/{hand}"),
+            json!({"action":"select","revision":1}),
+            None,
+            &cookie,
+            csrf,
+        )
+        .await;
+        assert_eq!(selected.status(), StatusCode::OK);
+        let binding: Option<Value> =
+            sqlx::query_scalar("SELECT provider_binding FROM model_connections WHERE id=$1")
+                .bind(hand)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(binding, None, "the enroll route records no binding");
+        let permits = "SELECT count(*) FROM model_call_permits WHERE org_id=$1";
+
+        // Without the field: the binding refusal, as before.
+        let error = execute(
+            &state,
+            &standalone,
+            "budget.reserve",
+            &brokered_reserve(&scope),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, AppError::Forbidden), "{error:?}");
+
+        // With the field: the operator sentence and the log line naming both ids.
+        logs.take();
+        let error = execute(
+            &state,
+            &hosted(),
+            "budget.reserve",
+            &brokered_reserve(&scope),
+        )
+        .await
+        .unwrap_err();
+        let AppError::Conflict(message) = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(
+            message,
+            "Studio can’t add this organization’s AI model connection. Ask your instance operator."
+        );
+        let line = logs.take();
+        assert!(
+            line.contains("selected Vertex connection is not the derived platform connection")
+                && line.contains(&format!("org={org}"))
+                && line.contains(&format!("selected={hand}"))
+                && line.contains(&format!("derived={derived}")),
+            "{line}"
+        );
+        assert!(!line.contains("connection binding differs"), "{line}");
+        let held: i64 = sqlx::query_scalar(permits)
+            .bind(org)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(held, 0, "no permit");
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}

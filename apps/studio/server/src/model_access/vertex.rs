@@ -76,13 +76,15 @@ async fn selected(
     .await?;
     let row=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR SHARE")
         .bind(org).bind(&cfg.admission.tenant).bind(PROVIDER).fetch_optional(&mut *conn).await?.ok_or_else(|| super::no_hosted_connection(PROVIDER))?;
+    // Where the broker lists only the derived connection, any other selected row is refused
+    // first, whatever its binding: a hand-enrolled row has none.
+    if cfg.derived_connection_only {
+        derived_selected(conn, cfg, org, row.get("id")).await?;
+    }
     if row.get::<Option<Value>, _>("provider_binding") != Some(cfg.binding.value()?) {
         return Err(super::denied(
             "vertex: connection binding differs from configured model",
         ));
-    }
-    if cfg.derived_connection_only {
-        derived_selected(conn, cfg, org, row.get("id")).await?;
     }
     connections::authorized(state, conn, &row).await?;
     Ok(row)
