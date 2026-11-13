@@ -7,7 +7,7 @@ export function readAppearance(storage) {
   try { return normalize(storage?.getItem(APPEARANCE_KEY)) } catch { return 'system' }
 }
 
-function storageFor(window) {
+export function storageFor(window) {
   try { return window.localStorage } catch { return undefined }
 }
 
