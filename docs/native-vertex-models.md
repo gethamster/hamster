@@ -56,18 +56,31 @@ part of this path. Native Vertex configuration refuses to start beside
 Hosted production tenants, release-test tenants and the self-hosted profile use
 this binding with `STUDIO_VERTEX_TRANSPORT=broker`. The trusted model broker then
 claims each call, and `STUDIO_VERTEX_BROKER_AUTHORITY` holds its separate
-authority, injected from the `model-broker-authority` Secret. Studio adds the
-platform connection from this configuration; nothing enrolls it into Studio.
+authority, injected from the `model-broker-authority` Secret. Nothing enrolls the
+platform connection into Studio.
 
-The platform connection's id is derived, so the broker's entry and Studio agree
-without a message between them. It is the RFC 4122 version 5 UUID in the URL
-namespace of
+Studio derives the id of the platform connection it adds from this configuration.
+It is the RFC 4122 version 5 UUID in the URL namespace of
 `https://horde.sh/tenants/<tenant_id>/organizations/<organization>/model-connections/google.vertex.chat`,
 at revision 1. `<tenant_id>` is the binding's `tenant_id` as written, and
-`<organization>` is the organization's lower-case hyphenated UUID. A hosted
-tenant's broker entry carries the connection of the installation's configured
-organization (`STUDIO_BOOTSTRAP_ORGANIZATION_ID`). The self-hosted profile's broker
-sync reads every bound row from Studio's database instead.
+`<organization>` is the organization's lower-case hyphenated UUID. Which id a
+broker entry names depends on the profile:
+
+- **Hosted production:** the derived id of the installation's configured
+  organization (`STUDIO_BOOTSTRAP_ORGANIZATION_ID`). Studio and the broker entry
+  compute it independently, with no message between them.
+- **Release-test tenants:** the release's own operation id. Release setup writes
+  it into its broker entry and creates and selects that connection through the
+  administrator API below.
+- **Self-hosted:** whatever id Studio's database holds. Its broker sync publishes
+  every bound row.
+
+An organization that already has a platform Vertex row keeps it, whatever its id.
+Self-hosted installations can have such a row from before this rule; their sync
+publishes it, so it keeps working. A hosted instance whose connection was enrolled
+by hand earlier needs the one-time operator step documented in oss-sre's
+`model-broker` README. Hosted production instances have none: their blueprint
+never set this mode before.
 
 The `STUDIO_MODEL_*` hosted mode in
 [Studio model admission](model-studio-admission.md#operator-configuration) remains
@@ -93,11 +106,18 @@ SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT=example-vertex@example-project.iam.gservicea
 With a configured Vertex binding, each organization starts with its platform
 connection selected. Studio adds it on the organization's first model call, with
 the derived id above. The operator authorized it by configuring the binding, so
-Studio records no person as its `authorized_by`, and the connection stays usable
-whatever happens to the organization's administrators. Studio adds it once: an
-organization that has had a connection for the provider keeps it. A connection an
-administrator revoked stays revoked, and a database that lost the row adds the
-same id again on the next call.
+Studio records no person as its `authorized_by`. By design, no person is checked
+for any platform connection: not this one, not one an operator enrolled, and not
+one an administrator created or selected. Its use never stops because an
+administrator was demoted or left.
+
+Studio adds the connection once: an organization that has had a connection for
+the provider keeps it, and a database that lost the row adds the same id again on
+the next call. A connection an administrator revoked stays revoked. On a hosted
+instance that cannot be undone from the product: the broker's entry names only
+the derived id, and Studio never re-adds it while the revoked row exists. An
+operator restores it by deleting that organization's revoked row and the permits
+that reference it from Studio's database; the next call adds it again.
 
 An administrator can also manage the connection through the retained authenticated
 organization-admin admission API. These operations manage the configured VM
@@ -114,12 +134,14 @@ POST /api/v1/organizations/<org>/model-connections/<connection>
 Both operations require the administrator's current session and CSRF token.
 The server supplies the configured model binding. A caller cannot substitute a
 project, principal, model, provider credential or verification timestamp.
+`operationId` must be a random (version 4) UUID. A derived (version 5) id is
+refused, so no administrator can take an organization's platform connection id.
 Repeated creation with the same operation identity preserves the existing
-connection and never revives a revoked connection. Selecting a connection records
-that administrator as its `authorized_by`; for a platform connection that records
-the choice and does not tie the connection's use to that person. On a hosted
-installation the broker knows the derived platform connection only, so a second
-connection made through this API cannot make calls until it is unselected.
+connection and never revives a revoked connection. The create operation records
+its administrator as `authorized_by`, and selecting records the selecting
+administrator. A connection made through this API can make calls only where the
+broker's entry carries its id. On hosted production, the entry carries only the
+derived id, so such a connection cannot make calls while it is selected.
 
 An active connection denotes authorization to use the configured VM model. It
 does not claim that a credential lookup or inference succeeded. Studio writes no

@@ -17,8 +17,9 @@ in Settings → Models.
 Hosted production tenants, release-test tenants and the self-hosted profile use the
 brokered Vertex binding (`STUDIO_VERTEX_BINDING_JSON` with
 `STUDIO_VERTEX_TRANSPORT=broker`, see [Native Vertex model access](native-vertex-models.md#hosted-and-self-hosted-installations)).
-Its `STUDIO_VERTEX_POLICY_JSON` takes the policy shape below, and Studio adds the
-platform connection from that configuration with a derived id.
+Its `STUDIO_VERTEX_POLICY_JSON` takes the policy shape below. Studio adds the
+platform connection from that configuration with a derived id; that page says
+which id each profile's broker entry names.
 
 The `STUDIO_MODEL_*` hosted mode remains for operator-enrolled OpenAI and
 Anthropic connections through the broker. It cannot run beside the Vertex binding
