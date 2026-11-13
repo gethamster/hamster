@@ -22,8 +22,10 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm, active = tru
   const [error, setError] = useState("");
   const [correctError, setCorrectError] = useState("");
   const [pending, setPending] = useState("");
-  // An action whose outcome is not known, said above the feed until the next action or a good read of the feed.
-  const [uncertain, setUncertain] = useState("");
+  // Undo or Not a term whose outcome is not known, said above the feed until the next action or a read issued after the
+  // outcome (`after`, a count of reads issued) answers. Correct's stays at its form.
+  const [uncertain, setUncertain] = useState<{ message: string; after: number } | null>(null);
+  const reads = useRef(0);
   const [correcting, setCorrecting] = useState<Change | null>(null);
   const [reload, setReload] = useState(0);
   const shown = useRef(changes);
@@ -34,10 +36,11 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm, active = tru
     afterAction.current = false;
     if (!active) return;
     const controller = new AbortController();
+    const issued = ++reads.current;
     void Promise.all([
       request<{ changes: Change[]; canEdit: boolean }>(`/api/v1/projects/${projectId}/vocabulary/changes`, { signal: controller.signal }),
       request<Status>(`/api/v1/projects/${projectId}/vocabulary`, { signal: controller.signal }),
-    ]).then(([loaded, current]) => { if (controller.signal.aborted) return; setChanges(loaded.changes); setCanEdit(loaded.canEdit); setStatus(current); setError(""); setUncertain(""); })
+    ]).then(([loaded, current]) => { if (controller.signal.aborted) return; setChanges(loaded.changes); setCanEdit(loaded.canEdit); setStatus(current); setError(""); setUncertain(line => line && issued > line.after ? null : line); })
       .catch(failure => {
         if (controller.signal.aborted) return;
         const outcome = failedReadOutcome(failure, { shown: !!shown.current, started });
@@ -48,11 +51,13 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm, active = tru
     return () => controller.abort();
   }, [projectId, reload, active]);
   async function act(key: string, operation: "undo" | "not_a_term" | "correct", path: string, draft?: Draft) {
-    setPending(key); setCorrectError(""); setUncertain("");
+    setPending(key); setCorrectError(""); setUncertain(null);
     try {
-      // Correct is a form: its rejection stays at the form. Undo and Not a term are buttons: theirs toasts.
+      // Correct is a form: any failure of it, an unknown outcome too, stays at the form. Undo and Not a term are buttons: a
+      // failure toasts, an unknown outcome shows above the feed.
       if (await runAction(() => post(path, draft ?? {}), {
-        toastId: operation === "correct" ? undefined : "vocabulary:action", onFormError: setCorrectError, onUncertain: setUncertain,
+        toastId: operation === "correct" ? undefined : "vocabulary:action", onFormError: setCorrectError,
+        onUncertain: operation === "correct" ? undefined : message => setUncertain({ message, after: reads.current }),
         describe: failure => userMessage(failure, "The change was not saved. Refresh the page."),
       }) !== "ok") return;
       setCorrecting(null);
@@ -67,7 +72,7 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm, active = tru
       {status.held.length > 0 && ` Waiting for shared use: ${status.held.map(h => h.name).join(", ")}.`}
     </p>}
     {error && <p role="alert">{error}</p>}
-    {uncertain && <p className="uncertain-line" role="alert">{uncertain}</p>}
+    {uncertain && <p className="uncertain-line" role="alert">{uncertain.message}</p>}
     {!changes && !error && <LoadingPulse label="Loading…" />}
     {changes?.length === 0 && <p className="muted-note">No vocabulary changes yet.</p>}
     <ol role="list" className="vocabulary-feed">{(changes ?? []).map(change => <li key={change.id} data-undone={change.undoneAt ? "true" : undefined}>

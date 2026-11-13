@@ -27,8 +27,10 @@ export function ConnectionRequests({ conversationId, active, revision, onRevoked
   const shown = useRef(false);
   const [busy, setBusy] = useState<string>();
   const [revoking, setRevoking] = useState<string | null>(null);
-  // A revoke whose outcome is not known, said at its row until the next revoke or a good read of the requests.
-  const [uncertain, setUncertain] = useState<{ id: string; message: string } | null>(null);
+  // A revoke whose outcome is not known, said at its row until the next revoke or a read issued after the outcome (`after`, a
+  // count of reads issued) answers.
+  const [uncertain, setUncertain] = useState<{ id: string; message: string; after: number } | null>(null);
+  const reads = useRef(0);
   useEffect(() => {
     if (!active || !conversationId) return;
     const abort = new AbortController();
@@ -36,8 +38,9 @@ export function ConnectionRequests({ conversationId, active, revision, onRevoked
     async function load() {
       const followsRevoke = revoked.current;
       try {
+        const issued = ++reads.current;
         const value = await request<{ requests: Connection[] }>(path, { signal: abort.signal });
-        if (!abort.signal.aborted) { revoked.current = false; const next = value.requests.filter(item => owningChallenge(item)); shown.current = next.length > 0; setConnections(next); setError(""); setUncertain(null); }
+        if (!abort.signal.aborted) { revoked.current = false; const next = value.requests.filter(item => owningChallenge(item)); shown.current = next.length > 0; setConnections(next); setError(""); setUncertain(line => line && issued > line.after ? null : line); }
       } catch (cause) {
         if (abort.signal.aborted) return;
         revoked.current = false;
@@ -60,7 +63,7 @@ export function ConnectionRequests({ conversationId, active, revision, onRevoked
       let operationId = sessionStorage.getItem(key);
       if (!operationId) { operationId = crypto.randomUUID(); sessionStorage.setItem(key, operationId); }
       const outcome = await runAction(() => post(`/api/v1/outbound-connections/${encodeURIComponent(connection.id)}/challenge`, { operationId, decision: "revoke" }),
-        { toastId: "outbound:revoke", onUncertain: message => { setUncertain({ id: connection.id, message }); setRevoking(null); } });
+        { toastId: "outbound:revoke", onUncertain: message => { setUncertain({ id: connection.id, message, after: reads.current }); setRevoking(null); } });
       if (outcome !== "ok") return;
       setConnections(values => values.filter(value => value.id !== connection.id)); setRevoking(null);
       sessionStorage.removeItem(key);
