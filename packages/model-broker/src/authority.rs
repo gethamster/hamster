@@ -7,9 +7,9 @@ use zeroize::Zeroizing;
 /// Studio could not take the request: no connection, or a 502-504 from its proxy while
 /// it restarts. Distinct from a refusal, so a caller may wait for Studio and try again. A
 /// late or lost reply is not this, and neither is Studio's own 500: Studio may already
-/// have committed the request.
+/// have committed the request. It holds the kind of failure as far as the error tells it.
 #[derive(Debug)]
-pub(crate) struct Unavailable;
+pub(crate) struct Unavailable(pub(crate) &'static str);
 impl std::fmt::Display for Unavailable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Studio authority unavailable")
@@ -122,13 +122,13 @@ impl Authority {
         tokio::time::timeout(Duration::from_secs(5), async {
             let response = request.send().await.map_err(|error| {
                 if error.is_connect() {
-                    anyhow::Error::new(Unavailable)
+                    anyhow::Error::new(Unavailable(connect_failure(&error)))
                 } else {
                     error.into()
                 }
             })?;
             if matches!(response.status().as_u16(), 502..=504) {
-                return Err(Unavailable.into());
+                return Err(Unavailable("its proxy answered 502-504").into());
             }
             if !response.status().is_success() {
                 return Err(Refused(response.status()).into());
@@ -148,4 +148,29 @@ impl Authority {
         .await
         .map_err(|_| anyhow::anyhow!("Studio authority timeout"))?
     }
+}
+
+/// Why a connection to an authority failed, as far as the error tells it: the server's
+/// certificate is not trusted by the pinned bundle, the connection was refused, it timed
+/// out, or something else. A renewed certificate the bundle does not hold yet reads as
+/// the first; a server that is down, as the second or third.
+fn connect_failure(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        return "timed out";
+    }
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(error) = cause {
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            match io.kind() {
+                std::io::ErrorKind::ConnectionRefused => return "connection refused",
+                std::io::ErrorKind::TimedOut => return "timed out",
+                _ => {}
+            }
+        }
+        if error.to_string().contains("certificate") {
+            return "certificate not trusted";
+        }
+        cause = error.source();
+    }
+    "other"
 }

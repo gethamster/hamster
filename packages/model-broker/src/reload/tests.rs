@@ -1209,3 +1209,151 @@ async fn a_skipped_id_is_shown_escaped_on_one_line() {
     );
     assert!(skipped[0].contains(r"tenant=two\n2026"), "{skipped:#?}");
 }
+
+/// A good call writes neither refusal line.
+#[tokio::test]
+async fn a_good_call_writes_no_refusal_line() {
+    let f = Fixture::new().await;
+    f.claim(f.lease()).await;
+    f.completion().await;
+    f.upstream(TERMINAL).await;
+    let logs = Logs::capture();
+    let response = f
+        .broker
+        .clone()
+        .router()
+        .oneshot(f.request())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        to_bytes(response.into_body(), 8192).await.unwrap(),
+        TERMINAL
+    );
+    f.receipt().await;
+    assert!(logs.lines("lease_connection_not_listed").is_empty());
+    assert!(logs.lines("studio_unreachable").is_empty());
+}
+
+/// A lease naming a connection the instance's entry does not list is refused 403 as
+/// before, and one line names the instance, the lease's connection id and how many
+/// connections the entry lists.
+#[tokio::test]
+async fn a_lease_naming_a_connection_the_entry_does_not_list_is_logged_once() {
+    let f = Fixture::new().await;
+    let unknown = uuid::Uuid::new_v4();
+    let mut lease = f.lease();
+    lease["connection_id"] = json!(unknown);
+    f.claim(lease).await;
+    f.completion().await;
+    let logs = Logs::capture();
+    assert_eq!(status(&f.broker, f.request()).await, StatusCode::FORBIDDEN);
+    f.receipt().await;
+    let lines = logs.lines("lease_connection_not_listed");
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert!(
+        lines[0].contains("tenant=one")
+            && lines[0].contains(&format!("connection_id={unknown}"))
+            && lines[0].contains("connections_listed=1"),
+        "{lines:#?}"
+    );
+    logs.assert_no_secret();
+}
+
+/// A claim that cannot reach the instance's server is refused 503 as before, and one line
+/// names the instance, the server from its entry and the kind of failure: a refused
+/// connection, a 502-504 from the server's proxy, and a real TLS server whose
+/// certificate the pinned bundle does not trust (as after a renewal the list has not
+/// caught up with).
+#[tokio::test]
+async fn an_unreachable_studio_is_logged_once_with_its_failure() {
+    use std::process::{Command, Stdio};
+    let directory = tempfile::tempdir().unwrap();
+    let (key, certificate) = (
+        directory.path().join("key.pem"),
+        directory.path().join("cert.pem"),
+    );
+    let made = Command::new("openssl")
+        .args([
+            "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        ])
+        .args(["-subj", "/CN=127.0.0.1", "-keyout"])
+        .arg(&key)
+        .arg("-out")
+        .arg(&certificate)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("openssl runs");
+    assert!(made.success(), "a self-signed certificate is made");
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .unwrap()
+        .port();
+    let mut server = Command::new("openssl")
+        .args(["s_server", "-quiet", "-accept", &port.to_string(), "-cert"])
+        .arg(&certificate)
+        .arg("-key")
+        .arg(&key)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("openssl s_server starts");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the TLS server never listened"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let tls = format!("https://127.0.0.1:{port}");
+    for (case, failure) in [
+        ("refused", "connection refused"),
+        ("proxy", "its proxy answered 502-504"),
+        ("certificate", "certificate not trusted"),
+    ] {
+        let mut f = Fixture::new().await;
+        let server_address = match case {
+            "refused" => {
+                only_tenant(&mut f.broker).authority.base = format!("http://{REFUSED}");
+                format!("http://{REFUSED}")
+            }
+            "proxy" => {
+                wiremock::Mock::given(wiremock::matchers::path("/internal/models/claim"))
+                    .respond_with(wiremock::ResponseTemplate::new(502))
+                    .expect(1)
+                    .mount(&f.studio)
+                    .await;
+                f.studio.uri()
+            }
+            _ => {
+                let binding =
+                    crate::authority::Binding::new(&format!("{tls}/"), TEST_CA, &"x".repeat(32))
+                        .unwrap();
+                only_tenant(&mut f.broker).authority =
+                    crate::authority::Authority::new(&binding).unwrap();
+                tls.clone()
+            }
+        };
+        let logs = Logs::capture();
+        assert_eq!(
+            status(&f.broker, f.request()).await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{case}"
+        );
+        let lines = logs.lines("studio_unreachable");
+        assert_eq!(lines.len(), 1, "{case}: {lines:#?}");
+        assert!(
+            lines[0].contains("tenant=one")
+                && lines[0].contains(&format!("server={server_address}"))
+                && lines[0].contains(&format!("failure=\"{failure}\"")),
+            "{case}: {lines:#?}"
+        );
+        assert!(logs.lines("lease_connection_not_listed").is_empty());
+        logs.assert_no_secret();
+    }
+    let _ = server.kill();
+    let _ = server.wait();
+}

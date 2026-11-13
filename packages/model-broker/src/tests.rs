@@ -119,7 +119,7 @@ impl Fixture {
             .mount(&self.studio)
             .await;
     }
-    async fn upstream(&self, body: &str) {
+    pub(crate) async fn upstream(&self, body: &str) {
         Mock::given(path("/v1/responses"))
             .and(header("authorization", "Bearer test-provider-token"))
             .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))

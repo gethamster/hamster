@@ -193,13 +193,21 @@ async fn admit(
         .authority
         .post("/internal/models/claim", &claim)
         .await
-        .map_err(|error| {
-            if error.is::<crate::authority::Unavailable>() {
-                StatusCode::SERVICE_UNAVAILABLE
-            } else {
-                StatusCode::FORBIDDEN
-            }
-        })?;
+        .map_err(
+            |error| match error.downcast_ref::<crate::authority::Unavailable>() {
+                // The person sees only a 503, so this line says which server and why.
+                Some(unavailable) => {
+                    tracing::warn!(
+                        tenant = %crate::config::label(&tenant.binding.id),
+                        server = %crate::config::label(&tenant.authority.base),
+                        failure = unavailable.0,
+                        "studio_unreachable"
+                    );
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+                None => StatusCode::FORBIDDEN,
+            },
+        )?;
     lease.selected_provider = lease.provider_credential.is_some();
     timing.bind(tenant.clone(), &lease);
     timing.stage("model.admission", admission_started);
@@ -216,7 +224,20 @@ async fn admit(
                     route,
                     &lease.model_id,
                 )
-                .ok_or(StatusCode::FORBIDDEN)?
+                .ok_or_else(|| {
+                    // Studio and the entry name the connection independently; the person
+                    // sees only a 403, so this line says the two disagree.
+                    let listed = &tenant.binding.connections;
+                    if !listed.iter().any(|c| c.id == lease.connection_id) {
+                        tracing::warn!(
+                            tenant = %crate::config::label(&tenant.binding.id),
+                            connection_id = %crate::config::label(&lease.connection_id.to_string()),
+                            connections_listed = listed.len(),
+                            "lease_connection_not_listed"
+                        );
+                    }
+                    StatusCode::FORBIDDEN
+                })?
         };
         // An unreachable billing authority is a 503, like an unreachable claim: the lease
         // settles as failed below and the caller may reserve a fresh call. A refusal or a
