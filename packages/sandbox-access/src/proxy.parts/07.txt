@@ -1,0 +1,87 @@
+rs({
+            let mut map = axum::http::HeaderMap::new();
+            map.insert(
+                "grpc-status",
+                axum::http::HeaderValue::from_static("0"),
+            );
+            map
+        })),
+    ]);
+    let mut response = Response::new(Body::new(StreamBody::new(stream)));
+    *response.status_mut() = StatusCode::OK;
+    response.headers_mut().insert(
+        "content-type",
+        axum::http::HeaderValue::from_static("application/grpc"),
+    );
+    response
+}
+
+fn policy_refusal(code: &'static str, error: &anyhow::Error) -> Response<Body> {
+    // Literal policy diagnostics contain no request values. Never format dynamic
+    // parser/configuration errors, which can contain credentials or private data.
+    let reason = error
+        .downcast_ref::<&'static str>()
+        .copied()
+        .filter(|reason| reason.len() <= 256)
+        .unwrap_or("request does not match the supported protocol");
+    tracing::warn!(code, reason, "sandbox policy refused request");
+    platform_telemetry::failure("rejected", code, "sandbox-access", code);
+    tonic::Status::permission_denied(format!("{code}: {reason}")).into_http()
+}
+
+/// A create pinned to an earlier request that never produced a sandbox (the gateway
+/// refused it) would otherwise hold the name forever. Under the sandbox fence, a new
+/// create may replace that intent once the pinned gateway confirms the sandbox absent;
+/// the gateway's unique names still admit at most one sandbox.
+async fn release_abandoned_create(
+    app: &App,
+    binding: &Binding,
+    operation: &Operation,
+    operation_id: uuid::Uuid,
+) -> Result<(), ApiError> {
+    use crate::proto::openshell::v1::GetSandboxRequest;
+    if operation.method != "CreateSandbox" {
+        return Ok(());
+    }
+    let requested = operation
+        .request_id
+        .clone()
+        .unwrap_or_else(|| operation_id.to_string());
+    let Some(existing) = app
+        .store
+        .route(&binding.tenant_id, &operation.sandbox_ref)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable"))?
+    else {
+        return Ok(());
+    };
+    if existing.creation_operation == requested {
+        return Ok(());
+    }
+    let mut client = crate::provision::admin_client_for(app, existing.runtime).await?;
+    match client
+        .get_sandbox(GetSandboxRequest {
+            name: operation.sandbox_ref.clone(),
+            workspace_scope: crate::provision::scope(&binding.workspace_id),
+        })
+        .await
+    {
+        Err(status) if status.code() == tonic::Code::NotFound => app
+            .store
+            .release_route(&binding.tenant_id, &operation.sandbox_ref)
+            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "route_unavailable")),
+        // A sandbox exists, or its state is unknown: keep the original intent.
+        _ => Ok(()),
+    }
+}
+
+/// The runtime an operation uses, without pinning a new sandbox's route.
+fn resolve_runtime(
+    app: &App,
+    binding: &Binding,
+    operation: &Operation,
+    requested: Option<crate::runtime::Runtime>,
+) -> Result<crate::runtime::Runtime, ApiError> {
+    use crate::runtime::Runtime;
+    let existing = app
+        .store
+        .r
