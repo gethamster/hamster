@@ -35,6 +35,19 @@ aggregate/conversation allowances and broker pilot ceilings: 2 MiB input, 16 MiB
 output, 64000 requested output tokens and 30 minutes. These are bounded call/byte
 limits, with no currency or exact total-token promise.
 
+Each call reserves output bytes for its stream: 16 KiB plus 64 bytes per
+output token it may produce, within what the conversation and aggregate windows have
+left. An OpenRouter call reserves 16 KiB plus 1,024 bytes per token instead (an
+allowance for its per-event reasoning metadata, not a measured figure), capped at a
+third of the conversation's `max_output_bytes` so that three such calls fit at once,
+and never less than the 64-byte rule. The broker stops a stream that outgrows its
+reservation. A window that allows OpenRouter must therefore be at least
+`3 × (16,384 + tokens × 1,024)` bytes, where `tokens` is what a call requests (at most
+`max_output_tokens`); otherwise long OpenRouter answers are cut at a third of the
+window. A 4,096-token call needs 12,632,064 bytes, within the Standalone policy's
+16 MiB (16,777,216). A 2,048-token call needs 6,340,608 bytes, so a 512 KiB window
+cuts it at 174,762.
+
 The aggregate key is the trusted tenant plus a fixed UTC window, across every
 organization and conversation. A transaction serializes
 window admission; overlapping existing windows retain their immutable original
