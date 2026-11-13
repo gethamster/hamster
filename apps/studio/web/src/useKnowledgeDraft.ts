@@ -3,7 +3,7 @@ import { request } from "./api";
 import { clearOperation, durableAction, pendingOperation } from "./agent-intelligence";
 import { splitFrontmatter } from "./markdown.mjs";
 import { useLocalDraft } from "./components/useLocalDraft";
-import { useActionFeedback } from "./components/ActionFeedback";
+import { toast } from "./components/ui/sonner";
 import type { DocumentView } from "./knowledge-types";
 import { userMessage } from "./api-errors.mjs";
 
@@ -19,7 +19,6 @@ export function useKnowledgeDraft(projectId: string, view: DocumentView, onSaved
   const alive = useRef(true);
   const [version, setVersion] = useState(0);
   const [error, setError] = useState("");
-  const feedback = useActionFeedback();
   const editable = view.canEdit === true;
   const locked = !editable || !!error && !!pendingOperation(identity);
   const url = `/api/v1/projects/${projectId}/knowledge/documents/${view.document.id}`;
@@ -48,7 +47,7 @@ export function useKnowledgeDraft(projectId: string, view: DocumentView, onSaved
           const updated = await request<DocumentView>(url);
           if (alive.current) onSaved(updated);
           if (latest.current.title.trim() === payload.title && latest.current.content === payload.content) { clearTitle(); clearContent(); }
-        } catch { if (alive.current) feedback("Changes saved, but the latest document could not be loaded. Refresh to see its activity."); }
+        } catch { if (alive.current) toast.warning("Changes saved, but the latest document could not be loaded. Refresh to see its activity.", { id: "knowledge:reload" }); }
       }
     } catch (failure) { if (alive.current) setError(userMessage(failure)); }
     finally { saving.current = false; if (alive.current) setVersion(value => value + 1); }

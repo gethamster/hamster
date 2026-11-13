@@ -1,0 +1,18 @@
+import { Toaster as Sonner, toast } from "sonner";
+import { useAppearanceMode } from "@/useAppearanceMode";
+
+function Toaster() {
+  const theme = useAppearanceMode();
+  return (
+    <Sonner
+      theme={theme}
+      position="bottom-right"
+      gap={8}
+      // sonner injects its stylesheet outside the cascade layers: a utility applies only where sonner
+      // sets nothing (the action's line height) or when marked important.
+      toastOptions={{ classNames: { toast: "bg-card! text-card-foreground! border-border! rounded-xl!", actionButton: "leading-4" } }}
+    />
+  );
+}
+
+export { Toaster, toast };

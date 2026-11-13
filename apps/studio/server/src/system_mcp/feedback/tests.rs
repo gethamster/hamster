@@ -26,34 +26,23 @@ fn refused(arguments: Value) -> String {
     error["message"].as_str().unwrap().to_owned()
 }
 
+/// `submit_feedback` is unlisted; its guidance lives in the ontology's `create feedback/tools`
+/// row, and old clients that still call it are served by the same parser.
 #[test]
-fn the_definition_says_when_to_use_it_and_what_a_report_holds() {
-    let tool = serde_json::to_value(definition()).unwrap();
-    assert_eq!(tool["name"], "submit_feedback");
-    assert_eq!(tool["title"], "Send feedback about Supabuild");
-    let description = tool["description"].as_str().unwrap();
+fn the_feedback_tools_path_says_when_to_use_it_and_what_a_report_holds() {
+    let section = crate::system_mcp::tools::entity_section("feedback").unwrap();
     for rule in [
-        "Use this when a Supabuild tool problem blocks the task",
-        "when the person asks to send feedback",
-        "A report describes the tool call: what you sent, what came back and what you expected",
-        "Keep the person's own conversation and any secrets out of the report",
-        "One report covers one problem",
+        "`feedback/tools?kind=broken\\|confusing\\|missing\\|idea",
+        "Reports a problem with these tools to the people who run this Supabuild installation",
+        "say what you sent, what came back, the error word for word and what you expected",
+        "keep the person's own conversation and any secrets out",
+        "The same report within a day is recorded once",
     ] {
-        assert!(description.contains(rule), "{rule}");
+        assert!(section.contains(rule), "{rule}");
     }
-    let schema = &tool["inputSchema"];
+    let schema = input_schema();
     assert_eq!(schema["required"], json!(["kind", "body"]));
     assert_eq!(schema["additionalProperties"], false);
-    assert_eq!(
-        schema["properties"]["image"]["required"],
-        json!(["data", "mimeType"])
-    );
-    let hints = &tool["annotations"];
-    assert_eq!(hints["readOnlyHint"], false);
-    assert_eq!(hints["destructiveHint"], false);
-    assert_eq!(hints["idempotentHint"], true);
-    assert_eq!(hints["openWorldHint"], false);
-    assert_eq!(tool["_meta"]["anthropic/alwaysLoad"], true);
 }
 
 #[test]

@@ -15,7 +15,7 @@ use crate::{
     knowledge_files::Storage,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use rmcp::model::{Implementation, Tool, ToolAnnotations};
+use rmcp::model::Implementation;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -53,7 +53,6 @@ const IMAGE_TYPES: [(&str, &str); 4] = [
     ("image/gif", "gif"),
 ];
 
-const DESCRIPTION: &str = "Records feedback about Supabuild's own tools for the people who run this Supabuild installation: an error you could not resolve, a result that was wrong or confusing, a description that misled you, or something the task needed that the tools lack. Use this when a Supabuild tool problem blocks the task, or when the person asks to send feedback about Supabuild or to tell the Supabuild team about a problem. A report describes the tool call: what you sent, what came back and what you expected, with an optional screenshot in image as base64 with its mimeType. Keep the person's own conversation and any secrets out of the report. One report covers one problem.";
 
 fn input_schema() -> Value {
     let text =
@@ -81,27 +80,6 @@ fn input_schema() -> Value {
         "required": ["kind", "body"],
         "additionalProperties": false,
     })
-}
-
-/// The tool as `tools/list` returns it: every connection gets it.
-pub fn definition() -> Tool {
-    let Value::Object(schema) = input_schema() else {
-        unreachable!("the feedback input schema is an object")
-    };
-    let title = "Send feedback about Supabuild";
-    let mut tool = Tool::new(NAME, DESCRIPTION, schema)
-        .with_title(title)
-        // An identical report is recorded once, so a retry changes nothing.
-        .with_annotations(
-            ToolAnnotations::with_title(title)
-                .read_only(false)
-                .destructive(false)
-                .idempotent(true)
-                .open_world(false),
-        );
-    // Loaded with the session like the path tools: it is needed exactly when they misbehave.
-    tool.meta = serde_json::from_value(json!({"anthropic/alwaysLoad": true})).ok();
-    tool
 }
 
 #[derive(Deserialize)]
