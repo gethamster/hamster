@@ -1037,13 +1037,6 @@ mod tests {
         assert_eq!(actual, expected, "{cell}: {step}");
     }
 
-    /// The guidance with the coding-subscription sign-in step removed, verbatim: that step is a
-    /// separate connection with its own `userCode`, not GitHub authorization. A GitHub hint
-    /// anywhere else in the guidance is still checked.
-    fn without_subscription_sign_in(guidance: &str) -> String {
-        guidance.replacen(crate::source::readiness::SUBSCRIPTION_IN_CHAT, "", 1)
-    }
-
     fn assert_authorization_advice(
         advice: &Value,
         expected: AuthorizationAction,
@@ -1071,7 +1064,7 @@ mod tests {
             AuthorizationAction::Start => assert!(!required || starts, "{cell}: {advice}"),
             AuthorizationAction::Wait => assert!(!required || waits, "{cell}: {advice}"),
             AuthorizationAction::Retry => {
-                let github = without_subscription_sign_in(advice);
+                let github = crate::source::readiness::without_subscription_sign_in(advice);
                 for forbidden in [
                     "github/installations", "userCode", "verificationUri", "redirectUrl",
                     "authorize GitHub", "connect GitHub",
@@ -1424,7 +1417,7 @@ mod tests {
                 "availableNote", "refreshStep", "nextStep", "githubNextStep",
                 "githubNextStepAdvice", "connectStep",
             ] {
-                let guidance = without_subscription_sign_in(&failed[field].to_string());
+                let guidance = crate::source::readiness::without_subscription_sign_in(&failed[field].to_string());
                 for forbidden in [
                     "github/installations", "link_own_github_identity",
                     "userCode", "verificationUri", "redirectUrl",

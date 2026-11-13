@@ -1161,7 +1161,7 @@ async fn browser_link_supersedes_terminal_device_recovery(
                     "nextStep", "githubNextStep", "githubNextStepAdvice",
                     "availableNote", "refreshStep", "connectStep",
                 ] {
-                    let guidance = read[field].to_string();
+                    let guidance = crate::source::readiness::without_subscription_sign_in(&read[field].to_string());
                     for forbidden in [
                         "github/installations", "link_own_github_identity",
                         "userCode", "verificationUri", "redirectUrl",

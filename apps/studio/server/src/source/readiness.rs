@@ -204,7 +204,15 @@ fn subscription_fallback(origin: &str) -> String {
 }
 const SUBSCRIPTION_FALLBACK: &str = "Only if the sign-in cannot start in this chat, send the person the Settings link instead: they choose their coding subscription and sign in there, then reply";
 /// Studio posts `setup.updated` when the sign-in connects, here or in Settings.
-pub(crate) const SUBSCRIPTION_IN_CHAT: &str = "To run a coding session, the person connects their own coding subscription. Start that sign-in in this chat, without a Settings page: ask which one they use (claude, codex or cursor), call update providers/subscription with it, and send the authorizationUrl. If it returns a userCode, send that code in the same message and tell them to enter it on that page. If codeEntry is true, ask them to paste back the code the page shows, with a masked input box in the same message; ask in plain text only if your client cannot show input boxes. Then give it to update providers/subscription/code. If codeEntry is false, do not ask for a code and do not call update providers/subscription/code: read the attempt after they sign in.";
+const SUBSCRIPTION_IN_CHAT: &str = "To run a coding session, the person connects their own coding subscription. Start that sign-in in this chat, without a Settings page: ask which one they use (claude, codex or cursor), call update providers/subscription with it, and send the authorizationUrl. If it returns a userCode, send that code in the same message and tell them to enter it on that page. If codeEntry is true, ask them to paste back the code the page shows, with a masked input box in the same message; ask in plain text only if your client cannot show input boxes. Then give it to update providers/subscription/code. If codeEntry is false, do not ask for a code and do not call update providers/subscription/code: read the attempt after they sign in.";
+
+/// Guidance with the coding-subscription sign-in step removed, verbatim, for tests of GitHub
+/// advice: that step is a separate connection with its own `userCode`, not GitHub
+/// authorization. A GitHub hint anywhere else in the guidance is still there to check.
+#[cfg(test)]
+pub(crate) fn without_subscription_sign_in(guidance: &str) -> String {
+    guidance.replacen(SUBSCRIPTION_IN_CHAT, "", 1)
+}
 
 /// App ownership is an installation-admin browser action, not an organization MCP permission.
 pub(crate) const APP_MISSING: &str = "This installation has no GitHub App configured.";
