@@ -11,7 +11,7 @@ import { ConfirmInline } from './components/ConfirmInline';
 import { SettingsStatus } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
 import { RepositoryPicker, type PickedRepository } from './components/RepositoryPicker';
-import { Field, FormSection, formValue } from './admin/AdminControls';
+import { Field, FormSection, formValue, reloadWarning } from './admin/AdminControls';
 import { useMountEffect } from './hooks/useMountEffect';
 import {
   connectGitHubInstallations, createGitHubApp, disconnectGitHubForEveryone, disconnectGitHubInstallation, gitHubAppErrorMessage,
@@ -21,6 +21,7 @@ import {
 } from './github';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
+import { runAction } from './run-action';
 
 function useAction(initialNotice = '', initialError = '') {
   const [busy, setBusy] = useState(false);
@@ -29,13 +30,13 @@ function useAction(initialNotice = '', initialError = '') {
   const mounted = useRef(true);
   const pending = useRef(false);
   useMountEffect(() => { mounted.current = true; return () => { mounted.current = false; }; });
-  /** `operation` may answer the notice to show. A button's action has its own `id`: its failure is toasted under it and dismissed when it next succeeds. Without one, the failure is said at the form. */
+  /** `operation` may answer the notice to show. */
   async function act(operation: () => Promise<string | void>, id?: string) {
     if (pending.current) return;
     pending.current = true;
     setBusy(true); setNotice(''); setFormError('');
-    try { const said = await operation(); if (id) toast.dismiss(id); if (mounted.current) setNotice(said || ''); }
-    catch (failure) { if (id) toast.error(userMessage(failure), { id }); else if (mounted.current) setFormError(userMessage(failure)); }
+    let said: string | void = '';
+    try { if (await runAction(async () => { said = await operation(); }, { toastId: id, onFormError: message => { if (mounted.current) setFormError(message); } }) && mounted.current) setNotice(said || ''); }
     finally { pending.current = false; if (mounted.current) setBusy(false); }
   }
   return { busy, notice, setNotice, formError, setFormError, act, mounted, pending };
@@ -89,9 +90,6 @@ async function settleRead<T>({ load, signal, mounted, loaded, apply, setError, r
   }
 }
 
-/** The reload after a change that took effect failed. */
-const reloadWarning = (id: string) => () => toast.warning('Changes saved, but the latest GitHub settings could not be loaded. Refresh the page.', { id });
-
 /** Personal: link the member's GitHub account so their threads push as them. */
 export function GitHubAccount() {
   const [data, setData] = useState<GitHubAccountData | null>(null);
@@ -144,7 +142,7 @@ export function GitHubAccount() {
             onConfirm={() => void act(async () => {
               await unlinkGitHubAccount();
               // The account is unlinked even when the reload fails, so the row says so.
-              if (!await refresh(reloadWarning('github:reload')) && mounted.current) setData(current => current && { ...current, account: null });
+              if (!await refresh(() => reloadWarning('GitHub settings', 'github:reload')) && mounted.current) setData(current => current && { ...current, account: null });
               setDisconnecting(false);
             }, 'github:disconnect')} />} />
       </DividedList>
@@ -342,7 +340,7 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved }: { orgI
     });
     await selectProjectRepositories(orgId, project, repositories);
     // The picker stays open until the saved selection is loaded, so nothing shows the one before it.
-    const github = refresh(reloadWarning('github-installations:reload'));
+    const github = refresh(() => reloadWarning('GitHub settings', 'github-installations:reload'));
     await Promise.all([github, onSaved?.(github)]);
     setEditing(null);
   }
@@ -378,7 +376,7 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved }: { orgI
             onConfirm={() => void act(async () => {
               await disconnectGitHubInstallation(orgId, item.id);
               // The installation is disconnected even when the reload fails, so the list drops it.
-              if (!await refresh(reloadWarning('github-installations:reload')) && mounted.current) setData(current => current && { ...current, installations: current.installations.filter(installation => installation.id !== item.id) });
+              if (!await refresh(() => reloadWarning('GitHub settings', 'github-installations:reload')) && mounted.current) setData(current => current && { ...current, installations: current.installations.filter(installation => installation.id !== item.id) });
               setDisconnecting(null);
             }, 'github-installations:disconnect')} />} />)}</DividedList>}
         {installActions}
@@ -418,6 +416,6 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved }: { orgI
       </>}
     </>}
     {!projectId && manageApp && !appData && (appError || appReturnError) && <p role="alert" className="text-sm text-destructive">{appError?.message || appReturnError}</p>}
-    {!projectId && manageApp && appData && <GitHubAppSection data={appData} appUrl={appUrl} created={appCreated} returnError={appReturnError} onSwitched={async next => { if (mounted.current) { appLoaded.current = true; setAppData(next); } return refresh(reloadWarning('github-app:reload')); }} />}
+    {!projectId && manageApp && appData && <GitHubAppSection data={appData} appUrl={appUrl} created={appCreated} returnError={appReturnError} onSwitched={async next => { if (mounted.current) { appLoaded.current = true; setAppData(next); } return refresh(() => reloadWarning('GitHub settings', 'github-app:reload')); }} />}
   </section>;
 }

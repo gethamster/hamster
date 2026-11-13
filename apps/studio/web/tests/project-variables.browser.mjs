@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { toastWith } from './toasts.mjs';
 
 const server = await createServer({root:fileURLToPath(new URL('..',import.meta.url)),server:{host:'127.0.0.1',port:0}});
 await server.listen();
@@ -11,7 +12,6 @@ page.setDefaultTimeout(10000);
 const errors=[];
 page.on('pageerror',error=>errors.push(error.message));
 const reply=(route,json,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
-const toastWith=(page,text)=>page.locator('li[data-sonner-toast]').filter({hasText:text});
 const environments={'project-1':{name:'',revision:1},'project-2':{name:'',revision:1}};
 const records={'project-1':[],'project-2':[{id:'secret-1',name:'DEPLOY_KEY',environment:'',kind:'secret',consumers:['deployment'],revision:1}]};
 await page.route('**/auth/session',route=>reply(route,{

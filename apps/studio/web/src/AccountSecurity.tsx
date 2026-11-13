@@ -3,7 +3,7 @@ import { KeyRound, Shield, ShieldCheck } from 'lucide-react';
 import { ApiError, request } from './api';
 import { Reauthenticate } from './auth/Reauthenticate';
 import { useAuth } from './auth/AuthBoundary';
-import { Field, formClass } from './admin/AdminControls';
+import { Field, formClass, reloadWarning } from './admin/AdminControls';
 import { SettingsStatus } from './components/SettingsSection';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -16,6 +16,7 @@ import { LoadingPulse } from './components/LoadingPulse';
 import { creationOptions, credentialJson, expiry, passwordRequirements, pendingProviderConnectionKey, type PasswordPolicy } from './auth/identity-client';
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
+import { runAction } from './run-action';
 
 type Enrollment = { flowId: string; secret: string; expiresAt: number };
 type Passkey = { id: string; name: string };
@@ -90,7 +91,7 @@ export function AccountSecurity() {
       if (!alive.current) return false;
       const sentence = 'Passkeys are unavailable. Try reopening Security.';
       const outcome = failedReadOutcome(e, { shown: passkeys !== null, started: afterAction });
-      if (outcome === 'toast') { toast.warning('Changes saved, but the latest passkeys could not be loaded. Refresh the page.', { id: 'security:reload' }); return true; }
+      if (outcome === 'toast') { reloadWarning('passkeys', 'security:reload'); return true; }
       setPasskeys(null); setPasskeysError(outcome === 'refused' ? userMessage(e, sentence) : sentence);
       return false;
     });
@@ -100,20 +101,19 @@ export function AccountSecurity() {
     const timer = window.setTimeout(() => { clearEnrollment(); setError('Authenticator setup expired. Start setup again.'); }, Math.max(0, totp.expiresAt - Date.now()));
     return () => window.clearTimeout(timer);
   }, [totp]);
-  /** Runs one change at a time. A button passes `toastId`: its failure toasts under that id and its success dismisses it.
-   * Without one, the work is a form submission and its failure shows in the alert above the tabs, which every change clears. */
+  /** Runs one change at a time. A form's failure shows in the alert above the tabs, which every change clears. */
   async function act(work: () => Promise<void>, toastId?: string) {
     if (operating.current) return;
     operating.current = true; setBusy(true); setError('');
-    try { await work(); if (toastId) toast.dismiss(toastId); }
-    catch (e) {
-      const reauthenticate = e instanceof ApiError && e.code === 'reauthentication_required';
-      const expired = e instanceof ApiError && (e.code === 'flow_expired' || e.code === 'login_expired');
-      if (alive.current) { if (reauthenticate) setReauthenticate(true); if (expired) clearEnrollment(); }
-      const message = expired ? 'Security verification expired. Start setup again.' : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? 'Passkey registration was cancelled or timed out. Start again when you are ready.' : userMessage(e, 'The change could not be completed.');
-      if (!toastId) { if (alive.current) setError(message); }
-      // A reauthentication refusal of a button is shown by <Reauthenticate> in place, so it does not toast as well.
-      else if (!reauthenticate) toast.error(message, { id: toastId });
+    try {
+      await runAction(work, { toastId, onFormError: message => { if (alive.current) setError(message); }, describe: e => {
+        const reauthenticate = e instanceof ApiError && e.code === 'reauthentication_required';
+        const expired = e instanceof ApiError && (e.code === 'flow_expired' || e.code === 'login_expired');
+        if (alive.current) { if (reauthenticate) setReauthenticate(true); if (expired) clearEnrollment(); }
+        // A reauthentication refusal of a button is shown by <Reauthenticate> in place, so it does not toast as well.
+        if (toastId && reauthenticate) return null;
+        return expired ? 'Security verification expired. Start setup again.' : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? 'Passkey registration was cancelled or timed out. Start again when you are ready.' : userMessage(e, 'The change could not be completed.');
+      } });
     } finally { operating.current = false; if (alive.current) setBusy(false); }
   }
   async function connectProvider(provider: {id: string; name: string}) {

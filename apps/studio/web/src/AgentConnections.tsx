@@ -11,7 +11,7 @@ import { ConfirmInline } from './components/ConfirmInline';
 import { SettingsRow, SettingsStatus } from './components/SettingsSection';
 import { ClaudeGlyph, GrokGlyph, OpenAIGlyph } from './components/brand-glyphs';
 import { LoadingPulse } from './components/LoadingPulse';
-import { Choice, Field, formClass } from './admin/AdminControls';
+import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
 import { AgentWebhook } from './AgentWebhook';
 import { ProjectChecks } from './components/ProjectChecks';
 import {
@@ -21,6 +21,7 @@ import {
 import { singleFlight } from './single-flight.mjs';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
+import { runAction } from './run-action';
 
 const providers: { value: AgentProvider; label: string; glyph: ReactNode }[] = [
   { value: 'claude', label: 'Claude', glyph: <ClaudeGlyph size={16} /> }, { value: 'openai', label: 'OpenAI', glyph: <OpenAIGlyph size={16} /> },
@@ -87,13 +88,11 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     return () => { mounted.current = false; controller.abort(); window.clearInterval(timer); };
   }, []);
 
-  /** Runs one change at a time. A button's failure toasts under its own `toastId`, which its success dismisses; without one it is a form's submission and fails at the form. */
   async function act(operation: () => Promise<void>, toastId?: string) {
     if (mutating.current) return;
     mutating.current = true; ++loadGeneration.current;
     setBusy(true); setFormError('');
-    try { await operation(); if (toastId) toast.dismiss(toastId); }
-    catch (failure) { if (toastId) toast.error(userMessage(failure), { id: toastId }); else if (mounted.current) setFormError(userMessage(failure)); }
+    try { await runAction(operation, { toastId, onFormError: message => { if (mounted.current) setFormError(message); } }); }
     finally { mutating.current = false; if (mounted.current) setBusy(false); }
   }
   async function refresh(signal?: AbortSignal) {
@@ -122,7 +121,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     const outcome = failedReadOutcome(failure, { shown: listLoaded.current, started });
     if (outcome === 'refused') { listLoaded.current = false; setData(null); setRefusal(userMessage(failure)); }
     else if (outcome === 'in-place') setLoadError(userMessage(failure));
-    else if (outcome === 'toast') toast.warning('Changes saved, but the latest agent connections could not be loaded. Refresh the page.', { id: 'agents:reload' });
+    else if (outcome === 'toast') reloadWarning('agent connections', 'agents:reload');
   }
   /** Shows one connection as the server just confirmed it, before the reload. */
   function show(changed: AgentConnection) {
@@ -223,8 +222,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   const tokenBlock = access && <div role="group" aria-label="New access token" className="grid grid-cols-1 gap-3">
     <SettingsRow label="Token" control={
       <Button variant="outline" size="sm" className="max-w-full gap-2 font-mono" disabled={busy} aria-label={copied ? 'Token copied' : 'Copy token'} title={copied ? 'Copied' : 'Copy token'} onClick={() => void act(async () => {
-        try { await navigator.clipboard.writeText(access.token); toast.dismiss('agents:copy-token'); if (mounted.current) setCopied(true); }
-        catch { if (mounted.current) setTokenShown(true); toast.error('Studio cannot copy the token. Select the token and copy it.', { id: 'agents:copy-token' }); }
+        if (await runAction(() => navigator.clipboard.writeText(access.token), { toastId: 'agents:copy-token', describe: () => { if (mounted.current) setTokenShown(true); return 'Studio cannot copy the token. Select the token and copy it.'; } }) && mounted.current) setCopied(true);
       })}><code className="min-w-0 truncate select-all">{tokenShown ? access.token : '•'.repeat(32)}</code>{copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</Button>} />
     <p className="text-muted-foreground">Copy the token now. Studio shows the token only one time.</p>
     <div className="grid gap-2">
@@ -249,8 +247,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       {!data.mcpUrl ? <SettingsStatus label="Agent connections" description="Not configured" /> : <div className="grid grid-cols-1 gap-4 text-sm">
         <DividedList as="div" card><SettingsRow label="MCP server" control={
           <Button variant="outline" size="sm" className="max-w-full gap-2 font-mono" aria-label={copiedUrl ? 'MCP server copied' : 'Copy MCP server'} title={copiedUrl ? 'Copied' : 'Copy MCP server'} onClick={async () => {
-            try { await navigator.clipboard.writeText(data.mcpUrl!); toast.dismiss('agents:copy-address'); if (mounted.current) setCopiedUrl(true); }
-            catch { toast.error('Studio cannot copy the MCP server address. Select the address and copy it.', { id: 'agents:copy-address' }); }
+            if (await runAction(() => navigator.clipboard.writeText(data.mcpUrl!), { toastId: 'agents:copy-address', describe: () => 'Studio cannot copy the MCP server address. Select the address and copy it.' }) && mounted.current) setCopiedUrl(true);
           }}><code className="min-w-0 truncate">{data.mcpUrl}</code>{copiedUrl ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</Button>
         } /></DividedList>
         {adding && <div role="group" aria-label="Connect agent" className={formClass}>

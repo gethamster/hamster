@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { toastWith } from './toasts.mjs';
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
@@ -59,7 +60,6 @@ try {
     await picker.click();
     await page.getByRole('option', { name: label, exact: true }).click();
   };
-  const toastWith = text => page.locator('[data-sonner-toast]').filter({ hasText: text });
   // Sonner marks a toast removed on dismiss and also when its 4000ms lifetime ends; a deadline under that lifetime tells the two apart.
   const dismissed = text => page.locator('[data-sonner-toast][data-removed="false"]').filter({ hasText: text }).waitFor({ state: 'detached', timeout: 2000 });
   const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -88,7 +88,7 @@ try {
   await policyError.filter({ hasText: actionFailure }).waitFor();
   assert.equal(await policyError.getAttribute('role'), 'alert', 'A refused policy submission is shown at its form');
   assert.equal(await page.locator('form[aria-describedby="update-policy-error"]').count(), 1, 'The policy form is described by its failure');
-  assert.equal(await toastWith(actionFailure).count(), 0, 'A refused form submission does not toast');
+  assert.equal(await toastWith(page, actionFailure).count(), 0, 'A refused form submission does not toast');
   actionFailure = '';
   await choose(policy, 'Manual');
   await save('Save update policy');
@@ -102,7 +102,7 @@ try {
   await configuration.getByText('Enabled', { exact: true }).waitFor();
   detailsFailure = { code: 500, error: 'Release details are unavailable.' };
   await page.getByRole('button', { name: 'Show release details' }).click();
-  await toastWith(detailsFailure.error).waitFor();
+  await toastWith(page, detailsFailure.error).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Show release details' }).isVisible(), true, 'A failed details read keeps the report and its button');
   assert.equal(await page.getByRole('alert').count(), 0, 'A failed details read toasts and leaves no inline alert');
   detailsFailure = undefined;
@@ -152,7 +152,7 @@ try {
   const failedStatusRead = code => page.waitForResponse(response => response.url().endsWith('/api/v1/system/updates') && response.request().method() === 'GET' && response.status() === code);
   actionFailure = 'The updater refused the request.';
   await page.getByRole('button', { name: 'Check for updates' }).click();
-  await toastWith(actionFailure).waitFor();
+  await toastWith(page, actionFailure).waitFor();
   assert.equal(await page.getByRole('alert').count(), 0, 'A failed update action toasts and leaves no inline alert');
   actionFailure = '';
   await save('Check for updates');
@@ -176,7 +176,7 @@ try {
   await painted();
   assert.equal(await track.isVisible(), true, 'A failed poll keeps the last good report');
   assert.equal(await page.getByRole('alert').count(), 0, 'A failed poll with a report on screen shows nothing');
-  assert.equal(await toastWith(statusFailure.error).count(), 0, 'A failed poll never toasts');
+  assert.equal(await toastWith(page, statusFailure.error).count(), 0, 'A failed poll never toasts');
   statusFailure = { code: 403, error: 'You no longer have access to updates.' };
   await page.getByRole('alert').filter({ hasText: statusFailure.error }).waitFor();
   assert.equal(await track.count(), 0, 'A refused poll replaces the report');

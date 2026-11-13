@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { createServer } from "vite";
+import { toastWith } from "./toasts.mjs";
 
 const server = await createServer({ root: fileURLToPath(new URL("..", import.meta.url)), server: { host: "127.0.0.1", port: 0 } });
 await server.listen();
@@ -47,7 +48,6 @@ let failReloads = false;
 let refuseClose = false;
 let failStart = false;
 const failure = (route, status, error) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify({ error }) });
-const toastWith = text => page.locator("[data-sonner-toast]").filter({ hasText: text });
 const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 const listPanel = page.locator('[data-panel-id="list"]');
 const detailPanel = page.locator('[data-panel-id="detail"]');
@@ -207,7 +207,7 @@ try {
   await cancelled;
   failMore = true;
   await page.getByRole("button", { name: "Load more" }).click();
-  await toastWith("More traces could not load.").waitFor();
+  await toastWith(page, "More traces could not load.").waitFor();
   assert.equal(await listPanel.locator('[role="alert"]').count(), 0, "a failed Load more toasts instead of leaving an inline alert");
   failMore = false;
   await listPanel.getByRole("button", { name: "Retry", exact: true }).click();
@@ -222,7 +222,7 @@ try {
   failMetrics = true;
   await tabs.getByRole("tab", { name: "Metrics" }).click();
   await listPanel.getByRole("alert").filter({ hasText: "Metrics could not load." }).waitFor();
-  assert.equal(await toastWith("Metrics could not load.").count(), 0, "a first-load failure stays in place of the list, not in a toast");
+  assert.equal(await toastWith(page, "Metrics could not load.").count(), 0, "a first-load failure stays in place of the list, not in a toast");
   failMetrics = false;
   await listPanel.getByRole("button", { name: "Retry", exact: true }).click();
   await page.getByRole("button", { name: "Open queue.latency" }).click();
@@ -239,7 +239,7 @@ try {
   assert.equal(metricRequests.at(-1).group_by, "service.name");
   failInvestigate = true;
   await page.getByRole("button", { name: "Investigate", exact: true }).click();
-  const investigateToast = toastWith("The investigation could not start.");
+  const investigateToast = toastWith(page, "The investigation could not start.");
   await investigateToast.waitFor();
   assert.equal(await detailPanel.locator('[role="alert"]').count(), 0, "a failed investigation toasts instead of leaving an inline alert");
   assert.equal(await investigateToast.getByRole("button").count(), 0, "a failed investigation toast offers no action; the page’s Investigate button is the retry");
@@ -272,7 +272,7 @@ try {
   await painted();
   assert.equal(await page.getByRole("link", { name: "Open Thread" }).count(), 1, "a failed poll keeps the retained suggestions");
   assert.equal(await detailPanel.locator('[role="alert"]').count(), 0, "a failed poll with retained suggestions shows nothing inline");
-  assert.equal(await toastWith("Suggestions could not load.").count(), 0, "a failed poll never toasts");
+  assert.equal(await toastWith(page, "Suggestions could not load.").count(), 0, "a failed poll never toasts");
   failSuggestions = 403;
   await detailPanel.getByRole("alert").filter({ hasText: "Signals access removed." }).waitFor();
   assert.equal(await page.getByRole("link", { name: "Open Thread" }).count(), 0, "lost access drops the retained suggestions");
@@ -292,7 +292,7 @@ try {
   const failedRetry = page.waitForResponse(response => response.url().endsWith(`${base}/incidents/incident-1/work`) && response.status() === 500);
   await detailPanel.getByRole("button", { name: "Retry", exact: true }).click();
   await failedRetry;
-  await toastWith("Linked work could not load.").waitFor();
+  await toastWith(page, "Linked work could not load.").waitFor();
   await painted();
   assert.equal(await page.getByText("Deployment verified", { exact: true }).count(), 1, "a failed timeline Retry keeps the timeline");
   assert.equal(await detailPanel.locator('[role="alert"]').count(), 0, "a failed timeline Retry with the timeline on screen toasts instead of an inline alert");
@@ -306,7 +306,7 @@ try {
   const closeRefusal = detailPanel.getByRole("alert").filter({ hasText: "This incident changed. Reload it, then try again." });
   await closeRefusal.waitFor();
   assert.equal(await closureReason.getAttribute("aria-describedby"), await closeRefusal.getAttribute("id"), "a refused close stays at the form and describes the reason field");
-  assert.equal(await toastWith("This incident changed.").count(), 0, "a refused close is not a toast");
+  assert.equal(await toastWith(page, "This incident changed.").count(), 0, "a refused close is not a toast");
   refuseClose = false;
   failReloads = true;
   const failedReloads = [
@@ -316,9 +316,9 @@ try {
   ].map(matches => page.waitForResponse(response => matches(response) && response.status() === 500));
   await detailPanel.getByRole("button", { name: "Close incident", exact: true }).click();
   await Promise.all(failedReloads);
-  const closedReload = toastWith("Incident closed, but the latest incident could not be loaded. Refresh to see it.");
+  const closedReload = toastWith(page, "Incident closed, but the latest incident could not be loaded. Refresh to see it.");
   await closedReload.waitFor();
-  assert.equal(await toastWith("Incident closed, but").count(), 1, "the failed reloads after a close make one toast");
+  assert.equal(await toastWith(page, "Incident closed, but").count(), 1, "the failed reloads after a close make one toast");
   assert.equal(await closedReload.getAttribute("data-type"), "warning", "a failed reload after a close warns rather than errors");
   assert.match(await closedReload.locator("[data-description]").innerText(), /Incidents could not reload\./, "the reload warning keeps the server's reason");
   await painted();
@@ -329,7 +329,7 @@ try {
   const failedPersonRetry = page.waitForResponse(response => response.url().endsWith(`${base}/incidents/incident-1/work`) && response.status() === 500);
   await detailPanel.getByRole("button", { name: "Retry", exact: true }).click();
   await failedPersonRetry;
-  const retryFailure = toastWith("Incidents could not reload.").filter({ hasNotText: "Incident closed, but" });
+  const retryFailure = toastWith(page, "Incidents could not reload.").filter({ hasNotText: "Incident closed, but" });
   await retryFailure.waitFor();
   await painted();
   assert.equal(await retryFailure.getAttribute("data-type"), "error", "a failed Retry after a close errors");

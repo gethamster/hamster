@@ -12,9 +12,10 @@ import { ConfirmInline } from './components/ConfirmInline';
 import { SettingsStatus } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
 import './telemetry.css';
-import { Choice, Field, formClass } from './admin/AdminControls';
+import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
 import { isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
+import { runAction } from './run-action';
 
 type RecordRow = { id: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string };
 type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string };
@@ -56,14 +57,13 @@ export function TelemetrySettings({ orgId, projectId }: { orgId: string; project
     try { await refresh(); } catch (failure) {
       if (current !== generation.current) return;
       if (isAccessRefusal(failure)) { setData(null); setError(userMessage(failure)); }
-      else toast.warning('Changes saved, but the latest telemetry credentials could not be loaded. Refresh the page.', { id: 'telemetry:reload' });
+      else reloadWarning('telemetry credentials', 'telemetry:reload');
     }
   }
-  // The create form's rejection shows at the form; a row action's failure is toasted.
   async function act(work: () => Promise<void>, toastId?: string) {
     if (busy) return;
     const current = generation.current; setBusy(true); setError('');
-    try { await work(); if (toastId) toast.dismiss(toastId); } catch (failure) { if (toastId) toast.error(userMessage(failure), { id: toastId }); else if (current === generation.current) setError(userMessage(failure)); }
+    try { await runAction(work, { toastId, onFormError: message => { if (current === generation.current) setError(message); } }); }
     finally { if (current === generation.current) setBusy(false); }
   }
   const snippet = issued.current && token ? `OTEL_EXPORTER_OTLP_ENDPOINT=${protocol === 'grpc' ? issued.current.grpc_endpoint : issued.current.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=${protocol}\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20${token}\nOTEL_SERVICE_NAME=${name || 'my-application'}` : '';

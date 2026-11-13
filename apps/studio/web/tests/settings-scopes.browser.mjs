@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { toastWith } from './toasts.mjs';
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
@@ -456,7 +457,6 @@ try {
   await page.waitForURL(/#settings\/projects\/project-2\/dependencies$/);
   assert.ok(reads.includes('/api/v1/organizations/org-1/projects/project-2/dependency-preparations'));
   // Dependencies: a retry reports its outcome as a toast, a failed poll keeps the listing, a refusal replaces it.
-  const toastWith = text => page.locator('[data-sonner-toast]').filter({ hasText: text });
   const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const failedPreparationRead = code => page.waitForResponse(response => response.url().endsWith('/dependency-preparations') && response.status() === code);
   preparations = { available: true, permissions: { retry: true }, preparations: [{ repositoryId: 'repo-1', workspace: '.', ecosystem: 'npm', platform: 'linux', buildId: 'build-1', status: { result: { outcome: { status: 'failed', reason: 'The lockfile is out of date.' } } } }] };
@@ -466,10 +466,10 @@ try {
   const retryPreparation = dependencies.getByRole('button', { name: 'Retry preparation', exact: true });
   await preparationRow.waitFor();
   await retryPreparation.click();
-  await toastWith('Preparation requested.').waitFor();
+  await toastWith(page, 'Preparation requested.').waitFor();
   retryFailure = { code: 500, error: 'The preparation queue is unavailable.' };
   await retryPreparation.click();
-  await toastWith(retryFailure.error).waitFor();
+  await toastWith(page, retryFailure.error).waitFor();
   assert.equal(await dependencies.getByRole('alert').count(), 0, 'A failed retry toasts and leaves no inline alert');
   assert.equal(await preparationRow.isVisible(), true, 'A failed retry keeps the listing');
   retryFailure = undefined;
@@ -478,7 +478,7 @@ try {
   await painted();
   assert.equal(await preparationRow.isVisible(), true, 'A failed poll keeps the listing');
   assert.equal(await dependencies.getByRole('alert').count(), 0, 'A failed poll with the listing on screen shows nothing');
-  assert.equal(await toastWith(preparationFailure.error).count(), 0, 'A failed poll never toasts');
+  assert.equal(await toastWith(page, preparationFailure.error).count(), 0, 'A failed poll never toasts');
   preparationFailure = { code: 403, error: 'You no longer have access to this project.' };
   await dependencies.getByRole('alert').filter({ hasText: preparationFailure.error }).waitFor();
   assert.equal(await preparationRow.count(), 0, 'A refused poll replaces the listing');

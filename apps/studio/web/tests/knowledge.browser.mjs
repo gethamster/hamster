@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { toastWith } from './toasts.mjs';
 
 const server = await createServer({root:fileURLToPath(new URL('..',import.meta.url)),server:{host:'127.0.0.1',port:0}});
 await server.listen();
@@ -55,7 +56,6 @@ await page.route(url=>url.pathname.startsWith('/api/v1/projects/')&&url.pathname
   if(url.pathname.endsWith('/changes'))return reply(route,{changes:[change],canEdit:true});
   return reply(route,{paused:false,capture:true,lastRunAt:null,held:[],runs:[]});
 });
-const toastWith=text=>page.locator('[data-sonner-toast]').filter({hasText:text});
 const liveToastWith=text=>page.locator('[data-sonner-toast][data-removed="false"]').filter({hasText:text});
 const painted=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
 try{
@@ -66,7 +66,7 @@ try{
   // A failed Load more keeps the loaded page and reports in a toast.
   moreStatus=503;
   await page.getByRole('button',{name:'Load more',exact:true}).click();
-  await toastWith('Studio is temporarily unavailable (503). Try again in a few minutes.').waitFor();
+  await toastWith(page, 'Studio is temporarily unavailable (503). Try again in a few minutes.').waitFor();
   assert.ok(await page.getByRole('button',{name:/Keep internal services private Only/}).isVisible(),'a failed Load more keeps the loaded page');
   assert.equal(await page.getByRole('button',{name:/Local development notes Start/}).count(),0);
   assert.equal(await page.getByRole('alert').count(),0,'a failed Load more replaces nothing');
@@ -116,7 +116,7 @@ try{
   if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-reader.png`});
   await page.locator('.knowledge-document-details summary').click();
   await page.getByRole('button',{name:'Copy document ID',exact:true}).click();
-  await toastWith('Document ID copied.').waitFor();
+  await toastWith(page, 'Document ID copied.').waitFor();
   assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),id(1));
   await page.getByRole('button',{name:'Knowledge',exact:true}).click();
   await open.click();
@@ -156,14 +156,14 @@ try{
   assert.equal(await reason.getAttribute('aria-describedby'),await decisionAlert.getAttribute('id'));
   await painted();
   assert.equal(await reasonAlert.count(),0,'a new decision clears the earlier reason error');
-  assert.equal(await toastWith('This proposal changed since you opened it.').count(),0,'a refused decision is not a toast');
+  assert.equal(await toastWith(page, 'This proposal changed since you opened it.').count(),0,'a refused decision is not a toast');
   decideStatus=200;
   // A decision whose reload fails still shows its result, and a toast says the screen may be out of date.
   await page.waitForFunction(()=>![...document.querySelectorAll('[data-sonner-toast]')].some(toast=>toast.textContent.includes('Studio is temporarily unavailable')));
   listStatus=503;
   await page.getByRole('button',{name:'Use as guidance',exact:true}).click();
   await page.getByRole('button',{name:'Guidance',exact:true}).waitFor();
-  const knowledgeReload=toastWith('Changes saved, but the latest knowledge could not be loaded. Refresh to see it.');
+  const knowledgeReload=toastWith(page, 'Changes saved, but the latest knowledge could not be loaded. Refresh to see it.');
   await knowledgeReload.waitFor();
   assert.equal(await knowledgeReload.locator('[data-description]').innerText(),'Studio is temporarily unavailable (503). Try again in a few minutes.');
   assert.equal(await decisionAlert.count(),0,'a recorded decision clears the earlier failure');
@@ -242,7 +242,7 @@ try{
   // An action that fails toasts and leaves no inline alert.
   actionStatus=409;
   await notATerm.click();
-  await toastWith('This term changed since you opened it. Refresh the page.').waitFor();
+  await toastWith(page, 'This term changed since you opened it. Refresh the page.').waitFor();
   assert.equal(await page.getByRole('alert').count(),0,'an action failure is a toast only');
   // A correction the server refuses is reported at its form.
   await feed.getByRole('button',{name:'Correct',exact:true}).click();
@@ -270,7 +270,7 @@ try{
   const failedReload=page.waitForResponse(response=>response.url().includes('/vocabulary/changes')&&response.status()===503);
   await notATerm.click();
   await failedReload;
-  const vocabularyReload=toastWith('Change saved, but the latest vocabulary changes could not be loaded. Refresh to see them.');
+  const vocabularyReload=toastWith(page, 'Change saved, but the latest vocabulary changes could not be loaded. Refresh to see them.');
   await vocabularyReload.waitFor();
   assert.equal(await vocabularyReload.locator('[data-description]').innerText(),'Studio is temporarily unavailable (503). Try again in a few minutes.');
   assert.equal(await feed.getByRole('listitem').count(),entriesBefore,'a failed reload adds no entry the server did not return');
@@ -300,7 +300,7 @@ try{
   await editorAlert.filter({hasText:'Studio couldn’t finish that. Refresh the page.'}).waitFor();
   assert.equal(await editor.getAttribute('aria-describedby'),await editorAlert.getAttribute('id'));
   await painted();
-  assert.equal(await toastWith('Studio couldn’t finish that.').count(),0,'a file-read failure is not a toast');
+  assert.equal(await toastWith(page, 'Studio couldn’t finish that.').count(),0,'a file-read failure is not a toast');
   await importInput.setInputFiles({name:'Handoff notes.md',mimeType:'text/markdown',buffer:Buffer.from('Every handoff names its outcome.')});
   await editor.getByText('Every handoff names its outcome.').waitFor();
   assert.equal(await editorAlert.count(),0,'a good import clears the earlier problem');
@@ -311,7 +311,7 @@ try{
   await editorAlert.filter({hasText:'This project no longer accepts new knowledge.'}).waitFor();
   assert.equal(await editor.getAttribute('aria-describedby'),await editorAlert.getAttribute('id'));
   await painted();
-  assert.equal(await toastWith('This project no longer accepts new knowledge.').count(),0,'a refused create is not a toast');
+  assert.equal(await toastWith(page, 'This project no longer accepts new knowledge.').count(),0,'a refused create is not a toast');
   createStatus=200;
   await editor.getByRole('button',{name:'Close knowledge',exact:true}).click();
   // A project fetch that fails while the session's projects are on screen keeps the library and shows nothing.

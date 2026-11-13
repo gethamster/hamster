@@ -278,8 +278,8 @@ test("legacy graph prepends workflow history once and retains addressed messages
     null,
   );
 });
-test("server messages keep their identity, author id, time and forwarding address", () => {
-  const message = (id, extra = {}) => ({ id, authorId: "u1", author: "Ada", text: id, at: "2026-11-02T10:00:00Z", ...extra });
+test("server messages keep their identity, author id, time, operation ID and forwarding address", () => {
+  const message = (id, extra = {}) => ({ id, authorId: "u1", author: "Ada", text: id, at: "2026-11-02T10:00:00Z", operationId: `op-${id}`, ...extra });
   const messages = [message("m1"), message("m2", { sourceId: "other", destinationId: "work", deliveryId: "d1" })];
   const graph = reconcileConversations([], [{ ...item, messages }, { ...item, id: "other", title: "Other" }]);
   assert.deepEqual(graph[0].messages, messages);
