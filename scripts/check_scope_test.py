@@ -43,8 +43,8 @@ class CheckScopeTest(unittest.TestCase):
         self.assertEqual(selected, {'agent_runtime'})
 
     def test_agent_files_studio_pins_read_also_run_studio(self):
-        # Studio's tests read the delivery instructions to pin the delivery branch name.
-        selected, _ = jobs(['apps/agent/delivery/instructions.md'])
+        # Studio's tests read the coding session's guide to pin the delivery branch name.
+        selected, _ = jobs(['apps/agent/delivery/session.md'])
         self.assertEqual(selected, {'agent_runtime', 'studio_runtime'})
 
     def test_markdown_the_agent_embeds_or_tests_read_runs_the_agent(self):
