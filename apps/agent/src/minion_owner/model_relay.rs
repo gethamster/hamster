@@ -703,12 +703,13 @@ mod tests {
     }
 
     /// The authorize step's own faults, as `authorize` sees them: a reply Studio never
-    /// gave (a 500, its 10-second timeout) is not sent, so the guest waits it out; a
-    /// refusal or a denied permit is final.
+    /// gave (a 500, its 10-second timeout) or a bearer it could not verify (a 401, as
+    /// while its issuer restarts) is not sent, so the guest waits it out; a refusal or a
+    /// denied permit is final.
     #[tokio::test]
     async fn an_unanswered_authorize_is_not_sent_and_a_denied_one_is_refused() {
         let studio = MockServer::start().await;
-        for (status, route) in [(500, "/failing"), (403, "/refusing")] {
+        for (status, route) in [(500, "/failing"), (401, "/unverified"), (403, "/refusing")] {
             Mock::given(path(route))
                 .respond_with(ResponseTemplate::new(status))
                 .mount(&studio)
@@ -736,7 +737,12 @@ mod tests {
                 })
             }
         };
-        for (route, not_sent) in [("/failing", true), ("/late", true), ("/refusing", false)] {
+        for (route, not_sent) in [
+            ("/failing", true),
+            ("/late", true),
+            ("/unverified", true),
+            ("/refusing", false),
+        ] {
             let failure = Failure::before_send(call(route).await.unwrap_err());
             assert_eq!(
                 matches!(failure, Failure::NotSent(_)),

@@ -53,12 +53,17 @@ pub(super) async fn credential(
 ///   in time, a 502-504) or `Failed` (another non-4xx error status, an oversized body, a
 ///   body that is not the expected JSON, a request or reply broken off).
 ///
+/// - Studio's 401: it could not verify the bearer it was given. Studio answers that for
+///   any token while its issuer is unreachable, as during a release, and the owner
+///   already waits it out when it boots a sandbox (`identity_not_accepted`). A revoked or
+///   retired binding is Studio's 403.
+///
 /// A retry is safe: issuing the binding's credential only records an expiring token and
 /// reconciles its principal once, and the model relay's authorize step only reads the
 /// permit. Unlike the broker's claim, neither commits anything a retry would duplicate or
 /// strand.
 ///
-/// Anything answered is final, because waiting would not change it: Studio's 4xx (a
+/// Anything answered is final, because waiting would not change it: Studio's other 4xx (a
 /// revoked or retired binding, a refused permit), a complete Studio reply the owner
 /// cannot read, a credential that fails its own checks (stale), the identity service's
 /// 4xx (`Rejected`, such as a 401 for misconfigured client credentials, or `NotServed`,
@@ -71,10 +76,9 @@ pub(super) fn authority_unanswered(error: &anyhow::Error) -> bool {
             cause.downcast_ref::<system_identity::Error>(),
             Some(system_identity::Error::Unavailable | system_identity::Error::Failed)
         ) || cause.downcast_ref::<reqwest::Error>().is_some_and(|error| {
-            !error
-                .status()
-                .is_some_and(|status| status.is_client_error())
-                && !system_identity::tls_handshake_failed(error)
+            !error.status().is_some_and(|status| {
+                status.is_client_error() && status != reqwest::StatusCode::UNAUTHORIZED
+            }) && !system_identity::tls_handshake_failed(error)
         })
     })
 }
@@ -504,6 +508,12 @@ mod tests {
             .respond_with(ResponseTemplate::new(500))
             .mount(&failing)
             .await;
+        let unverified = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/internal/agent-principals/token"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&unverified)
+            .await;
         let stale = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/internal/agent-principals/token"))
@@ -567,6 +577,8 @@ mod tests {
                 "Studio refuses the connection",
             ),
             (failing.uri(), &identity.path, 503, "Studio answers 500"),
+            // Studio could not verify the owner's bearer, as while its issuer restarts.
+            (unverified.uri(), &identity.path, 503, "Studio answers 401"),
             (
                 revoked.uri(),
                 &identity_down,
