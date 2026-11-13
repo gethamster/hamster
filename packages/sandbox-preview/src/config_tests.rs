@@ -585,6 +585,94 @@ fn owner_previews_admit_an_earlier_build_of_their_own_template_repository() {
     }
 }
 
+/// The hosted shape: each owner template is enrolled twice, the normal image and
+/// its Kata guest (`-kata`) in a sibling repository. An owner-bound sandbox may
+/// run any build of either repository of its own template, and nothing else.
+#[test]
+fn owner_previews_admit_both_runtime_repositories_of_their_own_template_only() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let mut value = input(directory.path());
+    let base = "registry.test/oss/dashboard";
+    let pin = |name: &str, template: &str| {
+        json!({"sandbox_image":format!("{base}/{name}@sha256:{}","b".repeat(64)),
+            "workload_template":template,"workload_template_version":"2"})
+    };
+    value["tenants"][0]["owner_workloads"] = json!([
+        pin("thread-minion", "thread-minion"),
+        pin("thread-minion-kata", "thread-minion"),
+        pin("team-workspace", "team-workspace"),
+        pin("team-workspace-kata", "team-workspace"),
+    ]);
+    let config = load(directory.path(), &value).expect("hosted owner enrollment");
+    let tenant = config.tenant("tenant-a.tryhamster.dev").expect("tenant");
+    let image = |name: &str| format!("{base}/{name}@sha256:{}", "a".repeat(64));
+    for (template, own, other) in [
+        ("thread-minion", "thread-minion", "team-workspace"),
+        ("team-workspace", "team-workspace", "thread-minion"),
+    ] {
+        for name in [own.to_owned(), format!("{own}-kata")] {
+            assert!(
+                tenant.owner_image_matches(template, &image(&name)),
+                "{name}"
+            );
+        }
+        for name in [
+            other.to_owned(),
+            format!("{other}-kata"),
+            format!("{own}-kata-next"),
+            format!("{own}-kat"),
+            format!("{own}/kata"),
+        ] {
+            assert!(
+                !tenant.owner_image_matches(template, &image(&name)),
+                "{template}: {name}"
+            );
+        }
+    }
+}
+
+/// An enrolled reference may carry a tag before its digest (operator images do;
+/// Access accepts `:` in a reference). The repository comparison is the exact
+/// enrolled reference before `@sha256:`, so the tag is part of it: only that
+/// tagged reference is admitted at another digest, and dropping or changing the
+/// tag, or reusing the tagged name for another template, is denied.
+#[test]
+fn a_tagged_owner_enrollment_admits_only_its_exact_tagged_reference() {
+    let directory = tempfile::tempdir().expect("fixture directory");
+    let mut value = input(directory.path());
+    value["tenants"][0]["owner_workloads"] = json!([
+        {"sandbox_image":format!("registry.test:5000/thread-minion:v1@sha256:{}","b".repeat(64)),
+            "workload_template":"thread-minion","workload_template_version":"2"},
+        owner_pin("team-workspace", "d", "4"),
+    ]);
+    let config = load(directory.path(), &value).expect("tagged owner enrollment");
+    let tenant = config.tenant("tenant-a.tryhamster.dev").expect("tenant");
+    let digest = "a".repeat(64);
+    assert!(tenant.owner_image_matches(
+        "thread-minion",
+        &format!("registry.test:5000/thread-minion:v1@sha256:{digest}")
+    ));
+    for image in [
+        format!("registry.test:5000/thread-minion@sha256:{digest}"),
+        format!("registry.test:5000/thread-minion:v2@sha256:{digest}"),
+        format!(
+            "registry.test:5000/thread-minion:v1@sha256:{}",
+            "A".repeat(64)
+        ),
+        format!("registry.test:5000/thread-minion:v1@sha256:{digest}@sha256:{digest}"),
+        "registry.test:5000/thread-minion:v1".to_owned(),
+    ] {
+        assert!(
+            !tenant.owner_image_matches("thread-minion", &image),
+            "{image}"
+        );
+    }
+    assert!(!tenant.owner_image_matches(
+        "team-workspace",
+        &format!("registry.test:5000/thread-minion:v1@sha256:{digest}")
+    ));
+}
+
 #[test]
 fn owner_workload_enrollment_rejects_unknown_incomplete_or_unpinned_tuples() {
     let directory = tempfile::tempdir().expect("fixture directory");
@@ -1067,6 +1155,14 @@ fn project_template_thread_sandboxes_run_the_thread_image_or_their_own_snapshot(
         (
             format!("registry.test/foreign/image@sha256:{}", "e".repeat(64)),
             "foreign image",
+        ),
+        (
+            format!("registry.test/team-workspace@sha256:{}", "d".repeat(64)),
+            "the enrolled team-workspace image",
+        ),
+        (
+            format!("registry.test/team-workspace@sha256:{}", "a".repeat(64)),
+            "another build of the team-workspace repository",
         ),
         (
             snapshot(uuid::Uuid::new_v4(), &"e".repeat(64)),
