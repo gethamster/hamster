@@ -377,10 +377,11 @@ fn library_api_key_export_accepts_only_the_four_keys() {
         "OPENROUTER_API_KEY",
         "TUARA_API_KEY",
     ] {
+        // google.protobuf.Duration JSON is a string ending in "s", not a seconds/nanos object.
         let body = json!({
             "name": connection_name(ID),
             "credentialKeys": [key],
-            "minimumRemainingLifetime": {"seconds": 300, "nanos": 0},
+            "minimumRemainingLifetime": "300s",
         });
         let operation = request("GetProviderCredentials", body, Caller::Studio)
             .expect("library API key export accepted");
@@ -415,7 +416,7 @@ fn library_api_key_export_accepts_only_the_four_keys() {
         let body = json!({
             "name": connection_name(ID),
             "credentialKeys": ["OPENAI_API_KEY"],
-            "minimumRemainingLifetime": {"seconds": seconds, "nanos": 0},
+            "minimumRemainingLifetime": format!("{seconds}s"),
         });
         assert!(request("GetProviderCredentials", body, Caller::Studio).is_err());
     }
