@@ -318,6 +318,7 @@ async fn telemetry(
 async fn enroll(
     State(state): State<AppState>,
     Extension(config): Extension<Option<config::Config>>,
+    Extension(native): Extension<Option<vertex::Config>>,
     headers: HeaderMap,
     Json(args): Json<Value>,
 ) -> AppResult<Response> {
@@ -338,5 +339,12 @@ async fn enroll(
             "inference_verified_at",
         ],
     )?;
+    // In the brokered Vertex mode this route answers with the Vertex broker authority. Where
+    // the broker lists only the derived connection, an enrolled Vertex row is never served.
+    if native.is_some_and(|native| native.derived_connection_only)
+        && text(&args, "provider", 128)? == vertex::PROVIDER
+    {
+        return Err(vertex::platform_provided("enrolled"));
+    }
     Ok(private(connections::enroll(&state, &cfg, &args).await?))
 }

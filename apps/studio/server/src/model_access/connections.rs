@@ -76,13 +76,18 @@ pub(super) async fn ensure_platform(
         // Another row holds the derived id or this organization's default for the provider.
         // Only a database change outside Studio's own paths leaves that state.
         tracing::error!(%org, provider, connection = %id, "platform model connection not added: a conflicting row exists");
-        return Err(AppError::Conflict(
-            "Studio can’t add this organization’s AI model connection. Ask your instance operator."
-                .into(),
-        ));
+        return Err(operator_refusal());
     }
     tracing::info!(%org, provider, "added the operator-configured hosted model connection");
     Ok(true)
+}
+/// Only an operator can repair this organization's platform connection: the documented
+/// replacement procedure in docs/native-vertex-models.md.
+pub(super) fn operator_refusal() -> AppError {
+    AppError::Conflict(
+        "Studio can’t add this organization’s AI model connection. Ask your instance operator."
+            .into(),
+    )
 }
 pub(super) async fn admin(
     state: &AppState,

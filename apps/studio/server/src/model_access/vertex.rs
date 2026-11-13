@@ -29,6 +29,10 @@ pub(super) async fn create(
     org: Uuid,
     args: &Value,
 ) -> AppResult<Value> {
+    if cfg.derived_connection_only {
+        // The platform provides this connection, and the broker would never serve another.
+        return Err(platform_provided("created"));
+    }
     let connection = id(args, "operationId")?;
     let label = text(args, "label", 120)?.trim();
     if label.is_empty() {
@@ -77,8 +81,52 @@ async fn selected(
             "vertex: connection binding differs from configured model",
         ));
     }
+    if cfg.derived_connection_only {
+        derived_selected(conn, cfg, org, row.get("id")).await?;
+    }
     connections::authorized(state, conn, &row).await?;
     Ok(row)
+}
+/// The installation's broker lists only the derived platform connection, so a permit for any
+/// other connection would be refused there. Refuse it here instead, with a sentence for the
+/// person who can act. The normal path (the derived row selected) runs no query.
+async fn derived_selected(
+    conn: &mut PgConnection,
+    cfg: &Config,
+    org: Uuid,
+    selected: Uuid,
+) -> AppResult<()> {
+    let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
+    if selected == derived {
+        return Ok(());
+    }
+    tracing::error!(%org, %selected, %derived, "selected Vertex connection is not the derived platform connection");
+    // An administrator can select an active connection again; any other state needs the
+    // operator's replacement procedure.
+    let selectable: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM model_connections WHERE id=$1 AND org_id=$2 AND tenant_id=$3 AND provider=$4 AND state='active')",
+    )
+    .bind(derived)
+    .bind(org)
+    .bind(&cfg.admission.tenant)
+    .bind(PROVIDER)
+    .fetch_one(&mut *conn)
+    .await?;
+    Err(if selectable {
+        AppError::Conflict(
+            "This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again."
+                .into(),
+        )
+    } else {
+        connections::operator_refusal()
+    })
+}
+/// With `platform_connection: "derived"`, no client adds a Vertex connection: the platform
+/// provides the organization's one connection.
+pub(super) fn platform_provided(action: &str) -> AppError {
+    AppError::Invalid(format!(
+        "The platform provides this organization’s AI model connection. Nothing needs to be {action}."
+    ))
 }
 /// Existing signed native callback authentication precedes budget admission and accounting.
 pub(crate) async fn execute(

@@ -767,3 +767,222 @@ async fn postgres_occupied_derived_id_is_a_clear_refusal() -> anyhow::Result<()>
     scratch.drop().await?;
     outcome
 }
+
+/// The hosted binding (`platform_connection: "derived"`): the broker lists only the derived
+/// platform connection.
+fn hosted() -> Config {
+    let mut cfg = brokered();
+    cfg.derived_connection_only = true;
+    cfg
+}
+#[derive(Clone, Default)]
+struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl Logs {
+    fn take(&self) -> String {
+        String::from_utf8(std::mem::take(&mut *self.0.lock().unwrap())).unwrap()
+    }
+}
+
+/// With the hosted binding, a selected Vertex row other than the derived one gets no permit
+/// (the broker would refuse it). The refusal names who can act: an administrator when the
+/// derived connection is there to select again, otherwise the operator. Each refusal logs
+/// the organization, the selected id and the derived id.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_hosted_binding_refuses_a_selection_the_broker_cannot_serve() -> anyhow::Result<()>
+{
+    let scratch = studio_db::test_util::TestSchema::create("vertex_hosted_selection", 4).await?;
+    let pool = scratch.pool();
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let outcome = async {
+        let (state, _, cookie, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = hosted();
+        let app = Router::new()
+            .merge(crate::auth::router())
+            .merge(super::super::routes::router_with_configs(
+                Some(cfg.admission.clone()),
+                Some(cfg.clone()),
+            ))
+            .with_state(state.clone());
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let csrf = text(&session, "csrfToken", 128)?;
+        let tenant = cfg.admission.tenant.clone();
+        let derived = connections::platform_connection_id(&tenant, org, PROVIDER);
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        let insert = "INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,is_default) VALUES($1,$2,$3,$4,'platform','Studio Vertex','active',$5,$6)";
+        let refused = |logs: &Logs, selected: Uuid| {
+            let line = logs.take();
+            assert!(
+                line.contains("ERROR")
+                    && line.contains("selected Vertex connection is not the derived platform connection")
+                    && line.contains(&format!("org={org}"))
+                    && line.contains(&format!("selected={selected}"))
+                    && line.contains(&format!("derived={derived}")),
+                "{line}"
+            );
+        };
+        let permits = "SELECT count(*) FROM model_call_permits WHERE org_id=$1";
+
+        // A hand-enrolled row, and no derived row: only the operator can act.
+        let hand = Uuid::new_v4();
+        sqlx::query(insert)
+            .bind(hand).bind(org).bind(&tenant).bind(PROVIDER).bind(cfg.binding.value()?).bind(true)
+            .execute(&pool).await?;
+        logs.take();
+        let error = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope))
+            .await
+            .unwrap_err();
+        let AppError::Conflict(message) = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(
+            message,
+            "Studio can’t add this organization’s AI model connection. Ask your instance operator."
+        );
+        refused(&logs, hand);
+        let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
+        assert_eq!(held, 0, "no permit for a connection the broker refuses");
+
+        // The derived connection exists but another is selected: an administrator can act.
+        sqlx::query(insert)
+            .bind(derived).bind(org).bind(&tenant).bind(PROVIDER).bind(cfg.binding.value()?).bind(false)
+            .execute(&pool).await?;
+        let error = execute(&state, &cfg, "budget.policy", &json!({"scope": scope}))
+            .await
+            .unwrap_err();
+        let AppError::Conflict(message) = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(
+            message,
+            "This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again."
+        );
+        refused(&logs, hand);
+        let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
+        assert_eq!(held, 0);
+
+        // The administrator selects it again through the admin API; calls work.
+        let selected = post(
+            &app,
+            &format!("/api/v1/organizations/{org}/model-connections/{derived}"),
+            json!({"action":"select","revision":1}),
+            None,
+            &cookie,
+            csrf,
+        )
+        .await;
+        assert_eq!(selected.status(), StatusCode::OK);
+        let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+        assert_eq!(permit["connectionId"], json!(derived));
+        assert!(!logs.take().contains("not the derived platform connection"));
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// With the hosted binding the platform provides the organization's Vertex connection: the
+/// admin create route and the broker-authenticated enroll route add none, and the first
+/// model call adds the derived one. Without the field, and for other providers, both routes
+/// answer as before.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_hosted_binding_refuses_creating_or_enrolling_vertex() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_hosted_routes", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, cookie, session) = super::super::smoke::seed(pool.clone()).await?;
+        let app = |cfg: Config| {
+            Router::new()
+                .merge(crate::auth::router())
+                .merge(super::super::routes::router_with_configs(
+                    Some(cfg.admission.clone()),
+                    Some(cfg),
+                ))
+                .with_state(state.clone())
+        };
+        let (hosted_app, standalone_app) = (app(hosted()), app(brokered()));
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let csrf = text(&session, "csrfToken", 128)?;
+        let endpoint = format!("/api/v1/organizations/{org}/model-connections");
+        let create = |provider: &str| {
+            json!({"operationId":Uuid::new_v4(),"provider":provider,"label":"Studio Vertex"})
+        };
+        let enroll = |provider: &str| {
+            let mut args = super::super::smoke::enrollment(org, Uuid::new_v4(), "platform");
+            args["provider"] = json!(provider);
+            args
+        };
+        let enroll_path = "/internal/models/connections/enroll";
+
+        let response = post(&hosted_app, &endpoint, create(PROVIDER), None, &cookie, csrf).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body(response).await["error"],
+            "The platform provides this organization’s AI model connection. Nothing needs to be created."
+        );
+        let response = post(&hosted_app, enroll_path, enroll(PROVIDER), Some(AUTH), &cookie, csrf).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body(response).await["error"],
+            "The platform provides this organization’s AI model connection. Nothing needs to be enrolled."
+        );
+        assert!(connection_rows(&pool, org).await?.is_empty());
+
+        // Other providers answer the same with or without the field.
+        for provider in ["openai.responses", "anthropic.messages"] {
+            let with = post(&hosted_app, &endpoint, create(provider), None, &cookie, csrf).await;
+            let without = post(&standalone_app, &endpoint, create(provider), None, &cookie, csrf).await;
+            assert_eq!(with.status(), without.status(), "{provider} create");
+            // The same enrollment twice: if the first is accepted, the second is its exact
+            // replay, so both routes answer alike unless the field changed the answer.
+            let args = enroll(provider);
+            let with = post(&hosted_app, enroll_path, args.clone(), Some(AUTH), &cookie, csrf).await;
+            let without = post(&standalone_app, enroll_path, args, Some(AUTH), &cookie, csrf).await;
+            assert_eq!(with.status(), without.status(), "{provider} enroll");
+        }
+        let vertex: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM model_connections WHERE org_id=$1 AND provider=$2",
+        )
+        .bind(org)
+        .bind(PROVIDER)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(vertex, 0);
+
+        // The first model call adds the derived connection and gets a permit for it.
+        let cfg = hosted();
+        let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+        assert_eq!(permit["connectionId"], json!(derived));
+        lapse_unclaimed_permits(&pool).await?;
+
+        // Without the field the same Vertex create succeeds, as before.
+        let response = post(&standalone_app, &endpoint, create(PROVIDER), None, &cookie, csrf).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
