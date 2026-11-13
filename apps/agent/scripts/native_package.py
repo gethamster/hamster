@@ -27,6 +27,7 @@ import tarfile
 import tempfile
 
 APPLICATION = "system-agent"
+VERTEX_MODELS = ("gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon")
 SOURCE_ROOTS = ("src", "agent", "delivery", "extensions", "evals", "vendor", "sandbox")
 SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "LICENSE")
 # Reviewed qualification source participates in the same authored identity as
@@ -284,7 +285,7 @@ def valid_execution(execution):
             or not 4096 <= execution["contextWindowTokens"] <= 2_000_000):
         return False
     return execution["modelProvider"] != "vertex" or (
-        execution["modelId"] == "gemini-4-argon" and (
+        execution["modelId"] in VERTEX_MODELS and (
             (execution.get("sandboxBackend") == "openshell" and execution["profile"] == "studio")
             or (execution.get("sandboxBackend") == "process" and execution["profile"] == "local")))
 
@@ -800,7 +801,7 @@ def main():
     args = parser.parse_args()
     if args.command == "build":
         if args.model_id is None:
-            args.model_id = {"openrouter": "openai/gpt-oss-120b", "tuara": "google/gemini-4-argon", "anthropic": "claude-sonnet-5", "vertex": "gemini-4-argon"}.get(args.model_provider, "gpt-6.1-sol")
+            args.model_id = {"openrouter": "openai/gpt-oss-120b", "tuara": "google/gemini-4-argon", "anthropic": "claude-sonnet-5", "vertex": VERTEX_MODELS[0]}.get(args.model_provider, "gpt-6.1-sol")
         require(4096 <= args.context_window <= 2_000_000, "Invalid model context window")
         require(valid_model_id(args.model_id, args.model_provider), "Invalid configured model identifier")
         build(args)

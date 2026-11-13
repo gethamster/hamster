@@ -191,11 +191,12 @@ class LauncherStopRequestTests(unittest.TestCase):
 class VertexExecutionIdentityTests(unittest.TestCase):
     def execution(self, **changes):
         return {"sandboxBackend": "openshell", "profile": "studio",
-                "modelProvider": "vertex", "modelId": "gemini-4-argon",
+                "modelProvider": "vertex", "modelId": "gemini-4-hydrogen",
                 "contextWindowTokens": 32000, **changes}
 
     def test_vertex_package_freezes_provider_model_and_openshell_backend(self):
-        self.assertTrue(package.valid_execution(self.execution()))
+        for model in package.VERTEX_MODELS:
+            self.assertTrue(package.valid_execution(self.execution(modelId=model)))
         env = package.execution_environment(self.execution())
         self.assertEqual(env["SYSTEM_AGENT_MODEL_PROVIDER"], "vertex")
         self.assertEqual(env["SYSTEM_AGENT_SANDBOX_BACKEND"], "openshell")
@@ -225,7 +226,7 @@ class VertexExecutionIdentityTests(unittest.TestCase):
         with patch.object(sys, "argv", ["native_package.py", "build", "--sandbox-backend", "openshell", "--model-provider", "vertex"]), patch.object(package, "build") as build:
             package.main()
         args = build.call_args.args[0]
-        self.assertEqual(args.model_id, "gemini-4-argon")
+        self.assertEqual(args.model_id, "gemini-4-hydrogen")
         self.assertEqual(args.execution_profile, "studio")
 
     def test_vertex_startup_smoke_uses_public_binding_without_credential_fixtures(self):

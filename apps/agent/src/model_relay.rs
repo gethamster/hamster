@@ -41,7 +41,10 @@ pub(crate) fn allowed_path(path: &str) -> bool {
             | "/anthropic/v1/messages"
             | "/openrouter/v1/chat/completions"
             | "/tuara/v1/chat/completions"
-    ) || path == "/google/v1/models/gemini-4-argon:streamGenerateContent?alt=sse"
+            | "/google/v1/models/gemini-4-hydrogen:streamGenerateContent?alt=sse"
+            | "/google/v1/models/gemini-4-carbon:streamGenerateContent?alt=sse"
+            | "/google/v1/models/gemini-4-argon:streamGenerateContent?alt=sse"
+    )
 }
 
 pub(crate) fn router() -> Router {

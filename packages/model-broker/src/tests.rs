@@ -969,29 +969,31 @@ async fn dropping_an_unread_backpressured_body_cancels_and_settles() {
 /// with its usage and reaches the client as written, never as an interrupted body.
 #[tokio::test]
 async fn google_stream_uses_tenant_permit_and_settles_every_finish_with_its_usage() {
-    for reason in [
-        "STOP",
-        "SAFETY",
-        "RECITATION",
-        "BLOCKLIST",
-        "MALFORMED_FUNCTION_CALL",
+    for (model, reason) in [
+        ("gemini-4-hydrogen", "STOP"),
+        ("gemini-4-carbon", "STOP"),
+        ("gemini-4-argon", "STOP"),
+        ("gemini-4-argon", "SAFETY"),
+        ("gemini-4-argon", "RECITATION"),
+        ("gemini-4-argon", "BLOCKLIST"),
+        ("gemini-4-argon", "MALFORMED_FUNCTION_CALL"),
         // The first part of a long decode; the request for the rest is refused (below).
-        "CONTINUATION",
+        ("gemini-4-argon", "CONTINUATION"),
     ] {
         let mut f = Fixture::new().await;
         let tenant = only_tenant(&mut f.broker);
         tenant.binding.connections[0].route = "google.vertex.chat";
-        tenant.binding.connections[0].models = vec!["gemini-4-argon".into()];
+        tenant.binding.connections[0].models = vec![model.into()];
         tenant.binding.connections[0].endpoint = f.upstream.uri();
         let mut lease = f.lease();
         lease["provider"] = json!("google.vertex.chat");
-        lease["model_id"] = json!("gemini-4-argon");
+        lease["model_id"] = json!(model);
         f.claim(lease).await;
         f.completion().await;
         let terminal = format!(
             "data: {{\"candidates\":[{{\"finishReason\":\"{reason}\"}}],\"usageMetadata\":{{\"promptTokenCount\":2,\"candidatesTokenCount\":3,\"thoughtsTokenCount\":4}}}}\n\n"
         );
-        Mock::given(path("/models/gemini-4-argon:streamGenerateContent"))
+        Mock::given(path(format!("/models/{model}:streamGenerateContent")))
             .and(header("authorization", "Bearer test-provider-token"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_raw(terminal.clone(), "text/event-stream"),
@@ -999,7 +1001,7 @@ async fn google_stream_uses_tenant_permit_and_settles_every_finish_with_its_usag
             .expect(1)
             .mount(&f.upstream)
             .await;
-        let request = Request::post("/google/v1/models/gemini-4-argon:streamGenerateContent?alt=sse")
+        let request = Request::post(format!("/google/v1/models/{model}:streamGenerateContent?alt=sse"))
             .header("authorization", "Bearer opaque-permit")
             .header("x-model-service-authorization", format!("Bearer {}", "a".repeat(64)))
             .header("content-type", "application/json")
