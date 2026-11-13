@@ -6,16 +6,17 @@ import { createServer } from 'vite';
 const server = await createServer({root:fileURLToPath(new URL('..',import.meta.url)),server:{host:'127.0.0.1',port:0}});
 await server.listen();
 const browser = await chromium.launch({executablePath:process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
-const page = await browser.newPage({viewport:{width:1280,height:1000}});
+const page = await browser.newPage({viewport:{width:1280,height:1000},permissions:['clipboard-read','clipboard-write']});
 page.setDefaultTimeout(10000);
 const errors=[];
 page.on('pageerror',error=>errors.push(error.message));
 const reply=(route,json,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
+const toastWith=(page,text)=>page.locator('li[data-sonner-toast]').filter({hasText:text});
 const environments={'project-1':{name:'',revision:1},'project-2':{name:'',revision:1}};
 const records={'project-1':[],'project-2':[{id:'secret-1',name:'DEPLOY_KEY',environment:'',kind:'secret',consumers:['deployment'],revision:1}]};
 await page.route('**/auth/session',route=>reply(route,{
   user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],
-  projects:[{id:'project-1',orgId:'org-1',name:'First project'},{id:'project-2',orgId:'org-1',name:'Second project'}],
+  projects:[{id:'project-1',orgId:'org-1',name:'First project'},{id:'project-2',orgId:'org-1',name:'Second project',backendProjectId:'backend-2'}],
 }));
 await page.route('**/api/v1/admin/organizations/org-1/projects/*/variables**',route=>{
   const url=new URL(route.request().url());
@@ -43,6 +44,14 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/variables**',ro
   if(prior)list.splice(list.indexOf(prior),1,saved);else list.push(saved);
   return reply(route,saved);
 });
+let telemetryCreated=false;
+await page.route('**/api/v1/organizations/org-1/projects/project-2/telemetry**',route=>{
+  if(route.request().method()==='GET')return telemetryCreated?reply(route,{error:'You no longer have access to this project.'},403):reply(route,{items:[{id:'credential-1',name:'web',scope:'product',environment:'development'}],endpoint:'https://otel.example.test',grpc_endpoint:'https://otel-grpc.example.test'});
+  if(new URL(route.request().url()).pathname.endsWith('/revoke'))return reply(route,{error:'This credential changed. Reload the page.'},409);
+  if(route.request().postDataJSON().name==='api')return reply(route,{error:'Choose another application name.'},422);
+  telemetryCreated=true;
+  return reply(route,{token:'otel-token-1'});
+});
 try{
   const open=()=>page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
   await open();
@@ -66,7 +75,8 @@ try{
   await page.getByText('Delivery values apply when a new delivery environment starts.',{exact:true}).waitFor();
   await page.getByLabel('Delivery',{exact:true}).uncheck();
   await page.getByRole('button',{name:'Save variable',exact:true}).click();
-  await page.getByText('Variable saved.',{exact:true}).waitFor();
+  await page.getByText('production · Build',{exact:true}).waitFor();
+  assert.equal(await page.getByText('Variable saved.',{exact:true}).count(),0,'the saved row is the confirmation');
   assert.equal(records['project-1'][0].environment,'production');
   assert.deepEqual(records['project-1'][0].consumers,['build']);
   await page.getByRole('button',{name:'Edit',exact:true}).click();
@@ -84,13 +94,37 @@ try{
   assert.equal(await confirm.getByRole('button',{name:'Cancel',exact:true}).evaluate(element=>element===document.activeElement),true);
   assert.equal(records['project-1'].length,1);
   await confirm.getByRole('button',{name:'Delete',exact:true}).click();
-  await page.getByText('Variable deleted.',{exact:true}).waitFor();
+  await page.getByText('No variables configured').waitFor();
+  assert.equal(await page.getByText('API_ORIGIN',{exact:true}).count(),0);
+  assert.equal(await page.getByText('Variable deleted.',{exact:true}).count(),0,'the row leaving the list is the confirmation');
   assert.equal(records['project-1'].length,0);
   await page.getByRole('region',{name:'Project',exact:true}).getByRole('combobox',{name:'Project',exact:true}).click();
   await page.getByRole('option',{name:'Second project',exact:true}).click();
   await page.getByText('DEPLOY_KEY',{exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Edit',exact:true}).count(),0);
   assert.equal(await page.getByLabel('Delivery environment',{exact:true}).inputValue(),'');
+  // Telemetry: a failed revoke (a row action) toasts; the create form shows its rejection at the form.
+  await page.getByRole('button',{name:'Telemetry',exact:true}).click();
+  const telemetry=page.getByRole('region',{name:'Telemetry',exact:true});
+  await telemetry.getByText('web',{exact:true}).waitFor();
+  await telemetry.getByRole('button',{name:'Revoke',exact:true}).click();
+  await telemetry.getByRole('region',{name:'Revoke web',exact:true}).getByRole('button',{name:'Revoke',exact:true}).click();
+  await toastWith(page,'This credential changed. Reload the page.').waitFor();
+  assert.equal(await telemetry.getByRole('alert').count(),0,'a failed revoke is not an inline alert');
+  await telemetry.getByRole('button',{name:'Add application',exact:true}).click();
+  await telemetry.getByLabel('Application name',{exact:true}).fill('api');
+  await telemetry.getByRole('button',{name:'Create credential',exact:true}).click();
+  await telemetry.getByRole('alert').filter({hasText:'Choose another application name.'}).waitFor();
+  assert.equal(await toastWith(page,'Choose another application name.').count(),0,'a rejected create is not toasted');
+  // A refused reload after Create shows the refusal beside the shown-once token, which stays copyable.
+  await telemetry.getByLabel('Application name',{exact:true}).fill('worker');
+  await telemetry.getByRole('button',{name:'Create credential',exact:true}).click();
+  await telemetry.getByRole('alert').filter({hasText:'You no longer have access to this project.'}).waitFor();
+  assert.ok(await telemetry.getByText(/Bearer%20otel-token-1/).isVisible(),'a refused reload keeps the token on screen');
+  await telemetry.getByRole('button',{name:'Copy configuration',exact:true}).click();
+  await telemetry.getByRole('button',{name:'Copied',exact:true}).waitFor();
+  assert.match(await page.evaluate(()=>navigator.clipboard.readText()),/Bearer%20otel-token-1/);
+  await page.getByRole('button',{name:'Variables and secrets',exact:true}).click();
   await page.setViewportSize({width:390,height:844});
   await page.getByRole('heading',{name:'Variables and secrets',exact:true}).waitFor();
   if(process.env.VARIABLES_SCREENSHOT)await page.screenshot({path:process.env.VARIABLES_SCREENSHOT});

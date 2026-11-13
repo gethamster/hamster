@@ -5,9 +5,10 @@ import { Field, formClass } from './admin/AdminControls';
 import { SettingsRow } from './components/SettingsSection';
 import { ConfirmInline } from './components/ConfirmInline';
 import { StatusRegion } from './components/StatusRegion';
-import { deliveryStatus, testAccepted } from './webhook-status.mjs';
+import { deliveryStatus } from './webhook-status.mjs';
 import { removeAgentWebhook, saveAgentWebhook, type AgentWebhook as Webhook, type WebhookEvent } from './agent-connections';
 import { userMessage } from "./api-errors.mjs";
+import { toast } from './components/ui/sonner';
 
 const kinds: { value: WebhookEvent; label: string }[] = [
   { value: 'thread.updated', label: 'Delivery threads: questions, progress, results' },
@@ -26,24 +27,26 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
   const [events, setEvents] = useState<WebhookEvent[]>(initial?.events ?? kinds.map(kind => kind.value));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [saved, setSaved] = useState('');
   const [removing, setRemoving] = useState(false);
 
-  async function act(operation: () => Promise<void>) {
-    setBusy(true); setError(''); setSaved('');
-    try { await operation(); } catch (failure) { setError(userMessage(failure)); } finally { setBusy(false); }
+  /** As in AgentConnections: a button's failure toasts under its own `toastId`, which its success dismisses; without one it fails at the form. */
+  async function act(operation: () => Promise<void>, toastId?: string) {
+    setBusy(true); setError('');
+    try { await operation(); if (toastId) toast.dismiss(toastId); }
+    catch (failure) { if (toastId) toast.error(userMessage(failure), { id: toastId }); else setError(userMessage(failure)); }
+    finally { setBusy(false); }
   }
   const toggle = (value: WebhookEvent) => setEvents(chosen => chosen.includes(value) ? chosen.filter(item => item !== value) : [...chosen, value]);
-  const delivery = !saved && current ? deliveryStatus(current) : null;
-  const status = saved || (delivery?.ok ? delivery.text : '');
+  const delivery = current ? deliveryStatus(current) : null;
+  const status = delivery?.ok ? delivery.text : '';
 
   return <form role="group" aria-label="Event webhook" className={formClass} onSubmit={event => {
     event.preventDefault();
-    void act(async () => { const next = (await saveAgentWebhook(connectionId, url.trim(), authorization.trim(), events)).webhook; setCurrent(next); if (next) setSaved(testAccepted(next)); setUrl(''); setAuthorization(''); });
+    void act(async () => { setCurrent((await saveAgentWebhook(connectionId, url.trim(), authorization.trim(), events)).webhook); setUrl(''); setAuthorization(''); });
   }}>
     <p className="text-muted-foreground">Studio sends an event here when work needs you or makes progress. Use this for agents that cannot subscribe, such as a Grok routine.</p>
     {current && <p role="status">Sending {current.events.join(', ')} to <code>{current.host}</code>{current.authorization ? ' with an Authorization header' : ''}.</p>}
-    <StatusRegion className={!status ? 'sr-only' : saved ? undefined : 'text-muted-foreground'}>{status}</StatusRegion>
+    <StatusRegion className={!status ? 'sr-only' : 'text-muted-foreground'}>{status}</StatusRegion>
     {delivery && !delivery.ok && <p role="alert" className="text-destructive">{delivery.text}</p>}
     <Field label={current ? 'New webhook URL' : 'Webhook URL'}><Input type="url" required autoFocus value={url} placeholder="https://" autoComplete="off" disabled={busy} onChange={event => setUrl(event.target.value)} /></Field>
     <Field label="Authorization header (optional)"><Input type="password" value={authorization} placeholder="Bearer …" autoComplete="off" disabled={busy} onChange={event => setAuthorization(event.target.value)} /></Field>
@@ -58,6 +61,6 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
       <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={onClose}>Close</Button>
     </div>
     {current && removing && <ConfirmInline label="Remove webhook" message={`Remove the webhook to ${current.host}? Studio stops sending events there. You cannot undo this.`} confirmLabel="Remove webhook" busy={busy}
-      onConfirm={() => void act(async () => { await removeAgentWebhook(connectionId); setCurrent(null); setRemoving(false); })} onCancel={() => setRemoving(false)} />}
+      onConfirm={() => void act(async () => { await removeAgentWebhook(connectionId); setCurrent(null); setRemoving(false); }, 'agent-webhook:remove')} onCancel={() => setRemoving(false)} />}
   </form>;
 }

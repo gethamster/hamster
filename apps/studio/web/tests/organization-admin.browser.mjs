@@ -30,6 +30,8 @@ await page.route('**/api/v1/admin/organizations/org-1/resources/*/access', route
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/access-options', route => accessOptions(route));
 const open = async name => page.goto(`${server.resolvedUrls.local[0]}tests/organization-admin.html?page=${name}`);
 const tryAgain = () => page.getByRole('button', { name: 'Try again' });
+const toastWith = (page, text) => page.locator('li[data-sonner-toast]').filter({ hasText: text });
+const unreachable = "Studio can't reach the server right now.";
 
 try {
   await open('roles');
@@ -118,6 +120,86 @@ try {
   await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Add access', exact: true }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Save access', exact: true }).count(), 0);
+
+  // A first access load that fails shows the reason in place with Try again.
+  const projectAccess = {
+    resource: { id: 'project-1', name: 'Foundry', kind: 'project', projectId: 'project-1', parentId: 'org-1', private: false },
+    grants: [], effectiveActions: ['read', 'manage_access'], canChangeInheritance: true,
+  };
+  let accessRead = route => reply(route, { error: unreachable }, 503);
+  let accessWrite = route => reply(route, {});
+  access = route => route.request().method() === 'GET' ? accessRead(route) : accessWrite(route);
+  await open('access');
+  await page.getByRole('alert').getByText(unreachable).waitFor();
+  assert.equal(await toastWith(page, unreachable).count(), 0, 'A first-load failure stays in place, not in a toast');
+  accessRead = route => reply(route, projectAccess);
+  await tryAgain().click();
+  const changeInheritance = page.getByRole('button', { name: 'Change inheritance', exact: true });
+  await changeInheritance.waitFor();
+  assert.equal(await page.getByRole('alert').count(), 0, 'A good retry clears the load failure');
+
+  // A failed button change (no form) toasts and leaves no inline alert.
+  const conflict = 'Inheritance cannot change while the project is being moved.';
+  accessWrite = route => reply(route, { error: conflict }, 409);
+  await changeInheritance.click();
+  await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).click();
+  await toastWith(page, conflict).waitFor();
+  assert.equal(await page.getByRole('alert').filter({ hasText: conflict }).count(), 0, 'A failed change is not repeated inline');
+  await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
+
+  // A reload that fails after a saved change warns and keeps the access on screen.
+  accessWrite = route => {
+    accessRead = innerRoute => reply(innerRoute, { error: unreachable }, 503);
+    return reply(route, {});
+  };
+  await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).click();
+  await toastWith(page, 'Changes saved, but the latest access could not be loaded. Refresh the page.').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).count(), 0, 'The saved change still closes its form');
+  assert.equal(await page.getByText(unreachable).count(), 0, 'The reload failure is the saved-change warning only');
+  await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
+  assert.equal(await page.getByText('Inherits access from its parent', { exact: true }).count(), 1, 'The last loaded access stays on screen');
+
+  // A page reload that fails after a saved change warns that the change saved, and the change still closes its form.
+  const pageReloadFailure = 'Project access options are temporarily unavailable.';
+  accessRead = route => reply(route, projectAccess);
+  accessWrite = route => {
+    accessOptions = innerRoute => reply(innerRoute, { error: pageReloadFailure }, 500);
+    return reply(route, {});
+  };
+  await changeInheritance.click();
+  await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).click();
+  await toastWith(page, 'Changes saved, but the latest organization settings could not be loaded. Refresh the page.').waitFor();
+  assert.equal(await toastWith(page, 'The change could not be saved').count(), 0, 'A failed reload is not reported as a failed save');
+  await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).waitFor({ state: 'detached' }); // the saved change still closes its form
+  assert.equal(await page.getByText(pageReloadFailure).count(), 0, 'The page reload failure is the saved-change warning only');
+  await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
+
+  // When both the page reload and the access reload fail after one change, one warning shows.
+  accessWrite = route => {
+    accessRead = innerRoute => reply(innerRoute, { error: unreachable }, 503);
+    return reply(route, {});
+  };
+  const accessReloaded = page.waitForResponse(response => response.url().endsWith('/resources/project-1/access') && response.request().method() === 'GET');
+  await changeInheritance.click();
+  await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).click();
+  await accessReloaded;
+  await toastWith(page, 'Changes saved, but the latest access could not be loaded. Refresh the page.').waitFor();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await toastWith(page, 'Changes saved, but').count(), 1, 'One change shows one reload warning');
+  accessRead = route => reply(route, projectAccess);
+
+  // Removing your own access: the reload after the change is refused, and the refusal replaces the access.
+  accessOptions = route => reply(route, { project: catalog.projects[0], members: catalog.members, groups: catalog.groups, roles: catalog.roles });
+  accessWrite = route => {
+    accessRead = innerRoute => reply(innerRoute, forbidden, 403);
+    return reply(route, {});
+  };
+  await changeInheritance.click();
+  await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).click();
+  await page.getByRole('alert').getByText(forbidden.error).waitFor();
+  assert.equal(await toastWith(page, forbidden.error).count(), 0, 'A refused reload is not toasted');
+  assert.equal(await changeInheritance.count(), 0, 'The refusal replaces the access');
+  assert.equal(await tryAgain().count(), 0, 'A refusal cannot be retried');
 
   assert.deepEqual(errors, []);
   console.log('organization admin retry and project role/person selector checks passed');

@@ -2473,23 +2473,22 @@ async fn stopped_thread(
         Err(AppError::Conflict(_))
     ));
     // Nothing moves stopped work again; a second stop replays.
-    for (operation, args) in [
-        (
-            "team.retry",
-            json!({"threadId":thread,"deliveryId":told,"operationId":"retry-stopped"}),
+    let retry = json!({"threadId":thread,"deliveryId":told,"operationId":"retry-stopped"});
+    assert!(matches!(
+        external(state, &owner, "team.retry", &retry).await,
+        Err(AppError::Conflict(_))
+    ));
+    // A message is refused as finished work, with the call that starts new work.
+    let message = json!({"threadId":thread,"operationId":"message-stopped","message":"go on"});
+    match external(state, &owner, "team.message", &message).await {
+        Err(AppError::ConflictWithRecovery { message, recovery }) => assert_eq!(
+            (message.as_str(), recovery.as_str()),
+            (
+                "This thread has finished, so it takes no new messages.",
+                "Start new work: create discovery?key=<key> with the request in body.",
+            )
         ),
-        (
-            "team.message",
-            json!({"threadId":thread,"operationId":"message-stopped","message":"go on"}),
-        ),
-    ] {
-        assert!(
-            matches!(
-                external(state, &owner, operation, &args).await,
-                Err(AppError::Conflict(_))
-            ),
-            "{operation}"
-        );
+        other => panic!("team.message: {other:?}"),
     }
     assert_eq!(
         external(state, &owner, "team.stop", &stop).await?["progress"],
