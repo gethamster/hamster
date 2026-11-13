@@ -54,6 +54,7 @@ import {
 import { jobsFor, handoffContext } from "./jobs.mjs";
 import { normalizeThreadView } from "./thread-view.mjs";
 import { signalsHash } from "./signals.mjs";
+import { threadChangeLinks } from "./work-summary-text.mjs";
 import { isSessionExpired, keepExpiredDraft, takeExpiredDraft, SESSION_EXPIRED_MESSAGE } from "./session-expiry.mjs";
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -399,6 +400,11 @@ export function Detail({
                     Open incident
                   </Button>
                 )}
+                {threadChangeLinks(thread.projectId, thread.teamWork).map((link: { id: string; label: string; href: string }) => (
+                  <Button key={link.id} variant="outline" size="sm" nativeButton={false} render={<a href={link.href} />}>
+                    {link.label}
+                  </Button>
+                ))}
                 <PinButton pinned={pinned} onClick={togglePin} />
                 {view === "conversation" && (
                   <Button
