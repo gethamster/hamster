@@ -105,6 +105,12 @@ fn values(value: &mut Value, catalog: &Catalog, state: &Path, config: &Value) ->
     }
     Ok(())
 }
+/// Studio's platform telemetry settings, written by `render` rather than signed.
+pub(super) const STUDIO_PLATFORM_TELEMETRY: [&str; 3] = [
+    "SYSTEM_PLATFORM_TELEMETRY_RELEASE",
+    "SYSTEM_PLATFORM_TELEMETRY_STATE_DIR",
+    "SYSTEM_PLATFORM_TELEMETRY_KEY_FILE",
+];
 pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Path) -> Result<()> {
     for service in catalog.profile.services.values_mut() {
         for port in service.ports.values_mut() {
@@ -283,27 +289,25 @@ pub(super) fn render(catalog: &mut Catalog, options: &InstallOptions, state: &Pa
     if catalog.complete_system
         && let Some(studio) = catalog.profile.services.get_mut("studio")
     {
+        let [release, state_dir, key_file] = STUDIO_PLATFORM_TELEMETRY;
         if let Some(version) = catalog
             .applications
             .as_ref()
             .and_then(|apps| apps.manifest["version"].as_str())
         {
-            studio.environment.insert(
-                "SYSTEM_PLATFORM_TELEMETRY_RELEASE".into(),
-                version.to_owned(),
-            );
+            studio
+                .environment
+                .insert(release.into(), version.to_owned());
         }
         let directory = paths::under(state, crate::install::platform_telemetry::STATE)?;
-        studio.environment.insert(
-            "SYSTEM_PLATFORM_TELEMETRY_STATE_DIR".into(),
-            directory.to_string_lossy().into_owned(),
-        );
+        studio
+            .environment
+            .insert(state_dir.into(), directory.to_string_lossy().into_owned());
         if deferred {
             let key = paths::under(state, "config/platform-telemetry-write-key")?;
-            studio.environment.insert(
-                "SYSTEM_PLATFORM_TELEMETRY_KEY_FILE".into(),
-                key.to_string_lossy().into_owned(),
-            );
+            studio
+                .environment
+                .insert(key_file.into(), key.to_string_lossy().into_owned());
         }
     }
     let mut value = serde_json::to_value(&catalog)?;
