@@ -12,6 +12,9 @@ import { walkthroughs } from "./walkthrough-line.mjs";
 import { WalkthroughLine } from "./WalkthroughLine";
 import { useAgentConversation } from "./useAgentConversation";
 import { apiSession, type ThreadCommand, type Session } from "./api";
+import { pendingBubbles, reservationName } from "./message-outbox.mjs";
+import { sendOutcome, threadMessages } from "./thread-message-send";
+import { useMountEffect } from "./hooks/useMountEffect";
 import { toast } from "./components/ui/sonner";
 import { LifecycleQuestions } from "./LifecyclePanel";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -60,9 +63,10 @@ import { normalizeThreadView } from "./thread-view.mjs";
 import { signalsHash } from "./signals.mjs";
 import { threadChangeLinks } from "./work-summary-text.mjs";
 import { isSessionExpired, keepExpiredDraft, takeExpiredDraft, SESSION_EXPIRED_MESSAGE } from "./session-expiry.mjs";
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import { Button } from "@/components/ui/button";
-import type { ThreadDetail } from "./thread-shapes";
+import type { ConversationMessage, ThreadDetail } from "./thread-shapes";
 import type { UndeliveredMessage } from "./api";
 import { PrototypePanel } from "./PrototypePanel";
 import {
@@ -99,6 +103,7 @@ export function Detail({
   onCreateChild,
   onSend,
   onMessage,
+  onResend,
   onRetryMessage,
   onOpenRecord,
   navigationNodes,
@@ -116,26 +121,17 @@ export function Detail({
     title: string;
     parentId: string | null;
     object: { kind: string; recordId: string } | null;
-    messages: {
-      id?: string;
-      authorId?: string;
-      author: string;
-      text: string;
-      at?: string;
-      sourceId?: string;
-      destinationId?: string;
-      deliveryId?: string;
-      attachments?: MessageAttachment[];
-      /** Stored in the thread, but Chief did not receive it: the command to resend. */
-      undelivered?: UndeliveredMessage;
-    }[];
+    messages: ConversationMessage[];
     handoff: string;
   };
   conversations: { id: string; title: string; parentId: string | null }[];
   onOpenThread: (id: string) => void;
   onCreateChild: (title: string, handoff: string) => Promise<void>;
   onSend: (destinationId: string, text: string) => Promise<void>;
-  onMessage: (text: string, attachmentIds: string[]) => Promise<void>;
+  /** Sends a message optimistically; null, sending nothing, while the conversation has one reserved. */
+  onMessage: (text: string, files: MessageAttachment[]) => Promise<ThreadDetail> | null;
+  /** Resends the conversation's unconfirmed message with its reserved operation. */
+  onResend: () => Promise<ThreadDetail> | null;
   /** Resends a stored message that Chief did not receive, with its original operation. */
   onRetryMessage: (message: UndeliveredMessage) => Promise<void>;
   onOpenRecord: (kind: string, id: string) => void;
@@ -201,6 +197,24 @@ export function Detail({
     useThreadViewState<View>(conversation.id, defaultView);
   // Files for this conversation's next message upload to the thread as they are attached.
   const files = useComposerAttachments({ threadId: thread.id }, conversation.id);
+  // The conversation's reserved message and its accepted messages show until the read holds their copy.
+  const outboxScope = reservationName(thread.id, conversation.id);
+  const outbox = useSyncExternalStore(
+    useCallback((listener: () => void) => threadMessages.subscribe(outboxScope, listener), [outboxScope]),
+    () => threadMessages.snapshot(outboxScope),
+  );
+  const bubbles = pendingBubbles(outbox, conversation.messages, currentUserId);
+  // A refused message's text and files go back to the field, also when it was refused while elsewhere.
+  useMountEffect(() => {
+    const restore = () => {
+      const returned = threadMessages.takeReturned(outboxScope);
+      if (!returned) return;
+      setDraft(current => joinDrafts(returned.text, current));
+      files.restore(returned.attachments);
+    };
+    restore();
+    return threadMessages.subscribe(outboxScope, restore);
+  });
   // Stopping needs `execute` (as accepting a preview needs `approve`); without it, Send stays Send.
   // Moving work with an empty draft turns Send into Stop only in the thread's own conversation,
   // where typed text steers the delivery agent; discussions and documents send to Chief and keep
@@ -322,26 +336,45 @@ export function Detail({
     catch(error){ if(isSessionExpired(error)){setSessionExpired(true);setError("");} else setError(userMessage(error)); }
     finally{ setPending(false); }
   }
-  async function act(action: string, next?: View) {
-    if(pending)return;
-    setPending(true);setSessionExpired(false);
-    try {
-      if(action === "message") await onMessage(draft, files.ids);
-      else {
-        const commit = currentPrototype?.commit;
-        if(action === "revise" && !commit)throw new Error("This preview is unavailable for revision. Select another version.");
-        await command(action === "revise" ? "feedback" : action, action === "revise" ? {text:draft,commit} : {text:draft});
-      }
-      if(action === "message"){setDraft("");files.clear();}
-      setError("");if(next)setView(next);
-    } catch(error){
-      if(isSessionExpired(error)){
-        // The sign-in screen replaces this page; keep the message so it is restored after sign-in.
-        if(action==="message")keepExpiredDraft(sessionStorage,apiSession()?.user.id,conversation.id,draft);
-        setSessionExpired(true);setError("");
-      }else setError(userMessage(error));
-    }finally{setPending(false);}
+  // The field as typed now, for a failure that arrives after the person typed again.
+  const latestDraft = useRef(draft);
+  latestDraft.current = draft;
+  function failed(error: unknown, sentText: string) {
+    if (isSessionExpired(error)) {
+      // The sign-in screen replaces this page; keep the message, and what was typed since, for after sign-in.
+      keepExpiredDraft(sessionStorage, apiSession()?.user.id, conversation.id, joinDrafts(sentText, latestDraft.current));
+      setSessionExpired(true);
+      setError("");
+    }
+    // A message the server did not confirm says so once, inline under it, with Retry.
+    else if (sendOutcome(error) !== "unconfirmed") setError(userMessage(error));
   }
+  // The message joins the list and the field empties in the same commit; the server answers later.
+  function send() {
+    const text = draft;
+    const sent = onMessage(text, files.uploaded);
+    if (!sent) return;
+    flushSync(() => {
+      setDraft("");
+      files.clear();
+      setSessionExpired(false);
+    });
+    const scroller = scrollRef.current;
+    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    // An earlier error clears when a send succeeds, not at the click: sonner dismisses on the
+    // next frame, so a dismissal at the click could hide a fast refusal's toast.
+    sent.then(() => setError(""), error => failed(error, text.trim()));
+  }
+  function resend() {
+    const sentText = outbox.reserved?.value.payload.text ?? "";
+    onResend()?.then(() => setError(""), error => failed(error, sentText));
+  }
+  // A pending message reads as its stored copy will: the author's name, mentions marked.
+  const ownName = thread.members.find(member => member.id === currentUserId)?.name ?? apiSession()?.user.name ?? "You";
+  const mentionText = (text: string) => mentionSegments(text, thread.members).map(
+    (part: { text: string; mention: boolean }, partIndex: number) =>
+      part.mention ? <span className="member-mention" key={partIndex}>{part.text}</span> : part.text,
+  );
   const transcript = displayedConversation.messages
     .map((m) => {
       const source = m.sourceId
@@ -507,19 +540,7 @@ export function Detail({
                     {m.assistant ? (
                       <MarkdownView compact frontmatter={false} content={m.text} />
                     ) : (
-                      mentionSegments(m.text, thread.members).map(
-                        (
-                          part: { text: string; mention: boolean },
-                          partIndex: number,
-                        ) =>
-                          part.mention ? (
-                            <span className="member-mention" key={partIndex}>
-                              {part.text}
-                            </span>
-                          ) : (
-                            part.text
-                          ),
-                      )
+                      mentionText(m.text)
                     )}
                     <ArtifactMessageLinks
                       files={m.files || []}
@@ -528,10 +549,7 @@ export function Detail({
                     </> : undefined}
                   </MessageBubble>
                   {m.undelivered && (
-                    <p className="message-undelivered" role="status">
-                      Chief has not received this message.
-                      <Button variant="outline" size="sm" disabled={pending} onClick={() => void retry(m.undelivered!)}>Retry</Button>
-                    </p>
+                    <RetryRow sentence="Chief has not received this message." disabled={pending} onRetry={() => void retry(m.undelivered!)} />
                   )}
                   </Fragment>
                 ),
@@ -539,6 +557,21 @@ export function Detail({
               {startImagesAt(displayedConversation.messages.length)}
               {previewsAt(displayedConversation.messages.length)}
               {screenshotsAt(displayedConversation.messages.length)}
+              {bubbles.map((message, index) => (
+                <Fragment key={`pending:${message.operationId}`}>
+                  <MessageBubble
+                    showAuthor={!sameMessageAuthor(index ? { author: ownName } : displayedConversation.messages.at(-1), { author: ownName })}
+                    author={ownName}
+                    outgoing
+                    attachments={message.attachments.length ? <MessageAttachments files={message.attachments} /> : undefined}
+                  >
+                    {message.text ? mentionText(message.text) : undefined}
+                  </MessageBubble>
+                  {message.state === "unconfirmed" && (
+                    <RetryRow sentence="Studio has not confirmed this message." disabled={outbox.sending} onRetry={resend} />
+                  )}
+                </Fragment>
+              ))}
               <TeamWorkSummary projectId={thread.projectId} work={thread.teamWork} proposals={thread.knowledgeProposals} members={thread.members} actions={workActions} />
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               </PageContent>
@@ -550,7 +583,8 @@ export function Detail({
               onFiles={files.attach}
               attachments={<ComposerAttachments items={files.items} onRemove={files.remove} />}
               canSubmitEmpty={files.items.length > 0 && files.canSend(draft)}
-              submitDisabled={files.busy}
+              submitDisabled={files.busy || !!outbox.reserved}
+              submitLabel={outbox.sending ? "Sending…" : undefined}
               stopAction={stopSurface === "composer" ? {
                 disabled: workActions.stopping,
                 confirming: workActions.confirmingStop,
@@ -573,7 +607,7 @@ export function Detail({
               error={sessionExpired ? SESSION_EXPIRED_MESSAGE : undefined}
               label="Message the thread"
               textareaRef={composer}
-              onSubmit={() => void act("message")}
+              onSubmit={send}
               disabled={pending}
               textareaProps={{
                 role: "combobox",
@@ -826,5 +860,18 @@ export function Detail({
         </Panel>
       </ReorderablePanels>
     </article>
+  );
+}
+
+/** A sent message with what the person typed since, as one draft. */
+const joinDrafts = (...texts: string[]) => texts.filter(text => text.trim()).join("\n\n");
+
+/** Under a message whose delivery is not settled: why, and Retry. */
+function RetryRow({ sentence, disabled, onRetry }: { sentence: string; disabled: boolean; onRetry: () => void }) {
+  return (
+    <p className="message-undelivered" role="status">
+      {sentence}
+      <Button variant="outline" size="sm" disabled={disabled} onClick={onRetry}>Retry</Button>
+    </p>
   );
 }

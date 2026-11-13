@@ -22,6 +22,8 @@ export interface ThreadMessage {
   author: string;
   text: string;
   at: string;
+  /** The operation ID of the command that stored it: how a sender knows its own message. */
+  operationId?: string;
   sourceId?: string;
   destinationId?: string;
   deliveryId?: string;

@@ -112,9 +112,10 @@ pub enum AppError {
     Internal(#[from] anyhow::Error),
 }
 
-impl IntoResponse for AppError {
-    fn into_response(self) -> Response {
-        let (status, message) = match &self {
+impl AppError {
+    /// The status and JSON body this error answers with.
+    pub fn answer(&self) -> (StatusCode, serde_json::Value) {
+        let (status, message) = match self {
             Self::LoginExpired => (StatusCode::CONFLICT, self.to_string()),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, self.to_string()),
             Self::ReauthenticationRequired => (StatusCode::FORBIDDEN, self.to_string()),
@@ -165,7 +166,7 @@ impl IntoResponse for AppError {
             body["code"] = json!("hosted_provider_transport_not_configured");
             body["retryable"] = json!(false);
         }
-        if let Self::ConflictWithRecovery { recovery, .. } = &self {
+        if let Self::ConflictWithRecovery { recovery, .. } = self {
             body["recovery"] = json!(recovery);
         }
         if matches!(self, Self::ReauthenticationRequired) {
@@ -188,6 +189,13 @@ impl IntoResponse for AppError {
         if matches!(self, Self::WorkspaceStartFailed(_)) {
             body["code"] = json!("workspace_start_failed");
         }
+        (status, body)
+    }
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        let (status, body) = self.answer();
         (status, Json(body)).into_response()
     }
 }

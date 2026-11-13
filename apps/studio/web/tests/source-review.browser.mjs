@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { toastWith } from './toasts.mjs';
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
@@ -11,7 +12,6 @@ page.setDefaultTimeout(10000);
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, value, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
-const toastWith = text => page.locator('[data-sonner-toast]').filter({ hasText: text });
 const painted = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
 const submitted = [], approvals = [], imports = [], rejections = [];
 const imported = {repositoryId:'repo-1',baseSha:'a'.repeat(40),commitSha:'b'.repeat(40),treeSha:'c'.repeat(40),diff:'Pinned dependency change'};
@@ -91,7 +91,7 @@ try {
   const uncertainMerge=page.getByRole('alert').filter({hasText:'Merge response was interrupted. Retry this approval.'});
   await uncertainMerge.waitFor();
   await painted();
-  assert.equal(await toastWith('Merge response was interrupted').count(),0,'an uncertain merge stays inline and does not toast');
+  assert.equal(await toastWith(page, 'Merge response was interrupted').count(),0,'an uncertain merge stays inline and does not toast');
   const goodRead=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/releases/changes')&&response.status()===200);
   await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
   await goodRead;
@@ -123,7 +123,7 @@ try {
   const uncertainReject=page.getByRole('alert').filter({hasText:'Reject response was interrupted. Retry this rejection.'});
   await uncertainReject.waitFor();
   await painted();
-  assert.equal(await toastWith('Reject response was interrupted').count(),0,'an uncertain rejection stays inline and does not toast');
+  assert.equal(await toastWith(page, 'Reject response was interrupted').count(),0,'an uncertain rejection stays inline and does not toast');
   await page.getByRole('button',{name:'Reject',exact:true}).click();
   await page.getByRole('button',{name:'Reject change',exact:true}).click();
   await page.getByLabel('Change review').getByText('Rejected',{exact:true}).waitFor();
@@ -144,9 +144,9 @@ try {
   const uncertainImport=page.getByRole('alert').filter({hasText:'Uncertain response; retry approval.'});
   await uncertainImport.waitFor();
   await painted();
-  assert.equal(await toastWith('Uncertain response').count(),0,'an uncertain import approval stays inline and does not toast');
+  assert.equal(await toastWith(page, 'Uncertain response').count(),0,'an uncertain import approval stays inline and does not toast');
   await approveImport.click();
-  await toastWith('Imported revision approved: '+imported.commitSha).waitFor();
+  await toastWith(page, 'Imported revision approved: '+imported.commitSha).waitFor();
   assert.equal(await uncertainImport.count(),0,'the retried import approval clears the uncertain outcome');
   assert.deepEqual(imports[0],imports[1],'uncertain import approval retains the reviewed tuple');
   assert.deepEqual({...imports[0],operationId:undefined},{operationId:undefined,repositoryId:imported.repositoryId,baseSha:imported.baseSha,commitSha:imported.commitSha,treeSha:imported.treeSha});

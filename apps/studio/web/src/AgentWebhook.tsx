@@ -7,8 +7,7 @@ import { ConfirmInline } from './components/ConfirmInline';
 import { StatusRegion } from './components/StatusRegion';
 import { deliveryStatus } from './webhook-status.mjs';
 import { removeAgentWebhook, saveAgentWebhook, type AgentWebhook as Webhook, type WebhookEvent } from './agent-connections';
-import { userMessage } from "./api-errors.mjs";
-import { toast } from './components/ui/sonner';
+import { runAction } from './run-action';
 
 const kinds: { value: WebhookEvent; label: string }[] = [
   { value: 'thread.updated', label: 'Delivery threads: questions, progress, results' },
@@ -29,11 +28,9 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
   const [error, setError] = useState('');
   const [removing, setRemoving] = useState(false);
 
-  /** As in AgentConnections: a button's failure toasts under its own `toastId`, which its success dismisses; without one it fails at the form. */
   async function act(operation: () => Promise<void>, toastId?: string) {
     setBusy(true); setError('');
-    try { await operation(); if (toastId) toast.dismiss(toastId); }
-    catch (failure) { if (toastId) toast.error(userMessage(failure), { id: toastId }); else setError(userMessage(failure)); }
+    try { await runAction(operation, { toastId, onFormError: setError }); }
     finally { setBusy(false); }
   }
   const toggle = (value: WebhookEvent) => setEvents(chosen => chosen.includes(value) ? chosen.filter(item => item !== value) : [...chosen, value]);

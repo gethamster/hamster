@@ -1,11 +1,11 @@
 // Synthetic transport only: no mailbox, account, model, or production service is contacted.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
+import { toastWith } from './toasts.mjs';
 const base = process.env.CONFIRMATION_PREVIEW || 'http://127.0.0.1:18764';
 assert.equal(new URL(base).hostname, '127.0.0.1');
 const browser = await chromium.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-const toastWith = (page, text) => page.locator('li[data-sonner-toast]').filter({ hasText: text });
 let actor = 'actor-a';
 let pending = true;
 let fail = false;

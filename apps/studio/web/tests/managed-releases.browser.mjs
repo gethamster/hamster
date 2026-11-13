@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { toastWith } from './toasts.mjs';
 
 const artifact=Buffer.from('fixture artifact');
 const digest=createHash('sha256').update(artifact).digest('hex');
@@ -18,9 +19,8 @@ page.setDefaultTimeout(10000);
 const errors=[];
 page.on('pageerror', error=>errors.push(error.message));
 const reply=(route,json,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
-const toastWith=text=>page.locator('[data-sonner-toast]').filter({hasText:text});
 const painted=()=>page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
-const savedToast=toastWith('Release settings saved.');
+const savedToast=toastWith(page, 'Release settings saved.');
 const id='a'.repeat(64), commit='b'.repeat(40);
 let configuration={mode:'disabled',revision:1,recipe:'release.json',platform:'linux/amd64',requiredChecks:['test'],source:{provider:'github',repositoryId:'example/app',branch:'main'}};
 let variablesChanged=false;
@@ -120,7 +120,7 @@ try{
  await saveRejection.waitFor();
  assert.equal(await page.getByRole('form',{name:'Build settings',exact:true}).getAttribute('aria-describedby'),await saveRejection.getAttribute('id'),'the rejected save is linked to its form');
  await painted();
- assert.equal(await toastWith('Release settings changed. Reload before saving.').count(),0,'a rejected save stays at the form and does not toast');
+ assert.equal(await toastWith(page, 'Release settings changed. Reload before saving.').count(),0,'a rejected save stays at the form and does not toast');
  assert.equal(configuration.recipe,'ci/release.json');
  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
  assert.equal(await page.getByLabel('Recipe',{exact:true}).inputValue(),'stale.json','refresh preserves an unsaved settings draft');
@@ -224,7 +224,7 @@ try{
  await failedPoll;
  await painted();
  assert.equal(await page.getByText('Release builds are temporarily unavailable.',{exact:true}).count(),0,'a failed poll over loaded builds shows nothing');
- assert.equal(await toastWith('Release builds are temporarily unavailable.').count(),0,'a failed poll over loaded builds does not toast');
+ assert.equal(await toastWith(page, 'Release builds are temporarily unavailable.').count(),0,'a failed poll over loaded builds does not toast');
  assert.equal(await page.getByRole('table',{name:'Build history',exact:true}).count(),1,'a failed poll keeps the loaded builds');
  const failedDetail=page.waitForResponse(response=>response.url().includes('/builds/')&&response.status()===503);
  await buildsRegion.getByRole('button',{name:/Merge remote-tracking branch/}).click();
@@ -236,7 +236,7 @@ try{
  await listReload;
  await painted();
  await buildsRegion.getByRole('button',{name:'Try again',exact:true}).click();
- await toastWith('Release builds are temporarily unavailable.').waitFor();
+ await toastWith(page, 'Release builds are temporarily unavailable.').waitFor();
  assert.equal(await page.getByRole('table',{name:'Build history',exact:true}).count(),1,'a failed Try again over loaded builds toasts and keeps them');
  buildsFailure=false;
  assert.deepEqual(errors,[]);

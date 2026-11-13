@@ -2,7 +2,6 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Shield } from 'lucide-react';
 import { isTransientError, request } from '@/api';
 import { Button } from '@/components/ui/button';
-import { toast } from '@/components/ui/sonner';
 import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PanelAddAction } from '@/components/PanelAddAction';
@@ -11,7 +10,7 @@ import { DetailRow } from '@/components/DetailRow';
 import { ConfirmInline } from '@/components/ConfirmInline';
 import { SettingsRow, SettingsStatus } from '@/components/SettingsSection';
 import { LoadingPulse } from '@/components/LoadingPulse';
-import { Choice, Field, FormActions, formClass, formValue } from './AdminControls';
+import { Choice, Field, FormActions, formClass, formValue, ADMIN_RELOAD_TOAST, reloadWarning } from './AdminControls';
 import { kindLabels, personLabel, permissions, type Access, type AccessPageProps, type Resource } from './admin-types';
 import { failedReadOutcome, userMessage } from "../api-errors.mjs";
 
@@ -58,8 +57,7 @@ export function useResourceAccess(base: string, resourceId: string) {
     } catch (failure) {
       if (version !== generation.current || !alive.current) return;
       // Try again runs with nothing loaded; a reload after a saved change runs with the grants on screen.
-      // `admin:reload`, as `mutate`'s organization reload: one change shows one warning.
-      if (failedReadOutcome(failure, { shown: !!access, started: true }) === 'toast') toast.warning('Changes saved, but the latest access could not be loaded. Refresh the page.', { id: 'admin:reload' });
+      if (failedReadOutcome(failure, { shown: !!access, started: true }) === 'toast') reloadWarning('access', ADMIN_RELOAD_TOAST);
       else { setAccess(null); setError(userMessage(failure, 'Access could not be loaded. Refresh the page.')); setRetryable(isTransientError(failure)); }
     }
   }
