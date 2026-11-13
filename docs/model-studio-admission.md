@@ -76,9 +76,12 @@ otherwise the earlier reservation keeps its call and stops holding bytes, and th
 one gets a fresh 110 seconds. Every permit, first or retry, can therefore be claimed
 for at least 60 seconds after it is issued (the time the broker contract promises), and
 the agent's retries while Studio or the broker is unavailable, which start within 45
-seconds of the first, hold one reservation and count one call, unless one reaches Studio
-more than 50 seconds after the first reservation. The cost: a caller that
-keeps re-sending a request it never sends pays one call per 110 seconds or less of hold, and a
+seconds of the first, hold one reservation and count one call, unless a retry's
+replacement runs, after it holds its locks, with 60 seconds (`CLAIM_FLOOR_SECONDS`) or
+less left on the earlier reservation: more than 50 seconds into the first reservation's
+110 (`UNCLAIMED_LIFETIME_SECONDS`), time spent waiting on a lock included. The cost: a
+caller that keeps re-sending a request it never lets be claimed pays one call per 110
+seconds or less of hold, and a
 reservation left behind by a wait-out that gave up holds its bytes for up to 110
 seconds. `permits.rs` asserts at compile time that the floor is at least 60 seconds
 and that the lifetime exceeds the agent's wait-out plus the floor. A
