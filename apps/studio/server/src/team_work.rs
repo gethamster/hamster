@@ -2290,18 +2290,25 @@ fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
 
 /// Keep the latest execution failure distinct from older agent progress or
 /// environment recovery notices. A later turn boundary makes an old error stale.
+/// The agent writes the event, and its `message` may be a provider's upstream text, so it
+/// is never shown: a failed model call with a reason Studio coded for a person shows that
+/// refusal's sentence, and any other failure a fixed line.
 fn observed_failure(history: &Value) -> Option<String> {
     for event in history["events"].as_array()?.iter().rev() {
         match event["type"].as_str() {
             Some("session.failed" | "turn.failed") => {
-                let message = event["data"]["message"].as_str()?.trim();
-                if message.is_empty() {
-                    return None;
-                }
-                return Some(format!(
-                    "Delivery execution failed: {}",
-                    message.chars().take(2000).collect::<String>()
-                ));
+                let data = &event["data"];
+                let refusal = matches!(
+                    data["code"].as_str(),
+                    Some("MODEL_CALL_FAILED" | "MODEL_SELECTION_FAILED")
+                )
+                .then(|| data["details"]["personFacingReason"].as_str())
+                .flatten()
+                .and_then(AppError::model_refusal);
+                return Some(match refusal {
+                    Some(refusal) => format!("Delivery execution failed: {refusal}"),
+                    None => "Delivery execution failed.".into(),
+                });
             }
             Some("turn.started" | "turn.completed" | "session.completed") => return None,
             _ => {}
@@ -2431,14 +2438,38 @@ mod tests {
     fn a_parked_failed_turn_is_failed_not_waiting_for_a_message() {
         let parked = json!({"events":[{"type":"message.received"},{"type":"turn.started"},{"type":"turn.failed"},{"type":"session.waiting"}]});
         assert_eq!(observed_lifecycle(&parked, 1), "failed");
-        let failure = json!({"events":[
-            {"type":"turn.failed","data":{"message":"The hosted model budget is exhausted."}},
-            {"type":"session.waiting"}
-        ]});
+        let failed = |data: Value| {
+            observed_failure(&json!({"events":[
+                {"type":"turn.failed","data":data},
+                {"type":"session.waiting"}
+            ]}))
+        };
+        // A provider's upstream text never becomes the thread's failure text.
         assert_eq!(
-            observed_failure(&failure).as_deref(),
-            Some("Delivery execution failed: The hosted model budget is exhausted.")
+            failed(json!({"code":"MODEL_CALL_FAILED",
+                "message":"Upstream 429 from api.provider.example: org-7f3a quota exceeded"}))
+            .as_deref(),
+            Some("Delivery execution failed.")
         );
+        // A reason Studio coded for a person reads as Studio's own sentence.
+        assert_eq!(
+            failed(
+                json!({"code":"MODEL_CALL_FAILED","message":"anything the agent wrote",
+                "details":{"personFacingReason":"instance_model_budget_used","retryable":false}})
+            )
+            .as_deref(),
+            Some(
+                "Delivery execution failed: This instance has used its model allowance for now. Try again later. If it keeps happening, ask your instance operator to raise it."
+            )
+        );
+        // Neither a reason nor a message, an unknown reason, or a reason on another failure.
+        for data in [
+            json!({}),
+            json!({"code":"MODEL_CALL_FAILED","details":{"personFacingReason":"unknown_reason"}}),
+            json!({"code":"TOOL_CALL_FAILED","details":{"personFacingReason":"instance_model_budget_used"}}),
+        ] {
+            assert_eq!(failed(data).as_deref(), Some("Delivery execution failed."));
+        }
         let resumed = json!({"events":[
             {"type":"turn.failed","data":{"message":"Old failure"}},
             {"type":"turn.started"}

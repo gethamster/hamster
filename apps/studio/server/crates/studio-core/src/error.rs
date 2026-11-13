@@ -104,6 +104,12 @@ pub enum AppError {
         "This instance has used its model allowance for now. Try again later. If it keeps happening, ask your instance operator to raise it."
     )]
     InstanceModelBudgetUsed,
+    /// One model call's input is above the per-call ceiling. Its input is the conversation's
+    /// history and the files of the message being sent; earlier files are named, not resent.
+    #[error(
+        "This message and the conversation before it are too large for one model call. Send it again with fewer or smaller files, or start a new conversation."
+    )]
+    ModelRequestTooLarge,
     /// A GitHub repository waits for its binder: work that can skip it does.
     #[error("{0}")]
     BinderWaiting(BinderWait),
@@ -155,8 +161,32 @@ impl AppError {
             Self::InstallationModelBudgetUsed => "installation_model_budget_used",
             Self::ConversationModelBudgetUsed => "conversation_model_budget_used",
             Self::InstanceModelBudgetUsed => "instance_model_budget_used",
+            Self::ModelRequestTooLarge => "model_request_too_large",
             _ => return None,
         })
+    }
+
+    /// Every model refusal a person can act on.
+    pub fn model_refusals() -> [Self; 10] {
+        [
+            Self::HostedModelNotEnrolled,
+            Self::ProviderNotSupportedOnHostedTransport,
+            Self::HostedProviderTransportNotConfigured,
+            Self::HostedModelNotTurnedOn,
+            Self::PlatformConnectionNotAdded,
+            Self::PlatformConnectionReselect,
+            Self::InstallationModelBudgetUsed,
+            Self::ConversationModelBudgetUsed,
+            Self::InstanceModelBudgetUsed,
+            Self::ModelRequestTooLarge,
+        ]
+    }
+
+    /// The model refusal Studio answers with `code`; its text is the sentence a person reads.
+    pub fn model_refusal(code: &str) -> Option<Self> {
+        Self::model_refusals()
+            .into_iter()
+            .find(|refusal| refusal.model_refusal_code() == Some(code))
     }
 
     /// The status and JSON body this error answers with.
@@ -183,7 +213,8 @@ impl AppError {
             | Self::PlatformConnectionReselect
             | Self::InstallationModelBudgetUsed
             | Self::ConversationModelBudgetUsed
-            | Self::InstanceModelBudgetUsed => (StatusCode::CONFLICT, self.to_string()),
+            | Self::InstanceModelBudgetUsed
+            | Self::ModelRequestTooLarge => (StatusCode::CONFLICT, self.to_string()),
             Self::BinderWaiting(_) | Self::MustLinkGitHub => {
                 (StatusCode::CONFLICT, self.to_string())
             }
