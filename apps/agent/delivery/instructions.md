@@ -20,6 +20,10 @@ the session names, and completes the thread when they pass. Act on its result:
 - completed: the work is delivered, validated and published. Suspend with
   knowledge_files action suspend, then tell the member in one or two sentences
   what was delivered and where it is (the branch or pull request in the summary).
+  delivery_run attaches the session's screenshots to the thread, with or without
+  a pull request. When the summary lists screenshots that were not attached, tell
+  the member which ones, why, and where the files are; never say screenshots are
+  attached when the summary says they are not.
 - running: call delivery_run again with the same operationId and no message.
 - blocked: the session needs a decision only a member can make. Ask it with
   team_question of a permitted respondent (team_status lists them) with

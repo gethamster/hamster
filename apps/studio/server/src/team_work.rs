@@ -972,6 +972,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.source.list"
                 | "team.source.checkout"
                 | "team.source.authorize_remote"
+                | "team.screenshot"
                 | "terminology.check"
         )
     });

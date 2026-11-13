@@ -52,6 +52,10 @@ const OUTPUT_TAIL: usize = 2000;
 const EARLIER: &str = "An earlier coding session worked on this thread and stopped. Any commits \
                        it made are in the checkouts: keep what serves the scope.";
 const SUMMARY_CHARS: usize = 4000;
+/// Most screenshots a thread shows for one sandbox generation (Studio's indexes 0 to 7).
+const SCREENSHOTS: usize = 8;
+/// The largest screenshot Studio stores.
+const SCREENSHOT_BYTES: usize = 1024 * 1024;
 
 /// Deliver this thread's accepted scope.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -115,6 +119,23 @@ struct Dependency {
     commit: String,
 }
 
+/// The half of a Before / After pair a screenshot shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Side {
+    Before,
+    After,
+}
+
+/// A screenshot the session captured, for the thread to show.
+#[derive(Debug, Clone, Deserialize)]
+struct Screenshot {
+    path: PathBuf,
+    caption: String,
+    #[serde(default)]
+    side: Option<Side>,
+}
+
 /// What the session wrote in `/sandbox/.coding/report.json`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,6 +152,9 @@ pub(crate) struct Report {
     repositories: Vec<Delivered>,
     #[serde(default)]
     checks: Vec<Check>,
+    /// Attached to the thread before completion, in this order.
+    #[serde(default)]
+    screenshots: Vec<Screenshot>,
 }
 
 impl Report {
@@ -155,6 +179,17 @@ impl Report {
                  and the command as a list of arguments."
                     .into(),
             );
+        }
+        if report.screenshots.len() > SCREENSHOTS
+            || report
+                .screenshots
+                .iter()
+                .any(|shot| !shot.path.is_absolute() || shot.caption.trim().is_empty())
+        {
+            return Err(format!(
+                "The report's screenshots must be at most {SCREENSHOTS}, each with an absolute \
+                 path and a caption."
+            ));
         }
         Ok(report)
     }
@@ -217,6 +252,8 @@ pub(crate) trait Effects: Send + Sync {
     /// Whether the passing runs are of the current revisions and every repository the work
     /// changed is published.
     async fn publishable(&self, runs: &[String]) -> anyhow::Result<()>;
+    /// Sends one screenshot to the thread (`team.screenshot`).
+    async fn attach(&self, arguments: Value) -> anyhow::Result<Value>;
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value>;
     /// Shows the thread's members where the delivery is. Never fails the delivery.
     async fn say(&self, progress: &str);
@@ -489,6 +526,35 @@ fn summary(report: &Report) -> String {
     } else {
         format!("{words}\n\n{places}")
     }
+}
+
+/// Sends the report's screenshots to the thread, in order, through the same path for every
+/// repository: Studio's own Git has no pull request to carry them, and on GitHub Studio
+/// adds the thread's screenshots to the pull request after completion. Returns one line
+/// for each screenshot that was not attached, with its file and why.
+async fn attach<E: Effects>(effects: &E, input: &Input, report: &Report) -> Vec<String> {
+    use base64::Engine;
+    let mut unattached = Vec::new();
+    for (index, shot) in report.screenshots.iter().enumerate() {
+        let sent = async {
+            let png = std::fs::read(&shot.path)
+                .with_context(|| format!("could not read {}", shot.path.display()))?;
+            ensure!(png.len() <= SCREENSHOT_BYTES, "it is larger than 1 MiB");
+            let mut arguments = json!({
+                "operationId": format!("{}:screenshot:{index}", input.operation_id),
+                "index": index, "kind": "image", "caption": shot.caption,
+                "data": base64::engine::general_purpose::STANDARD.encode(png)});
+            if let Some(side) = shot.side {
+                arguments["side"] = json!(side);
+            }
+            effects.attach(arguments).await
+        }
+        .await;
+        if let Err(error) = sent {
+            unattached.push(format!("- {}: {error:#}", shot.path.display()));
+        }
+    }
+    unattached
 }
 
 /// Asks the session to fix `problem`, or gives up after [`FIX_ROUNDS`]. `what` tells the
@@ -822,7 +888,20 @@ async fn after<E: Effects>(
         let problem = format!("The work cannot be completed yet: {error:#}.");
         return Ok(fix(effects, progress, "The work is not published yet", problem).await);
     }
-    let summary = summary(&report);
+    // Before completion: on GitHub, Studio adds the thread's screenshots to the pull request
+    // once the thread completes.
+    let unattached = attach(effects, input, &report).await;
+    let mut summary = summary(&report);
+    let mut next = "The delivery is complete and published. Suspend with knowledge_files action suspend, then tell the member what was delivered in one or two sentences.".to_owned();
+    if !unattached.is_empty() {
+        summary.push_str(&format!(
+            "\n\nScreenshots that were not attached to the thread (the files stay in the sandbox):\n{}",
+            unattached.join("\n")
+        ));
+        next.push_str(
+            " Also tell them which screenshots were not attached, why, and where the files are.",
+        );
+    }
     let completion = effects
         .complete(
             json!({"operationId": format!("{}:complete", input.operation_id),
@@ -830,8 +909,7 @@ async fn after<E: Effects>(
         )
         .await;
     Ok(Step::Done(match completion {
-        Ok(_) => json!({"state":"completed","summary":summary,"validationRuns":runs,
-            "next":"The delivery is complete and published. Suspend with knowledge_files action suspend, then tell the member what was delivered in one or two sentences."}),
+        Ok(_) => json!({"state":"completed","summary":summary,"validationRuns":runs,"next":next}),
         Err(error) => failed(
             format!("The checks passed, but System refused the completion: {error:#}"),
             "Resolve what it names, then call delivery_run again with the same operationId.",
@@ -1059,6 +1137,10 @@ impl Effects for Sandbox {
         let (root, workspace) = crate::coding::sandbox_dirs();
         crate::validation::ensure_current(&root, &workspace, runs)?;
         crate::source_checkout::ensure_changes_published(&workspace).await
+    }
+
+    async fn attach(&self, arguments: Value) -> anyhow::Result<Value> {
+        self.client.execute("team.screenshot", arguments).await
     }
 
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value> {

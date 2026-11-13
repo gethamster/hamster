@@ -20,6 +20,8 @@ struct Fake {
     unrunnable: Mutex<VecDeque<&'static str>>,
     unpublished: Mutex<VecDeque<&'static str>>,
     refusal: Option<&'static str>,
+    /// What Studio answers `team.screenshot` with, instead of storing the image.
+    screenshot_refusal: Option<&'static str>,
     /// The member's connected harnesses; Claude and Codex when the test says nothing.
     subscriptions: Option<Vec<Harness>>,
     progress: Mutex<Progress>,
@@ -166,6 +168,21 @@ impl Effects for Fake {
         match self.unpublished.lock().unwrap().pop_front() {
             Some(problem) => anyhow::bail!(problem),
             None => Ok(()),
+        }
+    }
+
+    async fn attach(&self, arguments: Value) -> anyhow::Result<Value> {
+        self.log(format!(
+            "attach:{}:{}:{}:{}:{}",
+            arguments["operationId"].as_str().unwrap(),
+            arguments["index"],
+            arguments["caption"].as_str().unwrap(),
+            arguments["side"].as_str().unwrap_or("-"),
+            arguments["data"].as_str().unwrap()
+        ));
+        match self.screenshot_refusal {
+            Some(refusal) => anyhow::bail!(refusal),
+            None => Ok(json!({"screenshot":{"index":arguments["index"]}})),
         }
     }
 
@@ -1179,5 +1196,168 @@ fn the_guide_is_written_where_the_task_names_it() {
         "never a command you wrote only so that it passes",
     ] {
         assert!(GUIDE.contains(needle), "{needle}");
+    }
+}
+
+/// A delivered report listing a Before / After pair the session saved in `dir`, for a
+/// repository with `pull_request` (none on Studio's own Git).
+fn with_screenshots(dir: &Path, pull_request: Option<&str>) -> Result<Report, String> {
+    for (name, fill) in [("before.png", 1u8), ("after.png", 2)] {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.resize(64, fill);
+        std::fs::write(dir.join(name), png).unwrap();
+    }
+    Report::parse(
+        &json!({"status":"delivered","summary":"The GitHub App buttons use the shared Button.",
+            "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4",
+                "commit":"149fbd3f1d61d3a722f6","pullRequest":pull_request}],
+            "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}],
+            "screenshots":[
+                {"path":dir.join("before.png"),"caption":"Install on GitHub reads as plain text","side":"before"},
+                {"path":dir.join("after.png"),"caption":"Both actions are buttons","side":"after"}]})
+        .to_string(),
+    )
+}
+
+fn png_data(fill: u8) -> String {
+    use base64::Engine;
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(64, fill);
+    base64::engine::general_purpose::STANDARD.encode(png)
+}
+
+#[tokio::test]
+async fn the_sessions_screenshots_reach_the_thread_without_a_pull_request() {
+    // Foundry, 12 November 2026, thread 78749e9f: a repository on Studio's own Git has no
+    // pull request, and the Before / After screenshots the session captured were lost.
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![with_screenshots(dir.path(), None)])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the buttons.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls: Vec<String> = fake
+        .calls()
+        .into_iter()
+        .filter(|call| call.starts_with("attach:") || call.starts_with("complete:"))
+        .collect();
+    assert_eq!(
+        calls[..2],
+        [
+            format!(
+                "attach:round-1:screenshot:0:0:Install on GitHub reads as plain text:before:{}",
+                png_data(1)
+            ),
+            format!(
+                "attach:round-1:screenshot:1:1:Both actions are buttons:after:{}",
+                png_data(2)
+            ),
+        ],
+        "both images, in order, with their captions and sides"
+    );
+    assert!(
+        calls[2].starts_with("complete:"),
+        "attached before completion: {calls:?}"
+    );
+    let summary = result["summary"].as_str().unwrap();
+    assert!(!summary.contains("not attached"), "{summary}");
+}
+
+#[tokio::test]
+async fn the_same_screenshots_reach_the_thread_of_a_github_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![with_screenshots(
+        dir.path(),
+        Some("https://github.com/gethamster/oss-system/pull/7"),
+    )])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the buttons.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(
+        fake.count("attach:round-1:screenshot:"),
+        2,
+        "{:?}",
+        fake.calls()
+    );
+    // The summary names the pull request, which Studio adds the thread's screenshots to.
+    assert!(
+        result["summary"]
+            .as_str()
+            .unwrap()
+            .contains("pull request https://github.com/gethamster/oss-system/pull/7")
+    );
+}
+
+#[tokio::test]
+async fn a_screenshot_that_is_not_attached_is_reported_with_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = with_screenshots(dir.path(), None);
+    std::fs::remove_file(dir.path().join("after.png")).unwrap();
+    let fake = Fake {
+        offered: one_repository(),
+        screenshot_refusal: Some("Send a PNG image."),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![report])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the buttons.")), LONG)
+        .await
+        .unwrap();
+    // A screenshot is not validation: the delivery still completes, and says what is missing.
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("complete:"), 1);
+    let summary = result["summary"].as_str().unwrap();
+    let before = dir.path().join("before.png");
+    let after = dir.path().join("after.png");
+    for needle in [
+        "Screenshots that were not attached to the thread (the files stay in the sandbox):"
+            .to_owned(),
+        format!("- {}: Send a PNG image.", before.display()),
+        format!("- {}: could not read {}", after.display(), after.display()),
+    ] {
+        assert!(summary.contains(&needle), "{needle}\n{summary}");
+    }
+    assert!(
+        result["next"]
+            .as_str()
+            .unwrap()
+            .contains("which screenshots were not attached, why, and where the files are"),
+        "{result}"
+    );
+}
+
+#[test]
+fn a_report_names_each_screenshot_by_absolute_path_with_a_caption() {
+    let report = |screenshots: Value| {
+        Report::parse(
+            &json!({"status":"delivered","summary":"Done.",
+                "checks":[{"directory":"/sandbox/app","argv":["npm","test"]}],
+                "screenshots":screenshots})
+            .to_string(),
+        )
+    };
+    let shot = json!({"path":"/sandbox/.coding/screenshots/after.png","caption":"After"});
+    assert!(report(json!([shot])).is_ok());
+    for refused in [
+        json!([{"path":"after.png","caption":"After"}]),
+        json!([{"path":"/sandbox/.coding/screenshots/after.png","caption":" "}]),
+        json!(vec![shot; 9]),
+    ] {
+        let error = report(refused.clone()).unwrap_err();
+        assert!(error.contains("screenshots"), "{refused}: {error}");
     }
 }

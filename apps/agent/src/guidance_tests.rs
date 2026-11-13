@@ -131,6 +131,32 @@ fn delivery_has_no_walkthrough_or_preview_step() {
 }
 
 #[test]
+fn captured_screenshots_go_to_the_thread_with_or_without_a_pull_request() {
+    // Foundry, 12 November 2026, thread 78749e9f: the coding session captured Before and
+    // After screenshots of a change to a repository on Studio's own Git, then wrote "there
+    // is no pull request and they are not attached". Its guide named no way to hand them
+    // over, so the thread showed none.
+    let session = flat("delivery/session.md");
+    for needle in [
+        "list it in the report's `screenshots`",
+        "System attaches them to the thread",
+        "whether or not the repository has pull requests",
+        "Never leave a screenshot you captured out of the report because there is no pull request",
+        "\"side\": \"before\"",
+    ] {
+        assert!(session.contains(needle), "{needle}");
+    }
+    for skip in ["not attached", "skip the screenshots", "only on GitHub"] {
+        assert!(!session.contains(skip), "{skip}");
+    }
+    let instructions = flat("delivery/instructions.md");
+    assert!(
+        instructions.contains("screenshots that were not attached"),
+        "the minion says plainly which screenshots did not reach the thread"
+    );
+}
+
+#[test]
 fn the_minion_delivers_through_delivery_run_and_the_session_gets_the_rules_of_the_work() {
     // Foundry, 12 November 2026: a thread that cherry-picked one prepared commit took 26
     // model calls and 823,000 input tokens. 18 of the calls were the minion's own shell:
