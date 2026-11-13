@@ -854,7 +854,7 @@ function cells({ threadId, haveWorking, live }) {
       { state: 'inline', expectText: /Retired[\s\S]*Retired by/ },
     ] },
     { variant: 'capture', kind: 'capture', tool: 'capture', args: {}, states: [
-      ...(haveWorking ? [{ state: 'working', result: 'capture-working', expectText: /drafting/i }] : []),
+      ...(haveWorking ? [{ state: 'working', result: 'capture-working', expectText: /Chief is working on it/, modelContext: / is working\. / }] : []),
       ...(live ? [{ state: 'completed', expectText: /waiting for a person to review/, modelContext: /completed/ }] : []),
       { state: 'input-required', result: 'capture-input-required.shaped', expectText: /Keep both/, modelContext: /<untrusted>.*<\/untrusted>/s },
       { state: 'failed', result: 'capture-failed.shaped', expectText: /Change the wording to capture again/ },

@@ -750,7 +750,7 @@ A member connects their own coding subscription in this chat first: ask which on
 (Claude, Codex or Cursor), start the sign-in with these paths and send `authorizationUrl`.
 What comes next depends on the returned fields, not on the provider. When `userCode` is
 returned, send it in the same message and tell the person to enter it on that page. When
-`codeEntry` is true, the page shows a short code that the person pastes back: ask for it with
+`codeEntry` is true, the page shows a code that the person pastes back: ask for it with
 an ordinary text input box in the same message as the link, or in plain text if your client
 cannot show input boxes. Do not use a masked, password or secret input: you must read the
 code to submit it. When `codeEntry` is false, do not ask for a code and do not call

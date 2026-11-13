@@ -541,7 +541,7 @@ test("get_guidance explains why each item applies and flags gaps", () => {
   assert.deepEqual(card.gaps, ["scopes/billing.md is missing."]);
   assert.equal(cardModel("guidance", ok({ applicableDecisions: [], method: [], selection: { complete: true, unresolved: [] } })).complete, true);
   assert.equal(whyText({ why: [{ kind: "link", path: [{ from: "a", rel: "constrained_by", to: "b" }] }] }), "Required by a linked decision");
-  assert.equal(whyText({ why: [{ kind: "unscopedRelevant", score: 2, detail: "Accepted guidance without applies_to scope that matches the request text." }] }), "Matches the request");
+  assert.equal(whyText({ why: [{ kind: "unscopedRelevant", score: 2, detail: "Accepted guidance without applies_to scope that matches the request text." }] }), "Related to what you asked about");
   assert.equal(whyText({}), "");
 });
 
