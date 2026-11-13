@@ -34,8 +34,7 @@ async fn phase(pool: &PgPool, thread: Uuid) -> anyhow::Result<(String, Option<St
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
-async fn postgres_silent_thread_is_recovered_or_stopped() -> anyhow::Result<()>
-{
+async fn postgres_silent_thread_is_recovered_or_stopped() -> anyhow::Result<()> {
     let url = std::env::var("TEST_DATABASE_URL")?;
     let _environment = crate::integrations::conversations::fake_harness::Environment::capture();
     // SAFETY: this ignored contract test runs alone in its own process invocation.
@@ -44,6 +43,11 @@ async fn postgres_silent_thread_is_recovered_or_stopped() -> anyhow::Result<()>
         std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1");
         std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
         std::env::set_var("STUDIO_SANDBOX_ACCESS_URL", "http://127.0.0.1:1");
+        // A re-commit of a stored checkpoint reads no part; storage is only configured.
+        std::env::set_var("SYSTEM_KNOWLEDGE_S3_ENDPOINT", "http://127.0.0.1:1");
+        std::env::set_var("SYSTEM_KNOWLEDGE_S3_BUCKET", "stall");
+        std::env::set_var("SYSTEM_KNOWLEDGE_S3_ACCESS_KEY", "stall");
+        std::env::set_var("SYSTEM_KNOWLEDGE_S3_SECRET_KEY", "stall");
     }
     let scratch = studio_db::test_util::TestSchema::create("team_stall", 4).await?;
     let pool = scratch.pool();
@@ -80,7 +84,8 @@ async fn postgres_silent_thread_is_recovered_or_stopped() -> anyhow::Result<()>
             .bind(grant).bind(actor).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
         tx.commit().await?;
         silent_turns(&state, &pool, (org, project, actor, grant)).await?;
-        hung_turns(&state, &pool, (org, project, actor, grant)).await
+        hung_turns(&state, &pool, (org, project, actor, grant)).await?;
+        unchanged_reports(&state, &pool, (org, project, actor, grant)).await
     }
     .await;
     scratch.drop().await?;
@@ -184,6 +189,100 @@ async fn restarted(pool: &PgPool, thread: Uuid, reason: &str, hours: i32) -> any
         sqlx::query("INSERT INTO team_delivery_recoveries(thread_id,generation,lost_generation,sandbox_id,restarted,lost_reason,lost_at,capture_bound_seconds,within_bound) VALUES($1,$2,$2-1,'stall',true,$3,now()-make_interval(hours=>$4),120,false)")
             .bind(thread).bind(generation).bind(reason).bind(hours).execute(pool).await?;
     }
+    Ok(())
+}
+
+/// A coding process that is alive but prints nothing and changes no file keeps
+/// reporting `running` once a minute, and the runtime re-commits its unchanged
+/// checkpoint, while the minion's `delivery_run` returns `running`. None of these is
+/// progress: the thread is silent for the stall watchdog and idle for the backstop.
+/// Output that grows, or code that changes back to an earlier checkpoint, is progress.
+async fn unchanged_reports(
+    state: &AppState,
+    pool: &PgPool,
+    ids: (Uuid, Uuid, Uuid, Uuid),
+) -> anyhow::Result<()> {
+    let (earlier, latest) = ("e".repeat(64), "f".repeat(64));
+    let mut threads = Vec::new();
+    for (grown, returned) in [(false, false), (true, false), (false, true)] {
+        let (thread, conversation) = running(pool, ids, 300).await?;
+        let (id, sandbox): (Uuid, String) =
+            sqlx::query_as("SELECT id,sandbox_id FROM team_delivery_bindings WHERE thread_id=$1")
+                .bind(thread)
+                .fetch_one(pool)
+                .await?;
+        let (org, _, actor, grant) = ids;
+        let binding = Binding {
+            id,
+            thread,
+            conversation,
+            org,
+            actor,
+            grant,
+            generation: 1,
+            sandbox_id: sandbox.clone(),
+            sandbox_name: sandbox.clone(),
+        };
+        // Two checkpoints of generation 1, both five hours old; `latest` is the newer.
+        for (digest, minutes) in [(&earlier, 301), (&latest, 300)] {
+            sqlx::query("INSERT INTO team_code_checkpoints(id,thread_id,digest,size,parts,generation,sandbox_id,repositories,created_at,progressed_at) VALUES($1,$2,$3,1,1,1,$4,'[]',now()-make_interval(mins=>$5),now()-make_interval(mins=>$5))")
+                .bind(Uuid::new_v4()).bind(thread).bind(digest).bind(&sandbox).bind(minutes)
+                .execute(pool).await?;
+        }
+        // What the agent's capture watcher sends for a live process (`coding_report`).
+        let report = |bytes: i64| {
+            json!({"attemptId":"att-silent","harness":"codex","nativeSessionId":"s-silent",
+                "turn":1,"state":"running","generation":1,"exitCode":null,"cancelled":false,
+                "outputBytes":bytes})
+        };
+        let mut tx = pool.begin().await?;
+        record_coding(&mut tx, &binding, &report(120)).await?;
+        tx.commit().await?;
+        // Five hours pass. The process stays alive.
+        sqlx::query("UPDATE team_coding_attempts SET updated_at=now()-interval '5 hours',progressed_at=now()-interval '5 hours' WHERE thread_id=$1")
+            .bind(thread).execute(pool).await?;
+        // The next minute's reports: the same process, and a checkpoint commit.
+        let mut tx = pool.begin().await?;
+        record_coding(&mut tx, &binding, &report(if grown { 480 } else { 120 })).await?;
+        tx.commit().await?;
+        let digest = if returned { &earlier } else { &latest };
+        crate::team_work::code_checkpoint::save(
+            state,
+            &binding,
+            &json!({"action":"commit","generation":1,"digest":digest,"size":1,"count":1,"repositories":[]}),
+        )
+        .await?;
+        // The minion's `delivery_run` call just returned `running` and was copied: an
+        // event that waited on the session, not progress of it.
+        sqlx::query("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id) VALUES($1,1,'minion-session')")
+            .bind(conversation).execute(pool).await?;
+        sqlx::query("INSERT INTO conversation_events(conversation_id,generation,harness_index,event,recorded_at) VALUES($1,1,0,'{\"type\":\"tool.result\"}',now()-interval '1 minute')")
+            .bind(conversation).execute(pool).await?;
+        threads.push((thread, conversation));
+    }
+    let [(silent, quiet), (grown, talking), (returned, restored)] = threads[..] else {
+        unreachable!()
+    };
+    assert!(
+        stall::silent(state, silent, quiet).await?,
+        "unchanged reports are not signs of work"
+    );
+    assert!(
+        !stall::silent(state, grown, talking).await?,
+        "grown output is work"
+    );
+    assert!(
+        !stall::silent(state, returned, restored).await?,
+        "code changed back to an earlier checkpoint is work"
+    );
+    while idle_one(state).await? {}
+    assert_eq!(
+        phase(pool, silent).await?.0,
+        "suspend_requested",
+        "the backstop releases a thread whose coding shows no progress"
+    );
+    assert_eq!(phase(pool, grown).await?.0, "active");
+    assert_eq!(phase(pool, returned).await?.0, "active");
     Ok(())
 }
 
