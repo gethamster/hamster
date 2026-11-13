@@ -1,0 +1,17 @@
+<!doctype html><html><body><div id="root" style="padding:32px;display:flex;gap:8px;align-items:flex-start"></div><script type="module">
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import '/src/index.css';
+import { initializeAppearance } from '/src/appearance.mjs';
+import { Toaster, toast } from '/src/components/ui/sonner.tsx';
+initializeAppearance(window, document);
+const showSuccess = () => toast.success('Link copied', { id: 'fixture:success' });
+const showError = () => toast.error('The ID could not be copied.', { id: 'fixture:error' });
+const showRetry = () => toast.error('Studio is temporarily unavailable (503). Try again in a few minutes.', { id: 'fixture:retry', duration: Infinity, closeButton: true, action: { label: 'Try again', onClick: showSuccess } });
+const button = (label, onClick) => React.createElement('button', { type: 'button', onClick }, label);
+createRoot(document.getElementById('root')).render(React.createElement(React.Fragment, null,
+  React.createElement(Toaster),
+  button('Show error', showError),
+  button('Show success', showSuccess),
+  button('Show retry', showRetry)));
+</script></body></html>
