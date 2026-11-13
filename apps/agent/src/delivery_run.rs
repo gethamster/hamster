@@ -1284,10 +1284,7 @@ impl Effects for Sandbox {
         [
             (Harness::Claude, snapshot("CLAUDE_CODE_OAUTH_TOKEN")),
             (Harness::Codex, snapshot("SYSTEM_CODEX_ACCESS_TOKEN")),
-            (
-                Harness::Cursor,
-                std::env::var("CURSOR_AUTH_TOKEN").is_ok_and(|token| !token.is_empty()),
-            ),
+            (Harness::Cursor, snapshot("CURSOR_AUTH_TOKEN")),
         ]
         .into_iter()
         .filter_map(|(harness, connected)| connected.then_some(harness))

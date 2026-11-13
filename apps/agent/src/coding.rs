@@ -647,13 +647,11 @@ impl Supervisor {
             "CLAUDE_CODE_OAUTH_TOKEN",
             "SYSTEM_CODEX_ACCESS_TOKEN",
             "CODEX_ACCOUNT_ID",
+            "CURSOR_AUTH_TOKEN",
         ] {
             if let Some(value) = crate::provider_environment::var(key)? {
                 command.env(key, value);
             }
-        }
-        if let Ok(value) = std::env::var("CURSOR_AUTH_TOKEN") {
-            command.env("CURSOR_AUTH_TOKEN", value);
         }
         command.envs(trace.iter().map(|(key, value)| (key, value)));
         Ok(command)
