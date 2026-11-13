@@ -435,6 +435,8 @@ export function ackOutcome(result) {
 const DELIVERY_PROBLEMS = {
   transport_unavailable: "Couldn't reach the delivery workspace",
   authority_or_session: "Needs a fresh session",
+  owner_lapsed: "Waiting for its starting member's access",
+  connection_ended: "The connection that started it ended",
   legacy_order_unverified: "Message order couldn't be verified",
   origin_revoked: "Its sender can no longer run this thread",
   superseded: "Replaced by a newer recovery notice",

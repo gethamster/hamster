@@ -360,6 +360,14 @@ test("show_thread reads team status, and the threads list", () => {
   assert.deepEqual(card.threads.map(row => [row.title, row.state, row.stage]), [["CSV export", "Working", ""]]);
 });
 
+test("a delivery blocked on its owner's state names that cause, not a session", () => {
+  const thread = cardModel("thread", ok({
+    threadId: DOC,
+    deliveries: [{ id: "d1", sequence: 1, state: "blocked", failureCode: "owner_lapsed" }, { id: "d2", sequence: 2, state: "blocked", failureCode: "connection_ended" }, { id: "d3", sequence: 3, state: "blocked", failureCode: "authority_or_session" }],
+  }));
+  assert.deepEqual(thread.deliveries.map(item => item.problem), ["Waiting for its starting member's access", "The connection that started it ended", "Needs a fresh session"]);
+});
+
 test("a delivered thread links its pull request and open preview, and never draws the result's image blocks", () => {
   const status = {
     threadId: DOC, title: "Green button", attention: { state: "Done" }, studioUrl: `${ORIGIN}/#thread=${DOC}`,

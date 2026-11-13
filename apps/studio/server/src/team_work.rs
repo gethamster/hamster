@@ -34,9 +34,9 @@ const SESSION_FAILED: &str = "session_failed";
 const NEXT_DELIVERY: &str = "SELECT d.id,d.text,d.thread_id,d.question_id,d.origin_actor_id,d.origin_grant_id,d.attempts,d.retry_after_attempt,d.next_attempt_at,w.grant_id,w.actor_id,w.conversation_id,w.org_id,w.project_id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id WHERE d.state='queued' AND d.next_attempt_at<=now() AND NOT EXISTS(SELECT 1 FROM team_deliveries prior WHERE prior.thread_id=d.thread_id AND prior.sequence<d.sequence AND prior.state NOT IN ('delivered','withdrawn')) ORDER BY d.next_attempt_at,d.sequence FOR UPDATE OF d SKIP LOCKED LIMIT 1";
 const DELIVERY_ATTEMPTS: i32 = 5;
 /// Undelivered deliveries `team.retry` sends again as they are: they spent their retry
-/// budget, or their authority or session needed the reconciliation a retry performs.
-const RETRYABLE: &str =
-    "(state='exhausted' OR (state='blocked' AND failure_code='authority_or_session'))";
+/// budget, their authority or session needed the reconciliation a retry performs, or their
+/// owner's access lapsed and a retry checks it again (`OwnerLapse::failure_code`).
+const RETRYABLE: &str = "(state='exhausted' OR (state='blocked' AND failure_code IN ('authority_or_session','owner_lapsed')))";
 /// Lifecycle states no delivery, answer or question moves work out of: failed work
 /// resumes only through `team.retry`; completed and stopped work never resumes. `ended`
 /// is the same set for a state already read. Code that treats one of these states on its
@@ -1746,25 +1746,33 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
             .to_std()
             .unwrap_or_default(),
     );
+    // Whether the owner's side refused, so a block names the owner's state.
+    let mut owner_refused = false;
     let result = async {
         let grant_id = row.get("grant_id");
-        let guard = agent_access::operation_guard(state, grant_id).await?;
-        let grant = agent_access::active_grant(state, grant_id, row.get("project_id")).await?;
-        let scoped = AppState {
-            authz: Arc::new(
-                state
-                    .authz
-                    .within_project(grant.org_id, grant.project_id, grant.id),
-            ),
-            ..state.clone()
-        };
-        authorize(&scoped, &grant, thread, "execute").await?;
-        if grant.actor_id != row.get::<Uuid, _>("actor_id")
-            || grant.org_id != row.get::<Uuid, _>("org_id")
-            || grant.project_id != row.get::<Uuid, _>("project_id")
-        {
-            return Err(AppError::Forbidden);
+        let owner = async {
+            let guard = agent_access::operation_guard(state, grant_id).await?;
+            let grant = agent_access::active_grant(state, grant_id, row.get("project_id")).await?;
+            let scoped = AppState {
+                authz: Arc::new(state.authz.within_project(
+                    grant.org_id,
+                    grant.project_id,
+                    grant.id,
+                )),
+                ..state.clone()
+            };
+            authorize(&scoped, &grant, thread, "execute").await?;
+            if grant.actor_id != row.get::<Uuid, _>("actor_id")
+                || grant.org_id != row.get::<Uuid, _>("org_id")
+                || grant.project_id != row.get::<Uuid, _>("project_id")
+            {
+                return Err(AppError::Forbidden);
+            }
+            Ok::<_, AppError>((guard, grant, scoped))
         }
+        .await;
+        owner_refused = owner.is_err();
+        let (guard, grant, scoped) = owner?;
         // Keep the collaborator's authority live through admission, just as for
         // the private session owner. Revocation must not race queued delivery.
         let origin_guard = if let Some(origin) = row.get::<Option<Uuid>, _>("origin_grant_id") {
@@ -1813,11 +1821,19 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
             | AppError::NotFound
             | AppError::AgentSessionEnded)
     ) {
-        sqlx::query("UPDATE team_deliveries SET state='blocked',attempts=attempts+1,failure_code='authority_or_session' WHERE id=$1")
+        // The owner's state, read as the owner check reads it, or the generic block when the
+        // owner's side holds (the sender's authority or the session refused).
+        let lapse = if owner_refused {
+            owner_lapse(state, row.get("grant_id"), thread).await?
+        } else {
+            None
+        };
+        sqlx::query("UPDATE team_deliveries SET state='blocked',attempts=attempts+1,failure_code=$2 WHERE id=$1")
             .bind(delivery)
+            .bind(lapse.map_or("authority_or_session", OwnerLapse::failure_code))
             .execute(&mut *tx)
             .await?;
-        sqlx::query(&format!("UPDATE team_work SET state='blocked',progress=$2,updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED}")).bind(thread).bind(AUTHORITY_BLOCKED).execute(&mut *tx).await?;
+        sqlx::query(&format!("UPDATE team_work SET state='blocked',progress=$2,updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED}")).bind(thread).bind(lapse.map_or(AUTHORITY_BLOCKED, OwnerLapse::sentence)).execute(&mut *tx).await?;
     } else if matches!(&result, Err(AppError::AgentUnreachable)) {
         hold_for_unreachable_agent(&mut tx, delivery).await?;
     } else {
@@ -1861,7 +1877,8 @@ async fn withdraw_if_stopped(
     Ok(())
 }
 
-/// Progress of work blocked on its authority or session: a member's `team.retry` reconciles it.
+/// Progress of work blocked on its authority or session for a cause other than its owner's
+/// state: a member's `team.retry` reconciles it.
 const AUTHORITY_BLOCKED: &str =
     "Continuation requires renewed authority or session reconciliation.";
 /// Progress of work whose starting connection ended for good (revoked, expired, or its home
@@ -1871,10 +1888,10 @@ pub(crate) const CONNECTION_ENDED: &str = "The connection that started this thre
 /// stays, but nothing it started runs until the account is active again.
 pub(crate) const OWNER_INACTIVE: &str = "The member who started this thread has an inactive account, so the thread cannot continue. Ask your instance operator to reactivate it.";
 /// Refusal for a thread whose starting member lost access it needs (membership, read, execute
-/// or their connection's coverage of the project). It is reached only for work that could
-/// otherwise proceed: once access is restored, work that was not blocked continues, and
-/// blocked or failed work waits for a member's `team.retry` (`record_owner_lapse`).
-pub(crate) const OWNER_ACCESS_LAPSED: &str = "The member who started this thread no longer has the access it needs, so the thread cannot continue. Once their access is restored, the thread continues, or a member who can run it retries it if it is blocked or failed.";
+/// or their connection's coverage of the project). Nothing the refused call sent is kept, and
+/// work blocked for it waits for a member's `team.retry` (`record_owner_lapse`), so it says
+/// only that the call can be made again once access is back.
+pub(crate) const OWNER_ACCESS_LAPSED: &str = "The member who started this thread no longer has the access it needs, so the thread cannot continue. Try again once their access is restored.";
 /// The owner check failed although the owner's connection, account and access all hold when
 /// read again: the identity provider refused the role check (temporary until it answers
 /// again, or persistent for an installation fault such as a rejected service credential or
@@ -1887,33 +1904,68 @@ const CONNECTION_LIVE: &str =
 /// What a member's retry sends the agent after its owner's access lapsed and came back.
 const LAPSE_CONTINUATION: &str = "System paused this thread's work because the access of the member who started it lapsed. A member retried it once access returned. Continue from where you stopped in this conversation's history; do not repeat steps you already finished.";
 
+/// Why a thread's owner cannot run it, as `owner_lapse` reads it. A caller's refusal and the
+/// reason stored on work it blocks both come from this one reading, so they always agree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OwnerLapse {
+    /// No connection comes back under its id: no retry can continue the thread.
+    Ended,
+    Inactive,
+    AccessLost,
+    /// The first check refused, yet every part holds on the second read.
+    Unconfirmed,
+}
+
+impl OwnerLapse {
+    /// What a person reads: the refusal of a call, and the progress of work it blocked.
+    fn sentence(self) -> &'static str {
+        match self {
+            Self::Ended => CONNECTION_ENDED,
+            Self::Inactive => OWNER_INACTIVE,
+            Self::AccessLost => OWNER_ACCESS_LAPSED,
+            Self::Unconfirmed => OWNER_UNCONFIRMED,
+        }
+    }
+
+    fn refusal(self) -> AppError {
+        match self {
+            Self::Unconfirmed => AppError::Unavailable(self.sentence().into()),
+            _ => AppError::Conflict(self.sentence().into()),
+        }
+    }
+
+    /// The failure code of a delivery it blocks: `owner_lapsed` is in `RETRYABLE`, as a
+    /// member's retry continues the work once the owner can run it; an ended connection
+    /// never can.
+    fn failure_code(self) -> &'static str {
+        match self {
+            Self::Ended => "connection_ended",
+            _ => "owner_lapsed",
+        }
+    }
+}
+
 /// Records why running work just blocked because its owner's access lapsed, in the
-/// transaction that blocked it, as dispatch records an authority block. While the owner's
-/// connection can come back (a member restored, a role or project coverage given back),
-/// a continuation blocked on its authority waits for a member's `team.retry`, which
-/// checks that access again. A connection that ended for good gets the reason alone.
+/// transaction that blocked it. While the owner's connection can come back (an account
+/// reactivated, a member restored, a role or project coverage given back), a continuation
+/// blocked on the lapse waits for a member's `team.retry`, which checks that access again.
+/// A connection that ended for good gets the reason alone.
 async fn record_owner_lapse(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
+    lapse: OwnerLapse,
 ) -> AppResult<()> {
-    let ended: bool = sqlx::query_scalar(&format!("SELECT NOT EXISTS(SELECT 1 FROM team_work w JOIN agent_connections c ON c.id=w.grant_id JOIN projects p ON p.id=c.project_id WHERE w.thread_id=$1 AND {CONNECTION_LIVE})"))
-        .bind(thread)
-        .fetch_one(&mut **tx)
-        .await?;
     sqlx::query("UPDATE team_work SET progress=$2 WHERE thread_id=$1")
         .bind(thread)
-        .bind(if ended {
-            CONNECTION_ENDED
-        } else {
-            AUTHORITY_BLOCKED
-        })
+        .bind(lapse.sentence())
         .execute(&mut **tx)
         .await?;
-    if !ended {
-        sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,state,failure_code) VALUES($1,$2,$3,'blocked','authority_or_session')")
+    if lapse != OwnerLapse::Ended {
+        sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,state,failure_code) VALUES($1,$2,$3,'blocked',$4)")
             .bind(Uuid::new_v4())
             .bind(thread)
             .bind(LAPSE_CONTINUATION)
+            .bind(lapse.failure_code())
             .execute(&mut **tx)
             .await?;
     }
@@ -1938,12 +1990,15 @@ async fn owner_can_run(state: &AppState, grant: Uuid, thread: Uuid) -> AppResult
     Err(match refused {
         // A store or server failure refuses nobody's access; it stays what it is.
         error @ (AppError::Database(_) | AppError::Internal(_)) => error,
-        _ => owner_refusal(state, grant, thread).await?,
+        _ => owner_lapse(state, grant, thread)
+            .await?
+            .map_or(AppError::NotFound, OwnerLapse::refusal),
     })
 }
 
 /// Why the owner check refused, read again from the owner's connection, account and access.
-async fn owner_refusal(state: &AppState, grant: Uuid, thread: Uuid) -> AppResult<AppError> {
+/// `None` when the thread itself went away meanwhile.
+async fn owner_lapse(state: &AppState, grant: Uuid, thread: Uuid) -> AppResult<Option<OwnerLapse>> {
     // `smoke`: a smoke identity, which signs in only while smoke mode is on (`connection`).
     let row: Option<(bool, bool, bool, Uuid, Uuid, Option<Uuid>)> = sqlx::query_as(&format!("SELECT {CONNECTION_LIVE},u.active,COALESCE(u.google_subject LIKE 'smoke:%',false),c.actor_id,c.org_id,(SELECT project_id FROM resources WHERE id=$2 AND kind='thread') FROM agent_connections c JOIN projects p ON p.id=c.project_id JOIN users u ON u.id=c.actor_id WHERE c.id=$1"))
         .bind(grant)
@@ -1951,17 +2006,16 @@ async fn owner_refusal(state: &AppState, grant: Uuid, thread: Uuid) -> AppResult
         .fetch_optional(&state.pool)
         .await?;
     let Some((live, active, smoke, actor, org, project)) = row else {
-        return Ok(AppError::Conflict(CONNECTION_ENDED.into()));
+        return Ok(Some(OwnerLapse::Ended));
     };
-    // The thread went away meanwhile: that is what is true for the caller.
     let Some(project) = project else {
-        return Ok(AppError::NotFound);
+        return Ok(None);
     };
     if !live || (smoke && state.config.smoke_token.is_none()) {
-        return Ok(AppError::Conflict(CONNECTION_ENDED.into()));
+        return Ok(Some(OwnerLapse::Ended));
     }
     if !active {
-        return Ok(AppError::Conflict(OWNER_INACTIVE.into()));
+        return Ok(Some(OwnerLapse::Inactive));
     }
     let allowed = |resource: Uuid, action: &'static str| async move {
         match state.authz.check(actor, org, resource, action).await {
@@ -1973,11 +2027,11 @@ async fn owner_refusal(state: &AppState, grant: Uuid, thread: Uuid) -> AppResult
     let access = agent_access::covers(&state.pool, grant, project).await?
         && allowed(project, "read").await?
         && allowed(thread, "execute").await?;
-    Ok(if access {
-        AppError::Unavailable(OWNER_UNCONFIRMED.into())
+    Ok(Some(if access {
+        OwnerLapse::Unconfirmed
     } else {
-        AppError::Conflict(OWNER_ACCESS_LAPSED.into())
-    })
+        OwnerLapse::AccessLost
+    }))
 }
 
 /// The agent, or the relay in front of it, is restarting or being replaced. Nothing was
@@ -2181,12 +2235,20 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
             }
         }
     };
+    // Why the owner cannot run it, read before the transaction as the owner check reads it.
+    let lapse = if lapsed {
+        owner_lapse(state, row.get("grant_id"), thread).await?
+    } else {
+        None
+    };
     // A question or answer recorded during the history read wins over this observation.
     let mut tx = state.pool.begin().await?;
     let observed = sqlx::query("UPDATE team_work SET state=$2,progress=COALESCE($4,progress),updated_at=now() WHERE thread_id=$1 AND state='running' AND updated_at=$3")
         .bind(thread).bind(lifecycle).bind(row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")).bind(progress).execute(&mut *tx).await?;
-    if lapsed && observed.rows_affected() == 1 {
-        record_owner_lapse(&mut tx, thread).await?;
+    if let Some(lapse) = lapse
+        && observed.rows_affected() == 1
+    {
+        record_owner_lapse(&mut tx, thread, lapse).await?;
     }
     tx.commit().await?;
     Ok(true)
