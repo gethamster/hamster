@@ -116,6 +116,8 @@ class SetupTests(unittest.TestCase):
         env={e['name']:e for e in self.objects['deployment','studio']['spec']['template']['spec']['containers'][0]['env']}
         self.assertNotIn('STUDIO_MODEL_BROKER_AUTHORITY',env)
         self.assertEqual(env['STUDIO_VERTEX_BROKER_AUTHORITY']['valueFrom']['secretKeyRef']['name'],'model-broker-authority')
+        self.assertEqual(json.loads(env['STUDIO_VERTEX_BINDING_JSON']['value']),
+            dict(tenant_id=self.tenant, binding=self.config['vertex']['binding'], platform_connection='derived'))
         self.calls=[]
         self.prepare()
         self.assertFalse(any('patch' in c for c in self.calls))

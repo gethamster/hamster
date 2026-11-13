@@ -207,7 +207,9 @@ def prepare(context, config, enrollment, protected, expires, directory, *, sre_r
         authority = cluster.object('secret', 'model-broker-authority')
         require(authority.get('data', {}).get('authority'), 'Tenant model broker authority is absent')
         studio_values.update({
-            'STUDIO_VERTEX_BINDING_JSON': {'value': json.dumps({'tenant_id': tenant, 'binding': config['vertex']['binding']}, sort_keys=True)},
+            # Release-test tenants run the hosted mode: the cohort broker entry names only the
+            # derived connection, so the binding says so, as the hosted blueprint's does.
+            'STUDIO_VERTEX_BINDING_JSON': {'value': json.dumps({'tenant_id': tenant, 'binding': config['vertex']['binding'], 'platform_connection': 'derived'}, sort_keys=True)},
             'STUDIO_VERTEX_POLICY_JSON': {'value': json.dumps(config['vertex']['policy'], sort_keys=True)},
             'STUDIO_VERTEX_TRANSPORT': {'value': 'broker'},
             'STUDIO_VERTEX_BROKER_AUTHORITY': {'valueFrom': {'secretKeyRef': {'name': 'model-broker-authority', 'key': 'authority'}}}})
