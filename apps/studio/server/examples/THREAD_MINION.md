@@ -43,7 +43,8 @@ completion and preview use or 60 minutes into a preview's hold. It also waits
 process reports about once a minute through the existing supervisor watcher,
 independently of checkpoint capture. Each report gives the size of the session's
 output, except for Cursor, which prints only at the end of its turn; each Cursor
-report counts as progress. A coding run's protection is a lease that only progress renews for 70
+report counts as progress. So a hung Cursor session still holds its thread's slot
+until it exits, a member stops the thread, or the thread is archived. A coding run's protection is a lease that only progress renews for 70
 minutes: a new turn or state, output that grew, or a checkpoint of changed code.
 A report of a live process whose output did not grow, or a re-commit of unchanged
 code, says that the process is alive. It does not renew the lease. A live run that
