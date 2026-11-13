@@ -4,7 +4,7 @@
 //! executed: its argv, exit code, the code revisions it ran against and the
 //! toolchain that ran it. The model never supplies these fields; it names a
 //! command and the runtime reports what happened. A completion then cites runs by
-//! operation ID and is refused unless every cited run passed.
+//! operation ID and is refused unless every cited run passed on committed code.
 use super::*;
 
 const MAX_ARGS: usize = 64;
@@ -175,7 +175,8 @@ fn quoted(command: &Value) -> String {
 }
 
 /// The cited runs, in citation order. Refuses a completion that cites no run,
-/// an unrecorded run, a run whose toolchain was missing, or a failed run.
+/// an unrecorded run, a run whose toolchain was missing, a failed run, or a run
+/// recorded with uncommitted changes to tracked files.
 pub(super) async fn cited(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
@@ -228,6 +229,19 @@ pub(super) async fn cited(
                 "Validation run {id} names no code revision; run it in the committed workspace."
             )));
         }
+        let dirty: Vec<&str> = run["revisions"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, r)| r["dirty"] == true)
+            .map(|(path, _)| path.as_str())
+            .collect();
+        if !dirty.is_empty() {
+            return Err(AppError::Conflict(format!(
+                "Validation run {id} ran with uncommitted changes in {}; commit them (and push them if the repository has a remote), then run validation again.",
+                dirty.join(", ")
+            )));
+        }
         runs.push(run);
     }
     Ok(runs)
@@ -244,17 +258,7 @@ pub(super) fn markdown(runs: &[Value]) -> String {
             .as_object()
             .into_iter()
             .flatten()
-            .map(|(path, r)| {
-                format!(
-                    "{path}@{}{}",
-                    r["commit"].as_str().unwrap_or_default(),
-                    if r["dirty"] == true {
-                        " (uncommitted changes)"
-                    } else {
-                        ""
-                    }
-                )
-            })
+            .map(|(path, r)| format!("{path}@{}", r["commit"].as_str().unwrap_or_default()))
             .collect::<Vec<_>>()
             .join(", ");
         let env = &run["environment"];

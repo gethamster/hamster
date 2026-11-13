@@ -213,7 +213,7 @@ and serves it at `/api/v1/threads/{id}/screenshots/{screenshot}` only to members
 who can read the thread, as `image/png` with `nosniff` and `no-store`. A
 successful Delivery calls `team_complete` with its result and the
 operation IDs of passing runs on the current revision. System refuses unrecorded,
-failed or missing-toolchain runs, and publishes
+failed or missing-toolchain runs and runs on uncommitted changes, and publishes
 an attributed OKF result and records completion in one transaction, preserving
 the thread's visibility, accepted scope revision, principal and generation.
 Identical retries return the same publication. No separate Discovery prompt is
