@@ -383,12 +383,15 @@ async fn close_windows(connection: &mut PgConnection) -> Result<()> {
             .window(now);
     }
     persistence::flush(connection).await?;
-    sqlx::query(
-        "DELETE FROM platform_telemetry_windows WHERE window_start < $1 - interval '24 hours'",
-    )
-    .bind(now)
-    .execute(connection)
-    .await?;
+    // A window passes the retention limit only when a minute starts.
+    if needs_release {
+        sqlx::query(
+            "DELETE FROM platform_telemetry_windows WHERE window_start < $1 - interval '24 hours'",
+        )
+        .bind(now)
+        .execute(connection)
+        .await?;
+    }
     Ok(())
 }
 
