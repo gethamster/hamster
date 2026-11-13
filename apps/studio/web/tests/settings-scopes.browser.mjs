@@ -96,10 +96,16 @@ await page.route('**/api/v1/admin/organizations/*/projects/*/variables', route =
   reads.push(new URL(route.request().url()).pathname);
   return reply(route, { variables: [], deliveryEnvironment: { name: '', revision: 1 } });
 });
+const emptyPreparations = { preparations: [], available: false, permissions: { retry: false } };
+let preparations = emptyPreparations;
+let preparationFailure;
+let retryFailure;
+const fail = (route, failure) => route.fulfill({ status: failure.code, contentType: 'application/json', body: JSON.stringify({ error: failure.error }) });
 await page.route('**/api/v1/organizations/org-1/projects/*/dependency-preparations', route => {
   reads.push(new URL(route.request().url()).pathname);
-  return reply(route, { preparations: [], available: false, permissions: { retry: false } });
+  return preparationFailure ? fail(route, preparationFailure) : reply(route, preparations);
 });
+await page.route('**/api/v1/organizations/org-1/projects/*/dependency-preparations/retry', route => retryFailure ? fail(route, retryFailure) : reply(route, {}));
 try {
   const open = (projectId = '') => page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html?projectId=${projectId}`);
   const captureAccess = async prefix => {
@@ -449,6 +455,36 @@ try {
   await page.getByRole('heading', { name: 'Dependencies', exact: true }).waitFor();
   await page.waitForURL(/#settings\/projects\/project-2\/dependencies$/);
   assert.ok(reads.includes('/api/v1/organizations/org-1/projects/project-2/dependency-preparations'));
+  // Dependencies: a retry reports its outcome as a toast, a failed poll keeps the listing, a refusal replaces it.
+  const toastWith = text => page.locator('[data-sonner-toast]').filter({ hasText: text });
+  const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const failedPreparationRead = code => page.waitForResponse(response => response.url().endsWith('/dependency-preparations') && response.status() === code);
+  preparations = { available: true, permissions: { retry: true }, preparations: [{ repositoryId: 'repo-1', workspace: '.', ecosystem: 'npm', platform: 'linux', buildId: 'build-1', status: { result: { outcome: { status: 'failed', reason: 'The lockfile is out of date.' } } } }] };
+  await page.reload();
+  const dependencies = page.getByRole('region', { name: 'Dependencies', exact: true });
+  const preparationRow = dependencies.getByText('Repository root · npm · linux', { exact: true });
+  const retryPreparation = dependencies.getByRole('button', { name: 'Retry preparation', exact: true });
+  await preparationRow.waitFor();
+  await retryPreparation.click();
+  await toastWith('Preparation requested.').waitFor();
+  retryFailure = { code: 500, error: 'The preparation queue is unavailable.' };
+  await retryPreparation.click();
+  await toastWith(retryFailure.error).waitFor();
+  assert.equal(await dependencies.getByRole('alert').count(), 0, 'A failed retry toasts and leaves no inline alert');
+  assert.equal(await preparationRow.isVisible(), true, 'A failed retry keeps the listing');
+  retryFailure = undefined;
+  preparationFailure = { code: 500, error: 'Preparation status is unavailable.' };
+  await failedPreparationRead(500);
+  await painted();
+  assert.equal(await preparationRow.isVisible(), true, 'A failed poll keeps the listing');
+  assert.equal(await dependencies.getByRole('alert').count(), 0, 'A failed poll with the listing on screen shows nothing');
+  assert.equal(await toastWith(preparationFailure.error).count(), 0, 'A failed poll never toasts');
+  preparationFailure = { code: 403, error: 'You no longer have access to this project.' };
+  await dependencies.getByRole('alert').filter({ hasText: preparationFailure.error }).waitFor();
+  assert.equal(await preparationRow.count(), 0, 'A refused poll replaces the listing');
+  assert.equal(await retryPreparation.count(), 0, 'A refused poll removes the retry control');
+  preparationFailure = undefined;
+  preparations = emptyPreparations;
   // A link to a page the member cannot use falls back to Appearance.
   const readsBefore = reads.length;
   await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html#settings/projects/project-1/variables`);
