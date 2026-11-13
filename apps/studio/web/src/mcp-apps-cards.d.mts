@@ -232,6 +232,7 @@ export const POLL_LIMIT_MS: number;
 export function nextPollDelay(previous: number | null | undefined, pollAfterMs?: number): number;
 export function keepPolling(elapsedMs: number): boolean;
 export function fence(value: unknown): string;
+export const CAPTURE_WORDS: { savedTitle: string; saved: string; savedThenFailed: string };
 export function captureContext(card: CaptureCard): string;
 export function cancelledCaptureContext(card: CancelledCard): string;
 export function captureStoppedContext(card: CaptureCard, refusalCode?: string): string;

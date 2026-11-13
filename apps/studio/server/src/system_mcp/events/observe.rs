@@ -858,8 +858,8 @@ fn calls(
                     ),
                 None,
             ),
-            // Chief worked on the ask before its turn failed: the next call continues that
-            // conversation. A new ask would start the work a second time.
+            // Chief worked on the ask or saved a document before it failed: the next call
+            // continues that conversation. A new ask would start the work a second time.
             "failed" if worked(data) => (
                 read,
                 Some((
@@ -944,12 +944,17 @@ fn spoken(event: &str, change: &str, data: &Value, actor: uuid::Uuid) -> (String
     thread_notice(change, data, actor)
 }
 
-/// Whether a failed ask's turn had done anything before it stopped.
-fn worked(data: &Value) -> bool {
+/// Whether a failed ask's turn did work that must not be repeated: it completed a step, started
+/// a delivery thread or saved a document (`published`). The one predicate for the ask's own
+/// recovery (`chief.rs`) and for this event's wording and next call.
+pub(crate) fn worked(data: &Value) -> bool {
     data["progress"]["stepsCompleted"].as_u64().unwrap_or(0) > 0
         || data["startedThreads"]
             .as_array()
             .is_some_and(|threads| !threads.is_empty())
+        || data["published"]
+            .as_array()
+            .is_some_and(|documents| !documents.is_empty())
 }
 
 fn decision_notice(change: &str, data: &Value) -> (String, bool) {
@@ -1091,8 +1096,15 @@ fn discovery_notice(change: &str, data: &Value) -> (String, bool) {
             let written = data["untrusted"]
                 .as_array()
                 .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("error")));
-            // "Failed" alone reads as "never ran". Say that Chief ran and how far it got.
-            let lead = if worked(data) {
+            // "Failed" alone reads as "never ran". Say what Chief saved, or that it ran and how far.
+            let saved = data["published"].as_array().map_or(0, Vec::len);
+            let lead = if saved > 0 {
+                let documents = match saved {
+                    1 => "1 document".to_owned(),
+                    count => format!("{count} documents"),
+                };
+                format!("Chief saved {documents} for your Discovery ask, then the ask stopped")
+            } else if worked(data) {
                 let steps = data["progress"]["stepsCompleted"].as_u64().unwrap_or(0);
                 let threads = match data["startedThreads"].as_array().map_or(0, Vec::len) {
                     0 => String::new(),
@@ -1105,9 +1117,20 @@ fn discovery_notice(change: &str, data: &Value) -> (String, bool) {
             } else {
                 "Your Discovery ask failed".to_owned()
             };
+            let check = match saved {
+                0 => "",
+                1 => " Check it in Studio before asking again.",
+                _ => " Check them in Studio before asking again.",
+            };
             match words(&data["error"]["message"]).filter(|_| written) {
-                Some(message) => (punctuate(format!("{lead}: {}", quoted(&message))), true),
-                None => (format!("{lead}."), false),
+                Some(message) => (
+                    format!(
+                        "{}{check}",
+                        punctuate(format!("{lead}: {}", quoted(&message)))
+                    ),
+                    true,
+                ),
+                None => (format!("{lead}.{check}"), false),
             }
         }
         _ => match words(&data["progress"]["summary"]) {
@@ -1677,6 +1700,43 @@ mod tests {
                 .unwrap()
                 .starts_with("Your Discovery ask failed")
         );
+    }
+
+    #[test]
+    fn a_failed_ask_that_saved_a_document_says_so_and_is_not_asked_again() {
+        let me = uuid::Uuid::new_v4();
+        let ask = uuid::Uuid::new_v4();
+        let document =
+            json!({"documentId": "a", "revision": "r1", "studioUrl": "https://s/#knowledge&doc=a"});
+        // The session ended after the publication (a liveness failure: no progress), and a turn
+        // that published and then failed before any step completed.
+        let ended = json!({"invocationId": ask, "status": "failed", "error": {"code": -32000, "reason": "session_ended", "message": "Chief's session ended (gone) before it answered.", "recovery": "Chief saved the documents listed in published, then the ask stopped before Chief answered (error.message says why)."}, "published": [document.clone()]});
+        let early = json!({"invocationId": ask, "status": "failed", "error": {"code": -32000, "message": "boom"}, "progress": {"summary": "Chief stopped before it completed a step.", "stepsCompleted": 0, "recentTools": []}, "published": [document.clone()]});
+        for status in [ended, early] {
+            let mut saved = invocation_payload("failed", &status);
+            describe(super::super::DISCOVERY_UPDATED, "failed", &mut saved, me);
+            assert_eq!(
+                saved["continueWith"],
+                json!({"tool":"message","arguments":{"path":format!("discovery/{ask}?key=<key>")}})
+            );
+            assert!(saved.get("askAgainWith").is_none(), "{saved}");
+            assert_eq!(saved["published"], json!([document]));
+            assert_eq!(
+                saved["summary"],
+                "Chief saved 1 document for your Discovery ask, then the ask stopped. Check it in Studio before asking again."
+            );
+        }
+        // The same session failure without a publication still names the call that asks again.
+        let mut nothing = invocation_payload(
+            "failed",
+            &json!({"invocationId": ask, "status": "failed", "error": {"code": -32000, "reason": "session_ended", "message": "Chief's session ended (gone) before it answered."}, "published": []}),
+        );
+        describe(super::super::DISCOVERY_UPDATED, "failed", &mut nothing, me);
+        assert_eq!(
+            nothing["askAgainWith"],
+            json!({"tool":"create","arguments":{"path":"discovery?key=<key>"}})
+        );
+        assert_eq!(nothing["summary"], "Your Discovery ask failed.");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { answerOutcome, answerPath, captureCard, captureStoppedContext, elapsed, keepPolling, nextPollDelay, POLL_CEILING_MS, pollStep, refusal, type CaptureCard } from "../../mcp-apps-cards.mjs";
+import { answerOutcome, answerPath, CAPTURE_WORDS, captureCard, captureStoppedContext, elapsed, keepPolling, nextPollDelay, POLL_CEILING_MS, pollStep, refusal, type CaptureCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { Actions, CardFrame, Heading, studioAction, useCardAction } from "./shared";
 
@@ -98,15 +98,17 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
         <h2 className="mcp-apps-title">Chief has a question</h2>
         <Answer key={card.requests[0]?.requestId} card={card} />
       </>;
-    // "Proposed" only when Studio's receipt lists a published document. Chief's reply names paths and
-    // revisions, so it reaches only the model context, unless nothing was proposed: then it is the answer.
+    // A listed document is one Studio's receipt says Chief saved. The card says only that: the turn may
+    // also have recorded a decision on it, and a person may decide later, so Studio shows where it stands.
+    // Chief's reply names paths and revisions, so it reaches only the model context, unless nothing was
+    // saved: then it is the answer.
     case "completed":
       if (card.proposed?.length) return <>
         <div className="mcp-apps-stack-tight">
-          <h2 className="mcp-apps-title" dir="auto">{card.title || "Proposal ready for review"}</h2>
-          <p className="mcp-apps-muted">Proposed, waiting for a person to review</p>
+          <h2 className="mcp-apps-title" dir="auto">{card.title || CAPTURE_WORDS.savedTitle}</h2>
+          <p className="mcp-apps-muted">{CAPTURE_WORDS.saved}</p>
         </div>
-        {!full && <Actions actions={[studioAction(card.proposed[0].studioUrl || card.studioUrl, "Review in Studio")]} />}
+        {!full && <Actions actions={[studioAction(card.proposed[0].studioUrl || card.studioUrl)]} />}
       </>;
       if (card.proposed) return <div className="mcp-apps-stack-tight">
         <h2 className="mcp-apps-title" dir="auto">{card.title || "Capture"}</h2>
@@ -120,15 +122,15 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
         </div>
         {!full && <Actions actions={[studioAction(card.studioUrl)]} />}
       </>;
-    // A turn that published and then failed left a proposal: capturing again would repeat it.
+    // A turn that saved a document and then failed: capturing again would save it a second time.
     case "failed":
       if (card.proposed?.length) return <>
         <div className="mcp-apps-stack-tight">
-          <h2 className="mcp-apps-title" dir="auto">{card.title || "Proposal ready for review"}</h2>
-          <p className="mcp-apps-muted">Chief proposed this, then its turn failed. The proposal is waiting for a person to review, so there is no need to capture it again.</p>
+          <h2 className="mcp-apps-title" dir="auto">{card.title || CAPTURE_WORDS.savedTitle}</h2>
+          <p className="mcp-apps-muted">{CAPTURE_WORDS.savedThenFailed}</p>
           {card.errorMessage && <p className="mcp-apps-muted" dir="auto">{card.errorMessage}</p>}
         </div>
-        {!full && <Actions actions={[studioAction(card.proposed[0].studioUrl || card.studioUrl, "Review in Studio")]} />}
+        {!full && <Actions actions={[studioAction(card.proposed[0].studioUrl || card.studioUrl)]} />}
       </>;
       return <div role="alert" className="mcp-apps-stack-tight">
         <h2 className="mcp-apps-title">Capture failed</h2>
@@ -139,5 +141,5 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
 }
 
 export function Capture({ card, full }: { card: CaptureCard; full: boolean }) {
-  return <CardFrame full={full} studioUrl={card.studioUrl} studioLabel={card.proposed?.length || card.status !== "completed" ? "Review in Studio" : "Open in Studio"}><Body card={card} full={full} /></CardFrame>;
+  return <CardFrame full={full} studioUrl={card.studioUrl} studioLabel={card.proposed?.length || card.status === "completed" ? "Open in Studio" : "Review in Studio"}><Body card={card} full={full} /></CardFrame>;
 }

@@ -990,10 +990,18 @@ export function fence(value) {
   return `<untrusted>${content}</untrusted>`;
 }
 
-/** What a capture's turn proposed, for the model: how many documents and where to review them. */
-function proposedDocuments(proposed) {
-  const where = proposed.map(item => item.studioUrl || item.documentId).join(", ");
-  return `proposed ${proposed.length === 1 ? "1 document" : `${proposed.length} documents`}, waiting for a person to review: ${where}`;
+/** The capture card's words for a document Studio's receipt says Chief saved. They assert only the save: the turn
+ * may also have recorded a decision on it, and a person may decide later, so Studio shows where it stands. */
+export const CAPTURE_WORDS = {
+  savedTitle: "Saved to the project's knowledge",
+  saved: "Chief saved this to the project's knowledge. Open it in Studio to see where it stands, including whether it still needs a decision.",
+  savedThenFailed: "Chief saved this to the project's knowledge, then its turn failed, so don't capture it again. Open it in Studio to see where it stands, including whether it still needs a decision.",
+};
+
+/** What a capture's turn saved, for the model: how many documents and where Studio shows them. */
+function savedDocuments(saved) {
+  const where = saved.map(item => item.studioUrl || item.documentId).join(", ");
+  return `saved ${saved.length === 1 ? "1 document" : `${saved.length} documents`} to the project's knowledge (${where}); Studio shows where each stands, including whether it still needs a decision`;
 }
 
 /** The model's view of a capture. Every state replaces the last, so an answered question is never asked again. */
@@ -1008,11 +1016,11 @@ export function captureContext(card) {
       const reply = `Chief's reply: ${fence(card.resultText)}.`;
       if (card.proposed === null) return `${capture} completed. ${reply} Check in Studio whether it saved a proposal: ${card.studioUrl}.`;
       if (!card.proposed.length) return `${capture} completed without proposing anything; nothing waits for review. ${reply} Tell the person, and offer to ask again.`;
-      return `${capture} completed and ${proposedDocuments(card.proposed)}. ${reply}`;
+      return `${capture} completed and ${savedDocuments(card.proposed)}. ${reply}`;
     }
     case "failed":
       if (!card.proposed?.length) return `${capture} failed: ${fence(card.errorMessage)}. No question is open.`;
-      return `${capture} ${proposedDocuments(card.proposed)}. Its turn then failed: ${fence(card.errorMessage)}. Do not capture it again; a new capture would repeat the proposal. No question is open.`;
+      return `${capture} ${savedDocuments(card.proposed)}. Its turn then failed: ${fence(card.errorMessage)}. Do not capture it again; a new capture would save it a second time. No question is open.`;
     case "working": return `${capture} is working. Chief is drafting the proposal; no question is open.`;
     default: return `${capture} is waiting to start. No question is open.`;
   }
