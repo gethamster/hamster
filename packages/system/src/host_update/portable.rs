@@ -1,7 +1,7 @@
 //! User-owned native installations use the shared signed update transaction engine.
 use super::{
     cli::{self, Action},
-    engine::{Engine, Host, UpdateConfig},
+    engine::{Engine, Hold, Host, UpdateConfig},
     model::{MAX_MANIFEST_BYTES, identifier},
     portable_source::GithubStorage,
     source::Storage,
@@ -132,8 +132,11 @@ impl Host for PortableHost<'_> {
     fn health(&self) -> Result<Value> {
         updates::health(self.state, self.scope)
     }
-    fn hold(&self, catalog: &Value) -> Result<Option<String>> {
-        updates::hold(self.state, catalog)
+    fn hold(&self, catalog: &Value, services: &[String]) -> Result<Option<Hold>> {
+        if let Some(reason) = updates::hold(self.state, catalog)? {
+            return Ok(Some(Hold::Block(reason)));
+        }
+        Ok(updates::sign_in_hold(self.state, self.scope, catalog, services)?.map(Hold::Wait))
     }
     fn apply(&self, catalog: &Path, services: &[String]) -> Result<Value> {
         let report = updates::apply(

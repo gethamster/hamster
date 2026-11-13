@@ -20,8 +20,9 @@ import { changeLabels } from './change-labels.mjs';
 import { changeAction, loadChange, loadChanges, loadRecordedChanges, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
 import { releasesRoute } from './managed-releases';
 import './releases.css';
-import { failedReadOutcome, isTransientError, userMessage } from "./api-errors.mjs";
+import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
+import { runAction } from './run-action';
 
 const reloadAfter = {
   review: 'Accepted, but the latest changes could not be loaded. Refresh to see them.',
@@ -180,9 +181,9 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
     if (!detail || busy) return;
     setBusy(true); setUncertain('');
     try {
-      const value = await changeAction(orgId, projectId, detail, action);
-      toast.dismiss('releases:review');
-      if (!alive.current) return;
+      let value!: ReleaseChange;
+      if (!await runAction(async () => { value = await changeAction(orgId, projectId, detail, action); },
+        { toastId: 'releases:review', onUncertain: setUncertain, describe: failure => alive.current ? userMessage(failure) : null }) || !alive.current) return;
       if (currentReview.current.active && currentReview.current.selected === detail.id && releasesRoute(window.location.hash)) {
         frozen.current = value; setDetail(value);
         if (value.id !== selected) navigateReleases(projectId, { change: value.id, file: null });
@@ -190,12 +191,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
       } else {
         refreshedAt.current = 0;
       }
-    } catch (failure) {
-      if (!alive.current) return;
-      if (isTransientError(failure)) setUncertain(userMessage(failure));
-      else toast.error(userMessage(failure), { id: 'releases:review' });
-    }
-    finally { if (alive.current) { setBusy(false); setRejecting(false); } }
+    } finally { if (alive.current) { setBusy(false); setRejecting(false); } }
   }
   const close = () => { setRejecting(false); navigateReleases(projectId, { change: null, file: null, imported: false }); };
   const updated = detail && changes.find(item => item.id === detail.id);

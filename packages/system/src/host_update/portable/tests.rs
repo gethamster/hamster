@@ -103,6 +103,25 @@ impl Drop for Installation {
     }
 }
 
+/// Starts a provider sign-in in Studio while an update downloads its archives.
+struct SignInDuringDownload<'a> {
+    source: &'a Objects,
+    sign_in: PathBuf,
+}
+
+impl Storage for SignInDuringDownload<'_> {
+    fn fetch(&self, bucket: &str, key: &str, limit: u64, output: &mut dyn Write) -> Result<bool> {
+        if key.ends_with(".tar.gz") {
+            fs::write(&self.sign_in, "540")?;
+        }
+        self.source.fetch(bucket, key, limit, output)
+    }
+
+    fn report(&self, bucket: &str, key: &str, bytes: &[u8]) -> Result<()> {
+        self.source.report(bucket, key, bytes)
+    }
+}
+
 fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -121,11 +140,34 @@ fn signed(key: &SigningKey, value: &Value) -> Result<Vec<u8>> {
 fn native_binary(root: &Path, revision: u8) -> Result<Vec<u8>> {
     let source = root.join(format!("service-{revision}.rs"));
     let binary = root.join(format!("service-{revision}"));
+    // An HTTP fixture answers like Studio's /health, advertising a rollout hold while
+    // `$PORTABLE_STATE/rollout-hold` exists.
     fs::write(
         &source,
-        format!(
-            "fn main() {{ println!(\"fixture revision {revision}\"); if let Ok(port) = std::env::var(\"PORTABLE_HTTP_PORT\") {{ let listener = std::net::TcpListener::bind(format!(\"127.0.0.1:{{port}}\")).unwrap(); std::thread::spawn(move || {{ for stream in listener.incoming() {{ drop(stream.unwrap()); }} }}); }} loop {{ std::thread::sleep(std::time::Duration::from_secs(1)); }} }}"
-        ),
+        r#"use std::io::{Read, Write};
+fn main() {
+    println!("fixture revision REVISION");
+    if let Ok(port) = std::env::var("PORTABLE_HTTP_PORT") {
+        let listener = std::net::TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
+        let hold = std::path::Path::new(&std::env::var("PORTABLE_STATE").unwrap()).join("rollout-hold");
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(1)));
+                let _ = stream.read(&mut [0; 1024]);
+                let header = std::fs::read_to_string(&hold)
+                    .map(|seconds| format!("x-system-rollout-hold: {}\r\n", seconds.trim()))
+                    .unwrap_or_default();
+                let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n{header}\r\n").as_bytes());
+            }
+        });
+    }
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+"#
+        .replace("REVISION", &revision.to_string()),
     )?;
     ensure!(
         Command::new("rustc")
@@ -177,6 +219,7 @@ fn release(
     generation: u64,
     archives: &BTreeMap<String, Vec<u8>>,
     identity_port: u16,
+    studio_port: u16,
 ) -> Result<(Value, BTreeMap<String, Vec<u8>>)> {
     let mut artifacts = serde_json::Map::new();
     let mut pins = serde_json::Map::new();
@@ -213,6 +256,8 @@ fn release(
         if name == "studio" {
             environment["PORTABLE_DEPENDENCY"] = json!("{artifact:go}");
             environment["STUDIO_PUBLIC_ORIGIN"] = json!("http://localhost:18410");
+            environment["PORTABLE_HTTP_PORT"] = json!("{port:http}");
+            environment["STUDIO_BIND"] = json!("127.0.0.1:{port:studio/http}");
         }
         if name == "identity" {
             environment["PORTABLE_HTTP_PORT"] = json!("{port:http}");
@@ -227,6 +272,7 @@ fn release(
         );
     }
     services["identity"]["ports"] = json!({"http": identity_port});
+    services["studio"]["ports"] = json!({"http": studio_port});
     services["identity"]["arguments"] = json!([
         "--studio-origin",
         "http://localhost:18410",
@@ -272,13 +318,20 @@ fn installation() -> Result<Installation> {
     fs::create_dir(&image)?;
     let initial = native_binary(&directory, 1)?;
     let updated = native_binary(&directory, 2)?;
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let identity_port = listener
-        .local_addr()?
-        .port()
-        .checked_sub(1420)
-        .context("fixture ephemeral port is too low")?;
-    drop(listener);
+    // Hold both listeners until each port is read so the two ports differ.
+    let listeners = [
+        std::net::TcpListener::bind("127.0.0.1:0")?,
+        std::net::TcpListener::bind("127.0.0.1:0")?,
+    ];
+    let [identity_port, studio_port] = [&listeners[0], &listeners[1]].map(|listener| {
+        listener
+            .local_addr()
+            .ok()
+            .and_then(|address| address.port().checked_sub(1420))
+    });
+    drop(listeners);
+    let identity_port = identity_port.context("fixture ephemeral port is too low")?;
+    let studio_port = studio_port.context("fixture ephemeral port is too low")?;
     let baseline = SERVICES
         .into_iter()
         .map(|name| if name == "identity" { "zitadel" } else { name })
@@ -286,16 +339,23 @@ fn installation() -> Result<Installation> {
         .map(|name| Ok((name.into(), archive(&initial, name)?)))
         .collect::<Result<BTreeMap<_, _>>>()?;
     let key = SigningKey::from_bytes((&[23u8; 32]).into())?;
-    let (catalog, mut objects) = release(&key, "portable-r1", 1, &baseline, identity_port)?;
+    let release = |id, generation, archives: &BTreeMap<String, Vec<u8>>| {
+        release(&key, id, generation, archives, identity_port, studio_port)
+    };
+    let (catalog, mut objects) = release("portable-r1", 1, &baseline)?;
     objects.insert(
         "releases/wrong-release/manifest.json".into(),
         objects["releases/portable-r1/manifest.json"].clone(),
     );
     let mut next = baseline.clone();
     next.insert("studio".into(), archive(&updated, "studio-r2")?);
-    objects.extend(release(&key, "portable-r2", 2, &next, identity_port)?.1);
+    objects.extend(release("portable-r2", 2, &next)?.1);
     next.insert("go".into(), archive(&updated, "go-r3")?);
-    objects.extend(release(&key, "portable-r3", 3, &next, identity_port)?.1);
+    objects.extend(release("portable-r3", 3, &next)?.1);
+    next.insert("agent".into(), archive(&updated, "agent-r4")?);
+    objects.extend(release("portable-r4", 4, &next)?.1);
+    next.insert("studio".into(), archive(&updated, "studio-r5")?);
+    objects.extend(release("portable-r5", 5, &next)?.1);
     for (name, bytes) in &baseline {
         fs::write(image.join(format!("{name}.tar.gz")), bytes)?;
     }
@@ -480,6 +540,137 @@ fn shared_engine_updates_and_recovers_real_portable_processes() -> Result<()> {
     let receipt: Value =
         serde_json::from_slice(&fs::read(fixture.state.join("installation.json"))?)?;
     assert_eq!(receipt["portOffset"], 1420);
+    Ok(())
+}
+
+#[test]
+fn updates_that_replace_studio_wait_for_its_pending_sign_in() -> Result<()> {
+    let fixture = installation()?;
+    updates::validate_baseline(&fixture.state, "local", &fixture.config.catalog_path)?;
+    let host = PortableHost {
+        state: &fixture.state,
+        scope: "local",
+        private_config: None,
+    };
+    let engine = Engine::new(&fixture.config, &fixture.source, &host)?;
+    {
+        let _lease = MaintenanceLease::acquire(&fixture.state)?;
+        engine.initialise()?;
+    }
+    let uri = |id: &str| format!("gs://system-test-system-artifacts/releases/{id}/manifest.json");
+    let full = Request::default();
+    let none = BTreeMap::new();
+    let sign_in = fixture.state.join("rollout-hold");
+    let record = engine.state.path("sign-in-hold.json")?;
+    // Stands in for the clock: every recorded hold happened `seconds` earlier.
+    let age = |seconds: u64| -> Result<()> {
+        let mut hold: Value = serde_json::from_slice(&fs::read(&record)?)?;
+        for field in ["since", "seen"] {
+            hold[field] = json!(hold[field].as_u64().context("hold time")? - seconds);
+        }
+        Ok(fs::write(&record, serde_json::to_vec(&hold)?)?)
+    };
+    let held = |id: &str| -> Result<()> {
+        let before = processes(&fixture.state)?;
+        let error = engine
+            .apply(&uri(id), &full, &none)
+            .expect_err("a pending sign-in must hold an update that replaces Studio");
+        assert!(error.to_string().contains("sign-in"), "{error:#}");
+        assert_eq!(
+            processes(&fixture.state)?,
+            before,
+            "a held update stops nothing"
+        );
+        assert!(!engine.state.path("journal.json")?.exists());
+        assert!(
+            !engine.state.path("held-release.json")?.exists(),
+            "a wait is not a failed attempt"
+        );
+        Ok(())
+    };
+    let receipt: Value =
+        serde_json::from_slice(&fs::read(fixture.state.join("installation.json"))?)?;
+    let studio = receipt["catalog"]["profile"]["services"]["studio"]["environment"]["STUDIO_BIND"]
+        .as_str()
+        .context("Studio listener")?
+        .to_owned();
+    fs::write(&sign_in, "540")?;
+    let health = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()?
+        .get(format!("http://{studio}/health"))
+        .send()?;
+    assert_eq!(health.headers()["x-system-rollout-hold"], "540");
+
+    held("portable-r2")?;
+    // A scan without a hold ends the wait, so the next sign-in gets its own.
+    age(601)?;
+    fs::remove_file(&sign_in)?;
+    assert_eq!(
+        engine.plan(&uri("portable-r2"), &full, &none)?["held"],
+        Value::Null
+    );
+    assert!(!record.exists());
+    fs::write(&sign_in, "540")?;
+    held("portable-r2")?;
+
+    fs::remove_file(&sign_in)?;
+    let before = processes(&fixture.state)?;
+    engine.apply(&uri("portable-r2"), &full, &none)?;
+    only_restarted(&before, &processes(&fixture.state)?, "studio");
+
+    // A sign-in that outlasts the bound cannot block the release.
+    fs::write(&sign_in, "540")?;
+    held("portable-r3")?;
+    age(590)?;
+    held("portable-r3")?;
+    age(11)?;
+    let before = processes(&fixture.state)?;
+    engine.apply(&uri("portable-r3"), &full, &none)?;
+    only_restarted(&before, &processes(&fixture.state)?, "studio");
+    assert!(!record.exists(), "replacing Studio ends its wait");
+
+    // An update that leaves Studio running never waits for it.
+    let before = processes(&fixture.state)?;
+    engine.apply(&uri("portable-r4"), &full, &none)?;
+    only_restarted(&before, &processes(&fixture.state)?, "agent");
+
+    // A sign-in that begins while the update downloads still holds it.
+    fs::remove_file(&sign_in)?;
+    let downloading = SignInDuringDownload {
+        source: &fixture.source,
+        sign_in: sign_in.clone(),
+    };
+    let before = processes(&fixture.state)?;
+    let error = Engine::new(&fixture.config, &downloading, &host)?
+        .apply(&uri("portable-r5"), &full, &none)
+        .expect_err("a sign-in that began during the download must hold the update");
+    assert!(error.to_string().contains("sign-in"), "{error:#}");
+    assert_eq!(processes(&fixture.state)?, before);
+    assert!(!engine.state.path("journal.json")?.exists());
+
+    // A hold seen long after the last one is a new sign-in with its own wait.
+    held("portable-r5")?;
+    age(601)?;
+    held("portable-r5")?;
+
+    // A Studio that does not answer holds nothing.
+    let pid = processes(&fixture.state)?["studio"]["pid"]
+        .as_u64()
+        .context("Studio process")?;
+    ensure!(
+        Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status()?
+            .success()
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::net::TcpStream::connect(&studio).is_ok() {
+        ensure!(std::time::Instant::now() < deadline, "Studio still answers");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    engine.apply(&uri("portable-r5"), &full, &none)?;
+    assert_eq!(engine.status()?["health"]["healthy"], true);
     Ok(())
 }
 

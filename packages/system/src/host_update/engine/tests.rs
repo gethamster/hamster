@@ -37,8 +37,12 @@ struct MockHost {
     fail: Cell<bool>,
     interrupt: Cell<bool>,
     stopped: Cell<bool>,
+    hold: RefCell<Option<Hold>>,
 }
 impl Host for MockHost {
+    fn hold(&self, _: &Value, _: &[String]) -> Result<Option<Hold>> {
+        Ok(self.hold.borrow().clone())
+    }
     fn installed(&self) -> Result<Value> {
         Ok(self.catalog.borrow().clone())
     }
@@ -168,6 +172,7 @@ impl Fixture {
                 fail: Cell::new(false),
                 interrupt: Cell::new(false),
                 stopped: Cell::new(false),
+                hold: RefCell::new(None),
             },
         }
     }
