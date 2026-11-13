@@ -24,7 +24,6 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
   onInference: (key: string, record?: SignalRecord) => void; onIncident: (id: string) => void; onChanged: () => Promise<void>;
 }) {
   const [section, setSection] = useState<Section>("overview");
-  const [error, setError] = useState("");
   const [closing, setClosing] = useState(false);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -45,7 +44,6 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
   async function closeIncident() {
     if (busy || !item.id) return;
     setBusy(true);
-    setError("");
     operation.current ||= crypto.randomUUID();
     try {
       await post(`${base}/incidents/${encodeURIComponent(item.id)}/close`, { operationId: operation.current, reason });
@@ -54,7 +52,7 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
       issue.refresh();
       work.refresh();
     } catch (cause) {
-      setError(userMessage(cause));
+      toast.error(userMessage(cause), { id: "signals:close" });
     } finally {
       setBusy(false);
     }
@@ -80,7 +78,6 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
       trailing={[{ label: inference ? "Copy trace ID" : "Copy signal ID", icon: Copy, onClick: () => void copyId() }]} />
     <PanelContentHeader title={title} titleAccessory={<SignalStatus value={item.outcome || item.status} />} />
     {context && <p className="signal-context">{context}</p>}
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {issue.error && <div role="alert" className="grid justify-items-start gap-2">
       <p className="text-sm text-destructive">{issue.error}</p>
       <Button variant="outline" size="sm" onClick={issue.refresh}>Retry evidence</Button>
@@ -169,7 +166,7 @@ function IncidentMilestones({ item, work }: { item: SignalRecord; work: ReturnTy
     </ol>
     {loading && <p className="signal-evidence" role="status">Loading linked work…</p>}
     {(error || data?.status === "unavailable") && <div className="flex flex-wrap items-center gap-2">
-      <p className="signal-evidence" role="status">{error || "Release verification is temporarily unavailable."}</p>
+      <p className="signal-evidence" role={error ? "alert" : "status"}>{error || "Release verification is temporarily unavailable."}</p>
       <Button size="sm" variant="outline" onClick={refresh}>Retry</Button>
     </div>}
   </section>;

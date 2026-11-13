@@ -20,6 +20,7 @@ import { metricKey, metricSelection, signalKey, signalLabel, signalQuery, isSign
 import type { LegacySignalView, MetricDescriptor, SignalInvestigation, SignalIssue, SignalRecord, SignalSource, SignalSuggestion, SignalTab, SignalView, SignalWindow, TraceSummary } from "./signals-types";
 import "./signals.css";
 import { userMessage } from "./api-errors.mjs";
+import { toast } from "./components/ui/sonner";
 
 type Route = ReturnType<typeof signalsRoute> & Partial<Record<"project" | "start" | "end" | "scope" | "environment" | "span" | "service" | "aggregation" | "attribute" | "attribute_value" | "group_by", string>>;
 const tabs: { value: SignalTab; label: string }[] = [
@@ -96,8 +97,6 @@ function ProjectSignals({ orgId, project, route, configured, accessible, active 
   const [suggestions, setSuggestions] = useState(false);
   const [queued, setQueued] = useState<SignalSuggestion>();
   const [busy, setBusy] = useState(false);
-  const [actionError, setActionError] = useState("");
-  const [failedInvestigation, setFailedInvestigation] = useState<SignalInvestigation>();
   const suggesting = useRef(false);
   const suggestButton = useRef<HTMLButtonElement>(null);
   const focusSuggestions = useRef(false);
@@ -129,8 +128,6 @@ function ProjectSignals({ orgId, project, route, configured, accessible, active 
 
   useEffect(() => {
     setSuggestions(false);
-    setActionError("");
-    setFailedInvestigation(undefined);
   }, [route.view, route.signal]);
 
   const navigate = (nextView: SignalView, signal = "", context = {}) => {
@@ -155,15 +152,16 @@ function ProjectSignals({ orgId, project, route, configured, accessible, active 
     if (suggesting.current) return;
     suggesting.current = true;
     setBusy(true);
-    setActionError("");
-    setFailedInvestigation(undefined);
     try {
       const suggestion = await signalMutation<SignalSuggestion>(`${base}/investigate`, input);
       setQueued(suggestion);
+      toast.dismiss("signals:investigate");
       if (current.current.route === route) openSuggestions();
     } catch (cause) {
-      setActionError(userMessage(cause));
-      setFailedInvestigation(input);
+      toast.error(userMessage(cause), {
+        id: "signals:investigate", duration: Infinity, closeButton: true,
+        action: { label: "Try again", onClick: () => void investigate(input) },
+      });
     } finally {
       suggesting.current = false;
       setBusy(false);
@@ -232,9 +230,6 @@ function ProjectSignals({ orgId, project, route, configured, accessible, active 
       </ListPanel>
     </Panel>
     <Panel id="detail" label="Signal details" hidden={!suggestions && !route.signal} minWidth={320}>
-      {actionError && <div className="signal-action-error" role="alert"><p>{actionError}</p>
-        {failedInvestigation && <Button size="sm" variant="outline" onClick={() => void investigate(failedInvestigation)}>Retry investigation</Button>}
-      </div>}
       {busy && <p className="signal-evidence" role="status">Requesting investigation…</p>}
       {configured && suggestions ? <SignalSuggestions base={base} project={project} queued={queued} onClose={closeSuggestions}
         onFocus={active && focusSuggestions.current ? () => { focusSuggestions.current = false; } : undefined} />

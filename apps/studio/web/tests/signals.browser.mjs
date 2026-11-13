@@ -37,6 +37,14 @@ let releaseKnowledge;
 const knowledgeGate = new Promise(resolve => { releaseKnowledge = resolve; });
 let holdKnowledge = false;
 let denyKnowledge = false;
+let failMore = false;
+let failMetrics = false;
+let failInvestigate = false;
+let failSuggestions = 0;
+const failure = (route, status, error) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify({ error }) });
+const toastWith = text => page.locator("[data-sonner-toast]").filter({ hasText: text });
+const listPanel = page.locator('[data-panel-id="list"]');
+const detailPanel = page.locator('[data-panel-id="detail"]');
 
 
 await page.route("**/api/**", route => reply(route, []));
@@ -67,6 +75,7 @@ await page.route(url => url.pathname.startsWith(base), async route => {
       if (params.cursor) {
         assert.equal(params.cursor, "trace-page-2");
         assert.equal(params.q, traceId);
+        if (failMore) return failure(route, 500, "More traces could not load.");
         return reply(route, { items: [{ ...trace, trace_id: "a".repeat(32), operation: "GET /status" }] });
       }
       return reply(route, { items: [trace], next_cursor: params.q === traceId ? "trace-page-2" : null });
@@ -77,6 +86,7 @@ await page.route(url => url.pathname.startsWith(base), async route => {
         trace, { ...trace, operation: "Generate response", span_id: childId, parent_span_id: spanId, attributes: { "inference.first_token_ms": "20", "gen_ai.request.model": "model-a" } },
       ] });
     case "/metrics":
+      if (failMetrics) return failure(route, 500, "Metrics could not load.");
       return reply(route, { items: [{ name: "queue.latency", type: "exponential_histogram", unit: "ms", description: "Queue latency" }] });
     case "/metrics/series":
       metricRequests.push(params);
@@ -92,10 +102,13 @@ await page.route(url => url.pathname.startsWith(base), async route => {
       assert.equal(input.evidence.group_by, "service.name");
       assert.equal(input.evidence.aggregation, "p99");
       assert.equal(route.request().headers()["x-studio-csrf"], "fixture");
+      if (failInvestigate) return failure(route, 500, "The investigation could not start.");
       proposal = suggestion;
       return reply(route, suggestion);
     }
-    case "/suggestions": return reply(route, { items: proposal ? [proposal] : [] });
+    case "/suggestions":
+      if (failSuggestions) return failure(route, failSuggestions, failSuggestions === 403 ? "Signals access removed." : "Suggestions could not load.");
+      return reply(route, { items: proposal ? [proposal] : [] });
     case "/suggestions/suggestion-1/start":
       assert.match(route.request().postDataJSON().operationId, /^[a-f0-9-]{36}$/);
       proposal = { ...suggestion, status: "started", thread_id: "thread-1" };
@@ -175,7 +188,12 @@ try {
   const cancelled = page.waitForEvent("requestfailed", request => new URL(request.url()).searchParams.get("q") === "slow");
   await search.fill(traceId);
   await cancelled;
+  failMore = true;
   await page.getByRole("button", { name: "Load more" }).click();
+  await toastWith("More traces could not load.").waitFor();
+  assert.equal(await listPanel.locator('[role="alert"]').count(), 0, "a failed Load more toasts instead of leaving an inline alert");
+  failMore = false;
+  await listPanel.getByRole("button", { name: "Retry", exact: true }).click();
   await page.getByRole("button", { name: "Open GET /status" }).waitFor();
   await page.getByRole("button", { name: "Open POST /jobs" }).click();
   await page.getByRole("button", { name: /Generate response/ }).click();
@@ -184,7 +202,12 @@ try {
   await page.reload();
   await page.getByText("First token", { exact: true }).waitFor();
 
+  failMetrics = true;
   await tabs.getByRole("tab", { name: "Metrics" }).click();
+  await listPanel.getByRole("alert").filter({ hasText: "Metrics could not load." }).waitFor();
+  assert.equal(await toastWith("Metrics could not load.").count(), 0, "a first-load failure stays in place of the list, not in a toast");
+  failMetrics = false;
+  await listPanel.getByRole("button", { name: "Retry", exact: true }).click();
   await page.getByRole("button", { name: "Open queue.latency" }).click();
   const chart = page.getByRole("figure", { name: "Metric time series" });
   await chart.waitFor();
@@ -197,8 +220,28 @@ try {
   await page.getByRole("option", { name: "Service", exact: true }).click();
   await chart.waitFor();
   assert.equal(metricRequests.at(-1).group_by, "service.name");
+  failInvestigate = true;
   await page.getByRole("button", { name: "Investigate", exact: true }).click();
+  const investigateToast = toastWith("The investigation could not start.");
+  await investigateToast.waitFor();
+  assert.equal(await detailPanel.locator('[role="alert"]').count(), 0, "a failed investigation toasts instead of leaving an inline alert");
+  failInvestigate = false;
+  await investigateToast.getByRole("button", { name: "Try again", exact: true }).click();
   await page.getByRole("button", { name: "Start Thread", exact: true }).click();
+  await page.getByRole("link", { name: "Open Thread" }).waitFor();
+  await investigateToast.waitFor({ state: "detached" });
+
+  failSuggestions = 500;
+  await page.waitForResponse(response => response.url().endsWith(`${base}/suggestions`) && response.status() === 500);
+  await page.waitForTimeout(100);
+  assert.equal(await page.getByRole("link", { name: "Open Thread" }).count(), 1, "a failed poll keeps the retained suggestions");
+  assert.equal(await detailPanel.locator('[role="alert"]').count(), 0, "a failed poll with retained suggestions shows nothing inline");
+  assert.equal(await toastWith("Suggestions could not load.").count(), 0, "a failed poll never toasts");
+  failSuggestions = 403;
+  await detailPanel.getByRole("alert").filter({ hasText: "Signals access removed." }).waitFor();
+  assert.equal(await page.getByRole("link", { name: "Open Thread" }).count(), 0, "lost access drops the retained suggestions");
+  await detailPanel.getByRole("button", { name: "Retry", exact: true }).waitFor();
+  failSuggestions = 0;
   await page.getByRole("link", { name: "Open Thread" }).waitFor();
 
   await tabs.getByRole("tab", { name: "Incidents" }).click();
