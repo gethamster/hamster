@@ -244,17 +244,28 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         tokio::spawn(async move { call(&app, "POST", &commands, &token, Some(&body)).await })
     };
     let first = spawn(resend.clone());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     while deliveries() == 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the first resend never reached the agent: {:?}",
+            agent_log.lock().unwrap()
+        );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     let second = spawn(resend.clone());
-    // The second request has stored its replay (its pending audit entry) before the first ends.
+    // The second request is under way before the first ends: it has stored its replay (its
+    // pending audit entry), or it waits on a lock the first request holds.
     loop {
-        let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE data->>'operationId'=$1 AND data->>'state'='pending'")
+        let (pending, waiting): (i64, bool) = sqlx::query_as("SELECT (SELECT count(*) FROM audit_events WHERE data->>'operationId'=$1 AND data->>'state'='pending'), EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock')")
             .bind(&again).fetch_one(&pool).await?;
-        if pending == 2 {
+        if pending == 2 || waiting {
             break;
         }
+        assert!(
+            tokio::time::Instant::now() < deadline + std::time::Duration::from_secs(5),
+            "the second resend neither stored its replay nor waited on the first: {pending} pending"
+        );
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     gate.send_replace(true);
