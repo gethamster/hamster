@@ -93,10 +93,9 @@ pub enum AppError {
     PlatformConnectionReselect,
     #[error("This installation used its model budget. Ask an administrator to raise the budget.")]
     InstallationModelBudgetUsed,
-    /// The conversation's own window: a new conversation opens a new one.
-    #[error(
-        "This conversation has used its model allowance for now. Start a new conversation to continue."
-    )]
+    /// The conversation's own window. It ends `duration_seconds` after its first call, and
+    /// the next call opens a new one for the same conversation, so a later try works.
+    #[error("This conversation has used its model allowance for now. Try again later.")]
     ConversationModelBudgetUsed,
     /// The instance's aggregate window, shared by every conversation. Its length is
     /// configurable, so the sentence names none.
@@ -107,7 +106,7 @@ pub enum AppError {
     /// One model call's input is above the per-call ceiling. Its input is the conversation's
     /// history and the files of the message being sent; earlier files are named, not resent.
     #[error(
-        "This message and the conversation before it are too large for one model call. Send it again with fewer or smaller files, or start a new conversation."
+        "This message and the conversation before it are too large for one model call. Send it again with fewer or smaller files. If it still fails, the conversation is too long to continue."
     )]
     ModelRequestTooLarge,
     /// A GitHub repository waits for its binder: work that can skip it does.

@@ -1201,7 +1201,8 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             CompactionConfig, HarnessEmitFn, HarnessSession, SessionAgent, ToolLoopHarness,
             ToolLoopHarnessConfig,
         };
-        const SENTENCE: &str = "This conversation has used its model allowance for now. Start a new conversation to continue.";
+        const SENTENCE: &str =
+            "This conversation has used its model allowance for now. Try again later.";
         /// A hosted model that reserves through Studio before each call, as `stream` does.
         struct Reserving {
             descriptor: SharedModel,
@@ -1333,7 +1334,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         assert_eq!(uncoded.to_string(), RESERVATION_FAILED);
         let Attempt::Failed(coded) = refusal(
             reqwest::StatusCode::CONFLICT,
-            "This conversation has used its model allowance for now. Start a new conversation to continue.",
+            "This conversation has used its model allowance for now. Try again later.",
             Some("conversation_model_budget_used"),
         ) else {
             panic!("a coded refusal was waited out");

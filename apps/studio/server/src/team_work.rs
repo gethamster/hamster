@@ -2452,16 +2452,24 @@ mod tests {
             Some("Delivery execution failed.")
         );
         // A reason Studio coded for a person reads as Studio's own sentence.
-        assert_eq!(
-            failed(
-                json!({"code":"MODEL_CALL_FAILED","message":"anything the agent wrote",
-                "details":{"personFacingReason":"instance_model_budget_used","retryable":false}})
-            )
-            .as_deref(),
-            Some(
-                "Delivery execution failed: This instance has used its model allowance for now. Try again later. If it keeps happening, ask your instance operator to raise it."
-            )
-        );
+        for (reason, line) in [
+            (
+                "instance_model_budget_used",
+                "Delivery execution failed: This instance has used its model allowance for now. Try again later. If it keeps happening, ask your instance operator to raise it.",
+            ),
+            (
+                "conversation_model_budget_used",
+                "Delivery execution failed: This conversation has used its model allowance for now. Try again later.",
+            ),
+            (
+                "model_request_too_large",
+                "Delivery execution failed: This message and the conversation before it are too large for one model call. Send it again with fewer or smaller files. If it still fails, the conversation is too long to continue.",
+            ),
+        ] {
+            let data = json!({"code":"MODEL_CALL_FAILED","message":"anything the agent wrote",
+                "details":{"personFacingReason":reason,"retryable":false}});
+            assert_eq!(failed(data).as_deref(), Some(line));
+        }
         // Neither a reason nor a message, an unknown reason, or a reason on another failure.
         for data in [
             json!({}),

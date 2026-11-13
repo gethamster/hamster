@@ -247,7 +247,7 @@ async fn model_refusals_answer_their_code_and_sentence() {
         (
             AppError::ConversationModelBudgetUsed,
             "conversation_model_budget_used",
-            "This conversation has used its model allowance for now. Start a new conversation to continue.",
+            "This conversation has used its model allowance for now. Try again later.",
         ),
         (
             AppError::InstanceModelBudgetUsed,
@@ -257,7 +257,7 @@ async fn model_refusals_answer_their_code_and_sentence() {
         (
             AppError::ModelRequestTooLarge,
             "model_request_too_large",
-            "This message and the conversation before it are too large for one model call. Send it again with fewer or smaller files, or start a new conversation.",
+            "This message and the conversation before it are too large for one model call. Send it again with fewer or smaller files. If it still fails, the conversation is too long to continue.",
         ),
     ] {
         let response = axum::response::IntoResponse::into_response(error);
