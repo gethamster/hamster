@@ -221,7 +221,8 @@ pub(super) fn model_for_library(library: &str, model: &str) -> bool {
             model.len() <= 128
                 && !model.contains('/')
                 && !model.contains(':')
-                && (library != "gcp" || model == "gemini-4-argon")
+                && (library != "gcp"
+                    || studio_core::model_access_vertex_config::supports_model(model))
         }
 }
 

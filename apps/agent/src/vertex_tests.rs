@@ -1,4 +1,5 @@
 use super::*;
+use crate::execution::VERTEX_MODEL;
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use wiremock::{
@@ -25,7 +26,15 @@ fn descriptor() -> adam::ModelInstance {
 }
 #[test]
 fn native_vertex_target_is_operator_bound_and_cannot_be_changed_by_the_model_descriptor() {
-    assert!(validate_instance(&descriptor()).is_ok());
+    for model_id in VERTEX_MODELS {
+        assert!(
+            validate_instance(&adam::ModelInstance {
+                model_id: model_id.into(),
+                ..descriptor()
+            })
+            .is_ok()
+        );
+    }
     assert_eq!(
         target().base_url(),
         "https://aiplatform.googleapis.com/v1/projects/system-test/locations/global/publishers/google"
@@ -226,14 +235,14 @@ fn metadata_and_inference_transport_ignore_proxy_environment_and_redirects() {
             let inference = MockServer::start().await;
             Mock::given(method("POST"))
                 .and(header("authorization", "Bearer fixture-direct"))
-                .and(path("/models/gemini-4-argon:generateContent"))
+                .and(path("/models/gemini-4-hydrogen:generateContent"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                     "candidates":[{"content":{"role":"model","parts":[{"text":"fixture"}]},"finishReason":"STOP"}],
                     "usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":1,"totalTokenCount":3}
                 })))
                 .expect(1)
                 .mount(&inference).await;
-            let model = native_model(&inference.uri(), Arc::new(source(&server))).unwrap();
+            let model = native_model(VERTEX_MODEL, &inference.uri(), Arc::new(source(&server))).unwrap();
             let request = || adam::model::ModelRequest::new(vec![adam_protocol::ModelMessage::user_text("private fixture")]);
             assert!(model.generate_nonstream(request()).await.is_ok());
             let redirect = MockServer::start().await;
@@ -241,7 +250,7 @@ fn metadata_and_inference_transport_ignore_proxy_environment_and_redirects() {
             Mock::given(method("POST"))
                 .respond_with(ResponseTemplate::new(307).insert_header("location",foreign.uri()))
                 .mount(&redirect).await;
-            let model = native_model(&redirect.uri(), Arc::new(source(&server))).unwrap();
+            let model = native_model(VERTEX_MODEL, &redirect.uri(), Arc::new(source(&server))).unwrap();
             assert_eq!(model.generate_nonstream(request()).await.unwrap_err().status_code(), Some(307));
             assert!(foreign.received_requests().await.unwrap().is_empty());
         });

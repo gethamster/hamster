@@ -362,19 +362,42 @@ async fn postgres_a_save_changes_only_what_the_manager_changed() -> anyhow::Resu
 
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
-async fn postgres_a_kept_repository_stays_in_its_installation() -> anyhow::Result<()> {
+async fn postgres_a_kept_repository_moves_only_to_a_connected_installation_the_manager_reaches()
+-> anyhow::Result<()> {
     studio_db::test_util::isolated("github_kept_installation", |pool| async move {
         let (state, manager, other, org, project) = two_members(&pool, "oneaccount").await?;
         let (_, api) = GitHub::serve().await?;
         let app = GitHubApp::fixture(&api);
         bind(&pool, org, project, 2, Some(other), None).await?;
-        // acme/two is stored under installation 1; naming it under 7 is refused.
+        // acme/two is stored under installation 1; naming it under 7, which this
+        // organization did not connect, is refused.
         let refused = save_with(&state, &app, manager, org, project, choose(7, &[2])).await;
+        assert!(matches!(&refused, Err(AppError::NotFound)), "{refused:?}");
+        assert_eq!(binders(&pool, project).await?, vec![(2, Some(other), None)]);
+        // The App was installed again on the account: GitHub gave it installation 7.
+        // The manager, who can push there, names the repository and it moves to 7.
+        sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,7,'fixture','Organization')").bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,$2,'two-only','{\"7\":[2]}')")
+            .bind(manager)
+            .bind(fake::user_id("two-only") as i64)
+            .execute(&pool)
+            .await?;
+        // A repository that stays under 1 cannot share the project with one under 7.
+        bind(&pool, org, project, 3, Some(other), None).await?;
+        let mixed = choose(7, &[2]).into_iter().chain(choose(1, &[3])).collect();
+        let refused = save_with(&state, &app, manager, org, project, mixed).await;
         assert!(
             matches!(&refused, Err(AppError::Invalid(message)) if message.contains("one GitHub account per project")),
             "{refused:?}"
         );
-        assert_eq!(binders(&pool, project).await?, vec![(2, Some(other), None)]);
+        save_with(&state, &app, manager, org, project, choose(7, &[2])).await?;
+        let moved: Vec<(i64, i64, Option<Uuid>)> = sqlx::query_as(
+            "SELECT installation_id,repository_id,added_by FROM project_repositories WHERE project_id=$1",
+        )
+        .bind(project)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(moved, vec![(7, 2, Some(manager))]);
         Ok(())
     })
     .await

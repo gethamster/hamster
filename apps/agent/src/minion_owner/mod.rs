@@ -2032,7 +2032,7 @@ impl Owner {
                 Presence::Unschedulable => {
                     return Err(crate::openshell::rpc::status_error(
                         "OpenShell workspace placement returned",
-                        &tonic::Status::resource_exhausted("sandbox has no schedulable capacity"),
+                        &tonic::Status::resource_exhausted(backoff::NO_CAPACITY),
                     ));
                 }
                 Presence::Deleting => {
@@ -2048,6 +2048,18 @@ impl Owner {
                 Presence::Missing(_) => allow_wake = false,
                 _ => {}
             }
+        }
+        // A sandbox this owner created and never booted (its record has no
+        // generation) still waits for its first boot, for example after it waited
+        // for a node. Boot it as it is: a reboot would spend a stop and a start,
+        // more than a minute, on a sandbox that has run nothing.
+        if running
+            && !behind
+            && let Some(record) = prior.as_ref().filter(|r| r.generation.is_none())
+            && let Some(sandbox) = record.sandbox_id.clone()
+        {
+            let project = text(work, "projectId")?.to_owned();
+            return self.boot_workspace(&project, &sandbox, generation).await;
         }
         if allow_wake
             && behind
@@ -2349,9 +2361,7 @@ impl Owner {
                         })?;
                         return Err(crate::openshell::rpc::status_error(
                             "OpenShell workspace placement returned",
-                            &tonic::Status::resource_exhausted(
-                                "sandbox has no schedulable capacity",
-                            ),
+                            &tonic::Status::resource_exhausted(backoff::NO_CAPACITY),
                         ));
                     }
                     self.placement

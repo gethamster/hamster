@@ -8,6 +8,7 @@ import { AuthField, AuthMessage } from './AuthField';
 import { assertionOptions, bindingExpired, credentialJson, decode, expiry, loadConfiguration, loadPasswordPolicy, passwordRequirements, send, type LoginConfig, type PasswordPolicy } from './identity-client';
 import { userMessage } from "../api-errors.mjs";
 
+const passwordRejected = 'The email or password is incorrect.';
 type Recovery = { subject: string; code: string; emailCode?: string };
 type Flow = { id: string; token: string; enrollment: boolean; expiresAt: number; secret?: string };
 function recoveryLink(): Recovery | null {
@@ -188,6 +189,13 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   // A failed reload only matters while no policy is loaded; an earlier policy still describes the field.
   const policyFailed = newPassword && !passwordPolicy && !!policyError;
   const authority = normalLogin && config?.mode === 'tenant' && !config.providers.some(p => p.kind === 'federation');
+  // A hosted instance has no local password for a person who signed up at Hamster; the upstream provider is the way in.
+  const hamster = normalLogin && config?.identityMode === 'hosted' ? config.providers.find(p => p.name === 'Hamster') : undefined;
+  const shownError = error === passwordRejected && hamster ? `${passwordRejected} If you signed up at Hamster, use Continue with Hamster.` : error;
+  const continueWithHamster = (provider: { id: string; kind?: string }) => {
+    if (provider.kind === 'federation') { window.location.assign(`/auth/login?provider=${encodeURIComponent(provider.id)}`); return; }
+    void act(async () => { const binding = await freshBinding(); await finish(await send(`/auth/providers/${encodeURIComponent(provider.id)}`, { loginToken: binding.loginToken, authRequest }), binding); });
+  };
   const alternatives = normalLogin && config && (config.configured || config.providers.length > 0 || authority);
   // Text links sit on a 20px text line (no border, which would make them 22px and push the row);
   // a 4px overlay lifts the hit area past the 24px target minimum without moving the layout.
@@ -201,13 +209,17 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       <h1 tabIndex={-1} className="text-title-compact font-semibold tracking-tight text-balance">{title}</h1>
       {subtitle && <p className="text-sm text-muted-foreground text-pretty">{subtitle}</p>}
     </header>
-    {(error || sessionError) && <AuthMessage tone="error" icon={CircleAlert}>{error || sessionError}</AuthMessage>}
+    {(shownError || sessionError) && <AuthMessage tone="error" icon={CircleAlert}>{shownError || sessionError}</AuthMessage>}
     {notice && <AuthMessage tone="notice" icon={CircleCheck}>{notice}</AuthMessage>}
     {invalidRecovery && <AuthMessage tone="error" icon={CircleAlert}>This recovery link is invalid. Request a new link to reset your password.</AuthMessage>}
     {loading && <LoadingPulse label="Loading sign-in options…" />}
     {!loading && !config && <Button variant="outline" size="lg" onClick={() => void reload()}>Try again</Button>}
     {config && !loading && <>
       {!config.configured && <p role="status" className="text-sm text-muted-foreground">{config.local?.migrationRequired ? 'An administrator needs to migrate this installation’s accounts to its dedicated identity service.' : 'An administrator needs to configure this installation’s identity service.'}</p>}
+      {hamster && <>
+        <Button size="lg" autoFocus disabled={busy} onClick={() => continueWithHamster(hamster)}>Continue with Hamster</Button>
+        {config.configured && <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />or<Separator aria-hidden="true" /></div>}
+      </>}
       {config.configured && <form onSubmit={submit} aria-label={flow ? 'Verify sign-in' : recovery ? 'Reset password' : screen === 'setup' ? 'Sign up' : screen === 'recover' ? 'Recover password' : 'Sign in'}>
         <fieldset disabled={busy} className="grid min-w-0 gap-4">
           {flow ? <>
@@ -222,14 +234,14 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
             <AuthField label="Authenticator code" autoFocus name="one-time-code" autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} spellCheck={false} className="tracking-[0.2em] tabular-nums" value={code} onChange={e => setCode(e.target.value)} required />
             <Button type="submit" size="lg" className={submitButton} disabled={flow.enrollment && !flow.secret}>{busy ? 'Verifying…' : 'Verify'}</Button>
           </> : <>
-            {!recovery && <AuthField label="Email" icon={Mail} type="email" name="email" inputMode="email" autoFocus={normalLogin} autoComplete={normalLogin ? 'username webauthn' : 'username'} autoCapitalize="none" spellCheck={false} value={loginName} onChange={e => setLoginName(e.target.value)} required />}
+            {!recovery && <AuthField label="Email" icon={Mail} type="email" name="email" inputMode="email" autoFocus={normalLogin && !hamster} autoComplete={normalLogin ? 'username webauthn' : 'username'} autoCapitalize="none" spellCheck={false} value={loginName} onChange={e => setLoginName(e.target.value)} required />}
             {/* Keyed by screen so a password revealed on sign-in is masked again on sign-up. */}
             {screen !== 'recover' && <AuthField key={screen} label={recovery ? 'New password' : 'Password'} icon={Lock} type="password" name={newPassword ? 'new-password' : 'password'} autoComplete={newPassword ? 'new-password' : 'current-password'} minLength={newPassword ? passwordPolicy?.minLength : undefined} maxLength={1024} value={password} onChange={e => setPassword(e.target.value)} required
               action={normalLogin && <Button type="button" variant="link" className={`${textLink} font-normal text-muted-foreground hover:text-foreground focus-visible:text-foreground`} onClick={() => changeScreen('recover')}>Forgot password?</Button>}
               hint={newPassword ? passwordPolicy ? passwordRequirements(passwordPolicy) : policyError || 'Loading password requirements…' : undefined} hintError={policyFailed} />}
             {policyFailed && <Button type="button" variant="ghost" size="sm" className="justify-self-start" onClick={() => void readPasswordPolicy()}>Try again</Button>}
             {screen === 'setup' && config.setupTokenRequired && <AuthField label="Setup token" icon={Ticket} type="password" name="setup-token" autoComplete="off" value={setupToken} onChange={e => setSetupToken(e.target.value)} required />}
-            <Button type="submit" size="lg" className={submitButton} disabled={newPassword && !passwordPolicy}>{busy ? 'Working…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create account' : 'Sign in'}</Button>
+            <Button type="submit" size="lg" variant={hamster ? 'outline' : 'default'} className={submitButton} disabled={newPassword && !passwordPolicy}>{busy ? 'Working…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create account' : 'Sign in'}</Button>
           </>}
         </fieldset>
       </form>}
@@ -237,10 +249,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
         {config.configured && <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />or<Separator aria-hidden="true" /></div>}
         <div className="grid gap-3">
           {config.configured && <Button variant="outline" size="lg" disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Sign in with a passkey</Button>}
-          {config.providers.map(provider => <Button key={`${provider.kind}:${provider.id}`} variant="outline" size="lg" disabled={busy} onClick={() => {
-            if (provider.kind === 'federation') { window.location.assign(`/auth/login?provider=${encodeURIComponent(provider.id)}`); return; }
-            void act(async () => { const binding = await freshBinding(); await finish(await send(`/auth/providers/${encodeURIComponent(provider.id)}`, { loginToken: binding.loginToken, authRequest }), binding); });
-          }}>Continue with {provider.name}</Button>)}
+          {config.providers.filter(provider => provider !== hamster).map(provider => <Button key={`${provider.kind}:${provider.id}`} variant="outline" size="lg" disabled={busy} onClick={() => continueWithHamster(provider)}>Continue with {provider.name}</Button>)}
           {authority && <Button variant="outline" size="lg" disabled={busy} onClick={() => window.location.assign('/auth/login')}>Sign in with your authority</Button>}
           {passkeyPending && <Button variant="ghost" size="lg" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey sign-in</Button>}
         </div>

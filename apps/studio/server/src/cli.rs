@@ -27,7 +27,8 @@ pub async fn main() -> anyhow::Result<()> {
         .with(
             tracing_subscriber::fmt::layer().with_filter(
                 EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                    EnvFilter::new("studio=info,studio_db=info,tower_http=info")
+                    // `system_identity` says why an identity call failed; `studio` does not match it.
+                    EnvFilter::new("studio=info,studio_db=info,tower_http=info,system_identity=warn")
                 }),
             ),
         )

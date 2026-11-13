@@ -209,7 +209,13 @@ impl Error {
         match status.as_u16() {
             502..=504 => Self::Unavailable,
             400..=499 => Self::Rejected,
-            _ => Self::Failed,
+            _ => {
+                tracing::warn!(
+                    status = status.as_u16(),
+                    "identity service answered a status that is not a refusal"
+                );
+                Self::Failed
+            }
         }
     }
 
@@ -226,6 +232,9 @@ impl Error {
         } else if error.is_connect() || error.is_timeout() {
             Self::Unavailable
         } else {
+            // `Failed` alone does not say what broke; the cause is not a secret.
+            let error = error.without_url();
+            tracing::warn!(%error, cause = ?std::error::Error::source(&error), "identity service request failed");
             Self::Failed
         }
     }
