@@ -961,7 +961,6 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.source.list"
                     | "team.source.checkout"
                     | "team.source.authorize_remote"
-                    | "team.screenshot"
                     | "team.delivery_screenshot"
                     | "terminology.check"
                     | "team.progress"
@@ -1060,13 +1059,9 @@ pub(crate) async fn native(
         )
         .await;
     }
-    if operation == "team.screenshot" {
-        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
-        return screenshot::save(state, context, binding, &args).await;
-    }
     if operation == "team.delivery_screenshot" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
-        return screenshot::save_item(state, context, binding, &args).await;
+        return screenshot::save(state, context, binding, &args).await;
     }
     // Uploads run outside the thread lock: they touch only checkpoint receipts.
     if operation == "team.code_checkpoint" {
