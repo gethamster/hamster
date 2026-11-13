@@ -143,6 +143,8 @@ fn captured_screenshots_go_to_the_thread_with_or_without_a_pull_request() {
         "whether or not the repository has pull requests",
         "Never leave a screenshot you captured out of the report because there is no pull request",
         "\"side\": \"before\"",
+        "A caption is one line of plain text of at most 200 characters",
+        "List at most 8",
     ] {
         assert!(session.contains(needle), "{needle}");
     }

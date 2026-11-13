@@ -1381,25 +1381,65 @@ async fn a_screenshot_that_is_not_attached_is_reported_with_its_file() {
     );
 }
 
-#[test]
-fn a_report_names_each_screenshot_by_absolute_path_with_a_caption() {
-    let report = |screenshots: Value| {
-        Report::parse(
-            &json!({"status":"delivered","summary":"Done.",
-                "checks":[{"directory":"/sandbox/app","argv":["npm","test"]}],
-                "screenshots":screenshots})
-            .to_string(),
-        )
-    };
-    let shot = json!({"path":"/sandbox/.coding/screenshots/after.png","caption":"After"});
-    assert!(report(json!([shot])).is_ok());
-    for refused in [
-        json!([{"path":"after.png","caption":"After"}]),
-        json!([{"path":"/sandbox/.coding/screenshots/after.png","caption":" "}]),
-        json!(vec![shot; 9]),
+#[tokio::test]
+async fn a_screenshot_studio_would_refuse_is_named_and_never_rejects_the_report() {
+    // Studio's caption rule: not blank, at most 200 characters, no control character
+    // (`arguments` in apps/studio/server/src/team_work/screenshot.rs); indexes 0 to 7.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shot.png");
+    let mut saved = b"\x89PNG\r\n\x1a\n".to_vec();
+    saved.resize(64, 1);
+    std::fs::write(&path, &saved).unwrap();
+    let shot = |caption: &str, side: Value| json!({"path":path,"caption":caption,"side":side});
+    let mut screenshots = vec![
+        shot("Both actions are buttons", json!("after")),
+        shot(" ", Value::Null),
+        shot("The base", json!("left")),
+        shot(&"c".repeat(201), Value::Null),
+        shot("Line one\nline two", Value::Null),
+        shot(&"é".repeat(200), json!("before")),
+    ];
+    screenshots.extend(std::iter::repeat_n(shot("Again", Value::Null), 3));
+    let report = Report::parse(
+        &json!({"status":"delivered","summary":"The GitHub App buttons use the shared Button.",
+            "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4",
+                "commit":"149fbd3f1d61d3a722f6","pullRequest":null}],
+            "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}],
+            "screenshots":screenshots})
+        .to_string(),
+    );
+    assert!(report.is_ok(), "{report:?}");
+    let fake = Fake {
+        offered: one_repository(),
+        screenshots: Some(dir.path().into()),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![report])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the buttons.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let attached: Vec<String> = fake
+        .calls()
+        .into_iter()
+        .filter_map(|call| {
+            call.strip_prefix("attach:round-1:screenshot:")
+                .map(|rest| rest.split(':').next().unwrap().to_owned())
+        })
+        .collect();
+    assert_eq!(attached, ["0", "5", "6", "7"], "{:?}", fake.calls());
+    let summary = result["summary"].as_str().unwrap();
+    for reason in [
+        "it has no caption",
+        "its side is neither before nor after",
+        "its caption is longer than 200 characters",
+        "its caption is not one line of plain text",
+        "the thread shows at most 8 screenshots",
     ] {
-        let error = report(refused.clone()).unwrap_err();
-        assert!(error.contains("screenshots"), "{refused}: {error}");
+        let line = format!("- {}: {reason}", path.display());
+        assert!(summary.contains(&line), "{line}\n{summary}");
     }
 }
 

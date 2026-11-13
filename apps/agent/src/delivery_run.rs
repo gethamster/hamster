@@ -61,6 +61,8 @@ const UNATTACHED: &str =
     "\n\nScreenshots that were not attached to the thread (the files stay in the sandbox):";
 /// Most screenshots a thread shows for one sandbox generation (Studio's indexes 0 to 7).
 const SCREENSHOTS: usize = 8;
+/// The longest caption Studio stores, in characters.
+const CAPTION_CHARS: usize = 200;
 /// The largest screenshot Studio stores.
 const SCREENSHOT_BYTES: u64 = 1024 * 1024;
 /// The directory under `/sandbox/.coding` a session saves screenshots in.
@@ -128,21 +130,15 @@ struct Dependency {
     commit: String,
 }
 
-/// The half of a Before / After pair a screenshot shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Side {
-    Before,
-    After,
-}
-
-/// A screenshot the session captured, for the thread to show.
-#[derive(Debug, Clone, Deserialize)]
+/// A screenshot the session listed, for the thread to show. Nothing in it rejects the
+/// report: one that cannot be attached is named in the summary with why (`attach`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 struct Screenshot {
     path: PathBuf,
     caption: String,
-    #[serde(default)]
-    side: Option<Side>,
+    /// `before` or `after`, when it is half of a pair.
+    side: Option<String>,
 }
 
 /// What the session wrote in `/sandbox/.coding/report.json`.
@@ -188,17 +184,6 @@ impl Report {
                  and the command as a list of arguments."
                     .into(),
             );
-        }
-        if report.screenshots.len() > SCREENSHOTS
-            || report
-                .screenshots
-                .iter()
-                .any(|shot| !shot.path.is_absolute() || shot.caption.trim().is_empty())
-        {
-            return Err(format!(
-                "The report's screenshots must be at most {SCREENSHOTS}, each with an absolute \
-                 path and a caption."
-            ));
         }
         Ok(report)
     }
@@ -620,12 +605,32 @@ async fn attach<E: Effects>(effects: &E, input: &Input, report: &Report) -> Vec<
     let mut unattached = Vec::new();
     for (index, shot) in report.screenshots.iter().enumerate() {
         let sent = async {
+            ensure!(
+                index < SCREENSHOTS,
+                "the thread shows at most {SCREENSHOTS} screenshots"
+            );
+            // Studio's own rule (`team_work/screenshot.rs`, `arguments`), so the reason is exact.
+            ensure!(!shot.caption.trim().is_empty(), "it has no caption");
+            ensure!(
+                shot.caption.chars().count() <= CAPTION_CHARS,
+                "its caption is longer than {CAPTION_CHARS} characters"
+            );
+            ensure!(
+                !shot.caption.chars().any(char::is_control),
+                "its caption is not one line of plain text"
+            );
+            ensure!(
+                shot.side
+                    .as_deref()
+                    .is_none_or(|side| matches!(side, "before" | "after")),
+                "its side is neither before nor after"
+            );
             let png = png(&effects.screenshots(), &shot.path)?;
             let mut arguments = json!({
                 "operationId": format!("{}:screenshot:{index}", input.operation_id),
                 "index": index, "kind": "image", "caption": shot.caption,
                 "data": base64::engine::general_purpose::STANDARD.encode(png)});
-            if let Some(side) = shot.side {
+            if let Some(side) = &shot.side {
                 arguments["side"] = json!(side);
             }
             effects.attach(arguments).await
