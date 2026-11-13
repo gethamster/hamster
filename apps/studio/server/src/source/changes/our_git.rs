@@ -167,6 +167,7 @@ fn project_submission(row: &Value) -> Change {
         can_review: state == "pending",
         can_approve: state == "pending",
         can_reject: matches!(state, "pending" | "held"),
+        latest_change_id: None,
         checks: Vec::new(),
         files: None,
         diff: None,
@@ -231,6 +232,11 @@ pub(super) async fn submission(
         {
             change.can_approve = false;
             change.can_review = false;
+            change.latest_change_id = Some(format!(
+                "thread:{}:{}",
+                change.thread_id.ok_or(AppError::NotFound)?,
+                change.repository_id
+            ));
             change.blockers.push(
                 "Source changed since this review was submitted. Review the new revision.".into(),
             );
@@ -359,6 +365,7 @@ fn project_thread_change(
         can_review: true,
         can_approve: false,
         can_reject: true,
+        latest_change_id: None,
         checks: Vec::new(),
         files: None,
         diff: None,

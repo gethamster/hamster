@@ -1790,6 +1790,8 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
             .execute(&mut *tx)
             .await?;
         sqlx::query(&format!("UPDATE team_work SET state='blocked',progress='Continuation requires renewed authority or session reconciliation.',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED}")).bind(thread).execute(&mut *tx).await?;
+    } else if matches!(&result, Err(AppError::AgentUnreachable)) {
+        hold_for_unreachable_agent(&mut tx, delivery).await?;
     } else {
         record_transient_failure(&mut tx, delivery, thread).await?;
     }
@@ -1828,6 +1830,20 @@ async fn withdraw_if_stopped(
             .execute(&mut **tx)
             .await?;
     }
+    Ok(())
+}
+
+/// The agent, or the relay in front of it, is restarting or being replaced. Nothing was
+/// delivered and nothing is wrong with this delivery, so it keeps its retry budget and
+/// its place, like one whose environment is not ready yet, and is sent again shortly.
+async fn hold_for_unreachable_agent(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    delivery: Uuid,
+) -> AppResult<()> {
+    sqlx::query("UPDATE team_deliveries SET failure_code='agent_unreachable',next_attempt_at=now()+interval '5 seconds' WHERE id=$1")
+        .bind(delivery)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 

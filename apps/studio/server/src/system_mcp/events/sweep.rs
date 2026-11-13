@@ -136,6 +136,25 @@ pub async fn run(state: AppState) {
 }
 
 pub(super) async fn sweep(state: &AppState, sender: &Sender) -> AppResult<()> {
+    // Two Studios run while a release replaces one. Each observation is recorded under
+    // its own lock, but a sweep reads a resource before it records it, so two sweeps
+    // at once could record states out of order and send a stale event. One sweeps at a
+    // time; the other skips this pass.
+    let mut alone = state.pool.begin().await?;
+    let owner: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended('studio.mcp-events-sweep',0))",
+    )
+    .fetch_one(&mut *alone)
+    .await?;
+    if !owner {
+        return Ok(());
+    }
+    let swept = sweep_alone(state, sender).await;
+    alone.commit().await?;
+    swept
+}
+
+async fn sweep_alone(state: &AppState, sender: &Sender) -> AppResult<()> {
     let (now, subscriptions) = store::live(&state.pool).await?;
     for group in subscriptions.chunk_by(|a, b| a.grant_id == b.grant_id) {
         let grant = group[0].grant_id;

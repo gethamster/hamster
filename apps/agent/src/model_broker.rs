@@ -29,6 +29,7 @@ use std::{
     task::{Context, Poll},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use system_service_lifecycle::wait::{Backoff, Wait};
 
 static CONFIG: OnceLock<Option<Config>> = OnceLock::new();
 pub(crate) struct Config {
@@ -393,11 +394,11 @@ fn validate_receipt(receipt: &Receipt, call: &str, input: usize) -> ModelResult<
 fn broker_unavailable() -> ModelError {
     budgets::error("Model broker is unavailable.")
 }
-/// Studio runs one replica rolled with `Recreate`, so every rollout or restart leaves it
-/// unreachable for several seconds. A hosted call that failed only because Studio could
-/// not reserve or admit it waits this long for Studio before it fails.
-const UNAVAILABLE_WAIT: Duration = Duration::from_secs(60);
-const UNAVAILABLE_BACKOFF_CAP: Duration = Duration::from_secs(8);
+/// A release restarts Studio, the model broker and the lifecycle owner's relay. A hosted
+/// call that failed only because one of them could not reserve, admit or receive it waits
+/// this long before it fails. The model call owns this wait: the reservation is sent
+/// without the Studio client's own wait (`client::waits_for_studio`).
+const UNAVAILABLE: Wait = Wait::CALLER;
 
 /// Why one reservation-and-send attempt failed.
 enum Attempt {
@@ -448,7 +449,7 @@ const RESERVATION_FAILED: &str = "Studio could not start the model call. Start t
 ///
 /// Only on the direct transport is a late reservation not waited out: a request
 /// with no reply in time is a reqwest timeout, not a connect error. There the 75-second
-/// client timeout (`client_transport::scoped`) already outlasts the 60-second wait. On the
+/// client timeout (`client_transport::scoped`) already outlasts the 45-second wait. On the
 /// relay transport the host relay turns its own 30-second upstream timeout into a 503
 /// (`minion_owner::relay`), and the guest relay answers 504 after 40 seconds with no reply
 /// (`system_relay`). Neither tells "not taken" from "taken, reply late", so a relayed late
@@ -552,8 +553,8 @@ fn run_mode() -> RunMode {
         .unwrap_or(RunMode::Conversation)
 }
 
-/// Retries an attempt while it reports Studio unavailable, backing off from one second
-/// up to [`UNAVAILABLE_BACKOFF_CAP`], for at most [`UNAVAILABLE_WAIT`] in total.
+/// Retries an attempt while it reports Studio unavailable, with the pauses and the total
+/// budget of [`UNAVAILABLE`].
 async fn wait_out_unavailability<T, F, Fut>(
     abort: Option<&CancelToken>,
     mut attempt: F,
@@ -562,17 +563,16 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, Attempt>>,
 {
-    let started = tokio::time::Instant::now();
-    let mut delay = Duration::from_secs(1);
+    let mut backoff = Backoff::start(UNAVAILABLE);
     loop {
         let error = match attempt().await {
             Ok(value) => return Ok(value),
             Err(Attempt::Failed(error)) => return Err(error),
             Err(Attempt::Unavailable(error)) => error,
         };
-        if started.elapsed() + delay > UNAVAILABLE_WAIT {
+        let Some(delay) = backoff.next_delay() else {
             return Err(error);
-        }
+        };
         tracing::warn!(%error, retry_in_ms = delay.as_millis() as u64, "hosted model call waiting for Studio");
         match abort {
             Some(abort) => tokio::select! {
@@ -582,7 +582,6 @@ where
             },
             None => tokio::time::sleep(delay).await,
         }
-        delay = (delay * 2).min(UNAVAILABLE_BACKOFF_CAP);
     }
 }
 
@@ -1146,7 +1145,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
     }
     #[tokio::test(start_paused = true)]
     async fn a_studio_restart_is_waited_out_and_a_denial_is_not() {
-        // Studio is down for the first three attempts (1 + 2 + 4 seconds), then admits.
+        // Studio is down for the first three attempts (three growing pauses), then admits.
         let attempts = std::cell::Cell::new(0);
         let served = wait_out_unavailability(None, || {
             attempts.set(attempts.get() + 1);
@@ -1179,8 +1178,8 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         })
         .await;
         assert_eq!(down.unwrap_err().to_string(), "still down");
-        assert!(started.elapsed() <= UNAVAILABLE_WAIT);
-        assert!(started.elapsed() >= UNAVAILABLE_WAIT - UNAVAILABLE_BACKOFF_CAP);
+        assert!(started.elapsed() <= UNAVAILABLE.budget);
+        assert!(started.elapsed() >= UNAVAILABLE.budget - UNAVAILABLE.cap);
 
         // Cancelling the turn ends the wait.
         let abort = CancelToken::new();
@@ -1222,7 +1221,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         };
         assert_eq!(calls, 1, "the harness retried the whole wait: {last}");
         assert_eq!(last.to_string(), "Hosted model broker is unavailable.");
-        assert!(started.elapsed() <= UNAVAILABLE_WAIT);
+        assert!(started.elapsed() <= UNAVAILABLE.budget);
     }
     #[tokio::test(start_paused = true)]
     async fn a_call_the_broker_may_have_received_or_a_refused_binding_is_not_sent_again() {

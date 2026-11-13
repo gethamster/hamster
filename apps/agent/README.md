@@ -91,8 +91,11 @@ Records written before runtime selection remain on `docker`. The tool backend
 restores each generation's recorded image and workload-template version after a
 catalog update, verifying them against its existing gateway UUID and provenance.
 Promotion records pin the destination workload before creation so retries retain
-that same version. Preview forwarding still requires an exact currently configured
-image/template/version tuple; older versions need an approved configured tuple.
+that same version. Preview forwarding to a sandbox without an owner binding still
+requires an exact currently configured image/template/version tuple; older versions
+need an approved configured tuple. An owner-bound sandbox needs only a digest-pinned
+image from a repository its owner template enrolls, so it stays previewable after
+a new build in the same repository.
 
 New owner placements use `standard` when both `--standard-policy` and
 `--standard-workspace-policy` are configured. The existing `--policy` and

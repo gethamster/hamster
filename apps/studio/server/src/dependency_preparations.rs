@@ -653,6 +653,29 @@ async fn failure_log(client: &Client, record: &Value) -> AppResult<String> {
     Ok(text)
 }
 
+/// Reconciles one project unless another Studio is doing so. Two Studios run while a
+/// release replaces one; both asking for the same retry would each start a build, and
+/// the stored build would be whichever saved last. The one that skips looks again on
+/// its next pass.
+async fn reconcile_alone(
+    state: &AppState,
+    project: Uuid,
+    seen: &mut HashMap<String, String>,
+) -> AppResult<()> {
+    let mut alone = state.pool.begin().await?;
+    let owner: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("studio.dependency-preparation:{project}"))
+            .fetch_one(&mut *alone)
+            .await?;
+    if !owner {
+        return Ok(());
+    }
+    let reconciled = reconcile(state, project, seen).await;
+    alone.commit().await?;
+    reconciled
+}
+
 /// Polling makes source-event loss and restarts harmless. Failed projects do not
 /// prevent independent projects from preparing their dependencies.
 pub async fn run(state: AppState) {
@@ -666,7 +689,7 @@ pub async fn run(state: AppState) {
         match projects {
             Ok(projects) => {
                 for project in projects {
-                    if let Err(error) = reconcile(&state, project, &mut seen).await {
+                    if let Err(error) = reconcile_alone(&state, project, &mut seen).await {
                         tracing::warn!(%project, %error, "dependency preparation unavailable; threads use ordinary installation");
                     }
                 }

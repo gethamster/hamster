@@ -12,6 +12,7 @@ test-util = []
 [dependencies]
 system-provider-library = { path = "../../../../../packages/provider-library" }
 system-identity.workspace = true
+system-service-lifecycle.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true
