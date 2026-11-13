@@ -726,7 +726,8 @@ mod tests {
             let text = response["result"]["content"][0]["text"]
                 .as_str()
                 .expect("root text");
-            assert!(!text.contains("waited without me being told"), "{text}");
+            // Receiving delivery ends the offer in the text too.
+            assert!(!text.contains("Offer this on the first read of this conversation"), "{text}");
             if pending > 0 {
                 let waiting = if pending == 1 {
                     "1 message waits".to_owned()
@@ -763,7 +764,13 @@ mod tests {
                 let text = response["result"]["content"][0]["text"]
                     .as_str()
                     .expect("root text");
-                assert!(!text.contains("waited without me being told"), "{text}");
+                // No waiting notice: the read carries the offer once, in its own section.
+                assert_eq!(text.matches("## Messages from teammates").count(), 1, "{text}");
+                assert_eq!(
+                    text.matches("Offer this on the first read of this conversation").count(),
+                    1,
+                    "{text}"
+                );
             }
         }
         let listed = run(state, observer, "teammates.list", json!({})).await?;
@@ -837,12 +844,12 @@ mod tests {
         let waiting_at = text.find(detail).expect("root waiting instruction");
         let offer_at = text
             .find("Offer this on the first read of this conversation")
-            .expect("existing setup or repair offer");
+            .expect("setup or repair offer");
         assert!(waiting_at < offer_at, "{text}");
         assert!(
             root["suggestion"]["howToAsk"]
                 .as_str()
-                .expect("existing offer cadence")
+                .expect("offer cadence")
                 .contains("once per conversation"),
             "{root}"
         );

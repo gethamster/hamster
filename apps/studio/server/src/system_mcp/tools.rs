@@ -1114,7 +1114,7 @@ pub fn thread_next_step(status: &Value) -> String {
 }
 
 /// Offer teammate-message delivery independently of source and coding setup.
-/// Reuse a waiting notice's section; otherwise keep the original offer-only layout.
+/// Reuse a waiting notice's section; otherwise add a `## Messages from teammates` section.
 pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
     if suggestion.is_null() {
         return;
@@ -1178,7 +1178,7 @@ pub fn with_message_delivery(result: &mut Value, help: &Value) {
 /// Tell the agent how many teammate messages await the person's answer. When delivery is
 /// missing or failing, add `messageDeliveryNextStep.waiting` facts and a first-say notice before the offer.
 /// Pending answers and current delivery health are separate facts, not delivery history.
-/// Zero waiting messages and healthy delivery keep their existing text and next-step shape.
+/// Zero waiting messages add only the count; healthy delivery adds no next step.
 pub fn with_messages(result: &mut Value, pending: &crate::team_messages::PendingMessages) {
     let count = pending.count;
     result["structuredContent"]["pendingMessages"] = json!(count);
@@ -1228,7 +1228,7 @@ pub fn with_messages(result: &mut Value, pending: &crate::team_messages::Pending
 
 /// Show the member's coding subscription setup before they ask for delivery.
 /// Whether the member's setup still lacks the code or their coding subscription.
-pub fn setup_missing(source: &Value) -> bool {
+fn setup_missing(source: &Value) -> bool {
     // A thread can start before setup, so `ready` stays true; show setup while the code or
     // the member's coding subscription is still missing, so the agent offers it unasked.
     source["ready"] == false
