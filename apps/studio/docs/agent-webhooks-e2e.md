@@ -52,8 +52,9 @@ routines are Cursor automations whose webhook URLs look like
    *Unverified agent*, returning to `cursor.com`. Choose the project and select
    **Connect agent**.
 3. Ask Grok Bot anything, or "read help". Grok Bot reads `help` at the start: expect
-   `client: cursor`, no webhooks, and a `suggestion`. Grok Bot asks you one yes-or-no
-   question: "Do you want Supabuild updates in this chat? …", with "Supabuild updates" as the
+   `client: cursor`, no webhooks, `messageDelivery.connection` `none`, and a `suggestion`.
+   Grok Bot asks you one yes-or-no question: "Teammates' messages wait until you next use
+   this bot. Do you want Supabuild updates in this chat? …", with "Supabuild updates" as the
    routine's name.
 4. Answer yes (optionally with another name). Grok Bot creates the routine with a webhook
    trigger. In the next message, without being asked, Grok Bot says the routine exists but is not connected yet and gives you one link that opens the routine where its webhook URL and key are shown.
@@ -73,18 +74,23 @@ key, or paste them in **Settings → Agents → Cursor → Webhook** and select 
 1. In ChatGPT, add a connector with the MCP server URL `https://<name>.trycloudflare.com/mcp`
    and approve Studio's consent page (**Connect ChatGPT** or the name ChatGPT registers).
 2. Use the connector from Dots and ask it to `read help`. Before it subscribes to anything,
-   expect `client: openai`, no webhooks, the step "Until then this connection hears no
-   events." and a `suggestion` that offers to watch decisions, threads and Discovery asks
-   and says how Dots will tell you: a waiting decision in text (title, who proposed it,
-   what it asks, and the Studio link) so you can decide in the chat, the card only when you ask.
-3. Ask Dots: "Tell me when a decision is waiting for me, and when my threads and Discovery
-   asks need me." (or say yes to its offer). Dots subscribes to `decision.requested`,
+   expect `client: openai`, no webhooks, `messageDelivery.connection` `none`, the step
+   "Until message delivery is set up, teammates' messages wait for the next time you use
+   this bot." and a `suggestion` that offers to watch teammates' messages, decisions,
+   threads and Discovery asks. It says how Dots will tell you: a waiting decision in text
+   (title, who proposed it, what it asks, and the Studio link) so you can decide in the
+   chat, the card only when you ask.
+3. Ask Dots: "Tell me when a teammate messages me, when a decision is waiting for me, and
+   when my threads and Discovery asks need me." (or say yes to its offer, which also
+   watches setup steps). Dots subscribes to `message.updated`, `decision.requested`,
    `thread.updated` and `discovery.updated` itself; Studio checks its callback with a
    signed challenge first. How Dots answers each event comes from these instructions, not
    from the event: payloads carry facts only.
-4. Ask Dots to `read help` again. Expect three `client` subscriptions, "Nothing to set up:
-   this client subscribed itself" naming them, and no `suggestion`. If there are none, see
-   Troubleshooting.
+4. Ask Dots to `read help` again. Expect four `client` subscriptions,
+   `messageDelivery.connection` `receiving`, the step "This client subscribed itself
+   (events/subscribe) to …" naming them, and no `suggestion`. A watch without
+   `message.updated` keeps `messageDelivery.connection` at `none` and keeps the
+   `suggestion`. If there are no subscriptions, see Troubleshooting.
 
 ## 4. Run real work
 
@@ -186,7 +192,9 @@ send() { # send <event id> <body> [secret]: one POST signed with the subscriptio
    `sql "SELECT url, verified_at FROM mcp_event_verifications;"`. Ask Dots to subscribe to
    the same events again. Expect the same subscription IDs, and `verified_at` unchanged:
    Studio does not challenge a callback again for 24 hours while its secret is the same.
-   A subscription with a new secret is challenged, and `verified_at` moves. If the refresh
+   A subscription with a new secret is challenged, and `verified_at` moves. A subscription
+   whose last delivery failed is challenged at every refresh, and a passed challenge clears
+   the failure. If the refresh
    replaced the secret, `previous_secret` and `rotated_at` are set on the subscription and
    for the next hour each delivery's `webhook-signature` carries two signatures, new then
    old.
@@ -230,7 +238,7 @@ send() { # send <event id> <body> [secret]: one POST signed with the subscriptio
 ## Pass criteria
 
 - [ ] Grok Bot: OAuth consent completes, Grok Bot offers Supabuild updates, and after one yes the routine exists, receives the `webhook.test` event, and shows in Settings → Agents.
-- [ ] Dots: OAuth consent completes, `read help` says it hears no events until asked, and after you ask it reports `openai` with three `client` subscriptions.
+- [ ] Dots: OAuth consent completes, `read help` offers to watch Supabuild while `messageDelivery.connection` is `none`, and after you ask it reports `openai` with four `client` subscriptions, `messageDelivery.connection` `receiving` and no `suggestion`.
 - [ ] Both clients receive started, question, progress and completed for the same thread.
 - [ ] An answer from each client, made with the event's `answerWith`, resumes the thread.
 - [ ] Dots announces a waiting decision in text (title, proposer, link) and opens the card only when asked.
