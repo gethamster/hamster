@@ -1,12 +1,12 @@
 //! The configuration lifecycle: the load at start, the watcher that loads a changed
-//! configuration file and judges the candidate beside it, the state `/readyz` reports,
-//! and the delivery of pending receipts.
+//! configuration, the state `/readyz` reports, and the delivery of pending receipts.
 //!
-//! What a configuration says (its bindings) is validated by a pure function. What runs
-//! (limits, outboxes, clients and credential sources) lives in the broker's [`Runtime`]
-//! and in the running tenants, which a reload keeps when a tenant's binding is unchanged.
+//! What a configuration says (its bindings) is validated by a pure function, entry by
+//! entry. What runs (limits, outboxes, clients and credential sources) lives in the
+//! broker's [`Runtime`] and in the running tenants, which a reload keeps when a tenant's
+//! binding is unchanged.
 use crate::{
-    config::{self, Authorities, Binding, Config, Limits, Table, Tenant},
+    config::{self, Authorities, Config, Limits, Skipped, Table, Tenant, Validated},
     outbox::Outboxes,
     proxy::Broker,
 };
@@ -18,10 +18,8 @@ use std::{
     time::Duration,
 };
 
-/// How often the broker reads its watched files and delivers pending receipts.
+/// How often the broker reads its configuration and delivers pending receipts.
 const TICK: Duration = Duration::from_secs(5);
-/// The candidate configuration, beside the configuration file.
-const CANDIDATE: &str = "candidate.json";
 
 /// What the broker keeps for its whole life, whatever its configuration says: each
 /// tenant id's limits, and one outbox per directory.
@@ -40,14 +38,10 @@ impl Runtime {
             .or_default()
             .clone()
     }
-    /// The table of `bindings`: a tenant whose binding is unchanged from `current` is
-    /// the running tenant itself; any other starts anew.
-    fn start(
-        &self,
-        inputs: Inputs,
-        bindings: Vec<Binding>,
-        current: &Table,
-    ) -> anyhow::Result<Table> {
+    /// The table of `validated`: a tenant whose binding is unchanged from `current` is the
+    /// running tenant itself; any other starts anew. A tenant that cannot start (its
+    /// outbox directory cannot be opened, a client cannot be built) is left out alone.
+    fn start(&self, inputs: Inputs, validated: Validated, current: &Table) -> Table {
         let running: HashMap<&str, &Arc<Tenant>> = current
             .tenants
             .iter()
@@ -55,66 +49,59 @@ impl Runtime {
             .collect();
         let mut table = Table {
             inputs,
+            skipped: validated.skipped,
             ..Table::default()
         };
-        for binding in bindings {
+        for binding in validated.bindings {
             let tenant = match (
                 current.bindings.get(&binding.id),
                 running.get(binding.id.as_str()),
             ) {
                 (Some(old), Some(tenant)) if *old == binding => Arc::clone(tenant),
-                _ => Arc::new(Tenant::start(&binding, self)?),
+                _ => match Tenant::start(&binding, self) {
+                    Ok(tenant) => Arc::new(tenant),
+                    Err(error) => {
+                        table.skipped.push(Skipped {
+                            entry: binding.id,
+                            rule: format!("{error:#}"),
+                        });
+                        continue;
+                    }
+                },
             };
             table.tenants.push(tenant);
             table.bindings.insert(binding.id.clone(), binding);
         }
-        Ok(table)
+        table
     }
 }
 
-/// Everything validation reads for one file: the SHA-256 of its bytes and, for each
+/// Everything validation reads: the SHA-256 of the configuration's bytes and, for each
 /// authority file it names, the SHA-256 of that file's bytes or why it could not be read.
-/// A file is judged again only when this changes.
+/// The configuration is validated again only when this changes.
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct Inputs {
     pub sha256: String,
     authorities: Vec<(PathBuf, Result<String, String>)>,
 }
 
-/// What the last look at a watched file found.
+/// What the last look at the configuration found.
 #[derive(PartialEq)]
 enum Seen {
-    Absent,
     Unreadable(String),
     Read(Inputs),
 }
 
-/// The verdict on a watched file whose inputs changed.
+/// The verdict on a configuration whose inputs changed.
 enum Judged {
-    Absent,
     /// Not a private regular file within the bound, so it has no digest.
     Unreadable,
-    Refused {
-        sha256: String,
-    },
+    /// Refused as a whole: its shape or its header.
+    Refused { sha256: String },
     Valid {
         inputs: Inputs,
-        bindings: Vec<Binding>,
+        validated: Validated,
     },
-}
-
-#[derive(Clone, Copy)]
-enum Watched {
-    Configuration,
-    Candidate,
-}
-impl Watched {
-    fn refusal(self) -> &'static str {
-        match self {
-            Self::Configuration => "configuration_rejected",
-            Self::Candidate => "candidate_rejected",
-        }
-    }
 }
 
 /// A configuration file and every authority file it names, each read once.
@@ -134,8 +121,8 @@ impl Files {
                 .into_iter()
                 .map(|file| {
                     let read =
-                        config::private_file(file, 256).map_err(|error| format!("{error:#}"));
-                    (file.to_path_buf(), read)
+                        config::private_file(&file, 256).map_err(|error| format!("{error:#}"));
+                    (file, read)
                 })
                 .collect(),
             Err(_) => Authorities::new(),
@@ -159,38 +146,24 @@ impl Files {
             authorities,
         })
     }
-    fn validate(self) -> anyhow::Result<Vec<Binding>> {
+    fn validate(self) -> anyhow::Result<Validated> {
         self.config?.validate(&self.authorities)
     }
 }
 
-/// Looks at `path` and judges it when what validation reads changed since `last`;
-/// `None` when nothing changed. A refusal is logged once, when it is first seen.
-fn observe(path: &Path, last: &mut Seen, watched: Watched) -> Option<Judged> {
+/// Reads the configuration at `path` and judges it when what validation reads changed
+/// since `last`; `None` when nothing changed. A refusal is logged once, when first seen.
+fn observe(path: &Path, last: &mut Seen) -> Option<Judged> {
     let files = match Files::read(path) {
         Ok(files) => files,
         Err(error) => {
-            let absent = matches!(watched, Watched::Candidate)
-                && error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound);
-            let seen = if absent {
-                Seen::Absent
-            } else {
-                Seen::Unreadable(format!("{error:#}"))
-            };
-            if seen == *last {
+            let reason = format!("{error:#}");
+            if matches!(last, Seen::Unreadable(seen) if *seen == reason) {
                 return None;
             }
-            let judged = match &seen {
-                Seen::Unreadable(reason) => {
-                    tracing::warn!(%reason, "{}", watched.refusal());
-                    Judged::Unreadable
-                }
-                _ => Judged::Absent,
-            };
-            *last = seen;
-            return Some(judged);
+            tracing::warn!(%reason, "configuration_rejected");
+            *last = Seen::Unreadable(reason);
+            return Some(Judged::Unreadable);
         }
     };
     let seen = Seen::Read(files.inputs.clone());
@@ -200,13 +173,12 @@ fn observe(path: &Path, last: &mut Seen, watched: Watched) -> Option<Judged> {
     *last = seen;
     let inputs = files.inputs.clone();
     Some(match files.validate() {
-        Ok(bindings) => Judged::Valid { inputs, bindings },
+        Ok(validated) => Judged::Valid { inputs, validated },
         Err(error) => {
             tracing::warn!(
                 sha256 = %inputs.sha256,
                 reason = %format!("{error:#}"),
-                "{}",
-                watched.refusal()
+                "configuration_rejected"
             );
             Judged::Refused {
                 sha256: inputs.sha256,
@@ -215,69 +187,54 @@ fn observe(path: &Path, last: &mut Seen, watched: Watched) -> Option<Judged> {
     })
 }
 
-/// The verdict on the last candidate the broker looked at.
-#[derive(Clone)]
-pub(crate) enum Candidate {
-    Absent,
-    /// `sha256` is `None` for a file that broke the read rules.
-    Judged {
-        sha256: Option<String>,
-        accepted: bool,
-    },
-}
-impl From<Judged> for Candidate {
-    fn from(judged: Judged) -> Self {
-        match judged {
-            Judged::Absent => Self::Absent,
-            Judged::Unreadable => Self::Judged {
-                sha256: None,
-                accepted: false,
-            },
-            Judged::Refused { sha256 } => Self::Judged {
-                sha256: Some(sha256),
-                accepted: false,
-            },
-            Judged::Valid { inputs, .. } => Self::Judged {
-                sha256: Some(inputs.sha256),
-                accepted: true,
-            },
-        }
+/// Logs a loaded table: one line for the file, one per entry it left out.
+fn loaded(table: &Table) {
+    tracing::info!(
+        sha256 = %table.inputs.sha256,
+        tenants = table.tenants.len(),
+        skipped = table.skipped.len(),
+        "configuration_loaded"
+    );
+    for skipped in &table.skipped {
+        tracing::warn!(
+            sha256 = %table.inputs.sha256,
+            tenant = ?skipped.entry,
+            rule = %skipped.rule,
+            "tenant_skipped"
+        );
     }
 }
 
-/// The loaded table and the candidate verdict, always set together, so `/readyz` reports
-/// both from one moment.
+/// The loaded table and the digest of the last file refused as a whole, always set
+/// together, so `/readyz` reports both from one moment.
 pub(crate) struct State {
     pub table: Arc<Table>,
-    pub candidate: Candidate,
+    pub rejected_sha256: Option<String>,
 }
 impl State {
     pub(crate) fn readiness(&self) -> serde_json::Value {
-        let (sha256, accepted) = match &self.candidate {
-            Candidate::Absent => (None, None),
-            Candidate::Judged { sha256, accepted } => (sha256.as_deref(), Some(*accepted)),
-        };
         serde_json::json!({
             "configuration_sha256": self.table.inputs.sha256,
-            "candidate_sha256": sha256,
-            "candidate_accepted": accepted,
+            "tenants_skipped": self.table.skipped.len(),
+            "rejected_sha256": self.rejected_sha256,
         })
     }
 }
 
 impl Broker {
-    /// Loads the private configuration file at `path`. A file that fails validation
-    /// refuses start.
+    /// Loads the private configuration file at `path`, leaving out the entries that fail.
+    /// A file refused as a whole refuses start.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let files = Files::read(path)?;
         let inputs = files.inputs.clone();
-        let bindings = files.validate()?;
+        let validated = files.validate()?;
         let runtime = Arc::new(Runtime::default());
-        let table = runtime.start(inputs, bindings, &Table::default())?;
+        let table = runtime.start(inputs, validated, &Table::default());
+        loaded(&table);
         Ok(Self {
             state: Arc::new(RwLock::new(Arc::new(State {
                 table: Arc::new(table),
-                candidate: Candidate::Absent,
+                rejected_sha256: None,
             }))),
             runtime,
             client: config::client()?,
@@ -285,8 +242,8 @@ impl Broker {
         })
     }
     /// Every 5 seconds for the life of the process: loads the configuration file at
-    /// `path` when what it reads changed, judges the candidate beside it, and delivers
-    /// the receipts the loaded tenants hold.
+    /// `path` when what it reads changed, and delivers the receipts the loaded tenants
+    /// hold.
     pub fn watch(&self, path: PathBuf) {
         let mut watcher = self.watcher(path);
         tokio::spawn(async move {
@@ -305,10 +262,8 @@ impl Broker {
     }
     pub(crate) fn watcher(&self, path: PathBuf) -> Watcher {
         Watcher {
-            configuration_seen: Seen::Read(self.table().inputs.clone()),
-            candidate_seen: Seen::Absent,
-            candidate: path.with_file_name(CANDIDATE),
-            configuration: path,
+            seen: Seen::Read(self.table().inputs.clone()),
+            path,
             broker: self.clone(),
         }
     }
@@ -323,54 +278,40 @@ impl Broker {
     }
 }
 
-/// Watches the configuration file and the candidate beside it.
+/// Watches the configuration file.
 pub(crate) struct Watcher {
     broker: Broker,
-    configuration: PathBuf,
-    candidate: PathBuf,
-    configuration_seen: Seen,
-    candidate_seen: Seen,
+    path: PathBuf,
+    seen: Seen,
 }
 impl Watcher {
-    /// Loads the configuration file when what it reads changed and it is valid; judges
-    /// the candidate the same way and keeps nothing from it. A call in progress keeps the
-    /// tenant it was admitted with.
+    /// Loads the configuration when what it reads changed. A file refused as a whole
+    /// keeps the running table. A call in progress keeps the tenant it was admitted with.
     pub(crate) fn tick(&mut self) {
-        let configuration = observe(
-            &self.configuration,
-            &mut self.configuration_seen,
-            Watched::Configuration,
-        );
-        let candidate = observe(
-            &self.candidate,
-            &mut self.candidate_seen,
-            Watched::Candidate,
-        );
-        if configuration.is_none() && candidate.is_none() {
+        let Some(judged) = observe(&self.path, &mut self.seen) else {
             return;
-        }
+        };
         let current = self.broker.state();
-        let mut table = current.table.clone();
-        if let Some(Judged::Valid { inputs, bindings }) = configuration {
-            let sha256 = inputs.sha256.clone();
-            match self.broker.runtime.start(inputs, bindings, &current.table) {
-                Ok(loaded) => {
-                    tracing::info!(%sha256, tenants = loaded.tenants.len(), "configuration_loaded");
-                    table = Arc::new(loaded);
+        let state = match judged {
+            Judged::Unreadable => return,
+            Judged::Refused { sha256 } => State {
+                table: current.table.clone(),
+                rejected_sha256: Some(sha256),
+            },
+            Judged::Valid { inputs, validated } => {
+                let table = self.broker.runtime.start(inputs, validated, &current.table);
+                loaded(&table);
+                State {
+                    table: Arc::new(table),
+                    rejected_sha256: current.rejected_sha256.clone(),
                 }
-                Err(error) => tracing::warn!(
-                    %sha256,
-                    reason = %format!("{error:#}"),
-                    "configuration_rejected"
-                ),
             }
-        }
-        let candidate = candidate.map_or_else(|| current.candidate.clone(), Candidate::from);
+        };
         *self
             .broker
             .state
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = Arc::new(State { table, candidate });
+            .unwrap_or_else(PoisonError::into_inner) = Arc::new(state);
     }
 }
 

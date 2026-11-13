@@ -25,8 +25,8 @@ use zeroize::Zeroizing;
 /// Studio's durable single-use admission.
 #[derive(Clone)]
 pub struct Broker {
-    /// The loaded table and the candidate verdict, set together by the watcher. A request
-    /// reads the table once, at admission.
+    /// The loaded table and the last file refused as a whole, set together by the
+    /// watcher. A request reads the table once, at admission.
     pub(crate) state: Arc<RwLock<Arc<crate::reload::State>>>,
     /// What the broker keeps for its whole life: limits by tenant id, outboxes by directory.
     pub(crate) runtime: Arc<crate::reload::Runtime>,
@@ -49,7 +49,8 @@ impl Broker {
     }
 }
 /// A broker that answers has loaded a configuration, with zero tenants too, so it is
-/// ready. The body comes from one state: the loaded configuration and the last candidate.
+/// ready. The body comes from one state: the loaded file, its skipped entries and the
+/// last refused file.
 async fn ready(State(broker): State<Broker>) -> axum::Json<Value> {
     axum::Json(broker.state().readiness())
 }

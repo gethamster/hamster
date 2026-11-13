@@ -1,4 +1,3 @@
-use super::config::Config;
 use super::*;
 use serde_json::json;
 
@@ -91,7 +90,7 @@ impl Fixture {
                         tenants: vec![Arc::new(tenant)],
                         ..Default::default()
                     }),
-                    candidate: super::reload::Candidate::Absent,
+                    rejected_sha256: None,
                 }))),
                 runtime: Default::default(),
                 client: reqwest::Client::builder()
@@ -725,54 +724,6 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
 pub(crate) fn config_value(authority: &std::path::Path) -> serde_json::Value {
     json!({"google_subject":"103490330938874148670","google_email":"platform-models@project.iam.gserviceaccount.com","tenants":[{"tenant_id":"one","ingress_token_sha256":hex::encode(sha2::Sha256::digest("a".repeat(64).as_bytes())),"studio_url":"https://studio.test/","studio_ca_pem":TEST_CA,"studio_authority_file":authority,"connections":[{"id":Uuid::new_v4(),"revision":1,"verified":true,"models":["gpt-test"],"federation":{"tenant":"one","owner":{"kind":"platform"},"google_subject":"103490330938874148670","google_email":"platform-models@project.iam.gserviceaccount.com","provider":{"kind":"openai","identity_provider_id":"idp_test","service_account_id":"sa_test"}}}]}]})
 }
-/// Validates `value` against the authority files it names, read as the broker reads them.
-fn validate(value: serde_json::Value) -> anyhow::Result<Vec<super::config::Binding>> {
-    let config: Config = serde_json::from_value(value).unwrap();
-    let authorities = config
-        .authority_files()
-        .into_iter()
-        .map(|file| {
-            let read = super::config::private_file(file, 256).map_err(|error| error.to_string());
-            (file.to_path_buf(), read)
-        })
-        .collect();
-    config.validate(&authorities)
-}
-#[test]
-fn enrollment_is_operator_bound_and_authority_credentials_are_separate() {
-    let file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file.path(), "b".repeat(64)).unwrap();
-    let valid = config_value(file.path());
-    assert_eq!(validate(valid.clone()).unwrap().len(), 1);
-    std::fs::write(file.path(), "a".repeat(64)).unwrap();
-    assert!(validate(valid.clone()).is_err());
-    std::fs::write(file.path(), "b".repeat(64)).unwrap();
-    for patch in [
-        json!({"revision":0}),
-        json!({"models":[]}),
-        json!({"federation":{"tenant":"other","owner":{"kind":"platform"},"google_subject":"103490330938874148670","google_email":"platform-models@project.iam.gserviceaccount.com","provider":{"kind":"openai","identity_provider_id":"idp_test","service_account_id":"sa_test"}}}),
-    ] {
-        let mut value = valid.clone();
-        value["tenants"][0]["connections"][0]
-            .as_object_mut()
-            .unwrap()
-            .extend(patch.as_object().unwrap().clone());
-        assert!(validate(value).is_err());
-    }
-    let file2 = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(file2.path(), "c".repeat(64)).unwrap();
-    let mut value = valid.clone();
-    let mut two = value["tenants"][0].clone();
-    two["tenant_id"] = "two".into();
-    two["ingress_token_sha256"] =
-        hex::encode(sha2::Sha256::digest("c".repeat(64).as_bytes())).into();
-    two["connections"][0]["federation"]["tenant"] = "two".into();
-    value["tenants"].as_array_mut().unwrap().push(two);
-    // The first Studio authority equals the second tenant's ingress credential.
-    std::fs::write(file.path(), "c".repeat(64)).unwrap();
-    assert!(validate(value).is_err());
-}
-
 #[test]
 fn private_configuration_rejects_symlinks_shared_files_and_oversize_reads() {
     use std::os::unix::fs::{PermissionsExt, symlink};
