@@ -70,8 +70,12 @@ owner binding must match one entry as a complete tuple; mixed images/versions,
 unlisted templates and unlisted revisions are denied. A sandbox with an owner
 binding must run a digest-pinned image (`@sha256:<64 lowercase hex>`) from a
 repository that an entry of its own owner template enrolls; any digest and
-template revision is accepted there. Access places owner sandboxes only from its
-own operator-configured templates (a caller cannot choose the image), and
+template revision is accepted there. A tag in the enrolled reference is part of
+the repository match, so a build published under another tag is not admitted.
+When the repositories enrolled for a template change, sandboxes placed from the
+old repository are no longer previewable until they are replaced.
+Access places owner sandboxes only from its own operator-configured templates (a
+caller cannot choose the image), and
 provisioner-assigned per-tenant images stay inside `owner_image_repository`.
 Existing sandboxes keep the image of the build that placed them, so a retained
 workspace stays previewable after a new build in the same repository. Duplicate
