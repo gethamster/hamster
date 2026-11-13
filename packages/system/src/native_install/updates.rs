@@ -16,7 +16,9 @@ use std::{
 
 const INPUT_FILE: &str = "native-install-input.json";
 const SIGN_IN_HOLD: &str = "updates/sign-in-hold.json";
-/// Studio's provider sign-in lifetime, which also bounds the hold it advertises.
+/// Studio's provider sign-in lifetime, which also bounds the hold it advertises. A copy of
+/// `LIFETIME` in Studio's `providers/oauth.rs`: the updater reads only that the hold header is
+/// present, not the seconds it carries.
 const LONGEST_SIGN_IN_HOLD: u64 = 600;
 
 /// When a release first and last waited for a provider sign-in pending in Studio.
