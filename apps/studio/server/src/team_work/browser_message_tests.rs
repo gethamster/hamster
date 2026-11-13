@@ -340,11 +340,61 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .bind(thread)
         .execute(pool)
         .await?;
-    changed["operationId"] = json!("after-completion");
-    assert!(matches!(
-        message_native(&state, &chief, &changed).await,
-        Err(AppError::Conflict(_))
-    ));
+    // Each refused state says its real reason and names the call that helps.
+    for (lifecycle, reason, recovery) in [
+        (
+            "completed",
+            "This thread has finished, so it takes no new messages.",
+            "Start new work: create discovery?key=<key> with the request in body.",
+        ),
+        (
+            "stopped",
+            "This thread has finished, so it takes no new messages.",
+            "Start new work: create discovery?key=<key> with the request in body.",
+        ),
+        (
+            "failed",
+            "This thread has failed, so it takes no new messages.",
+            "Read threads/<threadId> for the latest delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>. Or start new work: create discovery?key=<key> with the request in body.",
+        ),
+        (
+            "blocked",
+            "This thread is blocked, so it takes no new messages.",
+            "Read threads/<threadId> for the blocked delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>.",
+        ),
+        (
+            "completed",
+            "This thread has finished, so it takes no new messages.",
+            "Start new work: create discovery?key=<key> with the request in body.",
+        ),
+    ] {
+        sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")
+            .bind(thread)
+            .bind(lifecycle)
+            .execute(pool)
+            .await?;
+        changed["operationId"] = json!(format!("after-{lifecycle}"));
+        match message_native(&state, &chief, &changed).await {
+            Err(error @ AppError::ConflictWithRecovery { .. }) => {
+                let AppError::ConflictWithRecovery {
+                    message,
+                    recovery: named,
+                } = &error
+                else {
+                    unreachable!()
+                };
+                assert_eq!(
+                    (message.as_str(), named.as_str()),
+                    (reason, recovery),
+                    "{lifecycle}"
+                );
+                assert!(!message.contains("has not finished"));
+                let response = axum::response::IntoResponse::into_response(error);
+                assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+            }
+            other => panic!("{lifecycle}: {other:?}"),
+        }
+    }
     // An identical retry remains a receipt even when the original work has ended.
     assert_eq!(message_native(&state, &chief, &adjustment).await?, receipt);
     // Stopping has its own lifecycle route; an unanswered question is not a prerequisite.

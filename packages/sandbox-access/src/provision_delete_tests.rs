@@ -164,6 +164,7 @@ async fn cascade_delete_errors_require_exact_target_cleanup_proof() {
         ("duplicate_target", 13),
         ("retained_later_page", 13),
         ("repeated_page", 13),
+        ("failed_later_page", 13),
         ("absent", 13),
         ("deleting", 13),
         ("deleting_later_page", 13),
@@ -244,7 +245,11 @@ async fn cascade_delete_errors_require_exact_target_cleanup_proof() {
             .insert("tenant-a".into(), rows);
         if matches!(
             case,
-            "retained_later_page" | "deleting_later_page" | "repeated_page" | "absent_later_page"
+            "retained_later_page"
+                | "deleting_later_page"
+                | "repeated_page"
+                | "absent_later_page"
+                | "failed_later_page"
         ) {
             let mut pages = fixture.state.sandbox_pages.lock().await;
             pages.insert(
@@ -270,7 +275,29 @@ async fn cascade_delete_errors_require_exact_target_cleanup_proof() {
                 },
             );
         }
+        let proof_hold = (case == "failed_later_page").then(|| {
+            let hold = crate::test_fixture::HeaderHold {
+                method: "ListSandboxes",
+                entered: Arc::new(tokio::sync::Notify::new()),
+                release: Arc::new(tokio::sync::Notify::new()),
+            };
+            *fixture.state.header_hold.lock().expect("header hold") = Some(hold.clone());
+            hold
+        });
         release.notify_waiters();
+        if let Some(hold) = proof_hold {
+            // The first proof page succeeds; only the second page read fails.
+            hold.entered.notified().await;
+            hold.release.notify_waiters();
+            hold.entered.notified().await;
+            fixture
+                .state
+                .provider_refusals
+                .lock()
+                .expect("RPC status")
+                .insert("ListSandboxes".into(), 13);
+            hold.release.notify_waiters();
+        }
         let first = first.await.expect("cascade");
         let pending = matches!(
             case,
@@ -341,6 +368,77 @@ async fn cascade_delete_errors_require_exact_target_cleanup_proof() {
             );
             assert_eq!(delete_calls(&fixture), 1, "{case}");
         }
+    }
+}
+
+#[tokio::test]
+async fn a_later_delete_failure_needs_proof_for_its_own_sandbox() {
+    for (target_phase, pending) in [(SandboxPhase::Deleting, true), (SandboxPhase::Ready, false)] {
+        let (fixture, token) = fixture().await;
+        let mut sibling = sandbox();
+        let metadata = sibling.metadata.as_mut().expect("metadata");
+        metadata.id = "sibling-id".into();
+        metadata.name = "workspace-sibling".into();
+        fixture
+            .state
+            .sandboxes
+            .lock()
+            .await
+            .insert("tenant-a".into(), vec![sibling.clone(), sandbox()]);
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        *fixture.state.header_hold.lock().expect("header hold") =
+            Some(crate::test_fixture::HeaderHold {
+                method: "DeleteSandbox",
+                entered: entered.clone(),
+                release: release.clone(),
+            });
+        let app = fixture.app.clone();
+        let first = tokio::spawn(async move { cascade(app, &token).await });
+        // The sibling's delete is accepted; only the target's later delete fails.
+        entered.notified().await;
+        release.notify_waiters();
+        entered.notified().await;
+        fixture
+            .state
+            .provider_refusals
+            .lock()
+            .expect("RPC status")
+            .insert("DeleteSandbox".into(), 13);
+        // The accepted sibling is still listed, in Deleting, during the proof read.
+        sibling.status.as_mut().expect("status").phase = SandboxPhase::Deleting as i32;
+        let mut target = sandbox();
+        target.status.as_mut().expect("status").phase = target_phase as i32;
+        fixture
+            .state
+            .sandboxes
+            .lock()
+            .await
+            .insert("tenant-a".into(), vec![sibling, target]);
+        release.notify_waiters();
+        let first = first.await.expect("cascade");
+        assert_eq!(
+            first.status(),
+            if pending {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_GATEWAY
+            },
+            "{target_phase:?}"
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&first.into_body().collect().await.expect("body").to_bytes())
+                .expect("JSON");
+        assert_eq!(
+            body["error"]["code"],
+            if pending {
+                "workspace_cleanup_pending"
+            } else {
+                "gateway_operation_failed"
+            },
+            "{target_phase:?}"
+        );
+        assert_eq!(delete_calls(&fixture), 2, "{target_phase:?}");
     }
 }
 
@@ -451,10 +549,13 @@ async fn slow_reconciliation_uses_the_remaining_request_budget() {
                 ..Default::default()
             },
         );
+        // The unread third page holds the exact target in Deleting: proof the deadline never reaches.
+        let mut deleting = sandbox();
+        deleting.status.as_mut().expect("status").phase = SandboxPhase::Deleting as i32;
         pages.insert(
             "third".into(),
             ListSandboxesResponse {
-                sandboxes: vec![sandbox()],
+                sandboxes: vec![deleting],
                 ..Default::default()
             },
         );

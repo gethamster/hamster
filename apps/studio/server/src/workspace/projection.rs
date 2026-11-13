@@ -236,7 +236,8 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     // again. The refresh above can rewrite the evidence only by moving pending inputs' sources
     // into its current ones (`prepare_inputs`), so the sources checked above still cover it.
     // It words its attention from this refreshed phase and status, once, and the detail's
-    // stage and state are that attention's.
+    // stage and state are that attention's. Activity independently reads authoritative
+    // work/environment identity and redacts it when execution sources are unreadable.
     let view = crate::team_work::ExecutionView {
         source_access,
         asked,

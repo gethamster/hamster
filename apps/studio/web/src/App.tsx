@@ -1,15 +1,15 @@
 import { useProjectSelection } from "./components/useProjectSelection";
 import { compareTypeGroups, hierarchyNavigation, recordTypeGroup, threadTypeGroup } from "./thread-hierarchy-navigation.mjs";
 import { gitHubCallbackPage, gitHubCallbackPending } from './github';
-import { useActionFeedback } from "./components/ActionFeedback";
+import { toast } from "./components/ui/sonner";
 import { parseThreadCommand } from "./thread-command.mjs";
 import { projectThreadList, readThreadListPreference, saveThreadListPreference } from "./thread-list-view.mjs";
 import { SettingsPanel, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationContent, conversationMessages, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusGroup, statusGroupOrder, threadListPresentation } from "./thread-list-presentation.mjs";
-import { mergeThreadList, newerThread, summaryOf } from "./thread-list-merge.mjs";
-import { singleFlight } from "./single-flight.mjs";
+import { acceptedThreadObservations, mergeThreadList, newerThread, summaryOf } from "./thread-list-merge.mjs";
+import { pollActivity } from "./activity-poll.mjs";
 import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-shapes";
 import { withinTextLimit } from "./text-limit.mjs";
 import { ListRow } from "./components/ListRow";
@@ -19,6 +19,8 @@ import { NewThreadPage } from "./NewThreadPage";
 import { type PinTarget, type Section } from "./PinButton";
 import { SystemConversation } from "./SystemConversation";
 import { Detail } from "./ThreadDetail";
+import { ThreadActivityRead, useThreadActivityStatus } from "./useThreadActivityStatus";
+import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FileText, MessageCircle, AppWindow, Rocket, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -125,6 +127,8 @@ function WorkspaceApp() {
   const [creating,setCreating] = useState(false);
   const [nativeRecordId,setNativeRecordId]=useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("record"));
   const threadsActive=section==="Threads";
+  const chiefActive=section==="System";
+  const [chiefThreadScope,setChiefThreadScope]=useState<string|null>(null);
   const intelligence=useIntelligence(orgId,undefined,undefined,{active:threadsActive});
   const [idea,setIdea] = useState("");
   const [createError,setCreateError] = useState("");
@@ -136,6 +140,7 @@ function WorkspaceApp() {
     ? archiveReleaseProject : projectId;
 
   const pageContext = `${session.user.id}:${orgId}:${projectId}`;
+  const summariesActive=threadsActive||(chiefActive&&chiefThreadScope===pageContext);
   const pageRoutes = useRef({ context: pageContext, Knowledge: "#knowledge", Signals: "#signals", Releases: "#releases" });
   if (pageRoutes.current.context !== pageContext) {
     pageRoutes.current = { context: pageContext, Knowledge: "#knowledge", Signals: "#signals", Releases: "#releases" };
@@ -168,13 +173,12 @@ function WorkspaceApp() {
     return () => window.removeEventListener('hashchange', select);
   }, [availableProjects, setProjectId]);
   const [recordTarget,setRecordTarget] = useState<PinTarget|null>(null);
-  const listPreferenceFeedback = useActionFeedback();
   const userStorage={getItem:(key:string)=>localStorage.getItem(`studio:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>localStorage.setItem(`studio:${session!.user.id}:${key}`,value)};
   const [listPreference,setListPreference] = useState(()=>readThreadListPreference(()=>userStorage));
 
   function changeListPreference(patch:{type?:string | string[]}) {
     const next={...listPreference,...patch};setListPreference(next);
-    if(!saveThreadListPreference(()=>userStorage,next)) listPreferenceFeedback("Display preferences could not be saved.");
+    if(!saveThreadListPreference(()=>userStorage,next)) toast.error("Display preferences could not be saved.", { id: "prefs:list-display" });
   }
   const listCache={getItem:(key:string)=>sessionStorage.getItem(`studio:${session!.user.id}:${key}`),setItem:(key:string,value:string)=>sessionStorage.setItem(`studio:${session!.user.id}:${key}`,value)};
   const listUrl=(limit:number,cursor?:string|null)=>`/api/v1/threads?orgId=${encodeURIComponent(orgId)}&limit=${limit}${cursor?`&cursor=${encodeURIComponent(cursor)}`:""}`;
@@ -185,38 +189,48 @@ function WorkspaceApp() {
     if(!orgId)setLoading(false);
   },[orgId]);
   useEffect(()=>{
-    // Pinned threads are visible in the sidebar. Refresh the list continuously only in Threads.
-    if(!orgId||(!threadsActive&&loadedRef.current))return;
-    const controller=new AbortController();
-    const refresh=singleFlight(async()=>{
-      try {
-        const issued=createdRef.current.length;
-        // A poll refreshes every loaded thread, within the server's page limit.
-        const limit=pollLimit(loadedRef.current?itemsRef.current.length:0);
-        const response=await request<{threads:ThreadSummary[];nextCursor:string|null}|ThreadSummary[]>(listUrl(limit),{signal:controller.signal});
-        const polled=Array.isArray(response)?response:response.threads??[], cursor=Array.isArray(response)?null:response.nextCursor??null;
-        if(!controller.signal.aborted){
-          const beyond=itemsRef.current.length>limit;
-          setItems(previous=>{const next=mergeThreadList(previous,mergePolledPage(loadedRef.current?previous:[],polled,limit),createdRef.current.slice(issued));writeCachedList(listCache,orgId,next);return next;});
-          if(!beyond)setNextCursor(cursor);
-          loadedRef.current=true;setLoading(false);setLoaded(true);
-        }
-      } catch(error){if(!controller.signal.aborted){setNotice(userMessage(error));setLoading(false);}}
+    // Chief consumes live summaries only while structured child references are visible.
+    if(!orgId||(!summariesActive&&loadedRef.current))return;
+    return pollActivity({
+      live:summariesActive,
+      generation:signal=>{
+        // A response belongs to the organization it was read for.
+        const scope=orgId;
+        return async()=>{
+          try {
+            const issued=createdRef.current.length;
+            // A poll refreshes every loaded thread, within the server's page limit.
+            const limit=pollLimit(loadedRef.current?itemsRef.current.length:0);
+            const response=await request<{threads:ThreadSummary[];nextCursor:string|null}|ThreadSummary[]>(listUrl(limit),{signal});
+            const polled=Array.isArray(response)?response:response.threads??[], cursor=Array.isArray(response)?null:response.nextCursor??null;
+            if(!signal.aborted){
+              const previous=itemsRef.current, beyond=previous.length>limit;
+              const next=mergeThreadList(previous,mergePolledPage(loadedRef.current?previous:[],polled,limit),createdRef.current.slice(issued));
+              observeList(acceptedThreadObservations(previous,polled),scope,polled);
+              itemsRef.current=next;setItems(next);writeCachedList(listCache,orgId,next);
+              if(!beyond)setNextCursor(cursor);
+              loadedRef.current=true;setLoading(false);setLoaded(true);
+            }
+          } catch(error){if(!signal.aborted){threadActivity.failList(error,scope);setNotice(userMessage(error));setLoading(false);}}
+        };
+      },
+      // Inactive summaries still populate the list once, even from a hidden tab.
+      begin:refresh=>{if(!summariesActive||!document.hidden)void refresh();},
     });
-    void refresh();
-    const timer=threadsActive?window.setInterval(()=>{if(!document.hidden)void refresh();},3000):undefined;
-    return ()=>{controller.abort();window.clearInterval(timer);};
-  },[orgId,threadsActive]);
+  },[orgId,threadsActive,chiefActive,summariesActive]);
   async function loadMore(){
     if(!nextCursor||loadingMore)return;
     const generation=organizationGeneration.current;
     setLoadingMore(true);
+    const scope=orgId;
     try{
       const response=await request<{threads:ThreadSummary[];nextCursor:string|null}>(listUrl(THREAD_PAGE_SIZE,nextCursor));
       if(generation!==organizationGeneration.current)return;
-      setItems(previous=>[...previous,...response.threads.filter(item=>!previous.some(value=>value.id===item.id))]);
+      const accepted=acceptedThreadObservations(itemsRef.current,response.threads,true);
+      observeList(accepted,scope,response.threads);
+      itemsRef.current=[...itemsRef.current,...accepted];setItems(itemsRef.current);
       setNextCursor(response.nextCursor);
-    }catch(error){if(generation===organizationGeneration.current)setNotice(userMessage(error));}
+    }catch(error){if(generation===organizationGeneration.current){threadActivity.failList(error,scope);setNotice(userMessage(error));}}
     finally{setLoadingMore(false);}
   }
   useEffect(()=>{
@@ -258,22 +272,24 @@ function WorkspaceApp() {
   useEffect(()=>{if(section==="Threads"&&(selected&&!node||narrowed)&&loaded&&nextCursor&&!loadingMore)void loadMore();},[section,selected,node,narrowed,loaded,nextCursor,loadingMore]);
   const listed=items.find(item=>item.id===openId);
   const thread=detail&&detail.id===openId?detail:undefined;
+  const activityRoute = `${orgId}:${threadsActive}:${selected ?? ""}`;
+  const threadActivity = useThreadActivityStatus(thread, orgId);
+  function activityRootPresentations(graph:ConversationNode[],rows:ThreadSummary[]){
+    return conversationRows(graph,rows,session.user.id)
+      .filter(row=>row.id===row.ownerId&&row.parentId===null)
+      .map(row=>({row,node:graph.find(node=>node.id===row.id)!,owner:rows.find(owner=>owner.id===row.ownerId)!}));
+  }
+  function observeList(rows:ThreadSummary[],scope:string,returnedRawRows:ThreadSummary[]){
+    threadActivity.observeList(activityRootPresentations(reconcileConversations([],rows),rows),scope,returnedRawRows);
+  }
+  const activityPresentations=useMemo(()=>activityRootPresentations(conversations,items),[conversations,items,session.user.id]);
+  function getThreadActivity(id:string){
+    const presentation=activityPresentations.find(presentation=>presentation.owner.id===id);
+    return presentation?threadActivity.listStatus(presentation):threadActivity.missingListStatus(id);
+  }
   // The open conversation's content (its full transcript, an artifact's body, a release's records) comes from the detail.
   const conversation=useMemo(()=>node&&thread?conversationContent(node,thread):node,[node,thread]);
   useEffect(() => { if (section === "Threads" && listed?.projectId) setProjectId(listed.projectId); }, [section, listed?.id, listed?.projectId, setProjectId]);
-  useEffect(()=>{
-    if(!threadsActive||!openId)return;
-    const controller=new AbortController();
-    const refresh=singleFlight(async()=>{
-      try {
-        const next=await request(`/api/v1/threads/${encodeURIComponent(openId)}`,{signal:controller.signal});
-        if(!controller.signal.aborted)setDetail(previous=>previous?.id===next.id?newerThread(previous,next):next);
-      } catch(error){if(!controller.signal.aborted)setNotice(userMessage(error));}
-    });
-    void refresh();
-    const timer=window.setInterval(()=>{if(!document.hidden)void refresh();},3000);
-    return ()=>{controller.abort();window.clearInterval(timer);};
-  },[openId,threadsActive]);
   const nativeRecord=intelligence.records.find(record=>record.id===nativeRecordId);
   const actualConversationId=(conversation?.conversationId || (conversation?.object?.kind==="artifact" ? thread?.records.artifacts.find(record=>record.id===conversation.object?.recordId)?.conversationId : conversation?.id===thread?.id ? thread?.conversationId : undefined)) ?? undefined;
   const contextResource=conversation?conversationResource(conversation):undefined;
@@ -319,6 +335,7 @@ function WorkspaceApp() {
   /** A full thread from a command, a re-read or a create: the list shows its summary, and the open
    * thread shows it (`opening` seeds it, so a new thread opens without a read). An older response never wins. */
   function applyThread(next:ThreadDetail,opening=false){
+    threadActivity.observe(next);
     const place=(list:ThreadSummary[])=>{const listed=list.find(item=>item.id===next.id);return listed?list.map(item=>item===listed?newerThread(item,summaryOf(next,listed)):item):[summaryOf(next),...list];};
     itemsRef.current=place(itemsRef.current);setItems(place);
     setDetail(previous=>previous?.id===next.id?newerThread(previous,next):opening?next:previous);
@@ -331,6 +348,7 @@ function WorkspaceApp() {
       const next:ThreadDetail=await apiCommand(id,current?.version,action,payload);
       applyThread(next);return next;
     }catch(error){
+      threadActivity.fail(id,error);
       if(error instanceof ApiError&&error.status===409)applyThread(await request<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(id)}`));
       throw error;
     }
@@ -440,7 +458,7 @@ function WorkspaceApp() {
         <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><SignalsPage orgId={orgId} active={section === "Signals"} /></RetainedPage>
         <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><PageContent><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></PageContent></RetainedPage>
 
-        {projectId ? <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items.filter(inProject)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} /> : section === "System" && <div className="empty-detail">Chief works in a project. Create a project to start a conversation.</div>}
+        {projectId ? <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} /> : section === "System" && <div className="empty-detail">Chief works in a project. Create a project to start a conversation.</div>}
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
         {section === "Threads" && !creating && !listed && !nativeRecordId && (
           <ListPanel
@@ -472,12 +490,15 @@ function WorkspaceApp() {
               {rows.map(t => {
                 const kind = t.object?.kind;
                 const Icon = kind === "artifact" ? FileText : kind === "prototype" ? AppWindow : kind === "release" ? Rocket : MessageCircle;
+                const owner=items.find(item=>item.id===t.ownerId);
+                const root=t.id===t.ownerId&&t.parentId===null;
+                const activity=root&&owner?.teamWork?.activity?threadActivity.listStatus({row:t,node:conversations.find(node=>node.id===t.id)!,owner}):null;
                 return (
                   <ListRow key={t.id}
                     icon={<Icon size={20} aria-hidden="true" />}
                     title={t.title}
                     subtitle={t.description}
-                    trailing={t.status}
+                    trailing={activity?.label?<ThreadActivityIndicator surface="list" {...activity}/>:t.status}
                     onClick={() => openThread(t.id)}
                   />
                 );
@@ -500,6 +521,11 @@ function WorkspaceApp() {
         {section==="Threads"&&nativeRecordId&&(nativeRecord?<>
           <IntelligenceRecordView orgId={orgId} record={nativeRecord} onBack={backToThreads} onOpen={openIntelligenceSource}/>
         </>:<PageContent><p role="status">This record is unavailable.</p><Button variant="ghost" onClick={backToThreads}>Back to threads</Button></PageContent>)}
+        {/* As on main, the open thread is read whether or not its row is in the loaded list. */}
+        {threadsActive && openId && <ThreadActivityRead key={activityRoute} id={openId}
+          onRead={next => { threadActivity.observe(next); setDetail(previous => previous?.id === next.id ? newerThread(previous, next) : next); }}
+          onFailure={(id, error) => { threadActivity.fail(id, error); setNotice(userMessage(error)); }}
+        />}
         {section === "Threads" && (creating || listed) && (
           <section className="detail-pane">
             {creating ? (
@@ -513,6 +539,7 @@ function WorkspaceApp() {
               />
             ) : thread ? (
               <Detail
+                activity={threadActivity.status}
                 key={conversation!.id}
                 inbox={<IntelligenceInbox conversationId={actualConversationId} inputs={workIntelligence.inputs} onReplied={workIntelligence.refresh}/>}
                 needsYou={pendingInbox(workIntelligence).inputs.length>0}
@@ -535,7 +562,10 @@ function WorkspaceApp() {
                   if (discussion) openThread(discussion.id);
                 }}
                 onMessage={async (text, attachmentIds) => { await dispatch(thread.id,"message", {text,resourceId:conversationResource(conversation)!==thread.id?conversationResource(conversation):undefined,...(attachmentIds.length?{attachmentIds}:{})}); }}
-                onRetryMessage={async message => applyThread(await resendCommand(thread.id,message))}
+                onRetryMessage={async message => {
+                  try { applyThread(await resendCommand(thread.id,message)); }
+                  catch (error) { threadActivity.fail(thread.id,error); throw error; }
+                }}
                 onSend={async (destinationId, text) => { await dispatch(conversations.find(node=>node.id===destinationId)?.ownerId||thread.id,"forward_message", {destinationId:conversationResource(conversations.find(node=>node.id===destinationId)),text,sourceId:conversationResource(conversation)}); }}
                 currentUserId={session!.user.id}
                 projects={session!.projects.filter(project=>project.orgId===orgId)}

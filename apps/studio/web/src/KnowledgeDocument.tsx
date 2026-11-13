@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { ArrowLeft, Check, Copy, FileCheck2, History } from "lucide-react";
+import { useId, useState } from "react";
+import { ArrowLeft, Copy, FileCheck2, History } from "lucide-react";
 import { MarkdownView } from "./MarkdownView";
 import { splitFrontmatter } from "./markdown.mjs";
 import { receiptSentence } from "./knowledge.mjs";
@@ -9,7 +9,7 @@ import { knowledgeTypeLabel } from "./knowledge.mjs";
 import { InlineDocumentField } from "./components/InlineDocumentField";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PeopleList } from "./components/PeopleList";
-import { useActionFeedback } from "./components/ActionFeedback";
+import { toast } from "./components/ui/sonner";
 import { Button } from "./components/ui/button";
 import { useKnowledgeDraft } from "./useKnowledgeDraft";
 import type { DocumentView } from "./knowledge-types";
@@ -17,15 +17,13 @@ import { TermFacts } from "./TermFacts";
 import { TermAnchors } from "./TermAnchors";
 
 type View = "document" | "activity" | "people" | "links" | "review";
-export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale, setRationale, pending, open, decide, active = true }: {
+export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale, setRationale, decisionError, pending, open, decide, active = true }: {
   view: DocumentView; projectId: string; active?: boolean; onClose: () => void; onSaved: (view: DocumentView) => void;
-  rationale: string; setRationale: (value: string) => void; pending: boolean;
+  rationale: string; setRationale: (value: string) => void; decisionError: string; pending: boolean;
   open: (id: string, revision?: string) => void; decide: (action: "accept" | "reject" | "retire") => Promise<void>;
 }) {
   const [requestedSection, setSection] = useState<View>("document");
-  const [copied, setCopied] = useState(false);
-  useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1800); return () => clearTimeout(timer); }, [copied]);
-  const feedback = useActionFeedback();
+  const decisionErrorId = useId();
   const draft = useKnowledgeDraft(projectId, view, onSaved);
   const atHead = view.revision === view.head;
   const decidable = atHead && view.canDecide && view.document.standing === "proposed";
@@ -33,8 +31,8 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
   const section = requestedSection === "review" && !decidable && !retirable ? "document" : requestedSection;
   const contributors = view.contributors ?? [...new Map(view.history.filter(entry => entry.actorId).map(entry => [entry.actorId!, { id: entry.actorId!, name: entry.actor }])).values()];
   async function copyId() {
-    try { await navigator.clipboard.writeText(view.document.id); setCopied(true); }
-    catch { feedback("The document ID could not be copied."); }
+    try { await navigator.clipboard.writeText(view.document.id); toast.success("Document ID copied.", { id: "knowledge:copy-id" }); }
+    catch { toast.error("The document ID could not be copied.", { id: "knowledge:copy-id" }); }
   }
   return <section className="knowledge-document">
     <div className="knowledge-reader-toolbar">
@@ -47,7 +45,6 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
       { value: "activity", label: "Activity" }, { value: "people", label: "People" },
       ...((decidable || retirable) ? [{ value: "review" as const, label: decidable ? "Review proposal" : "Guidance" }] : []),
     ]} />
-    <span role="status" className="sr-only">{copied ? "Document ID copied" : ""}</span>
     {section === "document" && <>
       <PanelContentHeader title={<InlineDocumentField title value={draft.title} onChange={draft.setTitle} onCommit={() => void draft.save()}
         label="Document title" placeholder="Untitled" readOnly={draft.locked} />} />
@@ -59,7 +56,7 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
         readOnly={draft.locked} renderValue={content => <MarkdownView content={splitFrontmatter(content).body} frontmatter={false} />} />
       <details className="knowledge-document-details"><summary>Document details</summary>
         <dl><dt>Path</dt><dd>{view.document.path}</dd><dt>Revision</dt><dd>{view.revision}</dd></dl>
-        <Button variant="ghost" size="sm" aria-label={copied ? "Document ID copied" : "Copy document ID"} onClick={() => void copyId()}>{copied ? <Check size={16} /> : <Copy size={16} />}{copied ? "Copied" : "Copy document ID"}</Button>
+        <Button variant="ghost" size="sm" onClick={() => void copyId()}><Copy size={16} />Copy document ID</Button>
       </details>
     </>}
     {draft.error && <div className="document-save-error" role="alert"><p>{draft.error}</p><Button size="sm" variant="secondary" onClick={() => void draft.save()}>Retry</Button><Button size="sm" variant="ghost" onClick={() => void draft.discard()}>Discard my changes</Button></div>}
@@ -83,7 +80,8 @@ export function KnowledgeDocument({ view, projectId, onClose, onSaved, rationale
       <p className="document-review-prompt">{decidable
         ? "Use this version as guidance for agents working on this project?"
         : "Agents follow this version as project guidance. You can stop using it while keeping its history."}</p>
-      <label className="document-review-note">Reason (optional)<textarea value={rationale} maxLength={4000} onChange={event => setRationale(event.target.value)} /></label>
+      <label className="document-review-note">Reason (optional)<textarea value={rationale} maxLength={4000} aria-describedby={decisionError ? decisionErrorId : undefined} onChange={event => setRationale(event.target.value)} /></label>
+      {decisionError && <p id={decisionErrorId} role="alert">{decisionError}</p>}
       <div className="document-review-actions">{decidable && <><Button disabled={pending} onClick={() => void decide("accept")}>Use as guidance</Button><Button variant="outline" disabled={pending} onClick={() => void decide("reject")}>Reject proposal</Button></>}
         {retirable && <Button variant="outline" disabled={pending} onClick={() => void decide("retire")}>Stop using as guidance</Button>}</div>
     </>}

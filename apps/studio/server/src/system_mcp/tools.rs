@@ -1377,8 +1377,17 @@ pub fn settle(call: &Call, outcome: Result<Value, AppError>) -> Result<Value, Va
             Ok(body)
         }
         Err(error) => {
+            // A refusal that names its own next step keeps it: the route's general one
+            // (read, then retry) would contradict the message.
+            let own = match &error {
+                AppError::ConflictWithRecovery { recovery, .. } => Some(recovery.clone()),
+                _ => None,
+            };
             let (status, message) = failure(error);
-            Err(refusal(call.route, status, &message))
+            Err(match own {
+                Some(recovery) => self::error(code(status), status, &message, &recovery),
+                None => refusal(call.route, status, &message),
+            })
         }
     }
 }
@@ -1409,15 +1418,20 @@ pub fn change_operation(
     uuid::Builder::from_custom_bytes(bytes).into_uuid()
 }
 
-/// A project as results name it: `path` is the prefix that reaches it from any connection
-/// that covers it.
+/// The prefix that names a project in paths, from its slug. It reaches the project only from a
+/// connection that covers it; any other connection is refused (`server.rs` `path`).
+pub fn project_path(slug: &str) -> String {
+    format!("projects/{}/", percent_encode(slug))
+}
+
+/// A project as results name it, with `path`, its prefix (`project_path`).
 pub fn project_summary(project: &crate::agent_access::CoveredProject) -> Value {
     json!({
         "id": project.id,
         "slug": project.slug,
         "name": project.name,
         "home": project.home,
-        "path": format!("projects/{}/", percent_encode(&project.slug)),
+        "path": project_path(&project.slug),
     })
 }
 

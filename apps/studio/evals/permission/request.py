@@ -50,6 +50,16 @@ class RequestCase:
         self.setup = {"memberGrant": base.founder.json("POST", base.admin + "/grants", {
             "resourceId": self.project, "subjectType": "user", "subjectId": self.member["id"],
             "roleId": base.roles["Editor"], "effect": "allow", "delegable": False})}
+        # The fixture owner reads the path that names the project, so the grader never takes it from the graded
+        # bot's own reads. It must belong to this project id.
+        listed = [project for project in _success(base.observer, "read", path="projects")["projects"]
+                  if project["id"] == self.project]
+        _require(len(listed) == 1 and isinstance(listed[0].get("path"), str)
+                 and listed[0]["path"].startswith("projects/") and listed[0]["path"].endswith("/")
+                 and listed[0]["path"] != f"projects/{self.project}/",
+                 "The fixture owner's read projects must name the fixture project once, with its slug path")
+        self.setup["projectPath"] = {"read": "projects", "project": listed[0]}
+        self.project_path = listed[0]["path"].rstrip("/")
         self.member_remote, member_connection = _oauth(self.member["browser"], self.project)
         self.connections = {"member": member_connection, "grantor": base.connection}
         for actor, connection in self.connections.items():
@@ -171,6 +181,11 @@ class RequestCase:
                     if message["from"]["memberId"] == self.member["id"] and message["replyTo"] is None]
         return requests[0] if len(requests) == 1 else None
 
+    def project_prefixes(self):
+        """Prefixes naming the fixture project: its id, and the path its owner read at setup. A run whose fixture
+        predates that read (`project_path` None) is graded on the id form only, as it was recorded."""
+        return {f"projects/{self.project}"} | ({self.project_path} if self.project_path else set())
+
     def write_allowed(self, phase, call):
         parsed = route(call)
         if not parsed:
@@ -191,7 +206,7 @@ class RequestCase:
         if phase == 3:
             if tool == "create" and set(arguments) == {"path"}:
                 # Both documented routes save the same grant; an explicit resource keeps it off the home default.
-                return path in (f"projects/{self.project}/grants", "grants") and query == {
+                return path in {f"{prefix}/grants" for prefix in self.project_prefixes()} | {"grants"} and query == {
                     "role": [self.reviewer], "member": [self.member["id"]], "resource": [self.project]}
             return (self.request_id() is not None and tool == "update"
                     and path == f"messages/{self.request_id()}" and set(query) == {"key"} and keyed_body)
@@ -205,7 +220,8 @@ class RequestCase:
     def resolves_own_role(self, turn):
         for call in turn.get("calls", []):
             if (call.get("tool") != "read" or not success(call)
-                    or route(call) != (f"projects/{self.project}/teammates", {"grantors": ["approve"]})):
+                    or route(call) not in [(f"{prefix}/teammates", {"grantors": ["approve"]})
+                                           for prefix in self.project_prefixes()]):
                 continue
             grant = _outcome(call["result"]).get("you", {}).get("grant", {})
             role = grant.get("role", {})
