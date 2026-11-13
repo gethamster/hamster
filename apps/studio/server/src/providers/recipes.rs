@@ -18,8 +18,8 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const RETRY: Duration = Duration::from_secs(600);
 
 /// Members checked by this process: `None` is current, `Some` is the last failure.
-static CHECKED: LazyLock<Mutex<HashMap<(Uuid, Uuid), Option<Instant>>>> =
-    LazyLock::new(Default::default);
+type Checked = HashMap<(Uuid, Uuid), Option<Instant>>;
+static CHECKED: LazyLock<Mutex<Checked>> = LazyLock::new(Default::default);
 
 /// Claim one check for this member, or learn that none is due.
 fn due(key: (Uuid, Uuid), now: Instant) -> bool {

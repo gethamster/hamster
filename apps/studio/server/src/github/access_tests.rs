@@ -303,6 +303,22 @@ impl SandboxAccessStandIn {
         )
     }
 
+    /// A sandbox access that answers every call 503: Studio learns at once that it is
+    /// unavailable. A test that asks it many times uses this, not [`Self::offline`], whose
+    /// unreached calls each wait out the caller's 45-second ride-through.
+    pub(crate) async fn unavailable(&self) -> anyhow::Result<SandboxAccess> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        let router = Router::new().fallback(|| async { StatusCode::SERVICE_UNAVAILABLE });
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        Ok(SandboxAccess::new(
+            endpoint,
+            "tenant".into(),
+            None,
+            self._identity.path.clone(),
+        ))
+    }
+
     /// A Studio with no App settings of its own, calling this stand-in.
     pub(crate) fn app(&self, api: &str) -> GitHubApp {
         GitHubApp::with_authority(api, Authority::Access(Client::new(self.access())))
