@@ -868,10 +868,10 @@ async fn wake_for_follow_up(
         Some("completed") => AppError::ThreadEnded { stopped: false },
         Some("stopped") => AppError::ThreadEnded { stopped: true },
         Some("failed") => AppError::Conflict(
-            "This thread's work failed, so it takes no messages until it resumes. The thread says why it failed.".into(),
+            "This thread's work failed, so it takes no messages. Read the thread for its current state.".into(),
         ),
         Some("blocked") => AppError::Conflict(
-            "This thread is blocked, so it takes no messages until its blocker is cleared. The thread says what blocks it.".into(),
+            "This thread is blocked, so it takes no messages. Read the thread for its current state.".into(),
         ),
         Some(_) => {
             sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1")
