@@ -400,28 +400,55 @@ fn started_threads(turn: &[Value]) -> Vec<Value> {
 }
 
 /// Documents a turn published, from the results of its `knowledge_files` calls that published.
-/// A saved draft (`published: false`) has no `publication` and is not one. The IDs, revisions
-/// and links are Studio's own receipt, not agent-written text; the agent-chosen paths stay out.
+/// A saved draft (`published: false`) has no `publication` and is not one. One entry per
+/// document, from the turn's latest publication of it, in the order the turn first published
+/// them: a later revision supersedes the earlier one. The IDs, revisions and links are Studio's
+/// own receipt, not agent-written text; the agent-chosen paths stay out.
 fn published(turn: &[Value]) -> Vec<Value> {
-    turn.iter()
-        .filter(|e| e["type"] == "action.result")
-        .filter(|e| e["data"]["result"]["toolName"] == "knowledge_files")
-        .flat_map(|e| {
-            let receipt = &e["data"]["result"]["output"]["publication"];
-            let revision = receipt["revision"].clone();
-            receipt["changed"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(move |document| {
-                    Some(json!({
-                        "documentId": document["id"].as_str()?,
-                        "revision": revision,
-                        "studioUrl": document["studioUrl"],
-                    }))
-                })
-        })
-        .collect()
+    let mut documents: Vec<Value> = Vec::new();
+    for event in turn.iter().filter(|e| {
+        e["type"] == "action.result" && e["data"]["result"]["toolName"] == "knowledge_files"
+    }) {
+        let receipt = &event["data"]["result"]["output"]["publication"];
+        for document in receipt["changed"].as_array().into_iter().flatten() {
+            let Some(id) = document["id"].as_str() else {
+                continue;
+            };
+            let entry = json!({
+                "documentId": id,
+                "revision": receipt["revision"],
+                "studioUrl": document["studioUrl"],
+            });
+            match documents.iter_mut().find(|known| known["documentId"] == id) {
+                Some(known) => *known = entry,
+                None => documents.push(entry),
+            }
+        }
+    }
+    documents
+}
+
+/// A failed ask's fields: its error with the recovery that fits what the turn had done, what it
+/// had done (`progress`), what it published, and the delivery threads it started. A turn that
+/// published before it failed left a proposal, so asking again would repeat it.
+fn failure(turn: &[Value], error: Option<Value>) -> serde_json::Map<String, Value> {
+    let (report, started) = stopped(turn);
+    let publications = published(turn);
+    let worked = report["stepsCompleted"].as_u64().unwrap_or(0) > 0
+        || !started.is_empty()
+        || !publications.is_empty();
+    let mut error =
+        error.unwrap_or_else(|| json!({"code":-32000,"message":"Chief's turn failed."}));
+    error["recovery"] = json!(if worked { CONTINUE } else { ASK_AGAIN });
+    let mut fields = serde_json::Map::new();
+    fields.insert("status".into(), json!("failed"));
+    fields.insert("error".into(), error);
+    fields.insert("progress".into(), report);
+    fields.insert("published".into(), json!(publications));
+    if !started.is_empty() {
+        fields.insert("startedThreads".into(), json!(started));
+    }
+    fields
 }
 
 /// For a turn that failed after Chief had worked on the ask.
@@ -487,16 +514,8 @@ pub(crate) async fn invocation(
     });
     match status(events, &requests) {
         ("failed", error) => {
-            let (report, started) = stopped(events);
-            let worked = report["stepsCompleted"].as_u64().unwrap_or(0) > 0 || !started.is_empty();
-            let mut error =
-                error.unwrap_or_else(|| json!({"code":-32000,"message":"Chief's turn failed."}));
-            error["recovery"] = json!(if worked { CONTINUE } else { ASK_AGAIN });
-            value["status"] = json!("failed");
-            value["error"] = error;
-            value["progress"] = report;
-            if !started.is_empty() {
-                value["startedThreads"] = json!(started);
+            for (field, content) in failure(events, error) {
+                value[field] = content;
             }
         }
         ("input_required", _) => {
@@ -520,6 +539,7 @@ pub(crate) async fn invocation(
                 liveness::Verdict::Failed(error) => {
                     value["status"] = json!("failed");
                     value["error"] = error;
+                    value["published"] = json!(published(events));
                 }
                 liveness::Verdict::Working {
                     last_activity,
@@ -856,6 +876,55 @@ mod tests {
         );
         assert!(published(&[draft, other]).is_empty());
         assert!(published(&[json!({"type":"message.received"})]).is_empty());
+    }
+
+    /// A `knowledge_files` publication receipt changing the given documents.
+    fn publication(revision: &str, documents: &[&str]) -> Value {
+        let changed: Vec<Value> = documents
+            .iter()
+            .map(|id| json!({"id":id,"path":"p.md","studioUrl":format!("https://s/#knowledge&doc={id}&rev={revision}")}))
+            .collect();
+        json!({"type":"action.result","data":{"result":{"toolName":"knowledge_files","output":{"publication":{"revision":revision,"changed":changed},"accepted":false}}}})
+    }
+
+    #[test]
+    fn a_document_published_twice_is_listed_once_at_its_latest_revision() {
+        let turn = [
+            publication("r1", &["a"]),
+            publication("r2", &["b"]),
+            publication("r3", &["a"]),
+        ];
+        assert_eq!(
+            published(&turn),
+            vec![
+                json!({"documentId":"a","revision":"r3","studioUrl":"https://s/#knowledge&doc=a&rev=r3"}),
+                json!({"documentId":"b","revision":"r2","studioUrl":"https://s/#knowledge&doc=b&rev=r2"}),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_ask_says_what_its_turn_published() {
+        let failed = json!({"type":"turn.failed","data":{"message":"model call aborted"}});
+        let error = || Some(json!({"code":-32000,"message":"model call aborted"}));
+        let after_publishing = failure(
+            &[
+                json!({"type":"message.received"}),
+                publication("r1", &["a"]),
+                failed.clone(),
+            ],
+            error(),
+        );
+        assert_eq!(after_publishing["status"], "failed");
+        assert_eq!(
+            after_publishing["published"],
+            json!([{"documentId":"a","revision":"r1","studioUrl":"https://s/#knowledge&doc=a&rev=r1"}])
+        );
+        // The proposal exists, so the recovery is to continue, never to ask again.
+        assert_eq!(after_publishing["error"]["recovery"], CONTINUE);
+        let before_anything = failure(&[json!({"type":"message.received"}), failed], error());
+        assert_eq!(before_anything["published"], json!([]));
+        assert_eq!(before_anything["error"]["recovery"], ASK_AGAIN);
     }
 
     #[test]

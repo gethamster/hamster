@@ -377,7 +377,7 @@ export function captureCard(data, input) {
     activity: captureActivity(source.progress),
     pollAfterMs: typeof source.pollAfterMs === "number" ? source.pollAfterMs : 0,
     studioUrl: text(source.studioUrl),
-    // What a completed turn published (Studio's receipt): a list, empty when it published nothing,
+    // What a completed or failed turn published (Studio's receipt): a list, empty when it published nothing,
     // or null for a result from before Studio reported it, which says neither.
     proposed: Array.isArray(source.published)
       ? source.published.map(object).filter(item => text(item.documentId))
@@ -976,6 +976,12 @@ export function fence(value) {
   return `<untrusted>${content}</untrusted>`;
 }
 
+/** What a capture's turn proposed, for the model: how many documents and where to review them. */
+function proposedDocuments(proposed) {
+  const where = proposed.map(item => item.studioUrl || item.documentId).join(", ");
+  return `proposed ${proposed.length === 1 ? "1 document" : `${proposed.length} documents`}, waiting for a person to review: ${where}`;
+}
+
 /** The model's view of a capture. Every state replaces the last, so an answered question is never asked again. */
 export function captureContext(card) {
   const capture = `Studio capture ${card.invocationId || fence(card.title)}`;
@@ -988,10 +994,11 @@ export function captureContext(card) {
       const reply = `Chief's reply: ${fence(card.resultText)}.`;
       if (card.proposed === null) return `${capture} completed. ${reply} Check in Studio whether it saved a proposal: ${card.studioUrl}.`;
       if (!card.proposed.length) return `${capture} completed without proposing anything; nothing waits for review. ${reply} Tell the person, and offer to ask again.`;
-      const where = card.proposed.map(item => item.studioUrl || item.documentId).join(", ");
-      return `${capture} completed and proposed ${card.proposed.length === 1 ? "1 document" : `${card.proposed.length} documents`}, waiting for a person to review: ${where}. ${reply}`;
+      return `${capture} completed and ${proposedDocuments(card.proposed)}. ${reply}`;
     }
-    case "failed": return `${capture} failed: ${fence(card.errorMessage)}. No question is open.`;
+    case "failed":
+      if (!card.proposed?.length) return `${capture} failed: ${fence(card.errorMessage)}. No question is open.`;
+      return `${capture} ${proposedDocuments(card.proposed)}. Its turn then failed: ${fence(card.errorMessage)}. Do not capture it again; a new capture would repeat the proposal. No question is open.`;
     case "working": return `${capture} is working. Chief is drafting the proposal; no question is open.`;
     default: return `${capture} is waiting to start. No question is open.`;
   }

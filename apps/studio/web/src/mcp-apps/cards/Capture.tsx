@@ -120,7 +120,16 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
         </div>
         {!full && <Actions actions={[studioAction(card.studioUrl)]} />}
       </>;
+    // A turn that published and then failed left a proposal: capturing again would repeat it.
     case "failed":
+      if (card.proposed?.length) return <>
+        <div className="mcp-apps-stack-tight">
+          <h2 className="mcp-apps-title" dir="auto">{card.title || "Proposal ready for review"}</h2>
+          <p className="mcp-apps-muted">Chief proposed this, then its turn failed. The proposal is waiting for a person to review, so there is no need to capture it again.</p>
+          {card.errorMessage && <p className="mcp-apps-muted" dir="auto">{card.errorMessage}</p>}
+        </div>
+        {!full && <Actions actions={[studioAction(card.proposed[0].studioUrl || card.studioUrl, "Review in Studio")]} />}
+      </>;
       return <div role="alert" className="mcp-apps-stack-tight">
         <h2 className="mcp-apps-title">Capture failed</h2>
         {card.errorMessage && <p className="mcp-apps-prose" dir="auto">{card.errorMessage}</p>}

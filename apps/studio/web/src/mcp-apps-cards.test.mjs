@@ -256,6 +256,19 @@ test("a completed capture says proposed only when Studio lists a published docum
   assert.equal(cardModel("capture", ok({ ...base, status: "working", published: [] })).status, "working");
 });
 
+test("a failed capture that had published says the proposal exists and not to capture again", () => {
+  const base = { invocationId: "conv-1", createdAt: "2026-11-04T10:00:00Z", status: "failed", studioUrl: KNOWLEDGE, error: { message: "model call aborted" } };
+  const doc = docUrl(DOC);
+  const proposed = cardModel("capture", ok({ ...base, published: [{ documentId: DOC, revision: "r2", studioUrl: doc }] }));
+  assert.equal(proposed.status, "failed");
+  assert.deepEqual(proposed.proposed, [{ documentId: DOC, studioUrl: doc }]);
+  assert.equal(captureContext(proposed), `Studio capture conv-1 proposed 1 document, waiting for a person to review: ${doc}. Its turn then failed: <untrusted>model call aborted</untrusted>. Do not capture it again; a new capture would repeat the proposal. No question is open.`);
+  // Published nothing, or a result from before Studio reported publications: the failure as before.
+  for (const result of [{ ...base, published: [] }, base]) {
+    assert.equal(captureContext(cardModel("capture", ok(result))), "Studio capture conv-1 failed: <untrusted>model call aborted</untrusted>. No question is open.");
+  }
+});
+
 test("capture progress reads as plain words, never tool ids", () => {
   assert.equal(captureActivity({ summary: "Chief is working: 2 step(s) done, most recently context.", stepsCompleted: 2, recentTools: ["orient", "context"] }), "Checking existing decisions · 2 steps");
   assert.equal(captureActivity({ stepsCompleted: 1, recentTools: ["orient"] }), "Getting oriented · 1 step");

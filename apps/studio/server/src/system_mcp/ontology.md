@@ -200,9 +200,11 @@ An ask is a Supabuild record, returned as the tool result's content:
 These are fields of the ask, not MCP protocol states: the tool call itself always completes,
 and you continue with another call. The ask's `status` is one of:
 
-- `completed`: `result` is the answer. `published` lists the documents the turn published, each
-  with `documentId`, `revision` and `studioUrl`; it is empty when the turn published nothing.
-- `failed`: `error.recovery` says what to do.
+- `completed`: `result` is the answer. `published` lists the documents the turn published, one
+  per document at the turn's latest revision of it, each with `documentId`, `revision` and
+  `studioUrl`; it is empty when the turn published nothing.
+- `failed`: `error.recovery` says what to do. `published` lists what the turn published before
+  it failed, as for `completed`: a proposal it lists exists, so do not ask again.
 - `input_required`: `inputRequests` holds the agent's questions by `requestId`, each with any
   `options`. Questions routed to a teammate also give the asker `outreach` with
   `respondentId`, `routeId`, `routeAvailable`, `notificationConfigured`, and `guidance`.
