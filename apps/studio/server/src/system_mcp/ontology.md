@@ -117,8 +117,9 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   Name the missing action and project. For `approve` or `git_merge`, read `teammates?grantors=<action>`.
   Name a returned person and role, and offer to ask them. Send nothing until the person says yes.
   Then send one plain-word teammate message naming who asks, the action, project and work; a role name is context only.
-  Show the delivery guidance: saved is not read. If the list is empty, say nobody reachable from this project can grant it;
-  an organization administrator can grant access in Settings. A role change applies at once, without reconnecting.
+  Show the delivery guidance: saved is not read. If the list is empty, show the server's `guidance`, the text you receive
+  for that case: nobody reachable from the project can grant it, and an organization administrator can grant it in
+  Settings > Access. A role change applies at once, without reconnecting.
   Re-read actual rights before saying access was granted. Approve only on the person's instruction, at the current revision.
   For Our Git this route covers a missing project right only, with no separate repository access project.
   If the repository belongs to another access project, or merge is still refused after the project grant, do not ask again.
