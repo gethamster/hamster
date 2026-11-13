@@ -1322,6 +1322,35 @@ async fn a_sandbox_without_a_node_is_lost_after_the_capacity_window() {
 }
 
 #[tokio::test]
+async fn repeated_counted_losses_delay_the_next_boot_and_then_park_the_thread() {
+    let mut h = Harness::thread(Some(Phase::Provisioning), vec![lifecycle("lost", 200)]).await;
+    let record = h.owner.store.records.get(THREAD).cloned().unwrap();
+    for loss in 1..backoff::MAX_LOSSES {
+        h.owner
+            .lose(THREAD, &record, 3, "agent did not answer", Loss::Counted)
+            .await;
+        assert!(
+            !h.owner.backoff.ready(THREAD, Instant::now()),
+            "loss {loss} waits before the next boot"
+        );
+        assert!(!h.owner.backoff.parked(THREAD, "\"lost\":3"));
+    }
+    h.owner
+        .lose(THREAD, &record, 3, "agent did not answer", Loss::Counted)
+        .await;
+    assert!(h.owner.backoff.parked(THREAD, "\"lost\":3"));
+    let reasons: Vec<_> = h.sent("lost").await;
+    let last = reasons.last().unwrap()["reason"].as_str().unwrap();
+    assert!(
+        last.starts_with("restarts stopped after 8 failed tries"),
+        "{last}"
+    );
+    // An explicit change of state, such as a person's retry, starts it over.
+    h.owner.backoff.resume_if_changed(THREAD, "\"requested\":3");
+    assert!(!h.owner.backoff.parked(THREAD, "\"lost\":3"));
+}
+
+#[tokio::test]
 async fn a_serving_environment_without_a_record_is_reported_lost() {
     let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("lost", 200)]).await;
     h.owner.converge(&desired("run", "active")).await.unwrap();

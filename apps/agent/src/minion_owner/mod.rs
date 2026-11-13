@@ -701,6 +701,7 @@ impl Owner {
                             || self.deletions.contains_key(key)
                             || (env["kind"] == "workspace"
                                 && self.workspace_steps.contains_key(key));
+                        self.backoff.resume_if_changed(&subject, &state);
                         if !pending
                             && (self.backoff.parked(&subject, &state)
                                 || !self.backoff.ready(&subject, Instant::now()))
@@ -793,20 +794,28 @@ impl Owner {
                 None
             }
             Err(error) => {
-                let permanent = backoff::permanent(&error);
+                let mut permanent = backoff::permanent(&error);
                 let retry = if permanent {
                     self.backoff.park(subject, &format!("{phase}:{generation}"));
                     Duration::ZERO
                 } else if let Some(delay) = backoff::waiting(&error) {
                     self.backoff.wait(subject, Instant::now(), delay)
                 } else {
-                    self.backoff.failed(subject, Instant::now())
+                    let delay = self.backoff.failed(subject, Instant::now());
+                    // Too many failures in a row: stop until the desired state changes.
+                    if self.backoff.exhausted(subject) {
+                        self.backoff.park(subject, &format!("{phase}:{generation}"));
+                        permanent = true;
+                        Duration::ZERO
+                    } else {
+                        delay
+                    }
                 };
                 // The desired state is unchanged; the next attempt retries.
                 self.store.record(json!({"event": "failed",
                     "want": want, "phase": phase, "subject": subject,
                     "retryAfterMs": retry.as_millis() as u64,
-                    "permanent": permanent,
+                    "permanent": permanent, "parked": permanent,
                     "error": format!("{error:#}").chars().take(300).collect::<String>()}));
                 let retry_at = (!permanent).then(|| {
                     (chrono::Utc::now()
@@ -2672,6 +2681,8 @@ impl Owner {
                 {
                     self.starting_since.remove(key);
                     self.counted_losses.remove(key);
+                    self.backoff
+                        .recovered(key.strip_prefix("workspace:").unwrap_or(key));
                     return true;
                 }
                 // A probe the gateway or Access declined learned nothing: keep the window.
@@ -2788,6 +2799,30 @@ impl Owner {
         }
         self.unforward(key).await;
         self.exec_failing_since.remove(key);
+        // Each counted loss delays the next boot, and too many with no healthy
+        // answer between them stop it: a boot that is reported lost minutes later
+        // otherwise restarts at once, for as long as the cause lasts.
+        let subject = key.strip_prefix("workspace:").unwrap_or(key);
+        let mut reason = reason.to_owned();
+        let mut parked = false;
+        if loss == Loss::Counted {
+            let (streak, delay) = self.backoff.lost(subject, Instant::now());
+            if streak >= backoff::MAX_LOSSES {
+                self.backoff
+                    .park(subject, &format!("{}:{generation}", json!("lost")));
+                parked = true;
+                reason =
+                    format!("restarts stopped after {streak} failed tries; last cause: {reason}")
+                        .chars()
+                        .take(200)
+                        .collect();
+            }
+            self.store
+                .record(json!({"event": "loss_backoff", "subject": key,
+                "generation": generation, "losses": streak, "parked": parked,
+                "retryAfterMs": delay.as_millis() as u64}));
+        }
+        let reason = reason.as_str();
         let (event, body) = match key.strip_prefix("workspace:") {
             Some(project) => (
                 "workspace_lost",
@@ -2801,6 +2836,17 @@ impl Owner {
             ),
         };
         let outcome = match self.api(body).await {
+            Ok(_) if parked && key.starts_with("workspace:") => {
+                // One clear answer for the person's next start request.
+                self.queue_workspace_start_failure(
+                    subject,
+                    &json!("lost"),
+                    &json!(generation),
+                    "startup_failed",
+                    None,
+                );
+                event
+            }
             Ok(_) => event,
             Err(error) if format!("{error:#}").contains("409") => "loss_refused",
             Err(_) => "loss_report_pending",
