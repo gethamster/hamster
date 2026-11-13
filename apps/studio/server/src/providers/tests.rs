@@ -432,15 +432,12 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
     use axum::body::Body;
     use tower::ServiceExt;
     studio_db::migrate(&pool).await?;
-    let client = tempfile::tempdir()?;
+    let (token, _) = super::oauth_claude::tests::fake_claude().await;
+    super::oauth_claude::tests::use_token_endpoint(Some(token));
     // This database test runs alone in the repository's existing test runner.
     unsafe {
         std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "provider-fixture");
         std::env::remove_var("STUDIO_SANDBOX_ACCESS_URL");
-        std::env::set_var(
-            "SYSTEM_CLAUDE_BINARY",
-            super::oauth_native::fake_claude(client.path()),
-        );
     }
     let (state, app, cookie, session) = seed(pool.clone()).await?;
     let csrf = session["csrfToken"].as_str().unwrap();
@@ -463,7 +460,7 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
     };
     let start = |operation: Uuid| json!({"libraryId":"claude-code","method":"subscription","scope":"personal","name":"Claude","operationId":operation});
 
-    // A local installation keeps the client's loopback sign-in.
+    // A local installation also sends the member to Claude's code page.
     let local_origin = "http://localhost:18782";
     let local = router().with_state(state.clone());
     let (status, attempt) = send(
@@ -479,26 +476,21 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         attempt["authorizationUrl"]
             .as_str()
             .unwrap()
-            .contains("redirect_uri=http%3A%2F%2Flocalhost")
+            .contains("redirect_uri=https%3A%2F%2Fplatform.claude.com")
     );
-    assert_eq!(attempt["codeEntry"], false);
-    let path = format!(
-        "/api/v1/providers/oauth/{}/code",
-        attempt["attemptId"].as_str().unwrap()
-    );
+    assert_eq!(attempt["codeEntry"], true);
     let (status, _) = send(
         local.clone(),
         local_origin,
-        path,
-        json!({"code":"good#one"}),
+        format!(
+            "/api/v1/providers/oauth/{}/cancel",
+            attempt["attemptId"].as_str().unwrap()
+        ),
+        json!({}),
         cookie.clone(),
     )
     .await;
-    assert_eq!(
-        status,
-        StatusCode::BAD_REQUEST,
-        "a loopback sign-in takes no code"
-    );
+    assert_eq!(status, StatusCode::OK);
 
     // A hosted installation sends the member to Claude's code page and takes the code back.
     let hosted_origin = "https://studio.example";
@@ -533,6 +525,16 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .contains("redirect_uri=https%3A%2F%2Fplatform.claude.com")
     );
     assert_eq!(attempt["codeEntry"], true);
+    let state_of = |url: &str| {
+        url::Url::parse(url)
+            .unwrap()
+            .query_pairs()
+            .find(|(key, _)| key == "state")
+            .unwrap()
+            .1
+            .into_owned()
+    };
+    let first = state_of(attempt["authorizationUrl"].as_str().unwrap());
     let id = attempt["attemptId"].as_str().unwrap().to_owned();
     let path = format!("/api/v1/providers/oauth/{id}/code");
 
@@ -578,17 +580,22 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .header("origin", hosted_origin)
         .header("cookie", hosted_cookie(&other_cookie))
         .header("x-studio-csrf", &other_csrf)
-        .body(Body::from(json!({"code":"good#one"}).to_string()))?;
+        .body(Body::from(
+            json!({"code":format!("good#{first}")}).to_string(),
+        ))?;
     assert_eq!(
         hosted.clone().oneshot(request).await?.status(),
         StatusCode::NOT_FOUND
     );
 
     for (code, message) in [
-        ("one", "Paste the whole code from Claude."),
-        ("good\u{3}#one", "Paste the whole code from Claude."),
+        (first.clone(), "Paste the whole code from Claude."),
         (
-            "good#stale",
+            format!("good\u{3}#{first}"),
+            "Paste the whole code from Claude.",
+        ),
+        (
+            "good#stale".to_owned(),
             "That code is from an earlier sign-in. Open sign-in again and paste the new code.",
         ),
     ] {
@@ -610,7 +617,7 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         hosted.clone(),
         hosted_origin,
         path.clone(),
-        json!({"code":"bad#one"}),
+        json!({"code":format!("bad#{first}")}),
         cookie.clone(),
     )
     .await;
@@ -619,17 +626,13 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         (StatusCode::OK, Some("retry")),
         "{reply}"
     );
-    assert!(
-        reply["authorizationUrl"]
-            .as_str()
-            .unwrap()
-            .ends_with("state=two")
-    );
+    let second = state_of(reply["authorizationUrl"].as_str().unwrap());
+    assert_ne!(second, first);
     let (status, reply) = send(
         hosted.clone(),
         hosted_origin,
         path.clone(),
-        json!({"code":"good#two"}),
+        json!({"code":format!("good#{second}")}),
         cookie.clone(),
     )
     .await;
@@ -639,7 +642,7 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "{reply}"
     );
 
-    // The client's token reaches the provider save: this fixture has no gateway, so the
+    // Claude's token reaches the provider save: this fixture has no gateway, so the
     // connection stays pending and the attempt reports the gateway's refusal.
     let mut result = Value::Null;
     for _ in 0..100 {
@@ -665,7 +668,7 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         hosted,
         hosted_origin,
         path,
-        json!({"code":"good#two"}),
+        json!({"code":format!("good#{second}")}),
         cookie,
     )
     .await;
@@ -703,6 +706,8 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let reached = start_for_member(&member_state, owner, "claude").await?;
     assert_eq!(reached["codeEntry"], true, "{reached}");
     let member_attempt = Uuid::parse_str(reached["attemptId"].as_str().unwrap())?;
+    let member_link = state_of(reached["authorizationUrl"].as_str().unwrap());
+    let mut retried = None;
     owner_attempts.insert(
         member_attempt,
         json!({"userId":owner,"sessionId":Uuid::nil(),"scope":"personal","connectionId":null}),
@@ -746,7 +751,9 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         let before: Value = sqlx::query_scalar(snapshot).fetch_one(&pool).await?;
         let refused = match operation {
             "status" => status_for_member(foreign, member_attempt).await,
-            "code" => submit_for_member(foreign, member_attempt, "good#one").await,
+            "code" => {
+                submit_for_member(foreign, member_attempt, &format!("good#{member_link}")).await
+            }
             _ => unreachable!(),
         };
         assert!(
@@ -774,7 +781,12 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
         );
         let allowed = match operation {
             "status" => status_for_member(owner, member_attempt).await?,
-            "code" => submit_for_member(owner, member_attempt, "bad#one").await?,
+            "code" => {
+                let reply =
+                    submit_for_member(owner, member_attempt, &format!("bad#{member_link}")).await?;
+                retried = reply["authorizationUrl"].as_str().map(state_of);
+                reply
+            }
             _ => unreachable!(),
         };
         assert_eq!(
@@ -787,8 +799,10 @@ async fn exercise_pasted_code(pool: sqlx::PgPool) -> anyhow::Result<()> {
             "{operation}: {allowed}"
         );
     }
-    let reached = submit_for_member(owner, member_attempt, "good#two").await?;
+    let retried = retried.expect("a rejected code offers a new link");
+    let reached = submit_for_member(owner, member_attempt, &format!("good#{retried}")).await?;
     assert_eq!(reached["status"], "pending", "{reached}");
+    super::oauth_claude::tests::use_token_endpoint(None);
     Ok(())
 }
 

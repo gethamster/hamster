@@ -84,23 +84,50 @@ pub(crate) async fn channel_for(
     app: &App,
     runtime: crate::runtime::Runtime,
 ) -> Result<Channel, ApiError> {
-    let ca = std::fs::read(&app.config.private_ca_file)
-        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?;
-    let channel = Channel::from_shared(
+    connect(app, runtime).await.map_err(|failed| failed.error)
+}
+
+/// `channel_for` for a caller's new call: the gateway is a single instance that a
+/// release restarts, so a connection that could not be made is waited for, inside the
+/// caller's own request timeout. Background work keeps `channel_for` and its own retry.
+pub(crate) async fn channel_waiting_for(
+    app: &App,
+    runtime: crate::runtime::Runtime,
+) -> Result<Channel, ApiError> {
+    use system_service_lifecycle::wait::{Call, Wait, ride_through};
+    ride_through(Wait::RELAY, Call::Plain, || connect(app, runtime)).await
+}
+
+async fn connect(
+    app: &App,
+    runtime: crate::runtime::Runtime,
+) -> Result<Channel, system_service_lifecycle::wait::Failed<ApiError>> {
+    use system_service_lifecycle::wait::{Failed, connect_failed};
+    let unavailable = |code| Failed::answered(ApiError(StatusCode::SERVICE_UNAVAILABLE, code));
+    let ca =
+        std::fs::read(&app.config.private_ca_file).map_err(|_| unavailable("trust_unavailable"))?;
+    Channel::from_shared(
         app.config
             .gateway_for(runtime)
-            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "runtime_unavailable"))?
+            .map_err(|_| unavailable("runtime_unavailable"))?
             .to_owned(),
     )
-    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "configuration_invalid"))?
+    .map_err(|_| unavailable("configuration_invalid"))?
     .tls_config(ClientTlsConfig::new().ca_certificate(Certificate::from_pem(ca)))
-    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "trust_unavailable"))?
+    .map_err(|_| unavailable("trust_unavailable"))?
     .connect_timeout(std::time::Duration::from_secs(5))
     .timeout(std::time::Duration::from_secs(10))
     .connect()
     .await
-    .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))?;
-    Ok(channel)
+    .map_err(|error| {
+        let refused = ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable");
+        // An untrusted certificate is a misconfiguration, not a restart.
+        if connect_failed(&error) {
+            Failed::unreached(refused)
+        } else {
+            Failed::answered(refused)
+        }
+    })
 }
 pub(crate) fn request<T>(_app: &App, value: T) -> Result<Request<T>, ApiError> {
     Ok(Request::new(value))

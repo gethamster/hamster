@@ -6,7 +6,6 @@ from dagger import dag
 
 BUILD = 'rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e'
 RUNTIME = 'gcr.io/distroless/cc-debian12@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f'
-PROVIDER_CLIENTS = 'apps/studio/provider-clients.json'
 
 
 def model_broker(source, platform):
@@ -96,12 +95,6 @@ async def test_tenant_image(source, platform, variables, *, source_commit=None):
     if component == 'studio' and source_commit:
         if (await image.file(STUDIO_REVISION).contents()).strip() != source_commit:
             raise ValueError('The Studio image does not name its source revision')
-    if component == 'studio':
-        pins = json.loads(await source.file(PROVIDER_CLIENTS).contents())['clients']
-        listing = await image.with_exec(['sha256sum', *(f'/usr/local/bin/{name}' for name in sorted(pins))]).stdout()
-        found = {path.rsplit('/', 1)[1]: digest for digest, path in (line.split() for line in listing.splitlines())}
-        if found != {name: client['platforms'][platform]['executable_sha256'] for name, client in pins.items()}:
-            raise ValueError('The Studio image lacks its pinned provider sign-in clients')
     return json.dumps({'component': component, 'image_build_verified': True}, sort_keys=True)
 
 
@@ -112,9 +105,7 @@ def tenant_image_output(source, platform, variables, *, source_commit=None):
               .with_file('LICENSE', source.file('LICENSE')))
     if component == 'studio':
         native = (native.with_directory('studio/web', image.directory('/app/web'))
-                  .with_directory('studio/migrations', source.directory('apps/studio/server/crates/studio-db/migrations'))
-                  .with_file('studio/bin/claude', image.file('/usr/local/bin/claude'))
-                  .with_file('studio/bin/codex', image.file('/usr/local/bin/codex')))
+                  .with_directory('studio/migrations', source.directory('apps/studio/server/crates/studio-db/migrations')))
         if source_commit:
             native = native.with_file('studio/bin/studio.revision', image.file(STUDIO_REVISION))
     elif component == 'sandbox-preview':

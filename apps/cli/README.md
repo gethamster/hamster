@@ -233,13 +233,6 @@ use the tunnel origin. `--http-host-header` keeps the web dev server's host
 check satisfied. Only a bare `https://` origin is accepted; anything else falls
 back to `http://localhost`.
 
-Behind a public origin, Studio signs in to Claude only through the client version
-pinned in `apps/studio/provider-clients.json`. The first such start downloads
-this machine's pinned build (about 280 MB) to `~/.local/share/supabuild/clients`,
-which every slot shares and `cargo dev reset` keeps, and checks it against the pin
-on every start. If the download fails, the stack still starts without hosted
-Claude sign-in. Set `SYSTEM_CLAUDE_BINARY` to a pinned client to skip the download.
-
 A slot keeps the origin it was first started with: the identity service refuses
 to start with a different one ("studio_origin differs from the persisted
 installation"). A quick tunnel's name changes every time it starts, so keep the

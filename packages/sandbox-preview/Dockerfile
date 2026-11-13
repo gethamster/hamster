@@ -12,6 +12,7 @@ RUN apps/studio/web/node_modules/.bin/tsc --project packages/sandbox-preview/web
 
 FROM ${BUILD_IMAGE} AS build
 WORKDIR /build
+COPY apps/agent/extensions/service-lifecycle ./apps/agent/extensions/service-lifecycle
 COPY packages/identity ./packages/identity
 COPY packages/platform-telemetry ./packages/platform-telemetry
 COPY packages/sandbox-access/proto ./packages/sandbox-access/proto

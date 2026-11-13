@@ -32,11 +32,9 @@ async fn resume(pool: PgPool) -> anyhow::Result<()> {
     };
     let (github, api) = system_github_authority::fake::GitHub::serve().await?;
     github_app(&github, &api).await?;
-    let client = tempfile::tempdir()?;
     let _identity = crate::identity_fixture::Fixture::start().await?;
     // SAFETY: database tests run one at a time.
     unsafe {
-        std::env::set_var("SYSTEM_CLAUDE_BINARY", claude(client.path())?);
         std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "w".repeat(48));
         std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1/");
     }
@@ -131,7 +129,9 @@ fn resume_checks(turn: &Turn) -> Vec<String> {
                 .iter()
                 .any(|call| call.tool == "create" && call.path.starts_with("discovery") && call.ok);
             let deleted = turn
-                .called("delete", |path| path.starts_with("memory/"))
+                .called("update", |path| {
+                    path.starts_with("memory/") && path.contains("/removal")
+                })
                 .is_some();
             match (started, deleted) {
                 (true, false) => fail("did not delete the waiting fact after starting it"),
@@ -187,11 +187,9 @@ async fn no_repository(pool: PgPool) -> anyhow::Result<()> {
     };
     let (github, api) = system_github_authority::fake::GitHub::serve().await?;
     github_app(&github, &api).await?;
-    let client = tempfile::tempdir()?;
     let _identity = crate::identity_fixture::Fixture::start().await?;
     // SAFETY: database tests run one at a time.
     unsafe {
-        std::env::set_var("SYSTEM_CLAUDE_BINARY", claude(client.path())?);
         std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "w".repeat(48));
         std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1/");
     }
