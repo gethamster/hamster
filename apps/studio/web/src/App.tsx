@@ -34,6 +34,7 @@ import { THREAD_PAGE_SIZE, mergePolledPage, pollLimit, readCachedList, writeCach
 import { filterThreads } from "./threads.mjs";
 import { ApiError, request, post, command as apiCommand, resendCommand, operationId } from "./api";
 import { observeThreadRead, retryThreadMessage, sendThreadMessage } from "./thread-message-send";
+import { trackThreadRequest } from "./thread-requests.mjs";
 import { useAuth } from "./auth/AuthBoundary";
 import { SharedDocument } from "./SharedDocument";
 import { SignalsPage } from "./SignalsPage";
@@ -334,15 +335,15 @@ function WorkspaceApp() {
   }
   function openPin(target:PinTarget){if(target.section==="Threads")openThread(target.id);else openRecord(target.threadId,target.section==="Artifacts"?"artifact":target.section==="Prototypes"?"prototype":"release",target.id);}
   /** A read of a thread settles its sent messages whose copy it holds, before a merge may keep
-   * an older detail; only a poll read stops keeping accepted ones (see `forgetShown`). */
-  function settleSent(next:ThreadDetail,poll:boolean){
-    for(const node of conversations)if(node.ownerId===next.id)observeThreadRead(next.id,node.id,conversationContent(node,next).messages,session.user.id,{poll});
+   * an older detail (see `observeThreadRead`). */
+  function settleSent(next:ThreadDetail){
+    for(const node of conversations)if(node.ownerId===next.id)observeThreadRead(next.id,node.id,conversationContent(node,next).messages,session.user.id);
   }
   /** A full thread from a command, a re-read or a create: the list shows its summary, and the open
    * thread shows it (`opening` seeds it, so a new thread opens without a read). An older response never wins. */
   function applyThread(next:ThreadDetail,opening=false){
     threadActivity.observe(next);
-    settleSent(next,false);
+    settleSent(next);
     const place=(list:ThreadSummary[])=>{const listed=list.find(item=>item.id===next.id);return listed?list.map(item=>item===listed?newerThread(item,summaryOf(next,listed)):item):[summaryOf(next),...list];};
     itemsRef.current=place(itemsRef.current);setItems(place);
     setDetail(previous=>previous?.id===next.id?newerThread(previous,next):opening?next:previous);
@@ -354,14 +355,14 @@ function WorkspaceApp() {
     const current=open&&listedThread?newerThread<{version:number}>(listedThread,open):open||listedThread;
     return current?.version;
   }
-  /** Applies a command's answer; a refusal marks the activity read failed, and a 409 re-reads the thread. */
+  /** Applies a command's answer, issued just now; a refusal marks the activity read failed, and a 409 re-reads the thread. */
   async function applied(id:string,sent:Promise<ThreadDetail>):Promise<ThreadDetail>{
     try{
-      const next=await sent;
+      const next=await trackThreadRequest(id,sent);
       applyThread(next);return next;
     }catch(error){
       threadActivity.fail(id,error);
-      if(error instanceof ApiError&&error.status===409)applyThread(await request<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(id)}`));
+      if(error instanceof ApiError&&error.status===409)applyThread(await trackThreadRequest(id,request<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(id)}`)));
       throw error;
     }
   }
@@ -540,7 +541,7 @@ function WorkspaceApp() {
         {threadsActive && openId && <ThreadActivityRead key={activityRoute} id={openId}
           onRead={next => {
             threadActivity.observe(next);
-            settleSent(next, true);
+            settleSent(next);
             setDetail(previous => previous?.id === next.id ? newerThread(previous, next) : next);
           }}
           onFailure={(id, error) => { threadActivity.fail(id, error); setNotice(userMessage(error)); }}
@@ -590,7 +591,7 @@ function WorkspaceApp() {
                   return sent&&applied(thread.id,sent);
                 }}
                 onRetryMessage={async message => {
-                  try { applyThread(await resendCommand(thread.id,message)); }
+                  try { applyThread(await trackThreadRequest(thread.id,resendCommand(thread.id,message))); }
                   catch (error) { threadActivity.fail(thread.id,error); throw error; }
                 }}
                 onSend={async (destinationId, text) => { await dispatch(conversations.find(node=>node.id===destinationId)?.ownerId||thread.id,"forward_message", {destinationId:conversationResource(conversations.find(node=>node.id===destinationId)),text,sourceId:conversationResource(conversation)}); }}

@@ -8,6 +8,8 @@ export type MessageValue = {
 };
 export type MessageReservation = { operationId: string; value: MessageValue };
 export type OutboxMessage = { operationId: string; text: string; attachments: MessageAttachment[] };
+/** An accepted message, with the ticket of the latest thread request issued when it was accepted. */
+export type AcceptedMessage = OutboxMessage & { issuedBefore: number };
 export type PendingBubble = OutboxMessage & { state: 'sending' | 'unconfirmed' | 'accepted' };
 export type MessageOutcome = 'accepted' | 'refused' | 'unconfirmed';
 /** The server's answer to a failed send: its status and `stored`; `{}` when there was no answer. */
@@ -15,7 +17,9 @@ export type SendAnswer = { status?: number; stored?: boolean };
 export type OutboxSnapshot = {
   reserved: MessageReservation | null;
   sending: boolean;
-  accepted: readonly OutboxMessage[];
+  /** A read showed the reserved message's copy while its request was in flight. */
+  shown: boolean;
+  accepted: readonly AcceptedMessage[];
   returned: OutboxMessage | null;
 };
 type ReadMessage = Pick<ConversationMessage, 'authorId' | 'operationId'>;
@@ -31,7 +35,7 @@ export type MessageOutbox = {
   begin(scope: string): void;
   finish(scope: string, answer?: SendAnswer): void;
   settleFromRead(scope: string, messages: readonly ReadMessage[], authorId: string): void;
-  forgetShown(scope: string, messages: readonly ReadMessage[], authorId: string): void;
+  forgetShown(scope: string, messages: readonly ReadMessage[], authorId: string, answeredThrough: (ticket: number) => boolean): void;
   takeReturned(scope: string): OutboxMessage | null;
 };
 export function reservationName(threadId: string, conversationId: string): string;
@@ -51,4 +55,4 @@ export function reservedMessage(reservation: MessageReservation): OutboxMessage;
 export function outcome(answer?: SendAnswer): MessageOutcome;
 export function copied(message: { operationId: string }, messages: readonly ReadMessage[], authorId: string): boolean;
 export function pendingBubbles(snapshot: OutboxSnapshot, messages: readonly ReadMessage[], authorId: string): PendingBubble[];
-export function createMessageOutbox(reservations: MessageReservations): MessageOutbox;
+export function createMessageOutbox(reservations: MessageReservations, lastIssued: () => number): MessageOutbox;

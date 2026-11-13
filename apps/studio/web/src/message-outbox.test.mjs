@@ -7,16 +7,19 @@ const scope = reservationName('thread', 'thread');
 const file = { id: 'f1', name: 'brief.pdf', mediaType: 'application/pdf', size: 12 };
 const value = (text = '  Add export \n', files = [file]) => messageValue({ text, files, expectedVersion: 4 });
 const copy = (operationId, authorId = 'u1') => ({ id: `m-${operationId}`, authorId, author: 'Ada', text: 'Add export', operationId });
-/** An outbox over an in-memory reservation store, as `reserveOperation` keeps it in a tab. */
+/** An outbox over an in-memory reservation store, as `reserveOperation` keeps it in a tab, with
+ * `issued` standing for the tickets of the thread's requests issued so far. */
 function outboxOver(store = new Map()) {
   let next = 0;
+  const issued = { last: 0 };
   const outbox = createMessageOutbox({
     get: name => store.get(name) ?? null,
     reserve: (name, reserved) => { const reservation = { operationId: `op-${++next}`, value: reserved }; store.set(name, reservation); return reservation; },
     clear: name => store.delete(name),
-  });
-  return { outbox, store };
+  }, () => issued.last);
+  return { outbox, store, issued };
 }
+const answered = () => true;
 const states = (outbox, messages = []) => pendingBubbles(outbox.snapshot(scope), messages, 'u1').map(bubble => bubble.state);
 
 test('the reserved body is trimmed once, so a resend sends exactly what was reserved', () => {
@@ -59,17 +62,43 @@ test('accepted: the bubble stays until a read holds its copy by operation ID and
   assert.deepEqual(states(outbox), ['accepted'], 'an older read without the copy shows the bubble again');
 });
 
-test('only a poll read stops keeping an accepted message, and only when it holds its copy', () => {
-  const { outbox } = outboxOver();
+test('an accepted message is kept until a read holds its copy and every request issued before its acceptance is answered', () => {
+  const { outbox, issued } = outboxOver();
+  issued.last = 7; // a pin, issued before the message was stored, is still on its way
   outbox.reserve(scope, value());
   outbox.begin(scope);
-  outbox.finish(scope);
+  outbox.finish(scope, { status: 503, stored: true });
+  const open = new Set([7]);
+  const answeredThrough = ticket => ![...open].some(held => held <= ticket);
+  outbox.forgetShown(scope, [copy('op-0')], 'u1', answeredThrough);
+  assert.equal(outbox.snapshot(scope).accepted.length, 1, 'a read without the copy keeps it');
+  outbox.forgetShown(scope, [copy('op-1')], 'u1', answeredThrough);
+  assert.equal(outbox.snapshot(scope).accepted.length, 1, 'a read with the copy keeps it while the pin can still answer without it');
+  assert.deepEqual(states(outbox), ['accepted'], 'so the pin’s answer, at the same version and without the copy, shows the bubble');
+  open.delete(7);
+  outbox.forgetShown(scope, [copy('op-1')], 'u1', answeredThrough);
+  assert.deepEqual(outbox.snapshot(scope).accepted, [], 'once the pin answered, a read with the copy ends it');
+});
+
+test('a copy shown while the message is on its way settles it whatever answer follows, in either order', () => {
+  for (const answer of [{}, { status: 504 }]) {
+    const { outbox, store } = outboxOver();
+    outbox.reserve(scope, value());
+    outbox.begin(scope);
+    outbox.settleFromRead(scope, [copy('op-1')], 'u1');
+    assert.equal(store.size, 1, 'the reservation waits for its answer');
+    outbox.finish(scope, answer);
+    assert.equal(store.size, 0, 'an unconfirmed answer after the copy releases the reservation');
+    assert.equal(outbox.snapshot(scope).reserved, null);
+    assert.deepEqual(states(outbox), ['accepted']);
+    assert.equal(outbox.snapshot(scope).shown, false, 'the next message starts unshown');
+  }
+  const { outbox, store } = outboxOver();
+  outbox.reserve(scope, value());
+  outbox.begin(scope);
+  outbox.finish(scope, {});
   outbox.settleFromRead(scope, [copy('op-1')], 'u1');
-  assert.equal(outbox.snapshot(scope).accepted.length, 1, 'a command response keeps it');
-  outbox.forgetShown(scope, [copy('op-0')], 'u1');
-  assert.equal(outbox.snapshot(scope).accepted.length, 1);
-  outbox.forgetShown(scope, [copy('op-1')], 'u1');
-  assert.deepEqual(outbox.snapshot(scope).accepted, []);
+  assert.equal(store.size, 0, 'the copy after an unconfirmed answer releases it too');
 });
 
 test('stored: a 409 with stored is handed to the stored copy, not returned to the field', () => {
@@ -92,7 +121,7 @@ test('refused: the reservation is released and the text and files come back exac
   assert.deepEqual(states(outbox), [], 'the bubble goes');
   assert.deepEqual(outbox.takeReturned(scope), reservedMessage(reserved));
   assert.equal(outbox.takeReturned(scope), null);
-  assert.equal(outbox.snapshot(scope), createMessageOutbox({ get: () => null }).snapshot(scope), 'nothing is left');
+  assert.equal(outbox.snapshot(scope), createMessageOutbox({ get: () => null }, () => 0).snapshot(scope), 'nothing is left');
 });
 
 test('an expired session returns nothing to the field: the sign-in path keeps the text', () => {
@@ -118,7 +147,7 @@ test('unconfirmed: the reservation stays, shows after a reload, and settles when
   reloaded.settleFromRead(scope, [copy('op-1')], 'u1');
   assert.equal(store.size, 0, 'a read with the copy releases the reservation');
   assert.equal(reloaded.snapshot(scope).reserved, null);
-  assert.deepEqual(states(reloaded), ['accepted'], 'it is kept as accepted until a poll read holds it');
+  assert.deepEqual(states(reloaded), ['accepted'], 'it is kept as accepted until it can be forgotten');
 });
 
 test('every change to a scope notifies its subscribers, a release included; snapshots stay stable between them', () => {
@@ -132,13 +161,13 @@ test('every change to a scope notifies its subscribers, a release included; snap
   outbox.finish(scope, { status: 500 });
   assert.equal(heard, 3);
   const held = outbox.snapshot(scope);
-  outbox.forgetShown(scope, [], 'u1');
+  outbox.forgetShown(scope, [], 'u1', answered);
   outbox.settleFromRead(scope, [], 'u1');
   assert.equal(outbox.snapshot(scope), held, 'a read that changes nothing keeps the snapshot');
   assert.equal(heard, 3);
   outbox.settleFromRead(scope, [copy('op-1')], 'u1');
   assert.equal(heard, 4, 'settling from a read notifies');
   unsubscribe();
-  outbox.forgetShown(scope, [copy('op-1')], 'u1');
+  outbox.forgetShown(scope, [copy('op-1')], 'u1', answered);
   assert.equal(heard, 4);
 });

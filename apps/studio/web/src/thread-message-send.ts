@@ -1,6 +1,7 @@
 import { ApiError, post } from "./api";
 import { clearOperation, pendingOperation, reserveOperation } from "./agent-intelligence";
 import { commandBody, createMessageOutbox, messageValue, outcome, reservationName, type MessageValue, type SendAnswer } from "./message-outbox.mjs";
+import { answeredThrough, lastIssued } from "./thread-requests.mjs";
 import type { ConversationMessage, ThreadDetail } from "./thread-shapes";
 
 /** Shared by every view of a conversation, so it outlives navigation. */
@@ -8,7 +9,7 @@ export const threadMessages = createMessageOutbox({
   get: name => pendingOperation<MessageValue>(name),
   reserve: (name, value) => reserveOperation(name, value),
   clear: clearOperation,
-});
+}, lastIssued);
 
 /** The server's answer to a failed send; no status when there was no answer. */
 const answerOf = (error: unknown): SendAnswer => error instanceof ApiError ? error : {};
@@ -35,12 +36,13 @@ export function retryThreadMessage(threadId: string, conversationId: string): Pr
   return reserved && !sending ? deliver(threadId, name) : null;
 }
 
-/** A read of the conversation: an unconfirmed message whose copy it holds is settled, and a poll
- * read also stops keeping accepted messages whose copy it holds. */
-export function observeThreadRead(threadId: string, conversationId: string, messages: readonly ConversationMessage[], authorId: string, { poll }: { poll: boolean }) {
+/** A read of the conversation (a poll, or any command's answer): a reserved message whose copy
+ * it holds is settled, and an accepted one whose copy it holds stops being kept once no request
+ * of the thread issued before its acceptance is still on its way. */
+export function observeThreadRead(threadId: string, conversationId: string, messages: readonly ConversationMessage[], authorId: string) {
   const name = reservationName(threadId, conversationId);
   threadMessages.settleFromRead(name, messages, authorId);
-  if (poll) threadMessages.forgetShown(name, messages, authorId);
+  threadMessages.forgetShown(name, messages, authorId, ticket => answeredThrough(threadId, ticket));
 }
 
 async function deliver(threadId: string, name: string): Promise<ThreadDetail> {

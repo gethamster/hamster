@@ -410,6 +410,269 @@ try {
   await form.locator('.composer-attachment[data-status="error"]').getByRole('button', { name: /^Remove / }).click();
   assert.equal(await sendButton.isEnabled(), true, 'Send is offered once the extra file is removed');
 
+  // Orderings. Each case opens its own tab (so its own sessionStorage), where every read of the
+  // thread and every command is held until the case answers it, in the order and with the body the
+  // case chooses. A copy is the server's: the same author and operation ID as the sent message.
+  const at = 50;
+  const detailAt = (version, extra = [], options = {}) => {
+    const next = threadSnapshot({ ...waiting, version, ...options });
+    next.messages.push(...extra);
+    return next;
+  };
+  const runningWork = { kind: 'active', reason: 'running', state: 'running', stage: 'Execution in progress', progress: 'Editing files' };
+  async function orderedTab(opening) {
+    const tab = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
+    tab.setDefaultTimeout(12000);
+    tab.on('pageerror', error => errors.push(error.message));
+    await tab.addInitScript(() => {
+      const fetch = window.fetch;
+      window.__commands = 0;
+      window.fetch = (input, init) => {
+        if (String(input).endsWith('/commands')) window.__commands += 1;
+        return fetch(input, init);
+      };
+    });
+    const reads = [];
+    const commands = [];
+    let first = opening;
+    await tab.route(url => url.pathname === `/api/v1/threads/${threadId}`, route => first ? route.fulfill({ json: first }) : reads.push(route));
+    await tab.route(url => url.pathname === `/api/v1/threads/${threadId}/commands`, route => commands.push(route));
+    await tab.goto(`${fixture.base}#thread=${threadId}`);
+    const tabPane = tab.locator('.detail-pane');
+    await tabPane.getByText('Thread detail loaded', { exact: true }).first().waitFor();
+    first = null;
+    const tabForm = tabPane.locator('form.chat-composer');
+    return {
+      tab, commands,
+      input: tab.getByRole('combobox', { name: 'Message the thread' }),
+      send: tabForm.getByRole('button', { name: 'Send message', exact: true }),
+      stop: tabForm.getByRole('button', { name: 'Stop work', exact: true }),
+      confirmation: tab.getByRole('dialog', { name: 'Stop work', exact: true }),
+      pin: tab.getByRole('button', { name: 'Pin to menu' }),
+      unconfirmed: tabPane.getByRole('status').filter({ hasText: 'Studio has not confirmed this message.' }),
+      undelivered: tabPane.getByRole('status').filter({ hasText: 'Chief has not received this message.' }),
+      rows: text => tabPane.locator('.chat-message').filter({ hasText: text }),
+      shown: text => tabPane.getByText(text, { exact: true }).first().waitFor(),
+      settle: () => tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))),
+      /** Commands the page issued so far (counted at `fetch`, so a press's command counts at once). */
+      issued: () => tab.evaluate(() => window.__commands),
+      /** A new read: a focus starts a new poll generation, which aborts any read in flight. */
+      async issueRead() {
+        reads.length = 0;
+        await tab.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await until(() => reads.length > 0, 'A read was issued');
+        return reads.splice(0).at(-1);
+      },
+      /** The next command the page sent, held, with its body. */
+      async command() {
+        await until(() => commands.length > 0, 'A command was sent');
+        const route = commands.shift();
+        return { route, body: route.request().postDataJSON() };
+      },
+      /** Counts the rows with `text` at every DOM change and frame, from the first that shows it. */
+      async watch(text) {
+        await tab.evaluate(text => {
+          const count = () => [...document.querySelectorAll('.detail-pane .chat-message')].filter(row => row.textContent.includes(text)).length;
+          const seen = window.__order = { started: false, min: Infinity, max: 0 };
+          const record = () => {
+            const rows = count();
+            if (rows) seen.started = true;
+            if (seen.started) { seen.min = Math.min(seen.min, rows); seen.max = Math.max(seen.max, rows); }
+          };
+          window.__orderObserver = new MutationObserver(record);
+          window.__orderObserver.observe(document.body, { subtree: true, childList: true, characterData: true });
+          const frame = () => { record(); window.__orderFrame = requestAnimationFrame(frame); };
+          frame();
+        }, text);
+        return () => tab.evaluate(() => {
+          window.__orderObserver.disconnect();
+          cancelAnimationFrame(window.__orderFrame);
+          return window.__order;
+        });
+      },
+    };
+  }
+  const once = { started: true, min: 1, max: 1 };
+  const stored = { error: 'Chief’s workspace is starting. Retry your message in a minute.', stored: true };
+  const undeliveredCopy = sent => copy(sent, { undelivered: { operationId: sent.operationId, expectedVersion: sent.expectedVersion, action: 'message', payload: sent.payload } });
+  /** A pin sent before the message; the case answers it. */
+  async function pinFirst(t) {
+    await t.pin.click();
+    const pin = await t.command();
+    assert.equal(pin.body.action, 'pin');
+    return pin;
+  }
+  async function sendText(t, text) {
+    await t.input.fill(text);
+    const stopWatching = await t.watch(text);
+    await t.input.press('Enter');
+    const message = await t.command();
+    assert.equal(message.body.action, 'message');
+    return { message, stopWatching };
+  }
+  /** Answers the pin with `body`, pinned, and waits until the page shows the thread pinned. */
+  const pinnedAnswer = (t, route, body) => Promise.all([
+    route.fulfill({ json: { ...body, pinned: true } }),
+    t.tab.waitForFunction(() => document.querySelector('.detail-pane button[aria-label="Pin to menu"]')?.getAttribute('aria-pressed') === 'true'),
+  ]);
+
+  // O6: stored but not delivered; a pin sent before it answers last, at the same version and
+  // without the copy, after a poll read already showed the copy. The message stays shown.
+  {
+    const t = await orderedTab(detailAt(at));
+    const pin = await pinFirst(t);
+    const text = 'Stored while the pin was on its way';
+    const { message, stopWatching } = await sendText(t, text);
+    await message.route.fulfill({ status: 503, json: stored });
+    await (await t.issueRead()).fulfill({ json: detailAt(at, [undeliveredCopy(message.body)]) });
+    await t.undelivered.waitFor();
+    await pinnedAnswer(t, pin.route, detailAt(at));
+    await t.settle();
+    assert.equal(await t.rows(text).count(), 1, 'O6: an answer at the same version without the copy does not hide the message');
+    await (await t.issueRead()).fulfill({ json: detailAt(at, [undeliveredCopy(message.body)]) });
+    await t.undelivered.waitFor();
+    assert.deepEqual(await stopWatching(), once, 'O6: the message is shown once from the click on');
+    await t.tab.close();
+  }
+  // O6, mirrored: the copy arrives with the pin's answer, and a poll issued before the message
+  // answers last without it.
+  {
+    const t = await orderedTab(detailAt(at));
+    const poll = await t.issueRead();
+    const text = 'Stored while a poll was on its way';
+    const { message, stopWatching } = await sendText(t, text);
+    await message.route.fulfill({ status: 503, json: stored });
+    const pin = await pinFirst(t);
+    await pinnedAnswer(t, pin.route, detailAt(at, [undeliveredCopy(message.body)]));
+    await t.undelivered.waitFor();
+    await poll.fulfill({ json: detailAt(at) });
+    await t.settle();
+    assert.equal(await t.rows(text).count(), 1, 'O6 mirrored: a poll issued before the commit does not hide the message');
+    await (await t.issueRead()).fulfill({ json: detailAt(at, [undeliveredCopy(message.body)]) });
+    await t.undelivered.waitFor();
+    assert.deepEqual(await stopWatching(), once, 'O6 mirrored: the message is shown once from the click on');
+    await t.tab.close();
+  }
+  // O6 with the copy shown while the message is still on its way, then the stored answer and the
+  // pin's stale answer, in both orders.
+  for (const pinBeforeAnswer of [false, true]) {
+    const t = await orderedTab(detailAt(at));
+    const pin = await pinFirst(t);
+    const text = `Copy shown in flight, pin ${pinBeforeAnswer ? 'before' : 'after'} the answer`;
+    const { message, stopWatching } = await sendText(t, text);
+    await (await t.issueRead()).fulfill({ json: detailAt(at, [undeliveredCopy(message.body)]) });
+    await t.undelivered.waitFor();
+    if (pinBeforeAnswer) await pinnedAnswer(t, pin.route, detailAt(at));
+    await message.route.fulfill({ status: 503, json: stored });
+    if (!pinBeforeAnswer) await pinnedAnswer(t, pin.route, detailAt(at));
+    await t.settle();
+    assert.equal(await t.rows(text).count(), 1, 'O6 in flight: the message stays shown');
+    await (await t.issueRead()).fulfill({ json: detailAt(at, [undeliveredCopy(message.body)]) });
+    await t.undelivered.waitFor();
+    assert.deepEqual(await stopWatching(), once, 'O6 in flight: the message is shown once from the click on');
+    await t.tab.close();
+  }
+  // O6 accepted: the version moves, so the pin's older answer loses to the copy.
+  {
+    const t = await orderedTab(detailAt(at));
+    const pin = await pinFirst(t);
+    const text = 'Accepted while the pin was on its way';
+    const { message, stopWatching } = await sendText(t, text);
+    await message.route.fulfill({ json: detailAt(at + 1, [copy(message.body)]) });
+    await t.shown(`Detail response version ${at + 1}`);
+    await (await t.issueRead()).fulfill({ json: detailAt(at + 1, [copy(message.body)]) });
+    await pin.route.fulfill({ json: { ...detailAt(at), pinned: true } });
+    await t.settle();
+    await (await t.issueRead()).fulfill({ json: detailAt(at + 2, [copy(message.body)]) });
+    await t.shown(`Detail response version ${at + 2}`);
+    assert.deepEqual(await stopWatching(), once, 'O6 accepted: the message is shown once from the click on');
+    await t.tab.close();
+  }
+
+  // O10: a read shows the copy while the message is on its way, and the send then gets no usable
+  // answer (none, or a 504 without `stored`). The copy proves the message is stored: Send is
+  // offered at once, with no Retry. Reads stay held, so no later read can release it.
+  for (const answer of ['none', 504]) {
+    const t = await orderedTab(detailAt(at));
+    const text = `Copy shown, then ${answer === 'none' ? 'no answer' : 'a 504'}`;
+    const { message, stopWatching } = await sendText(t, text);
+    await (await t.issueRead()).fulfill({ json: detailAt(at + 1, [copy(message.body)]) });
+    await t.shown(`Detail response version ${at + 1}`);
+    if (answer === 'none') await message.route.abort('failed');
+    else await message.route.fulfill({ status: 504, json: { error: 'Studio didn’t answer in time (504). Refresh to check whether the change went through.' } });
+    await t.input.fill('The next message');
+    await t.send.waitFor();
+    await t.tab.waitForFunction(() => document.querySelector('.detail-pane form.chat-composer button[aria-label="Send message"]')?.disabled === false);
+    assert.equal(await t.unconfirmed.count(), 0, `O10 (${answer}): no Retry for a message whose copy is shown`);
+    assert.equal(await t.rows(text).count(), 1);
+    assert.deepEqual(await stopWatching(), once, `O10 (${answer}): the message is shown once from the click on`);
+    await t.tab.close();
+  }
+  // O10, the other order: no usable answer first (the message shows Retry), then the copy.
+  {
+    const t = await orderedTab(detailAt(at));
+    const text = 'No answer first, then the copy';
+    const { message, stopWatching } = await sendText(t, text);
+    await message.route.abort('failed');
+    await t.unconfirmed.waitFor();
+    await (await t.issueRead()).fulfill({ json: detailAt(at + 1, [copy(message.body)]) });
+    await t.unconfirmed.waitFor({ state: 'detached' });
+    await t.input.fill('The next message');
+    await t.tab.waitForFunction(() => document.querySelector('.detail-pane form.chat-composer button[aria-label="Send message"]')?.disabled === false);
+    assert.deepEqual(await stopWatching(), once, 'O10 reversed: the message is shown once from the click on');
+    await t.tab.close();
+  }
+
+  // A press does what the button was when it began. Down on Stop, a refusal returns the text and
+  // the button becomes Send, up: nothing is sent. Down on Send, the field empties and the button
+  // becomes Stop, up: no confirmation opens. The keyboard is unaffected.
+  {
+    const t = await orderedTab(detailAt(at, [], runningWork));
+    await t.stop.waitFor();
+    const text = 'Refused while Stop was held';
+    await t.input.fill(text);
+    await t.input.press('Enter');
+    const message = await t.command();
+    await t.stop.waitFor();
+    const stopBox = await t.stop.boundingBox();
+    await t.tab.mouse.move(stopBox.x + stopBox.width / 2, stopBox.y + stopBox.height / 2);
+    await t.tab.mouse.down();
+    await message.route.fulfill({ status: 400, json: { error: 'The thread does not take this message. Change it and send it again.' } });
+    await t.send.waitFor();
+    const before = await t.issued();
+    await t.tab.mouse.up();
+    await t.settle();
+    assert.equal(await t.issued(), before, 'A press that began on Stop sends nothing');
+    assert.equal(await t.input.inputValue(), text, 'The refused text stays in the field');
+    assert.equal(await t.confirmation.count(), 0, 'A press that began on Stop opens nothing once it is Send');
+    await t.tab.close();
+  }
+  {
+    const t = await orderedTab(detailAt(at, [], runningWork));
+    await t.input.fill('Typed, then cleared while Send was held');
+    const sendBox = await t.send.boundingBox();
+    await t.tab.mouse.move(sendBox.x + sendBox.width / 2, sendBox.y + sendBox.height / 2);
+    await t.tab.mouse.down();
+    await t.input.fill('');
+    await t.stop.waitFor();
+    const before = await t.issued();
+    await t.tab.mouse.up();
+    await t.settle();
+    assert.equal(await t.confirmation.count(), 0, 'A press that began on Send opens no stop confirmation');
+    assert.equal(await t.issued(), before, 'A press that began on Send sends nothing once the field is empty');
+
+    await t.stop.focus();
+    await t.tab.keyboard.press('Enter');
+    await t.confirmation.waitFor();
+    await t.confirmation.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await t.confirmation.waitFor({ state: 'detached' });
+    await t.input.fill('Sent from the keyboard');
+    await t.send.focus();
+    await t.tab.keyboard.press('Enter');
+    assert.equal((await t.command()).body.action, 'message', 'Enter on Send sends');
+    await t.tab.close();
+  }
+
   assert.deepEqual(errors, [], 'No page errors');
 } finally {
   await browser?.close();
