@@ -114,7 +114,7 @@ try {
   await capture('running');
   const originalButton = await stop.elementHandle();
   const originalGeometry = await stop.boundingBox();
-  assert.equal(originalGeometry.width, 32, 'Existing submit geometry remains 32px');
+  assert.equal(originalGeometry.width, 32, 'The submit button is 32px');
   assert.equal(originalGeometry.height, 32);
   assert.equal(await stop.locator('svg').count(), 1, 'Immediate single-icon swap, not a layered crossfade');
   assert.deepEqual(await stop.locator('svg').evaluate(icon => {
@@ -144,7 +144,7 @@ try {
     await page.waitForFunction(() => document.querySelector('.detail-pane form.chat-composer textarea')?.value === '');
   };
 
-  // Moving with a typed draft: the same button is Send, and the message steers the agent as on main.
+  // Moving with a typed draft: the same button is Send, and the message is sent as a thread message command.
   const barHeight = () => form.locator('.chat-composer-bar').evaluate(bar => bar.getBoundingClientRect().height);
   const emptyHeight = await barHeight();
   await input.fill('Steer the agent');
@@ -272,7 +272,7 @@ try {
   await capture('stopped');
   await sendPath('Message after stop', 'Stopped work');
 
-  // Only moving work offers the composer stop; failed, waiting and queued work send (a retry, an answer) as on main
+  // Only moving work offers the composer stop; failed, waiting and queued work send (a retry, an answer)
   // and keep their stop in the header menu. A new execution: the stopped one stays terminal whatever a later response says.
   const cases = [
     ['running', 'active'], ['queued', 'queued'], ['waiting', 'waiting'], ['failed', 'terminal'],
@@ -340,7 +340,7 @@ try {
     await until(() => fixture.commands.length > beforeStop, 'The confirmed retry reaches the actual API');
     await page.waitForTimeout(150);
     assert.equal(fixture.commands.length, beforeStop + 1, 'Repeated confirmation cannot duplicate the stop request');
-    assert.deepEqual(fixture.commands.at(-1), failedCommand, 'Retry preserves durable operation identity and original payload/version');
+    assert.deepEqual(fixture.commands.at(-1), failedCommand, 'The retry reuses the first attempt\'s operation id, payload and version');
     fixture.releaseCommands();
     await confirmation.waitFor({ state: 'detached' });
     await menuTrigger.waitFor({ state: 'detached' });
@@ -418,7 +418,7 @@ try {
     assert.equal(await stop.count(), 0, `${message}: no composer stop`);
     assert.equal(await menuTrigger.count(), 0, `${message}: no header menu`);
     await input.fill('A message');
-    assert.equal(await send.isEnabled(), true, `${message}: Send behaves as on main`);
+    assert.equal(await send.isEnabled(), true, `${message}: Send sends`);
     await input.fill('');
   };
 

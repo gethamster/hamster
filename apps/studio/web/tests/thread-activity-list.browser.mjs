@@ -96,7 +96,7 @@ try {
   async function refresh(next) {
     const before = fixture.reads.list;
     fixture.setList([next]);
-    await until(() => fixture.reads.list > before, 'The existing App list poll requests the next summary');
+    await until(() => fixture.reads.list > before, 'The App list poll requests the next summary');
     await consumed(next);
   }
 

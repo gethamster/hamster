@@ -83,13 +83,13 @@ try {
     await page.goto(`${fixture.base}#system`);
     await page.getByRole('textbox', { name: 'Message Chief', exact: true }).waitFor();
     await consumed(next);
-    await until(() => fixture.chiefStreamCount > 0, 'Chief opens its existing conversation stream');
+    await until(() => fixture.chiefStreamCount > 0, 'Chief opens its conversation stream');
     return next;
   }
   async function refresh(next) {
     const before = fixture.reads.list;
     fixture.setList([next]);
-    await until(() => fixture.reads.list > before, 'The existing organization summary poll requests the next child status');
+    await until(() => fixture.reads.list > before, 'The organization summary poll requests the next child status');
     await consumed(next);
   }
   function noChildTransport(detailBefore = 0) {
@@ -293,7 +293,7 @@ try {
   const beforeRetry = fixture.commands.length;
   await page.getByRole('combobox', { name: 'Message the thread' }).fill('Retry this failed work in a new execution.');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
-  await until(() => fixture.commands.length > beforeRetry, 'Explicit retry uses the existing command path');
+  await until(() => fixture.commands.length > beforeRetry, 'An explicit retry is sent as a thread message command');
   assert.equal(fixture.commands.at(-1).action, 'message');
   await page.locator('.detail-pane').getByText(retry.messages.at(-1).text, { exact: true }).waitFor();
   await page.evaluate(() => { window.location.hash = 'system'; });

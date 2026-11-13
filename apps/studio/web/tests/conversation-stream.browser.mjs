@@ -232,7 +232,7 @@ try {
   });
   assert.deepEqual(refusal, { message: 'You no longer have access to this conversation.', status: 403, code: 'access_revoked' });
 
-  // Keep these independent documents after the legacy exact read/cursor assertions.
+  // Each case below loads its own Chief document, after the exact read and cursor checks above.
   const event = (type, turnId, data = {}) => ({ type, meta: { id: `own-${++eventSequence}` }, data: { turnId, ...data } });
   let eventSequence = 0;
   async function freshOwnScenario(events = [], options = {}) {
