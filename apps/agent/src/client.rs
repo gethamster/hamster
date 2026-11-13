@@ -34,13 +34,59 @@ impl CapabilityError {
             && self.code.as_deref() == Some(wait::UNREACHED_CODE)
     }
 
+    /// Studio's code for a refusal a person can act on, when it is one of
+    /// [`ADMISSION_REASONS`] on an admission call. Any other refusal has no reason.
     pub(crate) fn admission_reason(&self) -> Option<&str> {
-        (matches!(self.capability.as_str(), "budget.policy" | "budget.reserve")
+        let code = self.code.as_deref()?;
+        (self.admission_conflict() && ADMISSION_REASONS.contains(&code)).then_some(code)
+    }
+
+    /// An earlier Studio's sentence for an admission refusal it sent without a code, exactly
+    /// as written (`EARLIER_STUDIO_SENTENCES`). Any other text has none.
+    pub(crate) fn earlier_studio_sentence(&self) -> Option<&'static str> {
+        (self.admission_conflict() && self.code.is_none())
+            .then(|| {
+                EARLIER_STUDIO_SENTENCES
+                    .iter()
+                    .copied()
+                    .find(|sentence| *sentence == self.message)
+            })
+            .flatten()
+    }
+
+    fn admission_conflict(&self) -> bool {
+        matches!(self.capability.as_str(), "budget.policy" | "budget.reserve")
             && self.status == reqwest::StatusCode::CONFLICT
-            && self.code.as_deref() == Some("hosted_model_not_enrolled"))
-        .then_some("hosted_model_not_enrolled")
     }
 }
+
+/// The codes of Studio's model refusals a person can act on (Studio's `ModelRefusal`, in its
+/// order). Only these reach the person, as their sentence in the web app; every other refusal
+/// reads as the agent's own fixed sentence. The build sees the whole repository, but this list
+/// stays a constant so the agent does not compile against a file of Studio's web app; its test
+/// checks it against that map (`apps/studio/web/src/model-refusals.json`).
+pub(crate) const ADMISSION_REASONS: &[&str] = &[
+    "hosted_model_not_enrolled",
+    "provider_not_supported_on_hosted_transport",
+    "hosted_provider_transport_not_configured",
+    "hosted_model_not_turned_on",
+    "platform_connection_not_added",
+    "conversation_model_budget_used",
+    "instance_model_budget_used",
+    "model_request_too_large",
+];
+
+/// The sentences a Studio from before `studio-agent-api` level 3 answered admission refusals
+/// with, without a code. The agent passes exactly these on as its error, as it did before, so
+/// a person on an older Studio still reads them there; any other uncoded text never reaches
+/// the person. Kept until every Studio serves level 3 (`contracts/interfaces.json`).
+pub(crate) const EARLIER_STUDIO_SENTENCES: &[&str] = &[
+    "The hosted model budget is exhausted.",
+    "The model call or byte budget is exhausted.",
+    "This organization has no hosted model turned on. Ask your Supabuild administrator to turn one on.",
+    "This installation used its model budget. Ask an administrator to raise the budget.",
+    "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
+];
 
 /// This listener's immutable package affinity, never an organization-default or model choice.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -447,18 +493,20 @@ impl StudioClient {
             .json(&json!({"capability":capability,"arguments":arguments}))
             .send()
             .await?;
-        let status = response.status();
-        let result: Value = response.json().await?;
-        if status == reqwest::StatusCode::CONFLICT
-            && matches!(capability, "budget.policy" | "budget.reserve")
-            && result.get("code").and_then(Value::as_str) == Some("hosted_model_not_enrolled")
-        {
-            return Err(capability_error(capability, status, Some(&result)).into());
-        }
-        anyhow::ensure!(
-            status.is_success(),
-            "Studio broker denied or unavailable ({status}); reconcile the original event identity"
-        );
+        // A model call's admission is read as the scoped route reads every answer, so its
+        // refusal keeps its status and code. The host route's other capabilities (staged
+        // email, channel context, events) are served only here and keep their reading.
+        let result = if capability.starts_with("budget.") {
+            capability_response(capability, response).await?
+        } else {
+            let status = response.status();
+            let result: Value = response.json().await?;
+            anyhow::ensure!(
+                status.is_success(),
+                "Studio broker denied or unavailable ({status}); reconcile the original event identity"
+            );
+            result
+        };
         owner.require_broker_result(capability, &result)?;
         Ok(result)
     }
@@ -614,6 +662,15 @@ impl StudioClient {
         }
     }
 
+    /// A test client that calls the Studio at `base` over the conversation operations route.
+    #[cfg(test)]
+    pub(crate) fn for_tests_at(base: &str) -> Self {
+        Self {
+            base: base.parse().unwrap(),
+            ..Self::for_tests()
+        }
+    }
+
     pub async fn context(&self) -> anyhow::Result<ExecutionContext> {
         Ok(serde_json::from_value(
             self.execute("context", json!({})).await?,
@@ -703,17 +760,11 @@ impl StudioClient {
             .json(&json!({"capability":capability,"arguments":arguments}))
             .send()
             .await?;
-        let status = response.status();
         tracing::info!(target: "system_timing", phase="studio_headers", %call_id,
             session_id=%self.session, turn_id=self.turn.as_deref().unwrap_or(""),
             conversation_id=%self.conversation, capability,
-            elapsed_ms=started.elapsed().as_secs_f64()*1000.0, status=status.as_u16());
-        let bytes = response.bytes().await?;
-        anyhow::ensure!(
-            bytes.len() <= 2 * 1024 * 1024,
-            "Capability response exceeded context limit"
-        );
-        capability_result(capability, status, &bytes)
+            elapsed_ms=started.elapsed().as_secs_f64()*1000.0, status=response.status().as_u16());
+        capability_response(capability, response).await
     }
 }
 
@@ -742,6 +793,20 @@ fn waiting(capability: &str, error: anyhow::Error) -> Failed<anyhow::Error> {
         tracing::warn!(capability, error = %format!("{error:#}"), "Studio call not received; waiting for Studio");
     }
     Failed { reach, error }
+}
+
+/// Studio's answer to a capability call, read within the context limit, by either transport.
+async fn capability_response(
+    capability: &str,
+    response: reqwest::Response,
+) -> anyhow::Result<Value> {
+    let status = response.status();
+    let bytes = response.bytes().await?;
+    anyhow::ensure!(
+        bytes.len() <= 2 * 1024 * 1024,
+        "Capability response exceeded context limit"
+    );
+    capability_result(capability, status, &bytes)
 }
 
 /// A refusal keeps its status even without a JSON body: the sandbox relay answers a
@@ -877,6 +942,35 @@ mod capability_result_tests {
                 );
             }
         }
+    }
+
+    /// The agent passes on exactly the codes the web app has a sentence for, and exactly the
+    /// earlier sentences it lists (`apps/studio/web/src/model-refusals.json`, which Studio's
+    /// tests check against its own table).
+    #[test]
+    fn the_allow_list_and_the_earlier_sentences_are_the_web_maps() {
+        let web: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../studio/web/src/model-refusals.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut codes: Vec<&str> = web["sentences"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        codes.sort_unstable();
+        let mut listed = super::ADMISSION_REASONS.to_vec();
+        listed.sort_unstable();
+        assert_eq!(codes, listed);
+        assert_eq!(
+            web["earlierSentences"],
+            serde_json::json!(super::EARLIER_STUDIO_SENTENCES)
+        );
     }
 
     #[test]

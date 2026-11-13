@@ -296,15 +296,13 @@ async fn eligibility_connection(
 }
 
 fn eligibility_message(code: &str) -> &'static str {
-    match code {
-        HOSTED_MISSING_TRANSPORT => {
-            "Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport."
-        }
-        HOSTED_UNSUPPORTED_PROVIDER => {
-            "This installation's hosted model transport does not support the selected provider yet."
-        }
-        _ => panic!("unexpected eligibility reason"),
-    }
+    assert!(
+        [HOSTED_MISSING_TRANSPORT, HOSTED_UNSUPPORTED_PROVIDER].contains(&code),
+        "unexpected eligibility reason"
+    );
+    crate::error::ModelRefusal::from_code(code)
+        .expect("a refusal code")
+        .sentence()
 }
 
 async fn assert_eligibility_conflict(response: axum::response::Response, code: &str) {

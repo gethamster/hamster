@@ -59,6 +59,7 @@ impl LanguageModel for FixtureModel {
         Box::pin(async move { Ok(Box::pin(futures::stream::iter(parts)) as ModelStream) })
     }
 }
+/// Sets process environment for one test and restores the previous values when dropped.
 struct Env(Vec<(&'static str, Option<std::ffi::OsString>)>);
 impl Env {
     fn set(values: &[(&'static str, String)]) -> Self {
@@ -84,6 +85,42 @@ impl Drop for Env {
                     None => std::env::remove_var(key),
                 }
             }
+        }
+    }
+}
+/// The signing and service identity an agent test calls the Studio at `origin` with, restored
+/// when dropped. The signing keys are derived from the service identity, so it is set first.
+pub(crate) struct StudioEnvironment {
+    /// The callback signing secret, for decoding what the agent sent.
+    pub(crate) key: String,
+    _signing: Env,
+    _service: Env,
+    _identity: crate::openshell::identity_fixture::IdentityFixture,
+}
+impl StudioEnvironment {
+    pub(crate) async fn start(origin: &str) -> Self {
+        let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
+        let service = Env::set(&[(
+            "SYSTEM_SERVICE_IDENTITY_FILE",
+            identity.path.to_string_lossy().into_owned(),
+        )]);
+        let key = uuid::Uuid::new_v4().to_string().repeat(2);
+        let mut environment = vec![
+            ("ADAM_STUDIO_SERVICE_SECRET", key.clone()),
+            ("ADAM_STUDIO_TOOLS_URL", origin.to_owned()),
+            ("ADAM_PUBLIC_URL", "http://localhost:17521/".into()),
+            (
+                "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",
+                json!({"fixture":{"applicationId":"system-agent","revision":"budget-fixture"}})
+                    .to_string(),
+            ),
+        ];
+        environment.extend(crate::session_proof::test_environment(&key));
+        Self {
+            key,
+            _signing: Env::set(&environment),
+            _service: service,
+            _identity: identity,
         }
     }
 }
@@ -177,25 +214,9 @@ async fn run_model(
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "mutates isolated process environment; run this HTTP smoke alone"]
 async fn native_byte_receipts_bound_streams_and_reconcile_lost_replies() -> anyhow::Result<()> {
-    let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
-    unsafe {
-        std::env::set_var("SYSTEM_SERVICE_IDENTITY_FILE", &identity.path);
-    }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let origin = format!("http://{}", listener.local_addr()?);
-    let key = uuid::Uuid::new_v4().to_string().repeat(2);
-    let mut environment = vec![
-        ("ADAM_STUDIO_SERVICE_SECRET", key.clone()),
-        ("ADAM_STUDIO_TOOLS_URL", origin),
-        ("ADAM_PUBLIC_URL", "http://localhost:17521/".into()),
-        (
-            "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",
-            json!({"fixture":{"applicationId":"system-agent","revision":"budget-fixture"}})
-                .to_string(),
-        ),
-    ];
-    environment.extend(crate::session_proof::test_environment(&key));
-    let _env = Env::set(&environment);
+    let environment = StudioEnvironment::start(&format!("http://{}", listener.local_addr()?)).await;
+    let key = environment.key.clone();
     let peer = Arc::new(Peer::default());
     peer.ceiling.store(512, Ordering::SeqCst);
     let checked = peer.clone();

@@ -2290,18 +2290,19 @@ fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
 
 /// Keep the latest execution failure distinct from older agent progress or
 /// environment recovery notices. A later turn boundary makes an old error stale.
+/// The agent writes the event, and its `message` may be a provider's upstream text, so only
+/// Studio's own sentence for the failure is shown (`ModelRefusal::failed_turn_sentence`), and
+/// any other failure reads as a fixed line.
 fn observed_failure(history: &Value) -> Option<String> {
     for event in history["events"].as_array()?.iter().rev() {
         match event["type"].as_str() {
             Some("session.failed" | "turn.failed") => {
-                let message = event["data"]["message"].as_str()?.trim();
-                if message.is_empty() {
-                    return None;
-                }
-                return Some(format!(
-                    "Delivery execution failed: {}",
-                    message.chars().take(2000).collect::<String>()
-                ));
+                return Some(
+                    match crate::error::ModelRefusal::failed_turn_sentence(&event["data"]) {
+                        Some(sentence) => format!("Delivery execution failed: {sentence}"),
+                        None => "Delivery execution failed.".into(),
+                    },
+                );
             }
             Some("turn.started" | "turn.completed" | "session.completed") => return None,
             _ => {}
@@ -2431,14 +2432,57 @@ mod tests {
     fn a_parked_failed_turn_is_failed_not_waiting_for_a_message() {
         let parked = json!({"events":[{"type":"message.received"},{"type":"turn.started"},{"type":"turn.failed"},{"type":"session.waiting"}]});
         assert_eq!(observed_lifecycle(&parked, 1), "failed");
-        let failure = json!({"events":[
-            {"type":"turn.failed","data":{"message":"The hosted model budget is exhausted."}},
-            {"type":"session.waiting"}
-        ]});
+        use crate::error::ModelRefusal;
+        let failed = |kind: &str, data: Value| {
+            observed_failure(&json!({"events":[
+                {"type":kind,"data":data},
+                {"type":"session.waiting"}
+            ]}))
+        };
+        let line = |sentence: &str| Some(format!("Delivery execution failed: {sentence}"));
+        let fixed = Some("Delivery execution failed.".to_owned());
+        // A provider's upstream text never becomes the thread's failure text.
         assert_eq!(
-            observed_failure(&failure).as_deref(),
-            Some("Delivery execution failed: The hosted model budget is exhausted.")
+            failed(
+                "turn.failed",
+                json!({"code":"MODEL_CALL_FAILED",
+                "message":"Upstream 429 from api.provider.example: org-7f3a quota exceeded"})
+            ),
+            fixed
         );
+        // A reason Studio coded for a person reads as Studio's own sentence, on a failed turn
+        // and on a failed session.
+        for kind in ["turn.failed", "session.failed"] {
+            for refusal in ModelRefusal::ALL {
+                let data = json!({"code":"MODEL_CALL_FAILED","message":"anything the agent wrote",
+                    "details":{"personFacingReason":refusal.code(),"retryable":false}});
+                assert_eq!(
+                    failed(kind, data),
+                    line(refusal.sentence()),
+                    "{kind} {refusal:?}"
+                );
+            }
+        }
+        // An agent from before agent-harness level 2 sends Studio's sentence as the message,
+        // with no reason: exactly one of Studio's sentences, today's or an earlier Studio's,
+        // reads as itself; any other text the fixed line.
+        for sentence in [
+            ModelRefusal::ConversationModelBudgetUsed.sentence(),
+            ModelRefusal::EARLIER_SENTENCES[0],
+        ] {
+            let data = json!({"code":"MODEL_CALL_FAILED","message":sentence});
+            assert_eq!(failed("turn.failed", data), line(sentence));
+        }
+        // Neither a reason nor a message, an unknown reason, a reason on another failure, and
+        // a Studio sentence that is not a model refusal.
+        for data in [
+            json!({}),
+            json!({"code":"MODEL_CALL_FAILED","details":{"personFacingReason":"unknown_reason"}}),
+            json!({"code":"TOOL_CALL_FAILED","details":{"personFacingReason":"instance_model_budget_used"}}),
+            json!({"code":"MODEL_CALL_FAILED","message":"Sign in to continue."}),
+        ] {
+            assert_eq!(failed("turn.failed", data), fixed);
+        }
         let resumed = json!({"events":[
             {"type":"turn.failed","data":{"message":"Old failure"}},
             {"type":"turn.started"}

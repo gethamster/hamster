@@ -60,12 +60,14 @@ async fn reserve_owned(
     let call = id(args, "callId")?;
     // A call reserves its own input bytes. The claim may top the reservation up to the
     // broker's measured wire bytes (see `claim`). A request above the per-call ceiling could
-    // never be claimed, so it is refused here.
+    // never be claimed, so it is refused here, with the sentence for the person: only a
+    // smaller request helps. An empty request is no call the agent makes, so it stays 403.
     let input_bytes = number(args, "inputBytes")?;
-    if input_bytes == 0 || input_bytes > MAX_CALL_INPUT_BYTES {
-        return Err(denied(
-            "reserve: request size outside the per-call input limit",
-        ));
+    if input_bytes == 0 {
+        return Err(denied("reserve: empty request"));
+    }
+    if input_bytes > MAX_CALL_INPUT_BYTES {
+        return Err(too_large("reserve: request above the per-call input limit"));
     }
     let session = text(&args["scope"], "sessionId", 256)?;
     let (scoped, context) = budgets::scoped(state, &args["scope"]).await?;
@@ -152,22 +154,42 @@ async fn reserve_owned(
                 .bind(conversation).bind(session).bind(&args["scope"]).bind(provider).bind(model)
                 .bind(request_hash).fetch_one(&mut *tx).await?;
         }
+        // A request that can never fit is refused before any remaining-allowance check, so
+        // nobody is told to try again later for a request no window will ever admit.
+        for (limit, check) in [
+            (
+                row.get::<i64, _>("max_input_bytes"),
+                "reserve: request above the conversation's input window",
+            ),
+            (
+                aggregate.get::<i64, _>("max_input_bytes"),
+                "reserve: request above the instance's input window",
+            ),
+            (
+                native_deadline.map_or(i64::MAX, |_| cfg.policy.max_input_bytes),
+                "reserve: native request above the policy's input limit",
+            ),
+        ] {
+            if input_bytes > limit {
+                return Err(too_large(check));
+            }
+        }
         let totals = budget_usage(&mut tx, budget, false).await?;
         let input = row
             .get::<i64, _>("max_input_bytes")
             .checked_sub(totals.get("input"))
             .filter(|n| *n > 0)
-            .ok_or_else(exhausted)?;
+            .ok_or(ModelRefusal::ConversationModelBudgetUsed)?;
         let output = row
             .get::<i64, _>("max_output_bytes")
             .checked_sub(totals.get("output"))
             .filter(|n| *n > 0)
-            .ok_or_else(exhausted)?;
+            .ok_or(ModelRefusal::ConversationModelBudgetUsed)?;
         if totals.get::<i64, _>("calls") >= i64::from(row.get::<i32, _>("max_calls"))
             || row.get::<DateTime<Utc>, _>("deadline") <= Utc::now()
             || input_bytes > input
         {
-            return Err(exhausted());
+            return Err(ModelRefusal::ConversationModelBudgetUsed.into());
         }
         // The interactive window decides admission (checked above); an admitted
         // call is not cut short when the window ends.
@@ -182,30 +204,25 @@ async fn reserve_owned(
     };
     let totals = budget_usage(&mut tx, aggregate.get("id"), true).await?;
     if totals.get::<i64, _>("calls") >= aggregate.get::<i64, _>("max_calls") {
-        return Err(exhausted());
+        return Err(ModelRefusal::InstanceModelBudgetUsed.into());
     }
     let input = input.min(
         aggregate
             .get::<i64, _>("max_input_bytes")
             .checked_sub(totals.get("input"))
             .filter(|n| *n > 0)
-            .ok_or_else(exhausted)?,
+            .ok_or(ModelRefusal::InstanceModelBudgetUsed)?,
     );
     let output = output.min(
         aggregate
             .get::<i64, _>("max_output_bytes")
             .checked_sub(totals.get("output"))
             .filter(|n| *n > 0)
-            .ok_or_else(exhausted)?,
+            .ok_or(ModelRefusal::InstanceModelBudgetUsed)?,
     );
+    // The conversation's own input was checked above, so only the instance's can fall short.
     if input_bytes > input {
-        return Err(exhausted());
-    }
-    // A native call is also bounded by the current policy, whose window may predate it.
-    if native_deadline.is_some() && input_bytes > cfg.policy.max_input_bytes {
-        return Err(denied(
-            "reserve: native request above the policy's input limit",
-        ));
+        return Err(ModelRefusal::InstanceModelBudgetUsed.into());
     }
     let input = input_bytes;
     let output = output.min(16_777_216).min(if native_deadline.is_some() {
@@ -249,6 +266,12 @@ async fn reserve_owned(
     Ok(
         json!({"callId":call,"callPermit":permit,"connectionId":connection_id.or(provider_connection_id),"connectionRevision":revision,"outputTokens":max_tokens,"outputBytes":output,"policy":{"kind":"bounded_calls","deadlineUnixMs":deadline.timestamp_millis(),"maxInputBytes":input,"maxOutputBytes":output}}),
     )
+}
+/// A request no call, window or policy here can admit. Retrying it fails the same way; a
+/// smaller one can pass, so it is the person's refusal, and the log names the check.
+fn too_large(check: &'static str) -> AppError {
+    tracing::warn!(check, "hosted model admission refused: request too large");
+    ModelRefusal::ModelRequestTooLarge.into()
 }
 /// The broker's per-call input ceiling (its pilot maximum): no reservation or claim exceeds it.
 pub(crate) const MAX_CALL_INPUT_BYTES: i64 = 2_097_152;
@@ -399,7 +422,8 @@ pub(crate) async fn aggregate(
 /// `unknown` and `cancelled` keep the whole reservation until the deadline; after it, a
 /// brokered call's receipt charges the output bytes the broker measured. A native call's
 /// `failed` receipt keeps the whole reservation until the deadline and nothing after it,
-/// as on main: on the native path the agent reports its own usage, and a native receipt is
+/// as before a brokered call's receipt charged the bytes the broker measured: on the native
+/// path the agent reports its own usage, and a native receipt is
 /// `failed` when that report breaks a limit (`vertex::budgets::settle`), whatever byte
 /// count it names.
 const USAGE: &str = "count(*) AS calls,\
@@ -435,9 +459,6 @@ pub(crate) async fn budget_usage(
     Ok(sqlx::query(&query).bind(budget).fetch_one(conn).await?)
 }
 
-fn exhausted() -> AppError {
-    AppError::Conflict("The hosted model budget is exhausted.".into())
-}
 async fn context(state: &AppState, row: &PgRow) -> AppResult<(AppState, ExecutionContext)> {
     budgets::scoped(state, &row.get::<Value, _>("scope")).await
 }
