@@ -60,18 +60,17 @@ authority, injected from the `model-broker-authority` Secret. Nothing enrolls th
 platform connection into Studio.
 
 Studio derives the id of the platform connection it adds from this configuration.
-It is the RFC 4122 version 5 UUID in the URL namespace of
-`https://horde.sh/tenants/<tenant_id>/organizations/<organization>/model-connections/google.vertex.chat`,
-at revision 1. `<tenant_id>` is the binding's `tenant_id` as written, and
-`<organization>` is the organization's lower-case hyphenated UUID. Which id a
-broker entry names depends on the profile:
+It is the RFC 4122 version 5 UUID, in the standard URL namespace, of the name
+`model-connection/google.vertex.chat/<tenant_id>/<organization>`, at revision 1.
+`<tenant_id>` is the binding's `tenant_id` as written, and `<organization>` is the
+organization's lower-case hyphenated UUID. Neither contains `/`. Which id a broker
+entry names depends on the profile:
 
-- **Hosted production:** the derived id of the installation's configured
-  organization (`STUDIO_BOOTSTRAP_ORGANIZATION_ID`). Studio and the broker entry
-  compute it independently, with no message between them.
-- **Release-test tenants:** the release's own operation id. Release setup writes
-  it into its broker entry and creates and selects that connection through the
-  administrator API below.
+- **Hosted production and release-test tenants:** the derived id of the
+  installation's configured organization (`STUDIO_BOOTSTRAP_ORGANIZATION_ID`).
+  Studio and whoever writes the broker entry compute it independently, with no
+  message between them. Studio adds the connection at the organization's first
+  model call.
 - **Self-hosted:** whatever id Studio's database holds. Its broker sync publishes
   every bound row.
 
@@ -140,8 +139,9 @@ Repeated creation with the same operation identity preserves the existing
 connection and never revives a revoked connection. The create operation records
 its administrator as `authorized_by`, and selecting records the selecting
 administrator. A connection made through this API can make calls only where the
-broker's entry carries its id. On hosted production, the entry carries only the
-derived id, so such a connection cannot make calls while it is selected.
+broker's entry carries its id. On hosted production and release-test tenants the
+entry carries only the derived id, so such a connection cannot make calls while it
+is selected. On the self-hosted profile its sync publishes such a row too.
 
 An active connection denotes authorization to use the configured VM model. It
 does not claim that a credential lookup or inference succeeded. Studio writes no
