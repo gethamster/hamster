@@ -92,11 +92,11 @@ SANDBOX_ACCESS_PROFILES = frozenset({
 })
 
 # Agent files Studio's tests read to pin Studio's copies: the delivery branch name
-# (instructions.md). A change to them runs Studio's tests as well as the agent's. The
+# (session.md, the coding session's guide). A change to them runs Studio's tests as well as the agent's. The
 # test that reads it is team_work.rs (delivery_branch), under apps/studio/server/src; it
 # names this set, so keep the two in step.
 STUDIO_PINNED_AGENT_PATHS = frozenset({
-    'apps/agent/delivery/instructions.md',
+    'apps/agent/delivery/session.md',
 })
 
 SYSTEM_TREES = (
