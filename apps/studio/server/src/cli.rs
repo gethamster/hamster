@@ -3,6 +3,10 @@ use crate::{AppState, authz::Authorization, config::Config};
 use sqlx::postgres::PgPoolOptions;
 use std::sync::Arc;
 use studio_db::MigrateMode;
+use system_service_lifecycle::{
+    listener,
+    shutdown::{self, Shutdown},
+};
 use tracing_subscriber::{EnvFilter, prelude::*};
 
 /// Log target of the events below, kept as it was when they lived in the `studio` binary,
@@ -289,15 +293,30 @@ async fn serve() -> anyhow::Result<()> {
         state.clone(),
     ));
     let update_poller = crate::system_updates::start_poller();
-    let shutdown = shutdown()?;
-    let listener = bind_listener(config.bind)?;
+    let shutdown = Shutdown::on_signal()?;
+    // A replacement Studio binds the same port before this one stops, so requests stay
+    // answered during an update.
+    let listener = listener::bind_shared(config.bind)?;
     tracing::info!(target: LOG_TARGET, address = %config.bind, installation = %config.installation, "Studio listening");
-    axum::serve(
-        listener,
-        crate::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown)
-    .await?;
+    // Open requests finish after a stop request, but a stream that never ends (an event
+    // stream, a transcript) must not hold the process until the platform kills it: the
+    // telemetry flush below would be lost and the port would stay shared for that long.
+    let served = shutdown
+        .bound(
+            shutdown::grace(),
+            axum::serve(
+                listener,
+                crate::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .with_graceful_shutdown(shutdown.requested()),
+        )
+        .await;
+    match served {
+        Some(result) => result?,
+        None => {
+            tracing::warn!(target: LOG_TARGET, "Requests were still open when the shutdown grace ended")
+        }
+    }
     if let Some(exporter) = platform_telemetry {
         if let Err(error) = crate::platform_telemetry::flush(&pool).await {
             tracing::warn!(target: LOG_TARGET, %error, "Final telemetry flush unavailable");
@@ -329,43 +348,4 @@ async fn serve() -> anyhow::Result<()> {
         poller.abort();
     }
     Ok(())
-}
-
-/// Binds Studio's listener so a replacement Studio can bind the same port
-/// before this one stops, keeping requests answered during an update.
-/// Linux only shares a SO_REUSEPORT port between sockets of the same user,
-/// so another account cannot take over Studio's traffic.
-fn bind_listener(address: std::net::SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
-    let socket = if address.is_ipv4() {
-        tokio::net::TcpSocket::new_v4()?
-    } else {
-        tokio::net::TcpSocket::new_v6()?
-    };
-    socket.set_reuseaddr(true)?;
-    #[cfg(unix)]
-    socket.set_reuseport(true)?;
-    socket.bind(address)?;
-    socket.listen(1024)
-}
-
-#[cfg(unix)]
-fn shutdown() -> anyhow::Result<impl Future<Output = ()> + Send + 'static> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut terminate = signal(SignalKind::terminate())?;
-    Ok(async move {
-        tokio::select! {
-            _ = interrupt.recv() => {},
-            _ = terminate.recv() => {},
-        }
-    })
-}
-
-#[cfg(not(unix))]
-fn shutdown() -> anyhow::Result<impl Future<Output = ()> + Send + 'static> {
-    Ok(async {
-        if let Err(error) = tokio::signal::ctrl_c().await {
-            tracing::error!(target: LOG_TARGET, %error, "interrupt signal unavailable");
-        }
-    })
 }

@@ -19,6 +19,7 @@
     ".dagger",
     "LICENSE",
     "apps/agent/extensions/model-federation",
+    "apps/agent/extensions/service-lifecycle",
     "dagger.json",
     "packages/model-broker"
   ]

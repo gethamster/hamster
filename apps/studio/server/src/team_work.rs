@@ -267,7 +267,7 @@ const CHANGE_READ: std::time::Duration = std::time::Duration::from_secs(12);
 /// Set on a `team.get` status whose source change could not be read this time.
 pub(crate) const CHANGE_UNAVAILABLE: &str = "sourceChangeUnavailable";
 /// Whether a pull request's head `branch` is `thread`'s own. The delivery agent names it
-/// `system/<first 8 characters of the thread id>-<slug>` (apps/agent/delivery/instructions.md);
+/// `system/<first 8 characters of the thread id>-<slug>` (apps/agent/delivery/session.md);
 /// a branch naming the whole thread id is its own too. Another thread's pull request linked
 /// in its summary isn't. Both the source-change card (which offers Approve and merge) and
 /// the walkthrough on the pull request decide by this one rule. A thread's attention states
@@ -1780,6 +1780,8 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
             .execute(&mut *tx)
             .await?;
         sqlx::query(&format!("UPDATE team_work SET state='blocked',progress='Continuation requires renewed authority or session reconciliation.',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED}")).bind(thread).execute(&mut *tx).await?;
+    } else if matches!(&result, Err(AppError::AgentUnreachable)) {
+        hold_for_unreachable_agent(&mut tx, delivery).await?;
     } else {
         record_transient_failure(&mut tx, delivery, thread).await?;
     }
@@ -1818,6 +1820,20 @@ async fn withdraw_if_stopped(
             .execute(&mut **tx)
             .await?;
     }
+    Ok(())
+}
+
+/// The agent, or the relay in front of it, is restarting or being replaced. Nothing was
+/// delivered and nothing is wrong with this delivery, so it keeps its retry budget and
+/// its place, like one whose environment is not ready yet, and is sent again shortly.
+async fn hold_for_unreachable_agent(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    delivery: Uuid,
+) -> AppResult<()> {
+    sqlx::query("UPDATE team_deliveries SET failure_code='agent_unreachable',next_attempt_at=now()+interval '5 seconds' WHERE id=$1")
+        .bind(delivery)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 
@@ -2210,17 +2226,17 @@ mod tests {
         ] {
             assert!(!delivery_branch(branch, thread), "{branch}");
         }
-        // The agent mints the branch from its instructions, so they name the same length.
+        // The coding session mints the branch from its guide, so they name the same length.
         // That file is in STUDIO_PINNED_AGENT_PATHS (scripts/check_scope.py), which runs
         // these tests when it changes: keep the two in step.
-        let instructions = std::fs::read_to_string(concat!(
+        let guide = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../agent/delivery/instructions.md"
+            "/../../agent/delivery/session.md"
         ))
         .unwrap();
         assert!(
-            instructions.contains("`system/<first 8 characters of the thread id>-<short slug>`"),
-            "the delivery instructions name the branch delivery_branch accepts"
+            guide.contains("`system/<first 8 characters of the thread id>-<short slug>`"),
+            "the coding session's guide names the branch delivery_branch accepts"
         );
     }
     #[test]

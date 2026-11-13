@@ -14,6 +14,7 @@ test-util = ["system-github-authority/test-util", "dep:ring", "dep:tokio-rustls"
 platform-telemetry = { path = "../platform-telemetry" }
 system-provider-library = { path = "../provider-library" }
 system-identity = { path = "../identity" }
+system-service-lifecycle = { path = "../../apps/agent/extensions/service-lifecycle" }
 system-github-authority = { path = "../github-authority" }
 system-sandbox-network-profile = { path = "../../apps/agent/extensions/sandbox-network-profile" }
 system-sandbox-placement-policy = { path = "../../apps/agent/extensions/sandbox-placement-policy" }

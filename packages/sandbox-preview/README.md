@@ -153,7 +153,12 @@ network boundary; process readiness alone does not exercise those connections.
 
 `SANDBOX_PREVIEW_WEB_DIR` defaults to `/app/web`. The container runs as UID/GID
 65532. `/healthz` returns 200; control `/readyz` returns 503 until at least one
-valid tenant is enrolled. Neither endpoint proves a real product flow.
+valid tenant is enrolled; control `/version` names the component, its source commit
+and the process instance. None of them proves a real product flow. Both listeners
+share their port (`SO_REUSEPORT`), so a release can start the next instance before it
+stops this one; sessions are held in memory, so a preview opened on the old instance
+signs in again on the new one. On SIGTERM open requests finish for
+`SYSTEM_SHUTDOWN_GRACE_SECONDS` (25 by default).
 `system-sandbox-preview check-config` validates files without opening listeners.
 
 ## User flow and APIs

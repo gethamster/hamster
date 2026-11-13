@@ -179,6 +179,9 @@ impl Callbacks {
         }
         let started = std::time::Instant::now();
         let path = request.path.clone();
+        // Set when Studio cannot have received the callback: its credential was not
+        // issued, or no connection to Studio was made.
+        let mut unreached = false;
         let outcome = match self.token().await {
             Ok(token) => {
                 let credential_ms = started.elapsed().as_millis();
@@ -189,6 +192,11 @@ impl Callbacks {
                 {
                     Ok(response) => Some(response),
                     Err(error) => {
+                        unreached = error.chain().any(|cause| {
+                            cause
+                                .downcast_ref::<reqwest::Error>()
+                                .is_some_and(reqwest::Error::is_connect)
+                        });
                         // The caller only learns that nothing answered. This names the
                         // step and its time, so a stall can be told from an outage.
                         tracing::warn!(
@@ -217,6 +225,7 @@ impl Callbacks {
                     elapsed_ms = started.elapsed().as_millis(),
                     "sandbox callback credential got no answer"
                 );
+                unreached = true;
                 None
             }
         };
@@ -230,13 +239,20 @@ impl Callbacks {
         // a restarting Studio from a lost reply, so it lets the caller wait and retry. The
         // known cost: a relayed reservation Studio took but did not answer leaves an
         // unclaimed permit (see `model_broker::studio_unavailable`).
+        // The 503 for a callback Studio cannot have received says so, and the agent's
+        // client then waits and sends any callback again. This relay does not wait: the
+        // guest answers its caller after 40 seconds whatever happens here.
         let response = match outcome {
             Some(response) => response,
             None => {
                 *self.cached.lock().await = None;
-                crate::system_relay::Reply {
-                    status: 503,
-                    body: "{\"error\":\"System authorization unavailable\"}".into(),
+                if unreached {
+                    crate::system_relay::unreached_reply()
+                } else {
+                    crate::system_relay::Reply {
+                        status: 503,
+                        body: "{\"error\":\"System authorization unavailable\"}".into(),
+                    }
                 }
             }
         };
@@ -248,6 +264,29 @@ impl Callbacks {
         response
     }
 
+    /// Carries a reply back to the guest. The forward to the sandbox closes while sandbox
+    /// access restarts, so a reply that found no connection is sent again: the guest
+    /// matches it to its callback by ID and its caller is still waiting. A reply that
+    /// is lost anyway leaves that caller with the guest's 504.
+    async fn reply(&self, id: uuid::Uuid, response: &crate::system_relay::Reply) {
+        use system_service_lifecycle::wait::{Call, Failed, Wait, reach_of, ride_through};
+        let sent = ride_through(Wait::RELAY, Call::Identified, || async {
+            self.http
+                .post(format!("{}/_relay/reply/{id}", self.base))
+                .json(response)
+                .send()
+                .await
+                .map_err(|error| Failed {
+                    reach: reach_of(&error),
+                    error,
+                })
+        })
+        .await;
+        if let Err(error) = sent {
+            tracing::warn!(%error, "sandbox callback reply was not delivered");
+        }
+    }
+
     async fn worker(&self) {
         let mut pause = Duration::from_secs(1);
         loop {
@@ -257,12 +296,7 @@ impl Callbacks {
             let id = request.id;
             let response = self.dispatch(request).await;
             // Do not replay an ambiguous mutation. The caller reconciles its operation ID.
-            let _ = self
-                .http
-                .post(format!("{}/_relay/reply/{id}", self.base))
-                .json(&response)
-                .send()
-                .await;
+            self.reply(id, &response).await;
         }
     }
 }

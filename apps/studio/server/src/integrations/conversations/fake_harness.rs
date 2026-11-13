@@ -291,16 +291,19 @@ fn live_body(harness: Harness, session: String, start: usize) -> Body {
 pub(crate) struct Environment(Vec<(&'static str, Option<String>)>);
 impl Environment {
     pub(crate) fn capture() -> Self {
+        Self::keys(&[
+            "STUDIO_ORGANIZATION_EXECUTION_JSON",
+            "STUDIO_HARNESS_SERVICE_SECRET",
+            "STUDIO_HARNESS_URL",
+            "STUDIO_BACKEND_CREDENTIALS_JSON",
+        ])
+    }
+    /// Restores exactly `keys` when dropped.
+    pub(crate) fn keys(keys: &[&'static str]) -> Self {
         Self(
-            [
-                "STUDIO_ORGANIZATION_EXECUTION_JSON",
-                "STUDIO_HARNESS_SERVICE_SECRET",
-                "STUDIO_HARNESS_URL",
-                "STUDIO_BACKEND_CREDENTIALS_JSON",
-            ]
-            .into_iter()
-            .map(|key| (key, std::env::var(key).ok()))
-            .collect(),
+            keys.iter()
+                .map(|&key| (key, std::env::var(key).ok()))
+                .collect(),
         )
     }
 }
