@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { FileText, X } from "lucide-react";
-import { uploadAttachment, type AttachmentTarget } from "../api";
+import { uploadAttachment, type AttachmentTarget, type UploadedAttachment } from "../api";
 import { IMAGE_MIN_EDGE, IMAGE_TARGET_BYTES, MAX_FILES, MAX_MESSAGE_BYTES, budgetError, canSend, fitLongEdge, imagePlan, isImage, limitCopy, typeLabel } from "../attachments.mjs";
 import "./composer-attachments.css";
 import { userMessage } from "../api-errors.mjs";
@@ -130,6 +130,15 @@ export function useComposerAttachments(target: AttachmentTarget | null, scope = 
     attach,
     remove: (chip: string) => { committed(targetKey).delete(chip); update(targetKey, list => list.filter(item => item.key !== chip)); },
     clear: () => { committed(targetKey).clear(); update(targetKey, () => []); },
+    /** Puts uploaded files back as ready chips, counted against the message's budget. */
+    restore: (files: UploadedAttachment[]) => {
+      const sizes = committed(targetKey);
+      const restored = files.map(({ id, name, mediaType, size }) => ({ key: crypto.randomUUID(), id, name, mediaType, size, status: "ready" as const }));
+      for (const item of restored) sizes.set(item.key, item.size);
+      update(targetKey, list => [...list, ...restored]);
+    },
+    /** The uploaded files, in attach order. */
+    uploaded: items.flatMap(({ status, id, name, mediaType, size }) => status === "ready" && id ? [{ id, name, mediaType, size }] : []),
     /** Ids of the uploaded files, in attach order. */
     ids: items.flatMap(item => item.status === "ready" && item.id ? [item.id] : []),
     canSend: (text: string) => canSend(text, items),
