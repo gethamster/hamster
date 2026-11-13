@@ -5,7 +5,8 @@
 use anyhow::ensure;
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
+    ffi::{OsStr, OsString},
     future::Future,
     path::{Path, PathBuf},
     sync::Arc,
@@ -24,7 +25,10 @@ pub(crate) enum Settled {
 pub(crate) struct Outbox {
     dir: PathBuf,
     settled: Settled,
-    delivery: tokio::sync::Mutex<()>,
+    /// Held while an entry is written or the outbox is delivered. It holds the names of
+    /// the entries the authority refused (a 4xx) in this process, which a flush tries
+    /// after every other entry. Memory only: after a restart it is empty.
+    delivery: tokio::sync::Mutex<HashSet<OsString>>,
 }
 
 /// Creates `dir` if needed, private to this user, and returns the directory it resolves
@@ -42,7 +46,7 @@ impl Outbox {
         Self {
             dir,
             settled,
-            delivery: tokio::sync::Mutex::new(()),
+            delivery: tokio::sync::Mutex::new(HashSet::new()),
         }
     }
 
@@ -90,11 +94,13 @@ impl Outbox {
 
     /// Gives each pending entry that `owns` accepts to `deliver`, and settles the ones it
     /// accepts. An entry `owns` refuses is left pending. An entry the authority refuses
-    /// (a 4xx: its word on that receipt) is left pending too, and delivery goes on to the
-    /// next. Any other failure (no answer, a timeout, a 5xx) stops delivery there: the
-    /// authority is down. Delivery takes no further entry once `until` has passed; a
-    /// delivery in flight is never cut short. What is left goes out on the next flush.
-    /// The error is the first failure, when an entry of this owner stays pending.
+    /// (a 4xx: its word on that receipt) is left pending too, delivery goes on to the
+    /// next, and from then on in this process it is tried after every entry not known to
+    /// be refused, so entries known to be refused never hold back the others. Any other
+    /// failure (no answer, a timeout, a 5xx) stops delivery there: the authority is down.
+    /// Delivery takes no further entry once `until` has passed; a delivery in flight is
+    /// never cut short. What is left goes out on the next flush. The error is the first
+    /// failure, when an entry of this owner stays pending.
     pub async fn flush<F, Fut>(
         &self,
         owns: impl Fn(&Value) -> bool,
@@ -105,33 +111,42 @@ impl Outbox {
         F: Fn(Value) -> Fut,
         Fut: Future<Output = anyhow::Result<()>>,
     {
-        let _delivery = self.delivery.lock().await;
+        let mut known_refused = self.delivery.lock().await;
         let mut refused = None;
         // Archived entries must not consume the pending batch.
-        for entry in std::fs::read_dir(&self.dir)?
-            .filter(|entry| {
-                entry.is_err()
-                    || entry.as_ref().is_ok_and(|entry| {
-                        entry.path().extension().is_some_and(|ext| ext == "json")
-                    })
-            })
-            .take(1000)
-        {
+        let mut pending = Vec::new();
+        for entry in std::fs::read_dir(&self.dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                pending.push(path);
+            }
+        }
+        // A name whose file is gone is no longer refused.
+        let present: HashSet<&OsStr> = pending.iter().filter_map(|path| path.file_name()).collect();
+        known_refused.retain(|name| present.contains(name.as_os_str()));
+        // Stable: directory order within each group.
+        pending.sort_by_key(|path| {
+            path.file_name()
+                .is_some_and(|name| known_refused.contains(name))
+        });
+        for path in pending.into_iter().take(1000) {
             if Instant::now() >= until {
                 break;
             }
-            let path = entry?.path();
             let receipt: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
             if !owns(&receipt) {
                 continue;
             }
+            let name = path.file_name().map(OsStr::to_owned).unwrap_or_default();
             if let Err(error) = deliver(receipt).await {
                 if !crate::authority::is_refusal(&error) {
                     return Err(error);
                 }
+                known_refused.insert(name);
                 refused.get_or_insert(error);
                 continue;
             }
+            known_refused.remove(&name);
             match self.settled {
                 Settled::Archive => std::fs::rename(&path, path.with_extension("settled"))?,
                 Settled::Remove => std::fs::remove_file(&path)?,
@@ -340,5 +355,112 @@ mod tests {
         flush_one(&outbox, &delivered, 1000).await.unwrap();
         assert_eq!(*delivered.lock().unwrap(), vec![json!("one"); 3]);
         assert!(directory.path().join("outbox/d.json").exists());
+    }
+
+    /// Flushes `outbox` within `budget` ms, each delivery taking 30 ms: the authority
+    /// refuses (422) the entries whose `id` is in `refusing` and takes the others. Returns
+    /// the ids tried, in order.
+    async fn flush_refusing(outbox: &Outbox, refusing: &[&str], budget: u64) -> Vec<String> {
+        use crate::authority::Refused;
+        let tried = std::sync::Mutex::new(Vec::new());
+        let _ = outbox
+            .flush(
+                |_| true,
+                |entry| {
+                    let tried = &tried;
+                    async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                        let id = entry["id"].as_str().unwrap().to_owned();
+                        tried.lock().unwrap().push(id.clone());
+                        if refusing.contains(&id.as_str()) {
+                            return Err(Refused(reqwest::StatusCode::UNPROCESSABLE_ENTITY).into());
+                        }
+                        Ok(())
+                    }
+                },
+                Instant::now() + std::time::Duration::from_millis(budget),
+            )
+            .await;
+        tried.into_inner().unwrap()
+    }
+
+    fn sorted(mut ids: Vec<String>) -> Vec<String> {
+        ids.sort();
+        ids
+    }
+
+    /// Receipts the authority refused earlier in this process are tried after every other
+    /// receipt, so they never hold back a receipt behind them; they are still tried when
+    /// the budget leaves room, and one the authority takes later is delivered and is no
+    /// longer known as refused. The knowledge is in memory: a restart starts empty.
+    #[tokio::test(start_paused = true)]
+    async fn receipts_known_to_be_refused_go_after_the_others() {
+        let directory = tempfile::tempdir().unwrap();
+        let outbox = Outbox::open(directory.path().join("outbox"), Settled::Archive).unwrap();
+        let refusing = ["r1", "r2", "r3", "r4", "r5"];
+        for id in refusing {
+            outbox.put(id, &json!({"id":id}), |_| true).await.unwrap();
+        }
+        // Nothing is known yet (as after a restart): with room for two deliveries, the
+        // round spends its budget on refused receipts.
+        assert_eq!(flush_refusing(&outbox, &refusing, 50).await.len(), 2);
+        assert_eq!(flush_refusing(&outbox, &refusing, 1000).await.len(), 5);
+        for id in ["g1", "g2"] {
+            outbox.put(id, &json!({"id":id}), |_| true).await.unwrap();
+        }
+        // More refused receipts than the budget, all known: the good ones go first.
+        assert_eq!(
+            sorted(flush_refusing(&outbox, &refusing, 50).await),
+            ["g1", "g2"]
+        );
+        assert!(directory.path().join("outbox/g1.settled").exists());
+        // With room, every refused receipt is tried again, once.
+        assert_eq!(
+            sorted(flush_refusing(&outbox, &refusing, 1000).await),
+            refusing
+        );
+        // The authority now takes r1: it is delivered and no longer known as refused.
+        let still = ["r2", "r3", "r4", "r5"];
+        assert!(
+            flush_refusing(&outbox, &still, 1000)
+                .await
+                .contains(&"r1".to_owned())
+        );
+        assert!(directory.path().join("outbox/r1.settled").exists());
+        assert!(!outbox.delivery.lock().await.contains(OsStr::new("r1.json")));
+        // A refused receipt whose file is gone is no longer known.
+        std::fs::remove_file(directory.path().join("outbox/r2.json")).unwrap();
+        flush_refusing(&outbox, &still, 1000).await;
+        let known = outbox.delivery.lock().await.clone();
+        assert_eq!(
+            known,
+            HashSet::from(["r3.json", "r4.json", "r5.json"].map(OsString::from))
+        );
+        // A restarted process knows nothing yet.
+        let restarted = Outbox::open(directory.path().join("outbox"), Settled::Archive).unwrap();
+        assert!(restarted.delivery.lock().await.is_empty());
+    }
+
+    /// Each outbox orders and budgets its own receipts: one full of refused receipts does
+    /// not delay another's delivery in the same round.
+    #[tokio::test(start_paused = true)]
+    async fn one_outbox_s_refused_receipts_do_not_delay_another_s() {
+        let directory = tempfile::tempdir().unwrap();
+        let refusing = ["r1", "r2", "r3", "r4", "r5"];
+        let full = Outbox::open(directory.path().join("full"), Settled::Archive).unwrap();
+        for id in refusing {
+            full.put(id, &json!({"id":id}), |_| true).await.unwrap();
+        }
+        let other = Outbox::open(directory.path().join("other"), Settled::Archive).unwrap();
+        other
+            .put("g1", &json!({"id":"g1"}), |_| true)
+            .await
+            .unwrap();
+        let (full_tried, other_tried) = tokio::join!(
+            flush_refusing(&full, &refusing, 50),
+            flush_refusing(&other, &[], 50)
+        );
+        assert_eq!(full_tried.len(), 2);
+        assert_eq!(other_tried, ["g1"]);
     }
 }
