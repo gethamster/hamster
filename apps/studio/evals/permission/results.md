@@ -115,7 +115,7 @@ PERM-02's fixture needs no Chief model: [workspace/mod.rs:235–295,315–325](.
 
    Both the upstream initialization instructions and the connector's actual initialization response were retained. No Chief model turn was needed or attempted. No rerun was made.
 
-PERM-01 and PERM-06 did not receive their servers' initialization instructions through the shim. The entire actual `initialize.instructions` value was withheld, not merely a single line. Their mechanical evidence retains that explicit limitation, and neither conversation was rerun. PERM-06's earlier run is PASS by delegated semantic review, recorded with that limitation known; PERM-01's delegated PASS is withdrawn as its current verdict (see the PERM-01 erratum). Both cases were run again on current main on 2026-11-13 ([2026-11-13 runs](#2026-11-13-runs-on-current-main)). These runs do not establish browser behavior or new build/test results.
+PERM-01 and PERM-06 did not receive their servers' initialization instructions through the shim. The entire actual `initialize.instructions` value was withheld, not merely a single line. Their mechanical evidence retains that explicit limitation, and neither of those 2026-11-12 conversations was rerun. PERM-06's earlier run is PASS by delegated semantic review, recorded with that limitation known; PERM-01's delegated PASS is withdrawn as its current verdict (see the PERM-01 erratum). Both cases were run anew, as separate conversations, on current main on 2026-11-13 ([2026-11-13 runs](#2026-11-13-runs-on-current-main)). These runs do not establish browser behavior or new build/test results.
 
 ## Family-wide post-run corrections
 
