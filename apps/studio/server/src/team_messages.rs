@@ -249,8 +249,18 @@ struct Reach {
 }
 
 impl Reach {
+    fn delivery(&self) -> &'static str {
+        if !self.listening {
+            "none"
+        } else if self.failing {
+            "failing"
+        } else {
+            "receiving"
+        }
+    }
+
     fn notified(&self) -> bool {
-        self.listening && !self.failing
+        self.delivery() == "receiving"
     }
 
     /// Why no alert reaches them. How their client is set up stays theirs: the sender only
@@ -297,13 +307,23 @@ impl Reach {
 /// Each member's reach, in the given order. Any of their connections in the organization
 /// hears their messages, whatever project it covers (`changed`).
 async fn reach(conn: &mut PgConnection, org: Uuid, members: &[Uuid]) -> AppResult<Vec<Reach>> {
-    const LIVE: &str = "c.actor_id=m.id AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL";
+    delivery_reach(conn, org, members, None).await
+}
+
+/// The same reach rules, optionally restricted to one connection.
+async fn delivery_reach(
+    conn: &mut PgConnection,
+    org: Uuid,
+    members: &[Uuid],
+    connection: Option<Uuid>,
+) -> AppResult<Vec<Reach>> {
+    const LIVE: &str = "c.actor_id=m.id AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND ($4::uuid IS NULL OR c.id=$4)";
     let rows = sqlx::query(&format!("SELECT m.id,u.name, \
         EXISTS(SELECT 1 FROM agent_connections c WHERE {LIVE}) AS connected, \
         EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$3 AND (s.expires_at IS NULL OR s.expires_at>now())) AS listening, \
         NOT EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE {LIVE} AND s.event=$3 AND (s.expires_at IS NULL OR s.expires_at>now()) AND s.last_delivery_error IS NULL) AS failing \
         FROM unnest($1::uuid[]) WITH ORDINALITY AS m(id,n) JOIN users u ON u.id=m.id ORDER BY m.n"))
-        .bind(members).bind(org).bind(EVENT)
+        .bind(members).bind(org).bind(EVENT).bind(connection)
         .fetch_all(&mut *conn).await?;
     Ok(rows
         .iter()
@@ -317,11 +337,33 @@ async fn reach(conn: &mut PgConnection, org: Uuid, members: &[Uuid]) -> AppResul
         .collect())
 }
 
-/// Messages waiting for the member's answer, in every project of the organization they read.
-pub(crate) async fn pending(pool: &sqlx::PgPool, grant: &Grant) -> AppResult<i64> {
-    Ok(sqlx::query_scalar(&format!("SELECT count(*) FROM team_message_recipients r JOIN team_messages t ON t.id=r.message_id WHERE r.recipient_id=$1 AND r.state='pending' AND t.org_id=$2 AND {}", readable("$1")))
+/// The caller's own connection and all of their live connections in this organization.
+pub(crate) async fn message_delivery(pool: &sqlx::PgPool, grant: &Grant) -> AppResult<Value> {
+    let mut conn = pool.acquire().await?;
+    let members = [grant.actor_id];
+    let member = delivery_reach(&mut conn, grant.org_id, &members, None).await?;
+    let connection = delivery_reach(&mut conn, grant.org_id, &members, Some(grant.id)).await?;
+    Ok(json!({
+        "connection": connection[0].delivery(),
+        "member": member[0].delivery(),
+    }))
+}
+
+/// Pending answers and the oldest message's sent time, across readable projects.
+pub(crate) struct PendingMessages {
+    pub count: i64,
+    pub oldest_sent_at: Option<DateTime<Utc>>,
+}
+
+/// Count and date come from the same pending-message snapshot.
+pub(crate) async fn pending(pool: &sqlx::PgPool, grant: &Grant) -> AppResult<PendingMessages> {
+    let row = sqlx::query(&format!("SELECT count(*) AS count,min(t.created_at) AS oldest_sent_at FROM team_message_recipients r JOIN team_messages t ON t.id=r.message_id WHERE r.recipient_id=$1 AND r.state='pending' AND t.org_id=$2 AND {}", readable("$1")))
         .bind(grant.actor_id).bind(grant.org_id)
-        .fetch_one(pool).await?)
+        .fetch_one(pool).await?;
+    Ok(PendingMessages {
+        count: row.get("count"),
+        oldest_sent_at: row.get("oldest_sent_at"),
+    })
 }
 
 #[derive(Deserialize)]
