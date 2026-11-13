@@ -226,7 +226,7 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
             | "team.source.list"
             | "team.source.checkout"
             | "team.source.authorize_remote"
-            | "team.screenshot"
+            | "team.delivery_screenshot"
             | "terminology.check"
     )
 }
@@ -247,12 +247,15 @@ fn minion_authority_excludes_chief_operations() {
         "team.source.checkout",
         "team.source.authorize_remote",
         // The screenshots a delivery's coding session captured reach the thread through
-        // this, whether or not its repository has pull requests.
-        "team.screenshot",
+        // `delivery_run`, whether or not its repository has pull requests.
+        "team.delivery_screenshot",
     ] {
         assert!(minion_permits(allowed, false), "{allowed}");
     }
     for denied in [
+        // Delivery has no walkthrough step: an agent of an earlier release that still
+        // carries the screenshot tools must not be offered them.
+        "team.screenshot",
         "knowledge.publish",
         "workspace.create_thread",
         "workspace.command",
@@ -563,6 +566,7 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.source.checkout",
         "team.source.authorize_remote",
         "team.screenshot",
+        "team.delivery_screenshot",
         "terminology.check",
         "knowledge.draft",
         "knowledge.decide",

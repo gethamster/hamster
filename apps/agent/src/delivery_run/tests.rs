@@ -20,7 +20,7 @@ struct Fake {
     unrunnable: Mutex<VecDeque<&'static str>>,
     unpublished: Mutex<VecDeque<&'static str>>,
     refusal: Option<&'static str>,
-    /// What Studio answers `team.screenshot` with, instead of storing the image.
+    /// What Studio answers `team.delivery_screenshot` with, instead of storing the image.
     screenshot_refusal: Option<&'static str>,
     /// Steers the session takes and System does not record, answered before `sessions`.
     unrecorded: Mutex<u32>,

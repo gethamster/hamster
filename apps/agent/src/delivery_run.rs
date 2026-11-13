@@ -255,7 +255,7 @@ pub(crate) trait Effects: Send + Sync {
     /// Whether the passing runs are of the current revisions and every repository the work
     /// changed is published.
     async fn publishable(&self, runs: &[String]) -> anyhow::Result<()>;
-    /// Sends one screenshot to the thread (`team.screenshot`).
+    /// Sends one screenshot to the thread (`team.delivery_screenshot`).
     async fn attach(&self, arguments: Value) -> anyhow::Result<Value>;
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value>;
     /// Shows the thread's members where the delivery is. Never fails the delivery.
@@ -1178,7 +1178,9 @@ impl Effects for Sandbox {
     }
 
     async fn attach(&self, arguments: Value) -> anyhow::Result<Value> {
-        self.client.execute("team.screenshot", arguments).await
+        self.client
+            .execute("team.delivery_screenshot", arguments)
+            .await
     }
 
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value> {

@@ -1,5 +1,6 @@
 //! The screenshots a delivery's coding session captured reach the thread through the active
-//! minion's `team.screenshot`, whether or not the thread has a pull request.
+//! minion's `team.delivery_screenshot`, whether or not the thread has a pull request, and the
+//! minion is never offered `team.screenshot`.
 use super::*;
 use axum::{
     body::Body,
@@ -25,36 +26,70 @@ pub(super) async fn without_a_pull_request(
     (key, bearer): (&str, &str),
 ) -> anyhow::Result<()> {
     let app = crate::router(state.clone());
+    let operate = |capability: &str, arguments: Value| {
+        let request = Request::post(format!(
+            "/internal/agent/conversations/{conversation}/operations"
+        ))
+        .header("content-type", "application/json")
+        .header(
+            "x-adam-tool-assertion",
+            assertion(key, org, conversation, actor, grant),
+        )
+        .header("authorization", format!("Bearer {bearer}"))
+        .header(BINDING_HEADER, binding.to_string())
+        .body(Body::from(
+            json!({"capability":capability,"arguments":arguments}).to_string(),
+        ));
+        let app = app.clone();
+        async move { anyhow::Ok(app.oneshot(request?).await?) }
+    };
+    // An agent of a release before e55432c6b offers `thread_screenshot` and `walkthrough_base`
+    // only when this list holds `team.screenshot` (`capabilities.rs` at e55432c6b^, lines
+    // 378-380 and 538-551).
+    let context = operate("context", json!({})).await?;
+    assert_eq!(context.status(), StatusCode::OK);
+    let context: Value =
+        serde_json::from_slice(&axum::body::to_bytes(context.into_body(), usize::MAX).await?)?;
+    let offered = context["capabilities"].as_array().unwrap();
+    assert!(
+        offered.contains(&json!("team.delivery_screenshot")),
+        "{offered:?}"
+    );
+    assert!(!offered.contains(&json!("team.screenshot")), "{offered:?}");
+
     let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
     png.resize(2048, 9);
+    let item = |operation: &str, index: u64, caption: &str, side: &str| {
+        json!({"operationId":operation,"index":index,"kind":"image","caption":caption,
+            "side":side,"data":base64::engine::general_purpose::STANDARD.encode(&png)})
+    };
     for (index, side) in [(0, "before"), (1, "after")] {
-        let arguments = json!({"operationId":format!("round-2:screenshot:{index}"),"index":index,
-            "kind":"image","caption":format!("Settings, {side} the change"),"side":side,
-            "data":base64::engine::general_purpose::STANDARD.encode(&png)});
-        let response = app
-            .clone()
-            .oneshot(
-                Request::post(format!(
-                    "/internal/agent/conversations/{conversation}/operations"
-                ))
-                .header("content-type", "application/json")
-                .header(
-                    "x-adam-tool-assertion",
-                    assertion(key, org, conversation, actor, grant),
-                )
-                .header("authorization", format!("Bearer {bearer}"))
-                .header(BINDING_HEADER, binding.to_string())
-                .body(Body::from(
-                    json!({"capability":"team.screenshot","arguments":arguments}).to_string(),
-                ))?,
-            )
-            .await?;
+        let response = operate(
+            "team.delivery_screenshot",
+            item(
+                &format!("round-2:screenshot:1:{index}"),
+                index,
+                &format!("Settings, {side} the change"),
+                side,
+            ),
+        )
+        .await?;
         assert_eq!(
             response.status(),
             StatusCode::OK,
             "the delivery agent attaches screenshot {index}"
         );
     }
+    let old_tool = operate(
+        "team.screenshot",
+        item("walkthrough:2", 2, "From an old agent", "after"),
+    )
+    .await?;
+    assert_eq!(
+        old_tool.status(),
+        StatusCode::FORBIDDEN,
+        "the minion may not call team.screenshot"
+    );
     let shown = status(state, actor, org, thread).await?;
     assert!(shown["pullRequest"].is_null(), "{}", shown["pullRequest"]);
     let attached: Vec<&Value> = shown["screenshots"]
@@ -80,7 +115,7 @@ pub(super) async fn without_a_pull_request(
                 &json!("after")
             ),
         ],
-        "both images are on the thread's read, paired"
+        "both images are on the thread's read, paired, and the refused one is not"
     );
     let attached: Uuid = attached[0]["id"].as_str().unwrap().parse()?;
     let fetch = |user_id: Uuid| {

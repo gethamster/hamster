@@ -928,6 +928,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.source.checkout"
                     | "team.source.authorize_remote"
                     | "team.screenshot"
+                    | "team.delivery_screenshot"
                     | "terminology.check"
                     | "team.progress"
                     | "team.complete"
@@ -972,7 +973,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.source.list"
                 | "team.source.checkout"
                 | "team.source.authorize_remote"
-                | "team.screenshot"
+                | "team.delivery_screenshot"
                 | "terminology.check"
         )
     });
@@ -1025,7 +1026,7 @@ pub(crate) async fn native(
         )
         .await;
     }
-    if operation == "team.screenshot" {
+    if matches!(operation, "team.screenshot" | "team.delivery_screenshot") {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         return screenshot::save(state, context, binding, &args).await;
     }

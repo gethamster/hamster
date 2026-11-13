@@ -1,6 +1,7 @@
 //! The thread's walkthrough: the captioned PNGs a Delivery thread's agent chose to show its change.
 //!
-//! The agent sends one item with `team.screenshot` (`thread_screenshot`): its place (`index`,
+//! `delivery_run` sends one item with `team.delivery_screenshot` (agents of earlier releases sent
+//! `team.screenshot`, which a delivery agent is no longer permitted): its place (`index`,
 //! 0 to 7), a plain-text `caption`, and `side` when it is half of a Before / After pair. Studio
 //! stores the bytes in knowledge object storage and keeps one `thread.screenshot` audit event
 //! per item, like `thread.start_image`; a later item at the same index of the same sandbox
@@ -40,7 +41,7 @@ pub(crate) fn path(thread: Uuid, id: Uuid) -> String {
     format!("/api/v1/threads/{thread}/screenshots/{id}")
 }
 
-/// Validated `team.screenshot` arguments.
+/// Validated `team.delivery_screenshot` arguments.
 struct Shot<'a> {
     index: u64,
     caption: &'a str,
@@ -153,8 +154,8 @@ fn replay(
     Ok(found)
 }
 
-/// `team.screenshot`: stores one item of the current generation's walkthrough, replacing any
-/// earlier one at its index.
+/// `team.delivery_screenshot`: stores one item of the current generation's walkthrough,
+/// replacing any earlier one at its index.
 pub(super) async fn save(
     state: &AppState,
     context: &ExecutionContext,
