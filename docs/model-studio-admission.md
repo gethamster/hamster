@@ -253,17 +253,23 @@ Studio answers each model refusal a person can act on with HTTP 409, a stable
 `apps/studio/server/crates/studio-core/src/error.rs`) and its tests keep that file
 equal to what Studio sends.
 
+Who can act, in the table and in every sentence, is named in the ontology's words
+for the operator: "the people who run this Studio installation"
+(`apps/studio/server/src/system_mcp/ontology.md`). No sentence sends a member to an
+organization administrator: no screen, CLI command or MCP route lets one act on
+these states (the only route is the hand-written
+`/api/v1/organizations/<org>/model-connections` API).
+
 | Code | State that produces it | Who can act |
 |---|---|---|
-| `hosted_model_not_enrolled` | The provider's connection must be enrolled first | The instance operator |
+| `hosted_model_not_enrolled` | The provider's connection must be enrolled first | The people who run the installation |
 | `provider_not_supported_on_hosted_transport` | The hosted transport does not serve the selected provider | Whoever chooses the model: choose another provider |
-| `hosted_provider_transport_not_configured` | No `STUDIO_PROVIDER_CREDENTIALS_CONFIG` for a supported provider | The instance operator |
-| `hosted_model_not_turned_on` | The organization has no active selected connection for the provider, and an administrator can select or create one | An organization administrator |
-| `platform_connection_not_added` | Studio can't add or use the organization's derived Vertex connection | The instance operator |
-| `platform_connection_reselect` | With `platform_connection: "derived"`, another Vertex connection is selected while the derived one is active | An organization administrator |
+| `hosted_provider_transport_not_configured` | No `STUDIO_PROVIDER_CREDENTIALS_CONFIG` for a supported provider | The people who run the installation |
+| `hosted_model_not_turned_on` | The organization has no active selected connection for the provider (also a customer connection still pending enrollment) | The people who run the installation |
+| `platform_connection_not_added` | With `platform_connection: "derived"`: Studio can't add or use the organization's derived Vertex connection, or another Vertex connection is selected beside it | The people who run the installation |
 | `conversation_model_budget_used` | The conversation's window has no call, input or output left | Nobody: a later try works |
-| `instance_model_budget_used` | The instance's aggregate window has no call, input or output left | Nobody, unless it keeps happening: the instance operator sets the window |
-| `model_request_too_large` | One call's input can never be admitted: above the per-call ceiling of 2 MiB, above the conversation's or the instance's whole input window, or (native) above the policy's input limit | The person: fewer or smaller files |
+| `instance_model_budget_used` | The instance's aggregate window has no call, input or output left | Nobody, unless it keeps happening: the people who run the installation set the window |
+| `model_request_too_large` | One call's input can never be admitted: above the per-call ceiling of 2 MiB, above the conversation's or the instance's whole input window, or (native) above the policy's input limit | Nobody is named: no step helps on every surface |
 
 Hosted and direct provider calls read the same windows and answer with the same
 codes. Both window lengths are configurable (`duration_seconds` and
@@ -276,29 +282,36 @@ used windows: the same call can succeed later without anyone changing anything.
 Nothing retries on it automatically: the Agent never retries a typed refusal
 within the call.
 
-A model call's input is the system text, the tools, the conversation's history
-and the files of the message being sent. A message's text is at most 32,000
-bytes and earlier files are sent as their names, so the files of this message are
-the only part a person controls.
+A model call's input is the system text, the tools, the conversation's history,
+the results of the tools the turn has called so far, and any files of the message
+being sent. A message's text is at most 32,000 bytes and earlier files are sent as
+their names. Files reach a model only from a message to Chief inside a thread;
+Chief's own conversation, a Discovery ask and the delivery agent take text only.
+So the too-large sentence names no step: in a thread an authorized teammate's retry
+starts a new session, and in Chief's own conversation a person can start a new
+conversation (its "New conversation" action).
 
 The Agent passes on exactly these codes, on `budget.policy` and `budget.reserve`,
 from both of its routes to Studio: the host runtime's broker route and a sandboxed
 runtime's conversation operations route. Its failed turn carries the code as
 `details.personFacingReason`. The web app shows that code's sentence in the
 failed-turn row after the last message, in Chief's conversation and in a thread
-alike. Studio's tests check that the map holds exactly Studio's table, and the
+alike. A thread's row comes from the live stream only: reloading the thread does
+not rebuild it from history, and the thread's stored failure text (below) is what
+stays. Studio's tests check that the map holds exactly Studio's table, and the
 Agent's tests that its codes (`ADMISSION_REASONS`) are exactly the map's.
 
 Nothing else reaches the person as written:
 
-- A refusal without one of these codes, or a 400, 401, 404 or other 4xx, ends the
-  Agent's model call with its own sentence (`RESERVATION_FAILED` in
-  `apps/agent/src/model_broker.rs`), a 403 with `RESERVATION_REFUSED`. Studio's
-  text stays in the Agent's warning log.
+- A refusal without one of these codes, or a 400, 401, 403, 404 or other 4xx, ends
+  the Agent's model call with its own sentence (`RESERVATION_FAILED` in
+  `apps/agent/src/budgets.rs`), on the brokered and the native path alike
+  (`budgets::studio_error`). Studio's text stays in the Agent's warning log.
 - A 502, 503 or 504 on `budget.reserve`, with a JSON, HTML or empty body, and a
-  connection that was never made, are waited out within the model call's one wait
-  of up to 45 seconds, which also covers the broker's own 503; after it the call
-  ends with `RESERVATION_UNAVAILABLE`.
+  connection that was never made, are waited out on the brokered path within the
+  model call's one wait of up to 45 seconds, which also covers the broker's own
+  503; after it the call ends with `RESERVATION_UNAVAILABLE`. The native path does
+  not wait them out: they end the call with `RESERVATION_FAILED`.
 - The web app never shows any other text of a failed turn. Without a known reason,
   Chief's conversation and a thread show their fixed lines.
 - A delivery thread's failure text (its `progress`, shown in the thread, the
@@ -306,10 +319,10 @@ Nothing else reaches the person as written:
   "Delivery execution failed: " and the refusal's sentence, or "Delivery execution
   failed." otherwise. A Discovery ask to Chief that fails (`read
   discovery/<invocationId>`, the capture card) reports the refusal's sentence, or
-  "Chief's turn failed.". A thread that failed before this change keeps its stored
-  text, which may quote a provider, until the delivery agent reports progress or
-  completes or a recovery replaces it. Stopping such a thread quotes it as its last
-  progress.
+  "Chief's turn failed.". A thread that failed before this change stored the
+  agent's message after that prefix; migration 0146 keeps it only when it is exactly
+  one of Studio's sentences and otherwise stores the fixed line, also where
+  stopping the thread copied it after "Last progress: ".
 
 ### Mixed versions
 
@@ -322,7 +335,11 @@ other's earlier form:
 - An earlier Agent passes Studio's sentence on as the failed turn's `message`. Studio
   and the web app show a `message` only when it is, character for character, one of
   Studio's sentences: today's, or one an earlier Studio sent without a code
-  (`earlierSentences` in the map). Any other `message` is never shown.
+  (`earlierSentences` in the map). Any other `message` is never shown. An earlier
+  sentence reaches the new web app only from history stored before the deploy, since
+  a new Studio sends only today's. This is narrower than before, not closed: a
+  provider whose error is exactly one of these sentences would be shown, as Studio's
+  sentence.
 - With an earlier Studio, which sends some refusals without a code, the Agent passes
   an uncoded 409 on as written only when its text is exactly one of those earlier
   sentences (`EARLIER_STUDIO_SENTENCES`), as it did before; any other uncoded text

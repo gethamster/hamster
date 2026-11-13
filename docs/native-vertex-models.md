@@ -99,22 +99,24 @@ STUDIO_VERTEX_BINDING_JSON={"tenant_id":"example-project","platform_connection":
   Vertex configuration: Invalid native Vertex binding: platform_connection accepts
   only "derived"."
 - **Without the field**, Studio behaves as described above, unchanged.
-- **With the field**, an administrator can only select the derived connection, so
-  Studio answers each state of the organization's Vertex rows with the sentence
-  for the person who can act (HTTP 409). When another connection is selected,
-  Studio issues no permit and logs one error line with the organization, the
-  selected id and the derived id:
+- **With the field**, only the derived connection is served, so Studio answers
+  each state of the organization's Vertex rows with the sentence for the people who
+  can act (HTTP 409). When another connection is selected, Studio issues no permit
+  and logs one error line with the organization, the selected id and the derived
+  id:
 
   | Vertex rows | Code | Who can act |
   |---|---|---|
   | None | none: the call adds the derived connection, selected | nobody needs to |
   | Derived active and selected | none: the call is admitted | nobody needs to |
-  | Derived active, another selected | `platform_connection_reselect` | an administrator, with the `select` operation below |
-  | Derived active, none selected | `hosted_model_not_turned_on` | an administrator, with `select` |
+  | Derived active, another selected (reachable only by switching an existing installation to the field, or by a database edit) | `platform_connection_not_added` | the operator, with the replacement procedure; an organization administrator's `select` call below also clears it |
+  | Derived active, none selected | `hosted_model_not_turned_on` | the operator; an organization administrator only with the `select` API call below |
   | Derived revoked or otherwise not active, or no derived row beside a row made by hand (active or not, selected or not) | `platform_connection_not_added` | the operator, with the replacement procedure |
 
   Without the field (self-hosted), a state with nothing selected answers
-  `hosted_model_not_turned_on`: an administrator can create or select a connection.
+  `hosted_model_not_turned_on`; an organization administrator can create or select
+  a connection only through the API below, so the sentence names the people who run
+  the installation.
 
   The person reads each refusal's sentence, in Chief's
   conversation and in a thread alike, whichever of the Agent's runtimes made the
