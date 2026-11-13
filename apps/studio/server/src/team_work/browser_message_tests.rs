@@ -622,7 +622,7 @@ async fn refusals(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .execute(pool)
             .await
     };
-    // The work's state, when it last moved, and every delivery's state.
+    // The work's state, when it last moved, every delivery's state and the retries taken.
     let snapshot = || async {
         let work: (String, chrono::DateTime<chrono::Utc>) =
             sqlx::query_as("SELECT state,updated_at FROM team_work WHERE thread_id=$1")
@@ -635,7 +635,12 @@ async fn refusals(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .bind(thread)
         .fetch_all(pool)
         .await?;
-        anyhow::Ok((work, deliveries))
+        let retries: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM team_delivery_retries WHERE thread_id=$1")
+                .bind(thread)
+                .fetch_one(pool)
+                .await?;
+        anyhow::Ok((work, deliveries, retries))
     };
     let refused = |result: AppResult<Value>| match result {
         Err(AppError::ConflictWithRecovery { message, recovery }) => (message, recovery),
@@ -649,8 +654,8 @@ async fn refusals(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .execute(pool)
         .await?;
 
-    // Blocked work with no blocked delivery, as a lapsed owner grant or an exhausted stall
-    // sweep leaves it: the refusal names no retry, because `team.retry` takes none.
+    // Blocked work with no blocked or spent delivery: the refusal names no retry, because
+    // `team.retry` takes none.
     lifecycle("blocked").await?;
     let before = snapshot().await?;
     let first = refused(message("while-blocked").await);
@@ -666,14 +671,29 @@ async fn refusals(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(refused(message("while-blocked").await), first);
     assert_eq!(snapshot().await?, before);
 
-    // With a delivery that spent its budget, the retry it names is taken.
-    sqlx::query("UPDATE team_deliveries SET state='exhausted' WHERE id=$1")
-        .bind(opening)
-        .execute(pool)
-        .await?;
-    let (_, recovery) = refused(message("while-exhausted").await);
-    assert!(recovery.contains("/retries?key="), "{recovery}");
-    retry(opening, "retry-exhausted").await?;
+    // With a delivery that spent its budget, or one blocked on its authority or session,
+    // the refusal names the retry and that retry is taken.
+    const BLOCKED_RETRY: &str = "Read threads/<threadId> for the blocked delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>.";
+    for (delivery, failure, key, retry_key) in [
+        ("exhausted", None, "while-exhausted", "retry-exhausted"),
+        (
+            "blocked",
+            Some("authority_or_session"),
+            "while-authority-blocked",
+            "retry-authority",
+        ),
+    ] {
+        lifecycle("blocked").await?;
+        sqlx::query("UPDATE team_deliveries SET state=$2,failure_code=$3 WHERE id=$1")
+            .bind(opening)
+            .bind(delivery)
+            .bind(failure)
+            .execute(pool)
+            .await?;
+        let (_, recovery) = refused(message(key).await);
+        assert_eq!(recovery, BLOCKED_RETRY, "{delivery}");
+        retry(opening, retry_key).await?;
+    }
 
     // Failed work names a retry of its latest delivery, and that retry is taken.
     sqlx::query("UPDATE team_deliveries SET state='delivered' WHERE thread_id=$1")
@@ -682,7 +702,10 @@ async fn refusals(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .await?;
     lifecycle("failed").await?;
     let (_, recovery) = refused(message("after-failure").await);
-    assert!(recovery.contains("/retries?key="), "{recovery}");
+    assert_eq!(
+        recovery,
+        "Read threads/<threadId> for the latest delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>. Or start new work: create discovery?key=<key> with the request in body."
+    );
     let latest: Uuid = sqlx::query_scalar(
         "SELECT id FROM team_deliveries WHERE thread_id=$1 ORDER BY sequence DESC LIMIT 1",
     )
