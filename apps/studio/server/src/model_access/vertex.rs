@@ -75,7 +75,10 @@ async fn selected(
     )
     .await?;
     let row=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR SHARE")
-        .bind(org).bind(&cfg.admission.tenant).bind(PROVIDER).fetch_optional(&mut *conn).await?.ok_or_else(|| super::no_hosted_connection(PROVIDER))?;
+        .bind(org).bind(&cfg.admission.tenant).bind(PROVIDER).fetch_optional(&mut *conn).await?;
+    let Some(row) = row else {
+        return Err(nothing_selected(conn, cfg, org).await?);
+    };
     // Where the broker lists only the derived connection, any other selected row is refused
     // first, whatever its binding: a hand-enrolled row has none.
     if cfg.derived_connection_only {
@@ -88,6 +91,16 @@ async fn selected(
     }
     connections::authorized(state, conn, &row).await?;
     Ok(row)
+}
+/// No Vertex connection is selected. An administrator can select an active one, except where
+/// the broker serves only the derived connection and that is not active (revoked, or never
+/// added because another row exists): only the operator's replacement procedure helps then.
+async fn nothing_selected(conn: &mut PgConnection, cfg: &Config, org: Uuid) -> AppResult<AppError> {
+    if cfg.derived_connection_only && !derived_active(conn, cfg, org).await? {
+        tracing::error!(%org, "no Vertex connection is selected and the derived platform connection is not active");
+        return Ok(connections::operator_refusal());
+    }
+    Ok(super::no_hosted_connection(PROVIDER))
 }
 /// The installation's broker lists only the derived platform connection, so a permit for any
 /// other connection would be refused there. Refuse it here instead, with a sentence for the
@@ -105,20 +118,24 @@ async fn derived_selected(
     tracing::error!(%org, %selected, %derived, "selected Vertex connection is not the derived platform connection");
     // An administrator can select an active connection again; any other state needs the
     // operator's replacement procedure.
-    let selectable: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM model_connections WHERE id=$1 AND org_id=$2 AND tenant_id=$3 AND provider=$4 AND state='active')",
-    )
-    .bind(derived)
-    .bind(org)
-    .bind(&cfg.admission.tenant)
-    .bind(PROVIDER)
-    .fetch_one(&mut *conn)
-    .await?;
-    Err(if selectable {
+    Err(if derived_active(conn, cfg, org).await? {
         AppError::PlatformConnectionReselect
     } else {
         connections::operator_refusal()
     })
+}
+/// Whether the organization's derived platform connection exists and is active, so an
+/// administrator can select it.
+async fn derived_active(conn: &mut PgConnection, cfg: &Config, org: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM model_connections WHERE id=$1 AND org_id=$2 AND tenant_id=$3 AND provider=$4 AND state='active')",
+    )
+    .bind(connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER))
+    .bind(org)
+    .bind(&cfg.admission.tenant)
+    .bind(PROVIDER)
+    .fetch_one(&mut *conn)
+    .await?)
 }
 /// With `platform_connection: "derived"`, no client adds a Vertex connection: the platform
 /// provides the organization's one connection.

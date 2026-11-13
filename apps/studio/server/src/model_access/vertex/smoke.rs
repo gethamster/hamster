@@ -1095,6 +1095,99 @@ async fn postgres_hosted_binding_refuses_a_selection_the_broker_cannot_serve() -
     outcome
 }
 
+/// Every state of an organization's Vertex rows answers the one sentence that names who can
+/// act. With the hosted binding an administrator can only select the derived connection, so
+/// any state where it is not active needs the operator. Self-hosted, an administrator can
+/// create or select a connection.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_every_vertex_state_names_who_can_act() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_who_can_act", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        let (hosted, standalone) = (hosted(), brokered());
+        let tenant = hosted.admission.tenant.clone();
+        let derived = connections::platform_connection_id(&tenant, org, PROVIDER);
+        let hand = Uuid::new_v4();
+        let (operator, reselect, turn_on) = (
+            Some("platform_connection_not_added"),
+            Some("platform_connection_reselect"),
+            Some("hosted_model_not_turned_on"),
+        );
+        // Each row is (id, state, selected).
+        type Rows<'a> = &'a [(Uuid, &'a str, bool)];
+        let cases: [(&str, &Config, Rows, Option<&str>); 11] = [
+            ("no row", &hosted, &[], None),
+            ("derived active and selected", &hosted, &[(derived, "active", true)], None),
+            (
+                "derived active, another selected",
+                &hosted,
+                &[(derived, "active", false), (hand, "active", true)],
+                reselect,
+            ),
+            ("derived active, none selected", &hosted, &[(derived, "active", false)], turn_on),
+            ("derived revoked, none selected", &hosted, &[(derived, "revoked", false)], operator),
+            (
+                "derived revoked, another selected",
+                &hosted,
+                &[(derived, "revoked", false), (hand, "active", true)],
+                operator,
+            ),
+            ("hand-made only, active and selected", &hosted, &[(hand, "active", true)], operator),
+            ("hand-made only, active, not selected", &hosted, &[(hand, "active", false)], operator),
+            ("hand-made only, pending", &hosted, &[(hand, "pending", false)], operator),
+            (
+                "self-hosted: derived revoked, none selected",
+                &standalone,
+                &[(derived, "revoked", false)],
+                turn_on,
+            ),
+            (
+                "self-hosted: hand-made active, not selected",
+                &standalone,
+                &[(hand, "active", false)],
+                turn_on,
+            ),
+        ];
+        let insert = "INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,is_default) VALUES($1,$2,$3,$4,'platform','Studio Vertex',$5,$6,$7)";
+        for (name, cfg, rows, code) in cases {
+            sqlx::query("DELETE FROM model_connections WHERE org_id=$1")
+                .bind(org)
+                .execute(&pool)
+                .await?;
+            for &(row, row_state, selected) in rows {
+                sqlx::query(insert)
+                    .bind(row).bind(org).bind(&tenant).bind(PROVIDER).bind(row_state)
+                    .bind(cfg.binding.value()?).bind(selected)
+                    .execute(&pool).await?;
+            }
+            match (code, execute(&state, cfg, "budget.policy", &json!({"scope": scope})).await) {
+                (None, Ok(_)) => {
+                    // With no row, the call added the derived connection, selected; it never
+                    // adds one beside an existing Vertex row.
+                    let rows = connection_rows(&pool, org).await?;
+                    assert_eq!(rows.len(), 1, "{name}");
+                    assert_eq!((rows[0].0, rows[0].2), (derived, true), "{name}");
+                }
+                (Some(code), Err(error)) => {
+                    assert_eq!(error.model_refusal_code(), Some(code), "{name}: {error:?}");
+                    super::super::smoke::assert_refused(error, code).await;
+                    assert_eq!(connection_rows(&pool, org).await?.len(), rows.len(), "{name}");
+                }
+                (code, answer) => panic!("{name}: expected {code:?}, got {answer:?}"),
+            }
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
 /// With the hosted binding the platform provides the organization's Vertex connection: the
 /// admin create route and the broker-authenticated enroll route add none, and the first
 /// model call adds the derived one. Without the field, and for other providers, both routes
