@@ -2604,11 +2604,12 @@ async fn grantors_own(pool: PgPool) -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(received["from"]["memberId"], json!(sender.actor_id));
-    // The message names the prefix that reads grantors in its own project from any connection.
-    assert_eq!(
-        received["sentIn"]["path"],
-        json!(format!("projects/{}/", sender.project_id))
-    );
+    // The message names its project by the prefix `read projects` gives it, from its slug.
+    let slug: String = sqlx::query_scalar("SELECT slug FROM projects WHERE id=$1")
+        .bind(sender.project_id)
+        .fetch_one(&state.pool)
+        .await?;
+    assert_eq!(received["sentIn"]["path"], json!(format!("projects/{slug}/")));
     let trusted = crate::team_messages::execute(
         &scoped(&state, &admin),
         &admin,

@@ -551,7 +551,7 @@ async fn list(conn: &mut PgConnection, grant: &Grant, input: List) -> AppResult<
 
 /// One message as the member reads it: who sent it to whom, its words, and each answer.
 async fn summary(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<Value> {
-    let row = sqlx::query(&format!("SELECT t.id,t.sender_id,s.name AS sender,t.body,t.body_sealed,t.key_version,t.reply_to,t.created_at,p.id AS project_id,p.name AS project FROM team_messages t JOIN users s ON s.id=t.sender_id JOIN projects p ON p.id=t.project_id WHERE t.id=$1 AND t.org_id=$2 AND {}", readable("$3")))
+    let row = sqlx::query(&format!("SELECT t.id,t.sender_id,s.name AS sender,t.body,t.body_sealed,t.key_version,t.reply_to,t.created_at,p.id AS project_id,p.name AS project,p.slug AS project_slug FROM team_messages t JOIN users s ON s.id=t.sender_id JOIN projects p ON p.id=t.project_id WHERE t.id=$1 AND t.org_id=$2 AND {}", readable("$3")))
         .bind(id).bind(grant.org_id).bind(grant.actor_id)
         .fetch_optional(&mut *conn).await?.ok_or(AppError::NotFound)?;
     let recipients = sqlx::query("SELECT r.recipient_id,u.name,r.state,r.responded_at FROM team_message_recipients r JOIN users u ON u.id=r.recipient_id WHERE r.message_id=$1 ORDER BY u.name,u.id")
@@ -578,9 +578,10 @@ async fn summary(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<
         "body": body(id, &row)?,
         "replyTo": row.get::<Option<Uuid>, _>("reply_to"),
         "sentAt": row.get::<DateTime<Utc>, _>("created_at"),
-        // `path` reaches the message's project from any connection, as `read projects` gives it.
+        // `path` is the prefix `read projects` names the message's project by, built from its
+        // current slug at each read. It reaches that project only from a connection that covers it.
         "sentIn": {"projectId": row.get::<Uuid, _>("project_id"), "name": row.get::<String, _>("project"),
-                   "path": format!("projects/{}/", row.get::<Uuid, _>("project_id"))},
+                   "path": crate::system_mcp::project_path(&row.get::<String, _>("project_slug"))},
     });
     if let Some(yours) = yours {
         message["yourState"] = json!(yours.get::<String, _>("state"));
