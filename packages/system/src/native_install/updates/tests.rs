@@ -548,6 +548,273 @@ fn historical_complete_receipt_can_stop_adopt_and_add_identity_without_replacing
     let adopted = super::read_receipt(&installation.state, "local")?;
     assert_eq!(adopted.port_offset, Some(1250));
     assert!(adopted.catalog.profile.services.contains_key("identity"));
+    assert!(
+        !adopted.catalog.profile.services["studio"]
+            .environment
+            .contains_key("SYSTEM_PLATFORM_TELEMETRY_STATE_DIR")
+    );
+    Ok(())
+}
+
+#[test]
+fn unselected_studio_keeps_recorded_telemetry_settings_and_nothing_else() -> Result<()> {
+    let installation = installation()?;
+    let root = installation.root.path().canonicalize()?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let identity_port = listener.local_addr()?.port();
+    ensure!(identity_port > 2274, "fixture ephemeral port is too low");
+    drop(listener);
+    let mut catalog = installation.catalog.clone();
+    catalog["completeSystem"] = json!(true);
+    catalog["profile"]["artifacts"]["zitadel"] = catalog["profile"]["artifacts"]["two"].clone();
+    for name in [
+        "postgres",
+        "identity",
+        "studio",
+        "agent",
+        "releases",
+        "signals",
+        "clickstack",
+        "walgit",
+        "rustfs",
+        "clickhouse",
+    ] {
+        catalog["profile"]["services"][name] = catalog["profile"]["services"]["two"].clone();
+        catalog["order"].as_array_mut().unwrap().push(json!(name));
+    }
+    catalog["profile"]["services"]["identity"] = json!({"artifact":"zitadel","role":"service","executable":"service","arguments":["--studio-origin","unset","--issuer","unset"],"ports":{"http":identity_port-1250},"stateDirectories":[],"environment":{"TEST_HTTP_PORT":"{port:http}"},"inheritEnvironment":[]});
+    catalog["readiness"]["identity"] = json!({"tcpPort":"http"});
+    catalog["profile"]["services"]["studio"]["environment"] =
+        json!({"STUDIO_PUBLIC_ORIGIN":"http://localhost:18410"});
+    let mut rendered: Catalog = serde_json::from_value(catalog.clone())?;
+    let options = InstallOptions {
+        track: None,
+        scope: "local".into(),
+        state: installation.state.clone(),
+        source: ReleaseSource::Directory(root.join("release")),
+        port_offset: 1250,
+        config: Some(root.join("private.json")),
+    };
+    configure::render(&mut rendered, &options, &installation.state)?;
+    let recorded = "/recorded/platform-telemetry";
+    rendered
+        .profile
+        .services
+        .get_mut("studio")
+        .unwrap()
+        .environment
+        .insert(
+            "SYSTEM_PLATFORM_TELEMETRY_STATE_DIR".into(),
+            recorded.into(),
+        );
+    let receipt_path = installation.state.join("installation.json");
+    let mut receipt: Value = serde_json::from_slice(&fs::read(&receipt_path)?)?;
+    receipt["catalog"] = serde_json::to_value(&rendered)?;
+    super::write_json(&receipt_path, &receipt)?;
+    runtime::start_selected(&rendered, &installation.state, &["studio".into()])?;
+    let candidate = root.join("release/complete-candidate.json");
+    fs::write(&candidate, serde_json::to_vec(&catalog)?)?;
+    let studio_state_dir = |installation: &Installation| -> Result<String> {
+        Ok(super::read_receipt(&installation.state, "local")?
+            .catalog
+            .profile
+            .services["studio"]
+            .environment["SYSTEM_PLATFORM_TELEMETRY_STATE_DIR"]
+            .clone())
+    };
+    let processes = |installation: &Installation| -> Result<Value> {
+        Ok(serde_json::from_slice(&fs::read(
+            installation.state.join("processes.json"),
+        )?)?)
+    };
+
+    // Only some fixture services run, so these assert admission, not overall health.
+    let before = processes(&installation)?;
+    apply(
+        &installation.state,
+        "local",
+        &candidate,
+        &["one".into()],
+        None,
+    )?;
+    assert_eq!(processes(&installation)?["studio"], before["studio"]);
+    assert_eq!(studio_state_dir(&installation)?, recorded);
+
+    apply(
+        &installation.state,
+        "local",
+        &candidate,
+        &["studio".into()],
+        None,
+    )?;
+    assert_ne!(processes(&installation)?["studio"], before["studio"]);
+    assert_eq!(
+        studio_state_dir(&installation)?,
+        installation
+            .state
+            .join("data/platform-telemetry")
+            .display()
+            .to_string()
+    );
+
+    catalog["profile"]["services"]["studio"]["environment"]["STUDIO_SIGNED_CHANGE"] = json!("1");
+    fs::write(&candidate, serde_json::to_vec(&catalog)?)?;
+    let error = apply(
+        &installation.state,
+        "local",
+        &candidate,
+        &["one".into()],
+        None,
+    )
+    .expect_err("a signed Studio change needs Studio selected");
+    assert!(
+        error
+            .to_string()
+            .contains("update changes an unselected native service: studio"),
+        "{error:#}"
+    );
+    Ok(())
+}
+
+/// A complete catalog whose applications manifest names `version`, so rendering it
+/// writes the platform telemetry release label into Studio.
+fn released_catalog(installation: &Installation, version: &str) -> Value {
+    let mut catalog = installation.catalog.clone();
+    catalog["completeSystem"] = json!(true);
+    catalog["profile"]["artifacts"]["zitadel"] = catalog["profile"]["artifacts"]["two"].clone();
+    for name in [
+        "postgres",
+        "identity",
+        "studio",
+        "agent",
+        "releases",
+        "signals",
+        "clickstack",
+        "walgit",
+        "rustfs",
+        "clickhouse",
+    ] {
+        catalog["profile"]["services"][name] = catalog["profile"]["services"]["two"].clone();
+        catalog["order"].as_array_mut().unwrap().push(json!(name));
+    }
+    catalog["profile"]["services"]["postgres"]["ports"] = json!({"http":17432});
+    catalog["profile"]["services"]["identity"]["artifact"] = json!("zitadel");
+    catalog["profile"]["services"]["identity"]["arguments"] =
+        json!(["--studio-origin", "unset", "--issuer", "unset"]);
+    catalog["profile"]["services"]["identity"]["ports"] = json!({"http":2000});
+    catalog["readiness"]["identity"] = json!({"tcpPort":"http"});
+    catalog["applications"] = json!({"studioArtifact":"two","studioPath":"studio","agentArtifact":"two","agentPath":"agent","manifest":{"version":version}});
+    catalog
+}
+
+/// Render `version` through the host path, which skips application bootstrap, and
+/// record it as the installed receipt. Returns the private input.
+fn install_released(installation: &Installation, version: &str) -> Result<std::path::PathBuf> {
+    let root = installation.root.path().canonicalize()?;
+    let input = root.join("host-input.json");
+    super::write_json(
+        &input,
+        &json!({"custom":{"token":"kept"},"host":{"enrollment":"deferred","installation_id":"9cd0eda3-c8d7-4bb4-815b-2d6657b0c8bc","public_origin":"https://tenant.tryhamster.dev"},"_host_artifacts":{"two":root.join("host-artifacts")}}),
+    )?;
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&input, fs::Permissions::from_mode(0o600))?;
+    let mut catalog: Catalog = serde_json::from_value(released_catalog(installation, version))?;
+    let options = InstallOptions {
+        track: None,
+        scope: "local".into(),
+        state: installation.state.clone(),
+        source: ReleaseSource::Directory(root.join("release")),
+        port_offset: 1250,
+        config: Some(input.clone()),
+    };
+    configure::render(&mut catalog, &options, &installation.state)?;
+    let receipt_path = installation.state.join("installation.json");
+    let mut receipt: Value = serde_json::from_slice(&fs::read(&receipt_path)?)?;
+    receipt["catalog"] = serde_json::to_value(&catalog)?;
+    super::write_json(&receipt_path, &receipt)?;
+    Ok(input)
+}
+
+fn release_candidate(installation: &Installation, version: &str) -> Result<std::path::PathBuf> {
+    let candidate = installation
+        .root
+        .path()
+        .canonicalize()?
+        .join(format!("release/candidate-{version}.json"));
+    fs::write(
+        &candidate,
+        serde_json::to_vec(&released_catalog(installation, version))?,
+    )?;
+    Ok(candidate)
+}
+
+fn studio_telemetry_release(installation: &Installation) -> Result<Option<String>> {
+    Ok(super::read_receipt(&installation.state, "local")?
+        .catalog
+        .profile
+        .services["studio"]
+        .environment
+        .get("SYSTEM_PLATFORM_TELEMETRY_RELEASE")
+        .cloned())
+}
+
+#[test]
+fn newer_release_without_studio_keeps_studio_release_label() -> Result<()> {
+    let installation = installation()?;
+    let input = install_released(&installation, "r1")?;
+    assert_eq!(
+        studio_telemetry_release(&installation)?.as_deref(),
+        Some("r1")
+    );
+    let newer = release_candidate(&installation, "r2")?;
+    apply(
+        &installation.state,
+        "local",
+        &newer,
+        &["one".into()],
+        Some(&input),
+    )?;
+    assert_eq!(
+        studio_telemetry_release(&installation)?.as_deref(),
+        Some("r1")
+    );
+    Ok(())
+}
+
+#[test]
+fn update_and_rollback_of_a_receipt_from_before_telemetry_leave_studio_running() -> Result<()> {
+    let installation = installation()?;
+    let input = install_released(&installation, "r1")?;
+    // A receipt rendered before the telemetry settings existed records none of them.
+    let receipt_path = installation.state.join("installation.json");
+    let mut receipt: Value = serde_json::from_slice(&fs::read(&receipt_path)?)?;
+    receipt["catalog"]["profile"]["services"]["studio"]["environment"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|key, _| !key.starts_with("SYSTEM_PLATFORM_TELEMETRY_"));
+    super::write_json(&receipt_path, &receipt)?;
+    let newer = release_candidate(&installation, "r2")?;
+    let update = apply(
+        &installation.state,
+        "local",
+        &newer,
+        &["one".into()],
+        Some(&input),
+    );
+    // The engine's restore applies the prior catalog with the same service selection.
+    let prior = release_candidate(&installation, "r1")?;
+    let rollback = apply(
+        &installation.state,
+        "local",
+        &prior,
+        &["one".into()],
+        Some(&input),
+    );
+    assert!(
+        update.is_ok() && rollback.is_ok(),
+        "update: {update:?}\nrollback: {rollback:?}"
+    );
+    assert_eq!(studio_telemetry_release(&installation)?, None);
     Ok(())
 }
 
