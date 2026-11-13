@@ -218,12 +218,24 @@ model turned on. Ask your Supabuild administrator to turn one on."
 Both use this procedure, and only this one. On a hosted instance, first make sure
 the broker's entry names the derived id, because the next call uses it.
 
-Run the read and both deletes in one transaction. `<org>` is the organization's
-UUID, and `<tenant>` is the binding's `tenant_id`. The read lists exactly the rows
-the deletes remove, with the number of permits each connection holds:
+Run the lock, the read and both deletes in one transaction. `<org>` is the
+organization's UUID, and `<tenant>` is the binding's `tenant_id`.
+
+The first statement locks the connection rows the deletes will remove. A permit
+refers to its connection by a foreign key, so a new permit for one of those rows
+waits until the transaction ends and is then refused, because its connection is
+gone. A model call that selects one of those rows waits the same way. The lock
+also waits for any call already writing a permit for them, so the read that
+follows counts every permit.
+
+The read lists exactly the rows the deletes remove, with the number of permits
+each connection holds:
 
 ```sql
 BEGIN;
+SELECT id FROM model_connections
+ WHERE org_id = '<org>' AND tenant_id = '<tenant>' AND provider = 'google.vertex.chat'
+   FOR UPDATE;
 SELECT o.name, o.slug, c.tenant_id, c.id, c.provider, c.ownership, c.state,
        c.is_default,
        (SELECT count(*) FROM model_call_permits p
@@ -242,7 +254,7 @@ Go on only if the read shows all of this:
   no row with the derived id unless that derived row is the revoked one.
 
 If it shows anything else, or no row, run `ROLLBACK;` and stop. Otherwise delete
-and commit:
+and commit. The deletes then remove exactly what the read showed:
 
 ```sql
 DELETE FROM model_call_permits
@@ -255,7 +267,10 @@ DELETE FROM model_connections
 COMMIT;
 ```
 
-These statements, the read included, are tested as written:
+If any statement fails, PostgreSQL aborts the transaction and nothing is deleted:
+run `ROLLBACK;` and start again from `BEGIN;`.
+
+These statements, the lock and the read included, are tested as written:
 `postgres_operator_replacement_yields_the_derived_connection` in
 `apps/studio/server/src/model_access/vertex/smoke.rs`.
 

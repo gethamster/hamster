@@ -497,12 +497,15 @@ fn statements(block: &str) -> impl Iterator<Item = &str> {
 
 /// The operator replacement in docs/native-vertex-models.md, run as written, on an
 /// organization whose selected Vertex row has a random id and a permit (a connection
-/// enrolled by hand): the read shows exactly that row and its permit count, the deletes
-/// remove it, and the next call adds the derived connection, which the confirmation shows.
+/// enrolled by hand). Beside it: another organization in the same tenant with its own
+/// Vertex row and permit, and a non-Vertex row in the same organization. The read shows
+/// exactly the hand-made row and its permit; a permit written for it after the read waits
+/// on the lock and is refused; the deletes remove exactly what the read showed and nothing
+/// beside it; the next call adds the derived connection, which the confirmation shows.
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_operator_replacement_yields_the_derived_connection() -> anyhow::Result<()> {
-    let scratch = studio_db::test_util::TestSchema::create("vertex_replacement", 4).await?;
+    let scratch = studio_db::test_util::TestSchema::create("vertex_replacement", 8).await?;
     let pool = scratch.pool();
     let outcome = async {
         let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
@@ -512,14 +515,36 @@ async fn postgres_operator_replacement_yields_the_derived_connection() -> anyhow
         let tenant = cfg.admission.tenant.clone();
         let derived = connections::platform_connection_id(&tenant, org, PROVIDER);
         let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        let insert = "INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,is_default) VALUES($1,$2,$3,$4,'platform','Studio Vertex','active',$5,true)";
         // An earlier installation's row: the same binding under a random id, selected.
         let hand = Uuid::new_v4();
-        sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,is_default) VALUES($1,$2,$3,$4,'platform','Studio Vertex','active',$5,true)")
+        sqlx::query(insert)
             .bind(hand).bind(org).bind(&tenant).bind(PROVIDER).bind(cfg.binding.value()?)
             .execute(&pool).await?;
         let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
         assert_eq!(permit["connectionId"], json!(hand));
         lapse_unclaimed_permits(&pool).await?;
+        let call = id(&permit, "callId")?;
+        // A copy of that permit, for another organization and connection.
+        let copy = "INSERT INTO model_call_permits SELECT (jsonb_populate_record(NULL::model_call_permits, to_jsonb(p) || jsonb_build_object('org_id', $2::uuid, 'connection_id', $3::uuid, 'call_id', gen_random_uuid(), 'permit_hash', md5(random()::text) || md5(random()::text)))).* FROM model_call_permits p WHERE p.call_id = $1";
+
+        // Beside it: a neighbouring organization's Vertex row with a permit, and a
+        // non-Vertex row of this organization.
+        let neighbour = Uuid::new_v4();
+        sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Neighbour',$2)")
+            .bind(neighbour)
+            .bind(format!("neighbour-{}", neighbour.simple()))
+            .execute(&pool)
+            .await?;
+        let neighbours_row = Uuid::new_v4();
+        sqlx::query(insert)
+            .bind(neighbours_row).bind(neighbour).bind(&tenant).bind(PROVIDER).bind(cfg.binding.value()?)
+            .execute(&pool).await?;
+        sqlx::query(copy).bind(call).bind(neighbour).bind(neighbours_row).execute(&pool).await?;
+        let bystander = Uuid::new_v4();
+        sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state) VALUES($1,$2,$3,'openai.responses','platform','OpenAI','pending')")
+            .bind(bystander).bind(org).bind(&tenant)
+            .execute(&pool).await?;
         let permits = "SELECT count(*) FROM model_call_permits WHERE org_id=$1";
         let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
         assert_eq!(held, 1);
@@ -565,12 +590,59 @@ async fn postgres_operator_replacement_yields_the_derived_connection() -> anyhow
                 true,
                 1
             )],
-            "the read shows the hand-made row and its permit"
+            "the read shows exactly the hand-made row and its permit"
         );
+
+        // A permit for the hand-made row, written after the read: it waits on the lock.
+        let late = tokio::spawn({
+            let pool = pool.clone();
+            async move {
+                sqlx::query(copy)
+                    .bind(call)
+                    .bind(org)
+                    .bind(hand)
+                    .execute(&pool)
+                    .await
+            }
+        });
+        let mut waiting = 0;
+        for _ in 0..200 {
+            waiting = sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'INSERT INTO model_call_permits%'",
+            )
+            .fetch_one(&pool)
+            .await?;
+            if waiting == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(waiting, 1, "the late permit waits on the locked connection");
+
         for statement in statements(&delete) {
             sqlx::raw_sql(statement).execute(&mut *conn).await?;
         }
         drop(conn);
+        match late.await? {
+            Err(sqlx::Error::Database(error)) => {
+                assert_eq!(error.code().as_deref(), Some("23503"), "{error}")
+            }
+            other => panic!("the late permit is refused: {other:?}"),
+        }
+        let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
+        assert_eq!(held, 0, "exactly what the read showed is gone");
+        let kept: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM model_connections WHERE id = ANY($1) ORDER BY id",
+        )
+        .bind(vec![neighbours_row, bystander])
+        .fetch_all(&pool)
+        .await?;
+        let mut expected = vec![neighbours_row, bystander];
+        expected.sort();
+        assert_eq!(kept, expected, "nothing beside the read is deleted");
+        let neighbours_permits: i64 =
+            sqlx::query_scalar(permits).bind(neighbour).fetch_one(&pool).await?;
+        assert_eq!(neighbours_permits, 1);
 
         let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
         assert_eq!(permit["connectionId"], json!(derived));
