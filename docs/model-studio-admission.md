@@ -118,6 +118,26 @@ A customer-owned connection spends the organization's own provider account, so i
 is usable only while its recorded administrator still administers the
 organization, and never without one.
 
+These rules hold in every profile, self-hosted included:
+
+- **Rows added at the first call.** With a Vertex binding, the connection Studio
+  adds at an organization's first model call has the derived version 5 id and no
+  `authorized_by`. It is added even when the organization has no administrator.
+- **Platform rows.** Use never rechecks a recorded administrator, whether Studio
+  added the row, an operator enrolled it or an administrator created or selected
+  it. Customer rows still require their recorded administrator, and a refused use
+  logs `check="connection has no authorizer"` when none is recorded.
+- **New ids.** The create route refuses an `operationId` that is not a random
+  (version 4) UUID with HTTP 400: "The operation ID must be a random (version 4)
+  UUID. Generate a new one and send the request again." Enroll refuses a new
+  connection whose id is not version 4. Existing rows of any version keep working
+  for listing, selection, revocation, reservation, an exact enroll replay and the
+  self-hosted broker sync.
+- **An occupied derived id.** If another row holds the derived id or the
+  organization's selected Vertex connection, Studio logs one error line and
+  refuses with HTTP 409: "Studio can’t add this organization’s AI model
+  connection. Ask your instance operator."
+
 A separate broker-authenticated `POST /internal/models/connections/enroll`
 attests a broker-owned verified connection binding:
 

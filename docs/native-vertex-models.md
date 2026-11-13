@@ -77,9 +77,9 @@ entry names depends on the profile:
 An organization that already has a platform Vertex row keeps it, whatever its id.
 Self-hosted installations can have such a row from before this rule; their sync
 publishes it, so it keeps working. A hosted instance whose connection was enrolled
-by hand earlier needs the one-time operator step documented in oss-sre's
-`model-broker` README. Hosted production instances have none: their blueprint
-never set this mode before.
+by hand earlier moves to the derived id through the operator procedure in
+[Replace an organization's Vertex connection](#replace-an-organizations-vertex-connection).
+Hosted production instances have none: their blueprint never set this mode before.
 
 The `STUDIO_MODEL_*` hosted mode in
 [Studio model admission](model-studio-admission.md#operator-configuration) remains
@@ -115,8 +115,8 @@ the provider keeps it, and a database that lost the row adds the same id again o
 the next call. A connection an administrator revoked stays revoked. On a hosted
 instance that cannot be undone from the product: the broker's entry names only
 the derived id, and Studio never re-adds it while the revoked row exists. An
-operator restores it by deleting that organization's revoked row and the permits
-that reference it from Studio's database; the next call adds it again.
+operator restores it with the procedure in
+[Replace an organization's Vertex connection](#replace-an-organizations-vertex-connection).
 
 An administrator can also manage the connection through the retained authenticated
 organization-admin admission API. These operations manage the configured VM
@@ -149,6 +149,64 @@ fabricated credential, OAuth-exchange or inference evidence when creating it.
 Deployment qualification separately proves a real metadata-principal lookup and
 Vertex inference, and a normal Agent conversation proves the composed path.
 Runtime credential failures remain real failures and do not authorize a fallback.
+
+## Replace an organization's Vertex connection
+
+Studio adds the derived connection only while the organization has no Vertex
+connection row at all, in any state. It never replaces or reactivates an existing
+row, so a revocation stays final in the product. Two cases need an operator:
+
+- a hosted instance whose connection was enrolled by hand with another id;
+- an organization whose administrator revoked its platform connection.
+
+Both use this procedure, and only this one. On a hosted instance, first make sure
+the broker's entry names the derived id, because the next call uses it.
+
+Run both deletes in one transaction. `<org>` is the organization's UUID, and
+`<tenant>` is the binding's `tenant_id`:
+
+```sql
+BEGIN;
+DELETE FROM model_call_permits
+ WHERE org_id = '<org>'
+   AND connection_id IN (SELECT id FROM model_connections
+                          WHERE org_id = '<org>' AND tenant_id = '<tenant>'
+                            AND provider = 'google.vertex.chat');
+DELETE FROM model_connections
+ WHERE org_id = '<org>' AND tenant_id = '<tenant>' AND provider = 'google.vertex.chat';
+COMMIT;
+```
+
+The permits go first. `model_call_permits` refers to the connection through
+`(org_id, connection_id)` with no delete action, so PostgreSQL refuses to delete
+a connection that still has permits. No other table refers to a model connection.
+Delete every Vertex row of the organization and tenant, not only the selected one,
+because Studio adds nothing while any of them exists.
+
+The deletion loses the record of every hosted model call made on those
+connections. Each permit is one call: its reservation, the broker's claim, the
+measured input, and the completion with its output bytes. The conversation
+(interactive) and organization (aggregate) budget windows count calls and bytes
+from these rows. Deleting them removes those calls from the current windows, so
+the organization can make that many more calls before the windows end. Calls
+through a Settings provider (`provider_model_calls`) are not affected. A call
+still running on a deleted connection fails when the broker next reports it, so
+run the procedure while the organization has no model call running.
+
+The organization's next model call adds the derived connection. Confirm it:
+
+```sql
+SELECT id, revision, ownership, state, is_default, authorized_by
+  FROM model_connections
+ WHERE org_id = '<org>' AND tenant_id = '<tenant>' AND provider = 'google.vertex.chat';
+```
+
+Expect exactly one row: the derived id, revision `1`, `platform`, `active`,
+`is_default` true and no `authorized_by`.
+
+Change nothing else by hand. Do not unset `is_default`, change `state` or rewrite
+an id: while any Vertex row exists, Studio adds nothing, and every model call of
+the organization is refused.
 
 ## Reserve and settle calls
 
