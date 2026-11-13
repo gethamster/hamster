@@ -323,10 +323,15 @@ async fn run(
             .filter(|preference| preference.enabled)
         {
             close_windows(&mut connection).await?;
-            if Instant::now() >= retry
-                && !send(&mut connection, settings, client, preference, &mut enrolled).await?
-            {
-                retry = Instant::now() + RETRY_DELAY;
+            if Instant::now() >= retry {
+                retry = Instant::now()
+                    + match send(&mut connection, settings, client, preference, &mut enrolled)
+                        .await?
+                    {
+                        Sent::Delivered => Duration::ZERO,
+                        Sent::NothingDue => until_next_minute(Utc::now().timestamp()),
+                        Sent::Refused => RETRY_DELAY,
+                    };
             }
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -378,13 +383,33 @@ async fn close_windows(connection: &mut PgConnection) -> Result<()> {
             .window(now);
     }
     persistence::flush(connection).await?;
-    sqlx::query(
-        "DELETE FROM platform_telemetry_windows WHERE window_start < $1 - interval '24 hours'",
-    )
-    .bind(now)
-    .execute(connection)
-    .await?;
+    // A window passes the retention limit only when a minute starts.
+    if needs_release {
+        sqlx::query(
+            "DELETE FROM platform_telemetry_windows WHERE window_start < $1 - interval '24 hours'",
+        )
+        .bind(now)
+        .execute(connection)
+        .await?;
+    }
     Ok(())
+}
+
+/// What one attempt to deliver a completed window did.
+enum Sent {
+    /// A window was delivered, or another replica is delivering: look again at once.
+    Delivered,
+    /// No completed window waits. One completes only when a minute ends, so the
+    /// search, which reads every retained window, need not run before then. Run each
+    /// second, it was the largest load on an idle instance's database.
+    NothingDue,
+    /// The collector or the settings refused: wait `RETRY_DELAY`.
+    Refused,
+}
+
+/// From `now` (Unix seconds) to the start of the next minute, when a window can complete.
+fn until_next_minute(now: i64) -> Duration {
+    Duration::from_secs(60 - now.rem_euclid(60) as u64)
 }
 
 async fn send(
@@ -393,7 +418,7 @@ async fn send(
     client: &Client,
     preference: &Preference,
     enrolled: &mut bool,
-) -> Result<bool> {
+) -> Result<Sent> {
     use sqlx::Acquire;
     persistence::prepare(connection).await?;
     let mut transaction = connection.begin().await?;
@@ -403,20 +428,20 @@ async fn send(
     .fetch_one(&mut *transaction)
     .await?;
     if !owner {
-        return Ok(true);
+        return Ok(Sent::Delivered);
     }
     let Some((start, stored)) = sqlx::query_as::<_, (DateTime<Utc>, serde_json::Value)>(
         "SELECT window_start,summary FROM platform_telemetry_windows WHERE window_start < date_trunc('minute',now()) AND NOT summary ? 'sources' AND NOT summary @> '{\"delivered\":true}'::jsonb ORDER BY window_start LIMIT 1 FOR UPDATE"
-    ).fetch_optional(&mut *transaction).await? else { return Ok(true) };
+    ).fetch_optional(&mut *transaction).await? else { return Ok(Sent::NothingDue) };
     let Some(summary) = persistence::seal(&stored)? else {
-        return Ok(true);
+        return Ok(Sent::Refused);
     };
     let envelope = stored.get("sources").is_some() || stored.get("sealed").is_some();
     if &settings.preference()? != preference {
-        return Ok(false);
+        return Ok(Sent::Refused);
     }
     let Some(key) = settings.key()? else {
-        return Ok(false);
+        return Ok(Sent::Refused);
     };
     if settings.managed_key.is_none() && !*enrolled {
         let response = client
@@ -425,12 +450,12 @@ async fn send(
             .send()
             .await;
         if !response.is_ok_and(|response| response.status().is_success()) {
-            return Ok(false);
+            return Ok(Sent::Refused);
         }
         *enrolled = true;
     }
     if &settings.preference()? != preference {
-        return Ok(false);
+        return Ok(Sent::Refused);
     }
     let Ok(response) = client
         .post(format!("{}/v1/metrics", settings.origin))
@@ -439,7 +464,7 @@ async fn send(
         .send()
         .await
     else {
-        return Ok(false);
+        return Ok(Sent::Refused);
     };
     match response.status() {
         status if status.is_success() => {}
@@ -450,13 +475,13 @@ async fn send(
             tracing::warn!(
                 "Platform telemetry rejected a completed window; retained for reconciliation"
             );
-            return Ok(false);
+            return Ok(Sent::Refused);
         }
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
             *enrolled = false;
-            return Ok(false);
+            return Ok(Sent::Refused);
         }
-        _ => return Ok(false),
+        _ => return Ok(Sent::Refused),
     }
     if envelope {
         sqlx::query("UPDATE platform_telemetry_windows SET summary=$2 WHERE window_start=$1")
@@ -471,7 +496,7 @@ async fn send(
             .await?;
     }
     transaction.commit().await?;
-    Ok(true)
+    Ok(Sent::Delivered)
 }
 
 #[cfg(test)]

@@ -57,6 +57,19 @@ pub(super) trait Observed: Serialize + DeserializeOwned {
         Self::changes(previous, now)
     }
     fn payload(change: &str, status: &Value) -> Value;
+    /// The events to send: each change with the ID of the source change it is about (empty
+    /// when it is about the thread or its one change) and its payload.
+    fn events(
+        previous: Option<&Self>,
+        now: &Self,
+        status: &Value,
+        since: DateTime<Utc>,
+    ) -> Vec<(&'static str, String, Value)> {
+        Self::recent_changes(previous, now, status, since)
+            .into_iter()
+            .map(|change| (change, String::new(), Self::payload(change, status)))
+            .collect()
+    }
 }
 
 impl Observed for InvocationKey {
@@ -88,6 +101,31 @@ impl Observed for ThreadKey {
     }
     fn payload(change: &str, status: &Value) -> Value {
         thread_payload(change, status)
+    }
+    fn events(
+        previous: Option<&Self>,
+        now: &Self,
+        status: &Value,
+        since: DateTime<Utc>,
+    ) -> Vec<(&'static str, String, Value)> {
+        let mut events: Vec<_> = Self::recent_changes(previous, now, status, since)
+            .into_iter()
+            .map(|change| (change, String::new(), thread_payload(change, status)))
+            .collect();
+        // Each change of a thread that spans several repositories is the thread's change in
+        // the payload of its own event.
+        for (change, id) in ThreadKey::moved_changes(previous, now) {
+            let mut of_change = status.clone();
+            of_change["sourceChange"] = status["sourceChanges"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|c| c["id"] == id.as_str())
+                .cloned()
+                .unwrap_or(Value::Null);
+            events.push((change, id, thread_payload(change, &of_change)));
+        }
+        events
     }
 }
 
@@ -504,9 +542,17 @@ pub(super) async fn observe<K: Observed>(
             continue;
         };
         let previous: Option<K> = previous.and_then(|p| serde_json::from_str(&p).ok());
-        for change in K::recent_changes(previous.as_ref(), &observed, &status, since) {
-            let id = event_id(&subscription.id, resource, revision, change);
-            let mut data = K::payload(change, &status);
+        for (change, of, mut data) in K::events(previous.as_ref(), &observed, &status, since) {
+            let id = if of.is_empty() {
+                event_id(&subscription.id, resource, revision, change)
+            } else {
+                event_id(
+                    &subscription.id,
+                    resource,
+                    revision,
+                    &format!("{change}:{of}"),
+                )
+            };
             // Every path in the payload is relative to this project: `project.path` goes
             // before it, except in the connection's home project, where no prefix is needed.
             data["project"] = scope.project.clone();
@@ -649,14 +695,23 @@ fn paged(changed: Vec<store::Changed>, now: DateTime<Utc>) -> (Vec<Changed>, Dat
 /// A thread's observed key with the change (`source`) of the key it last recorded, or none
 /// when nothing was recorded: for a thread whose change couldn't be read this time.
 pub(super) fn with_last_source(mut key: Value, last: Option<String>) -> Value {
+    let last = last.and_then(|last| serde_json::from_str::<Value>(&last).ok());
     let source = last
-        .and_then(|last| serde_json::from_str::<Value>(&last).ok())
+        .as_ref()
         .map(|last| last["source"].clone())
         .filter(Value::is_string);
+    let sources = last
+        .as_ref()
+        .map(|last| last["sources"].clone())
+        .filter(Value::is_object);
     if let Some(key) = key.as_object_mut() {
         match source {
             Some(source) => key.insert("source".into(), source),
             None => key.remove("source"),
+        };
+        match sources {
+            Some(sources) => key.insert("sources".into(), sources),
+            None => key.remove("sources"),
         };
     }
     key
