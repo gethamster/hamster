@@ -59,9 +59,10 @@ impl LanguageModel for FixtureModel {
         Box::pin(async move { Ok(Box::pin(futures::stream::iter(parts)) as ModelStream) })
     }
 }
-struct Env(Vec<(&'static str, Option<std::ffi::OsString>)>);
+/// Sets process environment for one test and restores the previous values when dropped.
+pub(crate) struct Env(Vec<(&'static str, Option<std::ffi::OsString>)>);
 impl Env {
-    fn set(values: &[(&'static str, String)]) -> Self {
+    pub(crate) fn set(values: &[(&'static str, String)]) -> Self {
         let previous = values
             .iter()
             .map(|(key, value)| {

@@ -34,13 +34,31 @@ impl CapabilityError {
             && self.code.as_deref() == Some(wait::UNREACHED_CODE)
     }
 
+    /// Studio's code for a refusal a person can act on, when it is one of
+    /// [`ADMISSION_REASONS`] on an admission call. Any other refusal has no reason.
     pub(crate) fn admission_reason(&self) -> Option<&str> {
+        let code = self.code.as_deref()?;
         (matches!(self.capability.as_str(), "budget.policy" | "budget.reserve")
             && self.status == reqwest::StatusCode::CONFLICT
-            && self.code.as_deref() == Some("hosted_model_not_enrolled"))
-        .then_some("hosted_model_not_enrolled")
+            && ADMISSION_REASONS.contains(&code))
+        .then_some(code)
     }
 }
+
+/// The codes of Studio's model refusals a person can act on (Studio's
+/// `AppError::model_refusal_code`). Only these reach the person, as their sentence in the
+/// web app; every other refusal reads as the agent's own fixed sentence.
+pub(crate) const ADMISSION_REASONS: &[&str] = &[
+    "hosted_model_not_enrolled",
+    "hosted_model_not_turned_on",
+    "platform_connection_not_added",
+    "platform_connection_reselect",
+    "provider_not_supported_on_hosted_transport",
+    "hosted_provider_transport_not_configured",
+    "installation_model_budget_used",
+    "conversation_model_budget_used",
+    "instance_model_budget_used",
+];
 
 /// This listener's immutable package affinity, never an organization-default or model choice.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -447,18 +465,7 @@ impl StudioClient {
             .json(&json!({"capability":capability,"arguments":arguments}))
             .send()
             .await?;
-        let status = response.status();
-        let result: Value = response.json().await?;
-        if status == reqwest::StatusCode::CONFLICT
-            && matches!(capability, "budget.policy" | "budget.reserve")
-            && result.get("code").and_then(Value::as_str) == Some("hosted_model_not_enrolled")
-        {
-            return Err(capability_error(capability, status, Some(&result)).into());
-        }
-        anyhow::ensure!(
-            status.is_success(),
-            "Studio broker denied or unavailable ({status}); reconcile the original event identity"
-        );
+        let result = capability_response(capability, response).await?;
         owner.require_broker_result(capability, &result)?;
         Ok(result)
     }
@@ -614,6 +621,15 @@ impl StudioClient {
         }
     }
 
+    /// A test client that calls the Studio at `base` over the conversation operations route.
+    #[cfg(test)]
+    pub(crate) fn for_tests_at(base: &str) -> Self {
+        Self {
+            base: base.parse().unwrap(),
+            ..Self::for_tests()
+        }
+    }
+
     pub async fn context(&self) -> anyhow::Result<ExecutionContext> {
         Ok(serde_json::from_value(
             self.execute("context", json!({})).await?,
@@ -703,17 +719,11 @@ impl StudioClient {
             .json(&json!({"capability":capability,"arguments":arguments}))
             .send()
             .await?;
-        let status = response.status();
         tracing::info!(target: "system_timing", phase="studio_headers", %call_id,
             session_id=%self.session, turn_id=self.turn.as_deref().unwrap_or(""),
             conversation_id=%self.conversation, capability,
-            elapsed_ms=started.elapsed().as_secs_f64()*1000.0, status=status.as_u16());
-        let bytes = response.bytes().await?;
-        anyhow::ensure!(
-            bytes.len() <= 2 * 1024 * 1024,
-            "Capability response exceeded context limit"
-        );
-        capability_result(capability, status, &bytes)
+            elapsed_ms=started.elapsed().as_secs_f64()*1000.0, status=response.status().as_u16());
+        capability_response(capability, response).await
     }
 }
 
@@ -742,6 +752,20 @@ fn waiting(capability: &str, error: anyhow::Error) -> Failed<anyhow::Error> {
         tracing::warn!(capability, error = %format!("{error:#}"), "Studio call not received; waiting for Studio");
     }
     Failed { reach, error }
+}
+
+/// Studio's answer to a capability call, read within the context limit, by either transport.
+async fn capability_response(
+    capability: &str,
+    response: reqwest::Response,
+) -> anyhow::Result<Value> {
+    let status = response.status();
+    let bytes = response.bytes().await?;
+    anyhow::ensure!(
+        bytes.len() <= 2 * 1024 * 1024,
+        "Capability response exceeded context limit"
+    );
+    capability_result(capability, status, &bytes)
 }
 
 /// A refusal keeps its status even without a JSON body: the sandbox relay answers a

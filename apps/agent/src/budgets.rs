@@ -144,21 +144,10 @@ struct Policy {
 pub(crate) fn error(value: impl std::fmt::Display) -> ModelError {
     ModelError::other(value.to_string())
 }
-/// Studio writes its budget refusals (4xx) for the person, so they reach the person as
-/// written. Anything else keeps its full text for the log and the harness.
+/// A Studio refusal reaches the person only by its code ([`admission_refusal`]). Anything
+/// else keeps its full text for the log and the harness; no web surface shows it.
 fn studio_error(value: anyhow::Error) -> ModelError {
-    if let Some(refused) = admission_refusal(&value) {
-        return refused;
-    }
-    match value.downcast_ref::<crate::client::CapabilityError>() {
-        Some(refused)
-            if refused.status.is_client_error()
-                && refused.status != reqwest::StatusCode::FORBIDDEN =>
-        {
-            error(&refused.message)
-        }
-        _ => error(value),
-    }
+    admission_refusal(&value).unwrap_or_else(|| error(value))
 }
 
 pub(crate) fn admission_refusal(value: &anyhow::Error) -> Option<ModelError> {
@@ -259,7 +248,7 @@ pub(crate) async fn execute(capability: &str, args: Value) -> anyhow::Result<Val
     };
     execute_bound(client.as_ref(), capability, args).await
 }
-async fn execute_bound(
+pub(crate) async fn execute_bound(
     client: Option<&StudioClient>,
     capability: &str,
     args: Value,
@@ -1092,4 +1081,4 @@ mod tests {
 
 #[cfg(test)]
 #[path = "budgets/smoke.rs"]
-mod smoke;
+pub(crate) mod smoke;
