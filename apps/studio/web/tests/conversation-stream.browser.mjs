@@ -1,6 +1,7 @@
 // Real HTTP response bodies stay open after a reply, as the live agent stream does.
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium, webkit } from 'playwright';
 import { createServer } from 'vite';
@@ -292,6 +293,34 @@ try {
     await consumed(fixture, event('turn.started', 'new-valid-turn'));
     await assertOwnMark(true, 'A genuinely new turn may work after a terminal turn.');
     assert.equal(await failedTurn.count(), 0, 'The next turn clears the failed-turn row');
+  }
+
+  // A failed model call reads through the one map from Studio's code to its sentence. The coded
+  // event is the one the agent emits for Studio's coded 409 (`fixtures/failed-turns.json`,
+  // checked against the agent's real output in `model_broker`'s end-to-end test). An agent from
+  // before agent-harness level 2 sends Studio's sentence as the message instead, which shows only
+  // when it is exactly one of Studio's sentences. Without either Chief shows its fixed line; the
+  // agent's message (here a provider's upstream text) is nowhere on the page.
+  {
+    const { coded, upstream } = JSON.parse(await readFile(new URL('./fixtures/failed-turns.json', import.meta.url), 'utf8'));
+    const { sentences, earlierSentences } = JSON.parse(await readFile(new URL('../src/model-refusals.json', import.meta.url), 'utf8'));
+    const failedTurn = page.getByRole('log', { name: 'Conversation', exact: true }).locator('p.failed-turn[role="alert"]');
+    for (const [name, data, shown] of [
+      ['chief-coded-refusal', { ...coded.data, message: upstream }, sentences[coded.data.details.personFacingReason]],
+      ['chief-earlier-agent', { code: 'MODEL_CALL_FAILED', message: earlierSentences[0] }, earlierSentences[0]],
+      ['chief-uncoded-failure', { code: 'MODEL_CALL_FAILED', message: upstream }, 'Chief couldn’t get a response from the selected model. Try again.'],
+    ]) {
+      const fixture = await freshOwnScenario();
+      await consumed(fixture, event('turn.started', `${name}-turn`));
+      await consumed(fixture, event(coded.type, `${name}-turn`, data));
+      assert.equal(await failedTurn.filter({ hasText: shown }).count(), 1, `${name}: the failed-turn row shows ${shown}`);
+      assert.equal(await page.getByText(upstream).count(), 0, `${name}: the upstream text is nowhere on the page`);
+      assert.equal((await page.locator('body').innerText()).includes('org-7f3a'), false, `${name}: no part of the upstream text shows`);
+      assert.equal(await composerAlerts(), 0, `${name}: nothing in the composer's error slot`);
+      await themed(name);
+      await consumed(fixture, event('turn.started', `${name}-next`));
+      assert.equal(await failedTurn.count(), 0, `${name}: the next turn clears the row`);
+    }
   }
 
   for (const source of ['stream', 'snapshot']) for (const status of [401, 403, 404]) {

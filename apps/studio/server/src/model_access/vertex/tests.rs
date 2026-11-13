@@ -138,9 +138,9 @@ fn platform_connection_accepts_only_derived() {
     };
     assert_eq!(message, "Invalid native Vertex binding.");
 }
-/// The interlock: the binding struct of a Studio from before `platform_connection` (tenant
-/// and binding only, `deny_unknown_fields`, as on origin/main) refuses a binding that sets the
-/// field, so that server stops at start instead of adding a connection under another id.
+/// The interlock: the binding struct as it was before `platform_connection` was added
+/// (tenant and binding only, `deny_unknown_fields`) refuses a binding that sets the field,
+/// so a Studio from before it stops at start instead of adding a connection under another id.
 #[test]
 fn a_server_without_the_field_refuses_the_hosted_binding() {
     #[derive(serde::Deserialize)]

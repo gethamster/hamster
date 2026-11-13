@@ -31,6 +31,7 @@
     "test:releases-workspace": "node tests/releases-workspace.browser.mjs",
     "test:provider-signin": "node tests/provider-signin.browser.mjs",
     "test:thread-list": "node tests/thread-list.browser.mjs",
+    "test:thread-create-retry": "node tests/thread-create-retry.browser.mjs",
     "test:thread-activity": "node tests/thread-activity.browser.mjs",
     "test:thread-activity-list": "node tests/thread-activity-list.browser.mjs",
     "test:thread-activity-chief": "node tests/thread-activity-chief.browser.mjs",

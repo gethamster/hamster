@@ -32,6 +32,21 @@ pub(crate) fn config() -> config::Config {
 pub(crate) async fn body(r: axum::response::Response) -> Value {
     serde_json::from_slice(&to_bytes(r.into_body(), 1_048_576).await.unwrap()).unwrap()
 }
+/// A model refusal a person can act on: 409 with its code, its `retryable` and its own
+/// sentence. `model_refusals_answer_their_code_and_sentence` pins each sentence.
+pub(crate) async fn assert_refused(error: AppError, code: &str) {
+    let refusal = ModelRefusal::from_code(code).expect("a refusal code");
+    assert!(
+        matches!(error, AppError::ModelRefusal(found) if found == refusal),
+        "{error:?}"
+    );
+    let response = axum::response::IntoResponse::into_response(error);
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        body(response).await,
+        json!({"error":refusal.sentence(),"code":code,"retryable":refusal.retryable()})
+    );
+}
 pub(crate) async fn http(
     app: &Router,
     path: &str,
@@ -168,29 +183,28 @@ async fn postgres_google_broker_first_reservation_without_connection() -> anyhow
         let actor = id(&session["user"], "id")?;
         let org = id(&session["organizations"][0], "id")?;
         let scope = conversation(&state, actor, org).await?;
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM model_connections WHERE org_id=$1")
-            .bind(org)
-            .fetch_one(&pool)
-            .await?;
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM model_connections WHERE org_id=$1")
+                .bind(org)
+                .fetch_one(&pool)
+                .await?;
         assert_eq!(count, 0);
         let mut args = reserve(&scope);
         args["provider"] = json!(vertex::PROVIDER);
         args["modelId"] = json!(vertex::MODEL);
-        let error = permits::reserve(&state, &config(), &args).await.unwrap_err();
-        assert!(matches!(error, AppError::HostedModelNotEnrolled));
-        let response = axum::response::IntoResponse::into_response(error);
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-        let response = body(response).await;
-        assert_eq!(response["code"], "hosted_model_not_enrolled");
-        assert_eq!(response["retryable"], false);
-        assert_eq!(
-            response["error"],
-            "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it."
-        );
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM model_connections WHERE org_id=$1")
-            .bind(org)
-            .fetch_one(&pool)
-            .await?;
+        let error = permits::reserve(&state, &config(), &args)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            AppError::ModelRefusal(ModelRefusal::HostedModelNotEnrolled)
+        ));
+        assert_refused(error, "hosted_model_not_enrolled").await;
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM model_connections WHERE org_id=$1")
+                .bind(org)
+                .fetch_one(&pool)
+                .await?;
         assert_eq!(count, 0);
         anyhow::Ok(())
     }
@@ -199,25 +213,98 @@ async fn postgres_google_broker_first_reservation_without_connection() -> anyhow
     outcome
 }
 
+/// The web app's map (`apps/studio/web/src/model-refusals.json`) is exactly Studio's table:
+/// the same codes, each with Studio's own sentence, and the same earlier sentences.
+#[test]
+fn the_web_map_holds_studios_refusals_exactly() {
+    use std::collections::BTreeMap;
+    let web: Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../web/src/model-refusals.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let sentences: BTreeMap<String, String> =
+        serde_json::from_value(web["sentences"].clone()).unwrap();
+    let studio: BTreeMap<String, String> = ModelRefusal::ALL
+        .iter()
+        .map(|refusal| (refusal.code().into(), refusal.sentence().into()))
+        .collect();
+    assert_eq!(sentences, studio);
+    assert_eq!(
+        web["earlierSentences"],
+        json!(ModelRefusal::EARLIER_SENTENCES)
+    );
+}
+
+/// The one test that states every refusal: its code, its `retryable`, its sentence, in the
+/// table's order. Every other test takes the sentence from the table.
 #[tokio::test]
-async fn hosted_provider_transport_refusals_are_non_retryable_conflicts() {
-    for (error, code, message) in [
+async fn model_refusals_answer_their_code_and_sentence() {
+    use ModelRefusal::*;
+    let pinned = [
         (
-            AppError::ProviderNotSupportedOnHostedTransport,
+            HostedModelNotEnrolled,
+            "hosted_model_not_enrolled",
+            false,
+            "The hosted model isn’t enrolled on this installation. Ask the people who run this Studio installation to enroll it.",
+        ),
+        (
+            ProviderNotSupportedOnHostedTransport,
             "provider_not_supported_on_hosted_transport",
+            false,
             "This installation's hosted model transport does not support the selected provider yet.",
         ),
         (
-            AppError::HostedProviderTransportNotConfigured,
+            HostedProviderTransportNotConfigured,
             "hosted_provider_transport_not_configured",
-            "Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport.",
+            false,
+            "Your provider is connected, but this installation isn’t set up to use personal API keys. Ask the people who run this Studio installation to set that up.",
         ),
-    ] {
-        let response = axum::response::IntoResponse::into_response(error);
-        assert_eq!(response.status(), StatusCode::CONFLICT);
+        (
+            HostedModelNotTurnedOn,
+            "hosted_model_not_turned_on",
+            false,
+            "This organization has no AI model selected. Ask the people who run this Studio installation.",
+        ),
+        (
+            PlatformConnectionNotAdded,
+            "platform_connection_not_added",
+            false,
+            "Studio can’t use this organization’s AI model connection. Ask the people who run this Studio installation.",
+        ),
+        (
+            ConversationModelBudgetUsed,
+            "conversation_model_budget_used",
+            true,
+            "This conversation has used its model allowance for now. Try again later.",
+        ),
+        (
+            InstanceModelBudgetUsed,
+            "instance_model_budget_used",
+            true,
+            "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Studio installation to raise it.",
+        ),
+        (
+            ModelRequestTooLarge,
+            "model_request_too_large",
+            false,
+            "This message and the conversation before it are too large for one model call.",
+        ),
+    ];
+    assert_eq!(
+        pinned.iter().map(|row| row.0).collect::<Vec<_>>(),
+        ModelRefusal::ALL,
+        "the pin lists every refusal in the table's order"
+    );
+    for (refusal, code, retryable, message) in pinned {
+        let response = axum::response::IntoResponse::into_response(AppError::from(refusal));
+        assert_eq!(response.status(), StatusCode::CONFLICT, "{code}");
         assert_eq!(
             body(response).await,
-            json!({"error":message,"code":code,"retryable":false})
+            json!({"error":message,"code":code,"retryable":retryable})
         );
     }
 }
@@ -889,11 +976,10 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         StatusCode::FORBIDDEN
     );
     let scope = conversation(&state, actor, org).await?;
-    assert!(
-        permits::reserve(&state, &cfg, &reserve(&scope))
-            .await
-            .is_err()
-    );
+    let error = permits::reserve(&state, &cfg, &reserve(&scope))
+        .await
+        .unwrap_err();
+    assert_refused(error, "hosted_model_not_turned_on").await;
     let change = format!("{path}/{pending}");
     assert_eq!(
         http(
@@ -984,12 +1070,12 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
             .await?;
     assert_ne!(stored, permit["callPermit"].as_str().unwrap());
     assert_eq!(stored, hash(text(&permit, "callPermit", 43)?));
-    // Another request: the same one would replace the pending reservation.
-    assert!(
-        permits::reserve(&state, &cfg, &request(&scope, "c", 500))
-            .await
-            .is_err()
-    ); // pending owns full remaining conversation output
+    // Another request (the same one would replace the pending reservation): the pending
+    // permit owns the conversation's whole remaining output.
+    let error = permits::reserve(&state, &cfg, &request(&scope, "c", 500))
+        .await
+        .unwrap_err();
+    assert_refused(error, "conversation_model_budget_used").await;
     let request = claim(&permit);
     let mut wrong = request.clone();
     wrong["tenant_id"] = json!("another-tenant");
@@ -1211,11 +1297,10 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(usage.get::<i64, _>("output"), 8192);
     assert!(usage.get::<i64, _>("input") < 16_384);
     let scope3 = conversation(&state, actor, org).await?;
-    assert!(
-        permits::reserve(&state, &cfg, &reserve(&scope3))
-            .await
-            .is_err()
-    );
+    let error = permits::reserve(&state, &cfg, &reserve(&scope3))
+        .await
+        .unwrap_err();
+    assert_refused(error, "instance_model_budget_used").await;
     // A second organization in this same trusted tenant cannot reset aggregate spend.
     let org2 = Uuid::new_v4();
     let role = Uuid::new_v4();
@@ -1246,11 +1331,10 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     let scope4 = conversation(&state, actor, org2).await?;
-    assert!(
-        permits::reserve(&state, &cfg, &reserve(&scope4))
-            .await
-            .is_err()
-    );
+    let error = permits::reserve(&state, &cfg, &reserve(&scope4))
+        .await
+        .unwrap_err();
+    assert_refused(error, "instance_model_budget_used").await;
     let aggregate_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM model_aggregate_budgets WHERE tenant_id='tenant-fixture'",
     )
@@ -1309,6 +1393,53 @@ fn request(scope: &Value, hash: &str, input_bytes: i64) -> Value {
     args["requestHash"] = json!(format!("{hash:0>64}"));
     args["inputBytes"] = json!(input_bytes);
     args
+}
+
+/// A request no call or window can admit answers the too-large refusal, whichever limit it
+/// is above, and before any remaining-allowance check: nobody is told to try again later for
+/// a request that will never fit. An empty request stays a generic 403: the agent never
+/// sends one, so it is nothing a person can act on.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_request_too_large_for_one_call_names_what_helps() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("request_too_large", 2).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, scope) = hosted_conversation(&pool).await?;
+        // A 20 000-byte conversation window and a 16 KiB instance window; one admitted call
+        // leaves the conversation 10 000 bytes.
+        let small = policy(20_000, 16_384);
+        permits::reserve(&state, &small, &request(&scope, "a", 10_000)).await?;
+        // Above the instance's whole window and above what the conversation has left: the
+        // request never fits, so it is not the conversation's used allowance.
+        let error = permits::reserve(&state, &small, &request(&scope, "b", 17_000))
+            .await
+            .unwrap_err();
+        assert_refused(error, "model_request_too_large").await;
+        // Above the conversation's whole window.
+        let error = permits::reserve(&state, &small, &request(&scope, "c", 100_000))
+            .await
+            .unwrap_err();
+        assert_refused(error, "model_request_too_large").await;
+        // Above the per-call ceiling with the documented 4 MiB conversation window: the
+        // request no longer reads as the conversation's used allowance.
+        let error = permits::reserve(&state, &blueprint(), &request(&scope, "d", 3_145_728))
+            .await
+            .unwrap_err();
+        assert_refused(error, "model_request_too_large").await;
+        let error = permits::reserve(&state, &blueprint(), &request(&scope, "e", 0))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AppError::Forbidden), "{error:?}");
+        let held: i64 = sqlx::query_scalar("SELECT count(*) FROM model_call_permits")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(held, 1, "only the admitted request holds a reservation");
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
 }
 /// The broker's claim of a permit for a wire body of `wire` bytes.
 async fn claimed(
@@ -1419,14 +1550,25 @@ async fn postgres_a_reservation_takes_its_own_input_bytes() -> anyhow::Result<()
             assert_eq!(permit["policy"]["maxInputBytes"], 3000);
         }
         let third = permits::reserve(&state, &cfg, &request(&scope, "d", 3000)).await;
-        assert!(matches!(third, Err(AppError::Conflict(_))), "{third:?}");
-        for size in [0, 2_097_153] {
-            let refused = permits::reserve(&state, &cfg, &request(&scope, "e", size)).await;
-            assert!(
-                matches!(refused, Err(AppError::Forbidden)),
-                "{size}: {refused:?}"
-            );
-        }
+        assert!(
+            matches!(
+                third,
+                Err(AppError::ModelRefusal(
+                    ModelRefusal::ConversationModelBudgetUsed
+                ))
+            ),
+            "{third:?}"
+        );
+        let empty = permits::reserve(&state, &cfg, &request(&scope, "e", 0)).await;
+        assert!(matches!(empty, Err(AppError::Forbidden)), "{empty:?}");
+        let large = permits::reserve(&state, &cfg, &request(&scope, "e", 2_097_153)).await;
+        assert!(
+            matches!(
+                large,
+                Err(AppError::ModelRefusal(ModelRefusal::ModelRequestTooLarge))
+            ),
+            "{large:?}"
+        );
         anyhow::Ok(())
     }
     .await;
@@ -1748,7 +1890,10 @@ async fn postgres_a_top_up_and_a_reservation_never_both_take_the_last_room() -> 
             });
             let (claim, reserve) = (claim.await?, reserve.await?);
             match (&claim, &reserve) {
-                (Ok(lease), Err(AppError::Conflict(_))) => {
+                (
+                    Ok(lease),
+                    Err(AppError::ModelRefusal(ModelRefusal::ConversationModelBudgetUsed)),
+                ) => {
                     assert_eq!(lease["max_input_bytes"], 4000)
                 }
                 (Err(AppError::Forbidden), Ok(_)) => {}
@@ -2101,7 +2246,9 @@ async fn postgres_a_late_retry_near_the_room_is_admitted_and_held_once() -> anyh
         assert_eq!((calls, input), (2, 5000));
         assert!(matches!(
             permits::reserve(&state, &cfg, &request(&scope, "b", 3193)).await,
-            Err(AppError::Conflict(_))
+            Err(AppError::ModelRefusal(
+                ModelRefusal::ConversationModelBudgetUsed
+            ))
         ));
         claimed(&state, &cfg, &retry, 5000).await?;
         anyhow::Ok(())
@@ -2127,7 +2274,9 @@ async fn postgres_a_held_request_pays_a_call_per_unclaimed_lifetime() -> anyhow:
             for hash in ["a", "b"] {
                 match permits::reserve(&state, &cfg, &request(&scope, hash, 2_097_152)).await {
                     Ok(_) => {}
-                    Err(AppError::Conflict(_)) => break 'held,
+                    Err(AppError::ModelRefusal(ModelRefusal::ConversationModelBudgetUsed)) => {
+                        break 'held;
+                    }
                     Err(error) => anyhow::bail!("at {seconds} s: {error:?}"),
                 }
             }
@@ -2176,7 +2325,7 @@ async fn postgres_holders_of_the_whole_instance_are_bounded_by_its_calls() -> an
                 for hash in ["a", "b"] {
                     match permits::reserve(&state, &cfg, &request(scope, hash, 2_097_152)).await {
                         Ok(_) => now += 1,
-                        Err(AppError::Conflict(_)) => {}
+                        Err(AppError::ModelRefusal(ModelRefusal::InstanceModelBudgetUsed)) => {}
                         Err(error) => anyhow::bail!("{error:?}"),
                     }
                 }

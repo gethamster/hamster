@@ -421,6 +421,9 @@ function WorkspaceApp() {
   const groupLabels=group==="Status"?statusGroupOrder(statusRanking):group==="Type"?[...new Set([...grouped.keys(),...(recordGroup?visibleNativeRecords.map(recordTypeGroup):[])])].sort(compareTypeGroups):[...grouped.keys()];
   const nativeRow=(record:any)=><ListRow key={record.id} icon={intelligenceRecordIcon(record.kind)} title={record.title} subtitle={descriptionLine(record.body,record.title)} trailing={recordStateLabels[record.data?.state as keyof typeof recordStateLabels]??""} onClick={()=>openNativeRecord(record.id)}/>;
   function startThread(){setNativeRecordId(null);setIdea("");setCreateError("");history.replaceState(null,"",window.location.pathname);setSection("Threads");setCreating(true);setSelected(null);setRecordTarget(null);}
+  // One request to start a thread keeps its operation ID until it succeeds, so trying it again after an
+  // unknown outcome returns the thread the first attempt created; a changed request gets a new ID.
+  const createOperation = useRef<{request:string;id:string}|null>(null);
   async function create(attachmentIds:string[]=[]){
     if(pending)return;
     const generation = organizationGeneration.current;
@@ -428,7 +431,10 @@ function WorkspaceApp() {
       const parsed=parseThreadCommand(idea);
       if(!withinTextLimit(parsed.idea))throw new Error("Keep the idea to 4,000 bytes or fewer.");
       setPending(true);setCreateError("");
-      const next=await post<ThreadDetail>("/api/v1/threads",{orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,operationId:operationId(),...(attachmentIds.length?{attachmentIds}:{})});if(generation !== organizationGeneration.current)return;createdRef.current.push(next.id);applyThread(next,true);openThread(next.id);setQuery("");setFilter([]);setIdea("");
+      const body={orgId,projectId:projectId||undefined,idea:parsed.idea,threadKind:parsed.threadKind,...(attachmentIds.length?{attachmentIds}:{})};
+      const request=JSON.stringify(body);
+      if(createOperation.current?.request!==request)createOperation.current={request,id:operationId()};
+      const next=await post<ThreadDetail>("/api/v1/threads",{...body,operationId:createOperation.current.id});createOperation.current=null;if(generation !== organizationGeneration.current)return;createdRef.current.push(next.id);applyThread(next,true);openThread(next.id);setQuery("");setFilter([]);setIdea("");
     }
     catch(error){if(generation === organizationGeneration.current)setCreateError(userMessage(error));}finally{if(generation === organizationGeneration.current)setPending(false);}
   }

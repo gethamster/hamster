@@ -14,11 +14,11 @@ fn platform_label(provider: &str) -> &'static str {
 }
 
 /// The id of the platform connection Studio adds from its configured binding. A hosted
-/// production tenant's broker entry names the same id at revision 1, computed from the
-/// same values, so neither side has to tell the other. The formula is published to the
-/// broker side; changing it orphans every existing broker entry. No input can contain
-/// `/`: the tenant is letters, digits and `-` (`Config::new`), the organization is
-/// printed as a canonical UUID, and providers are fixed dotted names.
+/// production or release-test tenant's broker entry names the same id at revision 1,
+/// computed from the same values, so neither side has to tell the other. The formula is
+/// published to the broker side; changing it orphans every existing broker entry. No
+/// input can contain `/`: the tenant is letters, digits and `-` (`Config::new`), the
+/// organization is printed as a canonical UUID, and providers are fixed dotted names.
 pub(super) fn platform_connection_id(tenant: &str, org: Uuid, provider: &str) -> Uuid {
     Uuid::new_v5(
         &Uuid::NAMESPACE_URL,
@@ -53,7 +53,7 @@ pub(super) async fn ensure_platform(
     // Without a configured binding the connection must be enrolled first; a Vertex binding,
     // native or brokered, supplies it.
     let Some(binding) = binding else {
-        return Err(AppError::HostedModelNotEnrolled);
+        return Err(ModelRefusal::HostedModelNotEnrolled.into());
     };
     let id = platform_connection_id(tenant, org, provider);
     let added = sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,is_default) VALUES($1,$2,$3,$4,'platform',$5,'active',$6,true) ON CONFLICT DO NOTHING")
@@ -84,10 +84,7 @@ pub(super) async fn ensure_platform(
 /// Only an operator can repair this organization's platform connection: the documented
 /// replacement procedure in docs/native-vertex-models.md.
 pub(super) fn operator_refusal() -> AppError {
-    AppError::Conflict(
-        "Studio can’t add this organization’s AI model connection. Ask your instance operator."
-            .into(),
-    )
+    ModelRefusal::PlatformConnectionNotAdded.into()
 }
 pub(super) async fn admin(
     state: &AppState,

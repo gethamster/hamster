@@ -75,9 +75,10 @@ entry names depends on the profile:
   every bound row.
 
 An organization that already has a platform Vertex row keeps it, whatever its id.
-Self-hosted installations can have such a row from before this rule; their sync
-publishes it, so it keeps working. A hosted instance that an operator enrolled by
-hand before this change holds such a row. The procedure in
+Self-hosted installations can have such a row with a random id, added by a Studio
+that did not derive the id; their sync publishes it, so it keeps working. A hosted
+instance whose platform Vertex row an operator enrolled by hand holds such a row.
+The procedure in
 [Replace an organization's Vertex connection](#replace-an-organizations-vertex-connection)
 applies to it, once.
 
@@ -85,7 +86,15 @@ applies to it, once.
 
 The binding takes one optional field, `platform_connection`, whose only value is
 `"derived"`. It means one thing: the broker serving this installation lists the
-derived platform connection and nothing else.
+derived platform connection and nothing else. A hosted instance has exactly one
+organization: a password signup after the first is refused when hosted
+(`studio-identity` `auth/identity.rs`, `hosted && !first`), a sign-in adds a
+personal organization only when not hosted (`new_local_account`), and a federated
+sign-in is refused unless it names the configured `STUDIO_FEDERATION_ORGANIZATION_ID`
+(`auth/federation/handoff.rs`), which the tenant manager sets to the same id as
+`STUDIO_BOOTSTRAP_ORGANIZATION_ID`. The broker entry the platform job renders for the
+instance names only that organization's derived connection, so the broker would
+refuse a second organization on a hosted instance.
 
 ```text
 STUDIO_VERTEX_BINDING_JSON={"tenant_id":"example-project","platform_connection":"derived","binding":{…}}
@@ -99,38 +108,37 @@ STUDIO_VERTEX_BINDING_JSON={"tenant_id":"example-project","platform_connection":
   Vertex configuration: Invalid native Vertex binding: platform_connection accepts
   only "derived"."
 - **Without the field**, Studio behaves as described above, unchanged.
-- **With the field**, a call is refused when the organization's selected Vertex
-  connection is not the derived one. Studio issues no permit, logs one error line
-  with the organization, the selected id and the derived id, and answers HTTP 409
-  with a sentence naming who can act:
-  - When the derived connection exists and is active: "This organization’s
-    selected AI model connection doesn’t work on this instance. Ask an
-    administrator to select the platform connection again." An administrator
-    selects it with the `select` operation below.
-  - Otherwise, for example a row enrolled by hand: "Studio can’t add this
-    organization’s AI model connection. Ask your instance operator." The operator
-    runs the replacement procedure.
+- **With the field**, only the derived connection is served, so Studio answers
+  each state of the organization's Vertex rows with the sentence for the people who
+  can act (HTTP 409). When another connection is selected, Studio issues no permit
+  and logs one error line with the organization, the selected id and the derived
+  id:
 
-  What the person reads depends on the Agent's runtime, which makes every model
-  call:
-  - In a sandboxed (minion) runtime, the Agent's error carries Studio's sentence
-    unchanged. That is a runtime started with `SYSTEM_MINION_CONFIG`: a thread's
-    delivery runtime, or a project's team workspace. Its calls to Studio return
-    every refusal as a typed error with Studio's text (`capability_result` in
-    `apps/agent/src/client.rs`), and `reservation_error` passes a 409 through.
-  - In the host runtime, the Agent passes on only Studio's 409 with code
-    `hosted_model_not_enrolled`. For any other refusal, these two included, its
-    error is its own: "Studio could not start the model call. Start the work
-    again. If it fails again, ask your Supabuild administrator."
+  | Vertex rows | Code | Who can act |
+  |---|---|---|
+  | None | none: the call adds the derived connection, selected | nobody needs to |
+  | Derived active and selected | none: the call is admitted | nobody needs to |
+  | Derived active, another selected (reachable only by switching an existing installation to the field, or by a database edit) | `platform_connection_not_added` | the operator, with the replacement procedure; an organization administrator's `select` call below also clears it |
+  | Derived active, none selected | `hosted_model_not_turned_on` | the operator; an organization administrator only with the `select` API call below |
+  | Derived revoked or otherwise not active, or no derived row beside a row made by hand (active or not, selected or not) | `platform_connection_not_added` | the operator, with the replacement procedure |
+
+  Without the field (self-hosted), a state with nothing selected answers
+  `hosted_model_not_turned_on`; an organization administrator can create or select
+  a connection only through the API below, so the sentence names the people who run
+  the installation.
+
+  The person reads each refusal's sentence, in Chief's
+  conversation and in a thread alike, whichever of the Agent's runtimes made the
+  call (see
+  [What the person reads](model-studio-admission.md#what-the-person-reads)):
   - Chief runs in its project's team workspace, a sandboxed runtime, on hosted
     and self-hosted installations alike: a Chief session always belongs to a
     project, and Studio sends its messages to that project's workspace sandbox.
     The exception is a project created within the last few seconds, before Studio
     has requested its workspace (every 10 seconds). Until then, its Chief messages
     go to the host runtime.
-  - Chief's conversation in the web app never shows the Agent's error text. For a
-    failed model call it shows its own line, "Chief couldn’t get a response from
-    the selected model. Try again.", whatever the Agent's error says.
+  - Both runtimes pass the code on as the failed turn's reason, and the web app
+    shows the sentence for that code. It never shows the Agent's error text.
   - The operator finds the cause in Studio's log line.
 
   The check runs where every role's model call selects its connection
@@ -153,10 +161,14 @@ and that the instance heals at release adoption are read from the tenant
 blueprint and manager code, not run.
 
 The `STUDIO_MODEL_*` hosted mode in
-[Studio model admission](model-studio-admission.md#operator-configuration) remains
-for operator-enrolled OpenAI and Anthropic connections through the broker. No
-hosted tenant runs it with this binding: the two configurations refuse to start
-together.
+[Studio model admission](model-studio-admission.md#operator-configuration) is the
+mode production runs until the switch to this binding (oss-sre
+`model-broker/README.md`, "Install order", step 4); after the switch nothing sets
+it. For every instance the platform job renders, the broker's entry holds only that
+instance's derived Vertex connection, so an operator-enrolled OpenAI or Anthropic
+connection is not served through the hosted broker for it; an entry the job cannot
+render is kept as it was written. No hosted tenant runs the mode with this binding: the two configurations
+refuse to start together.
 
 The Agent uses these public target settings alongside the normal Studio profile:
 
@@ -183,11 +195,19 @@ administrator was demoted or left.
 
 Studio adds the connection once: an organization that has had a connection for
 the provider keeps it, and a database that lost the row adds the same id again on
-the next call. A connection an administrator revoked stays revoked. On a hosted
-instance that cannot be undone from the product: the broker's entry names only
-the derived id, and Studio never re-adds it while the revoked row exists. An
+the next call. A connection an administrator revoked stays revoked. With
+`platform_connection: "derived"` an administrator cannot revoke the derived
+platform connection: the revoke operation answers 409 with "This AI model
+connection belongs to the platform, so an administrator can’t revoke it." The row
+is not changed. No procedure removes an active derived connection: while the
+organization has no Vertex connection row, Studio adds it again at the
+organization's next model call. A row revoked before this refusal existed stays
+revoked: the broker's entry names only the derived id, and Studio never re-adds
+it while the revoked row exists. An
 operator restores it with the procedure in
 [Replace an organization's Vertex connection](#replace-an-organizations-vertex-connection).
+Without the field, an administrator can revoke a Vertex connection as before, and
+can create and select another one.
 
 An administrator can also manage the connection through the retained authenticated
 organization-admin admission API. These operations manage the configured VM
@@ -230,17 +250,14 @@ connection row at all, in any state. It never replaces or reactivates an existin
 row, so a revocation stays final in the product. Two cases need an operator:
 
 - a hosted instance whose connection an operator enrolled by hand with another id;
-- an organization whose administrator revoked its platform connection.
+- an organization on a hosted instance whose administrator revoked its platform
+  connection before Studio began to refuse that revoke.
 
 Until the operator acts, every model call of that organization is refused. With
-`platform_connection: "derived"`, Studio answers a hand-enrolled row with "Studio
-can’t add this organization’s AI model connection. Ask your instance operator."
-A revoked connection leaves nothing selected, so Studio answers "This
-organization has no hosted model turned on. Ask your Supabuild administrator to
-turn one on." In Chief's conversation in the web app, neither sentence is shown
-today. Chief's Agent, in its workspace, carries it in its error, but the web app
-shows its own line (see
-[`platform_connection` in the binding](#platform_connection-in-the-binding)).
+`platform_connection: "derived"`, Studio answers both cases with `platform_connection_not_added`, whose sentence
+names the operator. The person
+reads it in Chief's conversation and in a thread (see
+[What the person reads](model-studio-admission.md#what-the-person-reads)).
 
 Both use this procedure, and only this one. On a hosted instance, first make sure
 the broker's entry names the derived id, because the next call uses it.
