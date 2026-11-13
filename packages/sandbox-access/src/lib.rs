@@ -6,6 +6,7 @@ pub mod fences;
 mod fixed_profiles;
 mod github;
 pub mod handover;
+mod hosted_vertex;
 pub mod identity;
 pub mod image_registry;
 pub mod limits;
