@@ -3581,7 +3581,57 @@
           }
         ],
         "findings": [],
-        "otherPaths": []
+        "otherPaths": [
+          {
+            "id": "manual-account-connector",
+            "name": "Client needs manual account connector setup",
+            "references": [
+              {
+                "kind": "source",
+                "server": "account",
+                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                "path": "cmd/dashboard/src/agent/next_step.rs",
+                "quote": "/// Most people onboard from a chat client with no shell (Grok Bot, ChatGPT, Claude on the\n/// web), where they add the instance the way they added this account server."
+              }
+            ],
+            "moves": [
+              {
+                "id": "manual-account-connector--add-connector",
+                "kind": "person",
+                "actor": "you",
+                "surface": "bot",
+                "text": "In a client that cannot add a server, add https://tryhamster.dev/mcp as a connector in your client's settings and sign in.",
+                "references": [
+                  {
+                    "kind": "source",
+                    "server": "account",
+                    "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                    "path": "cmd/dashboard/src/agent/next_step.rs",
+                    "quote": "/// Most people onboard from a chat client with no shell (Grok Bot, ChatGPT, Claude on the\n/// web), where they add the instance the way they added this account server."
+                  }
+                ],
+                "place": "your-client-settings",
+                "owner": "client",
+                "mustBeBrowser": false,
+                "mcpPath": null,
+                "verification": {
+                  "status": "holds",
+                  "reason": "The account server's handoff assumes the person added this account server by hand in a client with no shell; the person leaves the chat for the client's settings.",
+                  "references": [
+                    {
+                      "kind": "source",
+                      "server": "account",
+                      "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
+                      "path": "cmd/dashboard/src/agent/next_step.rs",
+                      "quote": "/// Most people onboard from a chat client with no shell (Grok Bot, ChatGPT, Claude on the\n/// web), where they add the instance the way they added this account server."
+                    }
+                  ],
+                  "departure": true
+                }
+              }
+            ]
+          }
+        ]
       },
       "B2": {
         "moves": [
@@ -5111,7 +5161,7 @@
             "kind": "handoff",
             "actor": "bot",
             "surface": "bot",
-            "text": "GitHub App install link and Studio-bound connect link",
+            "text": "GitHub App install link and a GitHub device code, or the Studio-bound connect link when there is no code",
             "references": [
               {
                 "kind": "journey",
@@ -5123,6 +5173,13 @@
                 "server": "instance",
                 "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
                 "path": "apps/studio/server/src/system_mcp/ontology.md"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                "path": "apps/studio/server/src/github/flows.rs",
+                "quote": "/// With `device`, for the person's agent, also a device code (`userCode` at\n/// `verificationUri`) when the App's holder can start one: the person enters it on\n/// GitHub, and no browser has to be signed in to Studio."
               }
             ]
           },
@@ -5185,7 +5242,7 @@
             "kind": "person",
             "actor": "you",
             "surface": "github",
-            "text": "Open the connect link in the same browser signed in to this Studio; authorize GitHub if prompted.",
+            "text": "Enter the code at GitHub's device page and authorize; or open the connect link in the same browser signed in to this Studio.",
             "references": [
               {
                 "kind": "journey",
@@ -5203,6 +5260,13 @@
                 "server": "instance",
                 "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
                 "path": "apps/studio/server/src/github/flows.rs"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                "path": "apps/studio/server/src/github/flows.rs",
+                "quote": "/// With `device`, for the person's agent, also a device code (`userCode` at\n/// `verificationUri`) when the App's holder can start one: the person enters it on\n/// GitHub, and no browser has to be signed in to Studio."
               }
             ],
             "place": "github",
@@ -6135,6 +6199,75 @@
                       "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
                       "path": "apps/studio/server/src/providers/oauth.rs",
                       "quote": "Same `update providers/subscription` with `cursor` (`providers/oauth.rs:174-177`), returns exact authorization attempt. `source/readiness.rs:183`: “Cursor has no code: read the attempt after they sign in.” Attempt status and setup.updated (`oauth.rs:199-213,649-657`) avoid typed done when polled/event-capable."
+                    }
+                  ],
+                  "departure": true
+                }
+              }
+            ]
+          },
+          {
+            "id": "codex-device-code",
+            "name": "Codex subscription",
+            "references": [
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                "path": "apps/studio/server/src/system_mcp/ontology.md",
+                "quote": "| update | `providers/subscription` | `claude`, `codex` or `cursor` | Starts sign-in. Returns `attemptId`, `authorizationUrl`, `userCode` (a code the person enters on the provider's page, or null) and `codeEntry` (true when the person pastes a code back). |"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                "path": "apps/studio/server/src/providers/oauth_codex.rs",
+                "quote": "        user_code: Some(user_code),\n        code_entry: None,"
+              }
+            ],
+            "moves": [
+              {
+                "id": "codex-device-code",
+                "kind": "person",
+                "actor": "you",
+                "text": "Enter the code the bot shows on Codex's sign-in page and approve; nothing is pasted back.",
+                "references": [
+                  {
+                    "kind": "source",
+                    "server": "instance",
+                    "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                    "path": "apps/studio/server/src/system_mcp/ontology.md",
+                    "quote": "| update | `providers/subscription` | `claude`, `codex` or `cursor` | Starts sign-in. Returns `attemptId`, `authorizationUrl`, `userCode` (a code the person enters on the provider's page, or null) and `codeEntry` (true when the person pastes a code back). |"
+                  },
+                  {
+                    "kind": "source",
+                    "server": "instance",
+                    "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                    "path": "apps/studio/server/src/providers/oauth_codex.rs",
+                    "quote": "        user_code: Some(user_code),\n        code_entry: None,"
+                  }
+                ],
+                "place": "codex",
+                "owner": "outside",
+                "mustBeBrowser": false,
+                "mcpPath": null,
+                "verification": {
+                  "status": "holds",
+                  "reason": "Codex returns a userCode the person enters on the provider's page; codeEntry is false.",
+                  "references": [
+                    {
+                      "kind": "source",
+                      "server": "instance",
+                      "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                      "path": "apps/studio/server/src/system_mcp/ontology.md",
+                      "quote": "| update | `providers/subscription` | `claude`, `codex` or `cursor` | Starts sign-in. Returns `attemptId`, `authorizationUrl`, `userCode` (a code the person enters on the provider's page, or null) and `codeEntry` (true when the person pastes a code back). |"
+                    },
+                    {
+                      "kind": "source",
+                      "server": "instance",
+                      "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                      "path": "apps/studio/server/src/providers/oauth_codex.rs",
+                      "quote": "        user_code: Some(user_code),\n        code_entry: None,"
                     }
                   ],
                   "departure": true
@@ -10382,6 +10515,175 @@
                 }
               }
             ]
+          },
+          {
+            "id": "chatgpt-watch",
+            "name": "Client subscribes itself",
+            "references": [
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                "path": "apps/studio/server/src/system_mcp/events/settings.rs",
+                "quote": "            let mut steps = vec![\"This client subscribes to Supabuild events itself (events/subscribe) in a ChatGPT Work chat (on the web, or in the desktop app with Cloud selected) or a dot, and only when the person asks it to watch something. Tell the person, for example: \\\"Ask me to tell you when a decision is waiting for you.\\\" In any other ChatGPT chat it cannot subscribe: tell the person to ask from a Work chat or a dot.\".to_owned()];"
+              }
+            ],
+            "moves": [
+              {
+                "id": "chatgpt-watch--ask",
+                "kind": "person",
+                "actor": "you",
+                "surface": "bot",
+                "text": "Ask ChatGPT, in a Work chat or a dot, to tell you about Supabuild events.",
+                "references": [
+                  {
+                    "kind": "source",
+                    "server": "instance",
+                    "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                    "path": "apps/studio/server/src/system_mcp/events/settings.rs",
+                    "quote": "            let mut steps = vec![\"This client subscribes to Supabuild events itself (events/subscribe) in a ChatGPT Work chat (on the web, or in the desktop app with Cloud selected) or a dot, and only when the person asks it to watch something. Tell the person, for example: \\\"Ask me to tell you when a decision is waiting for you.\\\" In any other ChatGPT chat it cannot subscribe: tell the person to ask from a Work chat or a dot.\".to_owned()];"
+                  }
+                ],
+                "place": null,
+                "owner": null,
+                "mustBeBrowser": false,
+                "mcpPath": null
+              },
+              {
+                "id": "chatgpt-watch--read-help",
+                "kind": "call",
+                "actor": "bot",
+                "surface": "bot",
+                "references": [
+                  {
+                    "kind": "journey",
+                    "file": "2-sign-up.json",
+                    "step": "turn-on-updates-in-this-chat"
+                  },
+                  {
+                    "kind": "source",
+                    "server": "instance",
+                    "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                    "path": "apps/studio/server/src/system_mcp/events/settings.rs",
+                    "quote": "            let mut steps = vec![\"This client subscribes to Supabuild events itself (events/subscribe) in a ChatGPT Work chat (on the web, or in the desktop app with Cloud selected) or a dot, and only when the person asks it to watch something. Tell the person, for example: \\\"Ask me to tell you when a decision is waiting for you.\\\" In any other ChatGPT chat it cannot subscribe: tell the person to ask from a Work chat or a dot.\".to_owned()];"
+                  }
+                ],
+                "call": {
+                  "operation": "instance:read help",
+                  "references": [
+                    {
+                      "kind": "journey",
+                      "file": "2-sign-up.json",
+                      "step": "turn-on-updates-in-this-chat"
+                    },
+                    {
+                      "kind": "source",
+                      "server": "instance",
+                      "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                      "path": "apps/studio/server/src/system_mcp/events/settings.rs",
+                      "quote": "            let mut steps = vec![\"This client subscribes to Supabuild events itself (events/subscribe) in a ChatGPT Work chat (on the web, or in the desktop app with Cloud selected) or a dot, and only when the person asks it to watch something. Tell the person, for example: \\\"Ask me to tell you when a decision is waiting for you.\\\" In any other ChatGPT chat it cannot subscribe: tell the person to ask from a Work chat or a dot.\".to_owned()];"
+                    }
+                  ],
+                  "selection": {
+                    "result": "success"
+                  },
+                  "caller": "bot"
+                }
+              }
+            ]
+          },
+          {
+            "id": "paste-receiver-in-chat",
+            "name": "Routine shows its address and key only to you",
+            "references": [
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                "path": "apps/studio/server/src/system_mcp/events/settings.rs",
+                "quote": "            \"Call update with path webhook?url=<its webhook URL> and its key as body. Some platforms show the URL and key only to the person, not to you: then, in your next message, tell the person that the routine exists but it is not connected yet, give them a link that opens the routine where its webhook URL and key are shown, ask them to copy both and paste them here, and make the call with what they paste. Name each value with the label the routine's panel shows. Grok's panel shows \\\"POST to\\\", \\\"key\\\" and \\\"header\\\": ask for the \\\"POST to\\\" address and the \\\"key\\\" or the \\\"header\\\", and say that either one works, because Supabuild accepts both. Do not wait for the person to ask for the link. Send the key or header as they pasted it: Supabuild accepts a bare key, Bearer <key>, or Authorization: Bearer <key>.\".to_string(),"
+              }
+            ],
+            "moves": [
+              {
+                "id": "paste-receiver-in-chat--paste",
+                "kind": "person",
+                "actor": "you",
+                "surface": "bot",
+                "text": "Copy the routine's POST-to address and key from its panel and paste them into the chat.",
+                "references": [
+                  {
+                    "kind": "source",
+                    "server": "instance",
+                    "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                    "path": "apps/studio/server/src/system_mcp/events/settings.rs",
+                    "quote": "            \"Call update with path webhook?url=<its webhook URL> and its key as body. Some platforms show the URL and key only to the person, not to you: then, in your next message, tell the person that the routine exists but it is not connected yet, give them a link that opens the routine where its webhook URL and key are shown, ask them to copy both and paste them here, and make the call with what they paste. Name each value with the label the routine's panel shows. Grok's panel shows \\\"POST to\\\", \\\"key\\\" and \\\"header\\\": ask for the \\\"POST to\\\" address and the \\\"key\\\" or the \\\"header\\\", and say that either one works, because Supabuild accepts both. Do not wait for the person to ask for the link. Send the key or header as they pasted it: Supabuild accepts a bare key, Bearer <key>, or Authorization: Bearer <key>.\".to_string(),"
+                  }
+                ],
+                "place": "your-client-settings",
+                "owner": "client",
+                "mustBeBrowser": false,
+                "mcpPath": null,
+                "verification": {
+                  "status": "holds",
+                  "reason": "Some platforms show the routine's webhook URL and key only to the person; the person copies them from the routine's panel in the client and pastes them into the chat.",
+                  "references": [
+                    {
+                      "kind": "source",
+                      "server": "instance",
+                      "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                      "path": "apps/studio/server/src/system_mcp/events/settings.rs",
+                      "quote": "            \"Call update with path webhook?url=<its webhook URL> and its key as body. Some platforms show the URL and key only to the person, not to you: then, in your next message, tell the person that the routine exists but it is not connected yet, give them a link that opens the routine where its webhook URL and key are shown, ask them to copy both and paste them here, and make the call with what they paste. Name each value with the label the routine's panel shows. Grok's panel shows \\\"POST to\\\", \\\"key\\\" and \\\"header\\\": ask for the \\\"POST to\\\" address and the \\\"key\\\" or the \\\"header\\\", and say that either one works, because Supabuild accepts both. Do not wait for the person to ask for the link. Send the key or header as they pasted it: Supabuild accepts a bare key, Bearer <key>, or Authorization: Bearer <key>.\".to_string(),"
+                    }
+                  ],
+                  "departure": true
+                }
+              },
+              {
+                "id": "paste-receiver-in-chat--update-webhook",
+                "kind": "call",
+                "actor": "bot",
+                "surface": "bot",
+                "references": [
+                  {
+                    "kind": "journey",
+                    "file": "2-sign-up.json",
+                    "step": "turn-on-updates-in-this-chat"
+                  },
+                  {
+                    "kind": "source",
+                    "server": "instance",
+                    "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                    "path": "apps/studio/server/src/system_mcp/events/settings.rs",
+                    "quote": "            \"Call update with path webhook?url=<its webhook URL> and its key as body. Some platforms show the URL and key only to the person, not to you: then, in your next message, tell the person that the routine exists but it is not connected yet, give them a link that opens the routine where its webhook URL and key are shown, ask them to copy both and paste them here, and make the call with what they paste. Name each value with the label the routine's panel shows. Grok's panel shows \\\"POST to\\\", \\\"key\\\" and \\\"header\\\": ask for the \\\"POST to\\\" address and the \\\"key\\\" or the \\\"header\\\", and say that either one works, because Supabuild accepts both. Do not wait for the person to ask for the link. Send the key or header as they pasted it: Supabuild accepts a bare key, Bearer <key>, or Authorization: Bearer <key>.\".to_string(),"
+                  }
+                ],
+                "call": {
+                  "operation": "instance:update webhook?url=<url>[&events=<event>,<event>]",
+                  "references": [
+                    {
+                      "kind": "journey",
+                      "file": "2-sign-up.json",
+                      "step": "turn-on-updates-in-this-chat"
+                    },
+                    {
+                      "kind": "source",
+                      "server": "instance",
+                      "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+                      "path": "apps/studio/server/src/system_mcp/events/settings.rs",
+                      "quote": "            \"Call update with path webhook?url=<its webhook URL> and its key as body. Some platforms show the URL and key only to the person, not to you: then, in your next message, tell the person that the routine exists but it is not connected yet, give them a link that opens the routine where its webhook URL and key are shown, ask them to copy both and paste them here, and make the call with what they paste. Name each value with the label the routine's panel shows. Grok's panel shows \\\"POST to\\\", \\\"key\\\" and \\\"header\\\": ask for the \\\"POST to\\\" address and the \\\"key\\\" or the \\\"header\\\", and say that either one works, because Supabuild accepts both. Do not wait for the person to ask for the link. Send the key or header as they pasted it: Supabuild accepts a bare key, Bearer <key>, or Authorization: Bearer <key>.\".to_string(),"
+                    }
+                  ],
+                  "selection": {
+                    "result": "success",
+                    "optionalInputs": [
+                      "body"
+                    ]
+                  },
+                  "caller": "bot"
+                }
+              }
+            ]
           }
         ]
       }
@@ -10429,6 +10731,10 @@
       {
         "id": "cursor",
         "label": "Cursor"
+      },
+      {
+        "id": "codex",
+        "label": "Codex"
       },
       {
         "id": "studio",
@@ -14385,6 +14691,143 @@
           "w36",
           "w127"
         ]
+      },
+      "instance:read help": {
+        "toolSchema": "instance:read",
+        "method": "read",
+        "path": "help",
+        "pathFields": [],
+        "routeInputs": [
+          {
+            "name": "path",
+            "required": true,
+            "witnessRefs": [
+              "operations:instance:read help"
+            ]
+          }
+        ],
+        "resultVariants": {
+          "success": {
+            "fields": [
+              {
+                "name": "connectionId",
+                "witnessRefs": [
+                  "operations:instance:read help"
+                ]
+              },
+              {
+                "name": "client",
+                "witnessRefs": [
+                  "operations:instance:read help"
+                ]
+              },
+              {
+                "name": "webhooks",
+                "witnessRefs": [
+                  "operations:instance:read help"
+                ]
+              },
+              {
+                "name": "messageDelivery",
+                "witnessRefs": [
+                  "operations:instance:read help"
+                ]
+              },
+              {
+                "name": "events",
+                "witnessRefs": [
+                  "operations:instance:read help"
+                ]
+              },
+              {
+                "name": "steps",
+                "witnessRefs": [
+                  "operations:instance:read help"
+                ]
+              }
+            ],
+            "preferred": [
+              "client",
+              "messageDelivery",
+              "webhooks",
+              "steps"
+            ],
+            "witnessRefs": [
+              "operations:instance:read help"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {},
+        "witnessRefs": [
+          "operations:instance:read help"
+        ],
+        "sourceRefs": [
+          "w84",
+          "w128",
+          "w129",
+          "w130",
+          "w131",
+          "w132",
+          "w133"
+        ]
+      },
+      "instance:update webhook?url=<url>[&events=<event>,<event>]": {
+        "toolSchema": "instance:update",
+        "method": "update",
+        "path": "webhook?url=<url>[&events=<event>,<event>]",
+        "pathFields": [
+          {
+            "name": "url",
+            "location": "query",
+            "required": true
+          },
+          {
+            "name": "events",
+            "location": "query",
+            "required": false
+          }
+        ],
+        "routeInputs": [
+          {
+            "name": "path",
+            "required": true,
+            "witnessRefs": [
+              "operations:instance:update webhook?url=<url>[&events=<event>,<event>]"
+            ]
+          }
+        ],
+        "resultVariants": {
+          "success": {
+            "fields": [
+              {
+                "name": "webhook",
+                "witnessRefs": [
+                  "operations:instance:update webhook?url=<url>[&events=<event>,<event>]"
+                ]
+              },
+              {
+                "name": "summary",
+                "witnessRefs": [
+                  "operations:instance:update webhook?url=<url>[&events=<event>,<event>]"
+                ]
+              }
+            ],
+            "witnessRefs": [
+              "operations:instance:update webhook?url=<url>[&events=<event>,<event>]"
+            ]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {},
+        "witnessRefs": [
+          "operations:instance:update webhook?url=<url>[&events=<event>,<event>]"
+        ],
+        "sourceRefs": [
+          "w84",
+          "w134",
+          "w135"
+        ]
       }
     },
     "witnesses": {
@@ -15332,6 +15775,62 @@
         "path": "apps/studio/server/src/system_mcp/tools.rs",
         "lines": "1070-1073",
         "excerpt": "pub fn with_source(result: &mut Value, source: &Value) {\n    if !setup_missing(source) {\n        return;\n    }"
+      },
+      "w128": {
+        "server": "instance",
+        "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+        "path": "apps/studio/server/src/system_mcp/events/settings.rs",
+        "lines": "392",
+        "excerpt": "        \"connectionId\": grant.id,"
+      },
+      "w129": {
+        "server": "instance",
+        "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+        "path": "apps/studio/server/src/system_mcp/events/settings.rs",
+        "lines": "393",
+        "excerpt": "        \"client\": provider,"
+      },
+      "w130": {
+        "server": "instance",
+        "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+        "path": "apps/studio/server/src/system_mcp/events/settings.rs",
+        "lines": "394",
+        "excerpt": "        \"webhooks\": webhooks,"
+      },
+      "w131": {
+        "server": "instance",
+        "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+        "path": "apps/studio/server/src/system_mcp/events/settings.rs",
+        "lines": "395",
+        "excerpt": "        \"messageDelivery\": message_delivery,"
+      },
+      "w132": {
+        "server": "instance",
+        "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+        "path": "apps/studio/server/src/system_mcp/events/settings.rs",
+        "lines": "396",
+        "excerpt": "        \"events\": {"
+      },
+      "w133": {
+        "server": "instance",
+        "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+        "path": "apps/studio/server/src/system_mcp/events/settings.rs",
+        "lines": "403",
+        "excerpt": "        \"steps\": steps,"
+      },
+      "w134": {
+        "server": "instance",
+        "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+        "path": "apps/studio/server/src/system_mcp/events/settings.rs",
+        "lines": "74",
+        "excerpt": "    Ok(json!({ \"webhook\": webhook }))"
+      },
+      "w135": {
+        "server": "instance",
+        "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5",
+        "path": "apps/studio/server/src/system_mcp/events/settings.rs",
+        "lines": "133",
+        "excerpt": "            result[\"summary\"] = json!(format!("
       }
     }
   }

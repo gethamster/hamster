@@ -96,7 +96,7 @@
         },
         {
           "id": "B8",
-          "label": "Install the GitHub App, open its connect link",
+          "label": "Install the GitHub App, enter its code",
           "actor": "you",
           "built": true,
           "proof": "unproven",
