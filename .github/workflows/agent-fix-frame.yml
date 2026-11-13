@@ -1,3 +1,4 @@
+# run-attempt: 2
 name: agent-fix-frame-export
 on:
   push:
@@ -49,8 +50,12 @@ jobs:
           PY
           rm -f .agent-test-results.md .github/workflows/agent-fix-frame.yml .github/workflows/agent-finalize.yml
           git add -A
-          git commit -m "fix(sandbox-access): use http_body::Frame for credential export response"
-          git push origin HEAD:cursor/hosted-personal-provider-keys-e30c
+          if git diff --cached --quiet; then
+            echo "already fixed"
+          else
+            git commit -m "fix(sandbox-access): use http_body::Frame for credential export response"
+            git push origin HEAD:cursor/hosted-personal-provider-keys-e30c
+          fi
       - uses: dtolnay/rust-toolchain@stable
       - name: cargo test sandbox-access library export policy
         working-directory: packages/sandbox-access
