@@ -8,7 +8,7 @@ export const title = 'Activity observation';
 export const activeLabel = 'Execution in progress · Editing files';
 export const staleSuffix = ' · Status may be out of date';
 
-export function threadSnapshot({ kind = 'active', reason = 'running', generation = 1, version = 1, stage = 'Execution in progress', progress = 'Editing files', state = 'running', workspace, attentionState: attentionOverride } = {}) {
+export function threadSnapshot({ kind = 'active', reason = 'running', generation = 1, version = 1, stage = 'Execution in progress', progress = 'Editing files', state = 'running', workspace, attentionState: attentionOverride, permissions = { comment: true, execute: true }, delegated = true, discussions = [] } = {}) {
   let attentionState = 'Working';
   if (kind === 'terminal') {
     attentionState = reason === 'failed' ? 'Needs you' : 'Done';
@@ -20,21 +20,26 @@ export function threadSnapshot({ kind = 'active', reason = 'running', generation
     id: threadId, orgId: 'org', projectId: 'project', project: 'Studio', version,
     runId: null, threadKind: 'work', parentThreadIds: [], title, brief: 'Observe execution activity', summary: '',
     phase: 'building', revision: 0, stage, state: attentionState, pinned: false, viewerId: 'owner',
-    teamWork: {
+    // Without delegated work (or for a viewer without source access) the server reports no execution.
+    teamWork: delegated ? {
       state, progress, questions: [], deliveries: [], sourceChanges: [],
       attention: { stage, state: attentionState, waitingFor: kind === 'waiting' ? { kind: 'question', message: stage, actionRequired: true } : null },
       ...(workspace ? { workspace } : {}),
       activity: {
         kind, reason, observedAt: new Date(Date.parse(at) + version * 1000).toISOString(),
-        execution: { conversationId: 'activity-conversation', sessionId: `execution-${generation}`, retryId: generation > 1 ? `retry-${generation}` : null, generation },
+        execution: ['none', 'restricted'].includes(kind) ? null : { conversationId: 'activity-conversation', sessionId: `execution-${generation}`, retryId: generation > 1 ? `retry-${generation}` : null, generation },
       },
+    } : {
+      state: null, progress: null, questions: [], deliveries: [], sourceChanges: [],
+      attention: { stage, state: attentionState, waitingFor: null },
+      activity: { kind: 'none', reason: 'no_delegated_work', execution: null, observedAt: new Date(Date.parse(at) + version * 1000).toISOString() },
     },
     messages: [
       { id: 'loaded-message', authorId: 'owner', author: 'Owner', text: 'Thread detail loaded', at },
       { id: `response-${version}`, authorId: 'owner', author: 'Owner', text: `Detail response version ${version}`, at },
     ],
-    members: [{ id: 'owner', name: 'Owner' }], permissions: {},
-    records: { artifacts: [], prototypes: [], releases: [], approvals: [] }, discussions: [],
+    members: [{ id: 'owner', name: 'Owner' }], permissions,
+    records: { artifacts: [], prototypes: [], releases: [], approvals: [] }, discussions,
     knowledgeProposals: [], acceptedKnowledge: [], conversationId: null,
   };
 }

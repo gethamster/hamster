@@ -23,7 +23,7 @@ test('only fresh active and starting animate; every other kind stays static', ()
     asleep: [false, 'Paused'],
     queued: [false, 'Queued'],
     terminal: [false, 'Execution in progress · Editing files'],
-    unknown: [false, 'Execution in progress · Editing files · Status may be out of date'],
+    unknown: [false, 'Execution in progress · Editing files'],
   };
   for (const [kind, [animate, label]] of Object.entries(expected)) {
     const value = read(kind);
@@ -127,14 +127,32 @@ test('all refresh failures immediately stop animation and retain the last label'
   assert.equal(read('active', {}, failed.state).animate, true);
 });
 
-test('unknown or missing observations retain the last known label without animation', () => {
+test('a fresh read that cannot confirm the execution says what it read, never that it is out of date', () => {
   const previous = read('starting');
-  for (const activity of [null, { ...input().activity, kind: 'unknown' }, { ...input().activity, kind: 'future-kind' }]) {
-    const value = read('unknown', { activity }, previous.state);
+  for (const kind of ['unknown', 'future-kind']) {
+    const value = read('unknown', { activity: { ...input().activity, kind } }, previous.state);
     assert.equal(value.animate, false);
-    assert.equal(value.label, 'Starting… · Status may be out of date');
+    assert.equal(value.label, 'Execution in progress · Editing files', kind);
   }
-  assert.equal(read('unknown', { work: null }).label, 'Activity unavailable · Status may be out of date');
+  assert.equal(read('unknown', { work: null }).label, 'Activity unavailable');
+  // Only a refresh that failed or is overdue is out of date.
+  assert.equal(read('unknown', { response: { receivedAt: now, failed: true } }, previous.state).label, 'Starting… · Status may be out of date');
+  assert.equal(read('active', { now: now + THREAD_ACTIVITY_FRESHNESS_MS }, previous.state).label, 'Execution in progress · Editing files · Status may be out of date');
+});
+
+test('no activity to report shows nothing: no delegated work, no source access, or nothing ever read', () => {
+  const previous = read('starting');
+  for (const activity of [{ ...input().activity, kind: 'none', reason: 'no_delegated_work', execution: null }, { ...input().activity, kind: 'restricted', reason: 'source_access', execution: null }]) {
+    for (const response of [{ receivedAt: now }, { receivedAt: now, failed: true }]) {
+      const value = read('none', { activity, response }, previous.state);
+      assert.deepEqual([value.animate, value.label], [false, ''], activity.kind);
+    }
+  }
+  for (const activity of [null, undefined]) {
+    assert.deepEqual([read('none', { activity }).label, read('none', { activity }).animate], ['', false], 'Nothing read yet');
+    // Activity read before and now missing could not be refreshed: its last label is out of date.
+    assert.equal(read('none', { activity }, previous.state).label, 'Starting… · Status may be out of date');
+  }
 });
 
 test('terminal memory is structural, immutable and sticky against out-of-order active snapshots', () => {

@@ -359,6 +359,63 @@ try {
     await confirmation.waitFor({ state: 'detached' });
     await menuTrigger.waitFor({ state: 'detached' });
   }
+
+  const indicator = page.locator('.detail-pane [data-thread-activity="conversation"]');
+  const noStopAnywhere = async message => {
+    await send.waitFor();
+    assert.equal(await stop.count(), 0, `${message}: no composer stop`);
+    assert.equal(await menuTrigger.count(), 0, `${message}: no header menu`);
+    await input.fill('A message');
+    assert.equal(await send.isEnabled(), true, `${message}: Send behaves as on main`);
+    await input.fill('');
+  };
+
+  // A thread without delegated work has no activity: nothing above the composer, nothing out of date.
+  await mount({ delegated: false, stage: 'Shape the idea', state: '' });
+  await settle();
+  assert.equal(await indicator.count(), 0, 'No delegated work: no status line');
+  assert.equal(await page.getByText('Status may be out of date').count(), 0, 'No delegated work is never out of date');
+  await noStopAnywhere('No delegated work');
+  await capture('no-delegated-work');
+
+  // A viewer without source access is told nothing about the execution, and may not stop it.
+  await mount({ kind: 'restricted', reason: 'source_access', permissions: { comment: true, execute: false } });
+  await settle();
+  assert.equal(await indicator.count(), 0, 'Restricted viewer: no status line');
+  assert.equal(await page.getByText('Status may be out of date').count(), 0, 'Restricted viewer is never told it is out of date');
+  await noStopAnywhere('Restricted viewer');
+
+  // A comment-only member watching moving work keeps Send: stopping needs execute.
+  await mount({ permissions: { comment: true } });
+  await indicator.locator('[data-thread-activity-mark]').waitFor();
+  await noStopAnywhere('Comment-only member');
+  await capture('no-execute');
+  for (const state of ['failed', 'waiting']) {
+    await refresh({ state, kind: state === 'failed' ? 'terminal' : 'waiting', reason: state, permissions: { comment: true } });
+    await noStopAnywhere(`Comment-only member, ${state} work`);
+  }
+
+  // In a discussion messages go to Chief, not the delivery agent: its composer keeps Send while
+  // work moves, and the header menu holds the stop.
+  const discussion = { id: 'activity-discussion', ownerId: threadId, parentId: null, title: 'Side discussion', handoff: '', pinned: false, object: null, recordIds: [], messages: [], conversationId: null };
+  fixture.set(snapshot({ discussions: [discussion] }));
+  await page.goto('about:blank');
+  await page.goto(`${fixture.base}#thread=${discussion.id}`);
+  await page.locator('.detail-pane form.chat-composer').waitFor();
+  await indicator.locator('[data-thread-activity-mark]').waitFor();
+  await send.waitFor();
+  assert.equal(await stop.count(), 0, 'A discussion composer never turns into Stop');
+  await capture('discussion-moving');
+  await openHeaderStop();
+  assert.ok((await confirmation.textContent()).includes(warning), 'The header menu stops work from a discussion');
+  await noCommandsDuring(() => cancel.click());
+  await confirmation.waitFor({ state: 'detached' });
+
+  // Live regions: only the open thread's status is announced; list rows are plain text.
+  assert.equal(await indicator.locator('[role="status"][aria-live="polite"]').count(), 1, 'The open thread status is a polite live region');
+  for (const row of await page.locator('[data-thread-activity="list"]').all()) {
+    assert.equal(await row.locator('[role="status"], [aria-live]').count(), 0, 'List rows are not live regions');
+  }
   assert.deepEqual(errors, [], 'No App page errors');
   console.log(`PASS composer stop App flow; captures: ${evidenceDirectory}`);
 } finally {

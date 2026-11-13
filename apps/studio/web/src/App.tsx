@@ -500,7 +500,7 @@ function WorkspaceApp() {
                     icon={<Icon size={20} aria-hidden="true" />}
                     title={t.title}
                     subtitle={t.description}
-                    trailing={activity?<ThreadActivityIndicator surface="list" {...activity}/>:t.status}
+                    trailing={activity?.label?<ThreadActivityIndicator surface="list" {...activity}/>:t.status}
                     onClick={() => openThread(t.id)}
                   />
                 );

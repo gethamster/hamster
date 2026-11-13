@@ -61,9 +61,14 @@ function activityLabel(activity, work, presentation) {
  * receivedAt is the browser time of its successful response, or null before the first success.
  * A pending refresh keeps the preceding response. Failure sets failed (including network errors).
  * Re-read with a new now on freshness expiry even if no response arrives.
+ * No activity to report (no delegated work, a viewer without source access, or nothing ever read)
+ * returns an empty label: there is nothing to show, so nothing can be out of date. A thread whose
+ * activity was read before and is now missing (for example, gone from the list) keeps its last label
+ * as out of date.
  */
 export function readThreadActivity({ activity, work, presentation, response, freshSince, now }, previous) {
   let state = previous ?? { lastKnown: null, terminalByExecution: {} };
+  if (activity?.kind === 'none' || activity?.kind === 'restricted' || (!activity && !state.lastKnown)) return { animate: false, label: '', state };
   const successful = !response.failed && !(response.status >= 400) && response.receivedAt != null;
   const freshResponse = successful && response.receivedAt >= freshSince
     && response.receivedAt <= now && now - response.receivedAt < THREAD_ACTIVITY_FRESHNESS_MS;
@@ -94,7 +99,11 @@ export function readThreadActivity({ activity, work, presentation, response, fre
   }
 
   const current = state.lastKnown;
-  const fresh = freshResponse && known && Number.isFinite(observedAt) && newer;
+  // "Out of date" means the status could not be refreshed. A fresh read that cannot confirm the
+  // execution is current, so it says what it read (without animation), not that it is stale.
+  const refreshed = freshResponse && Number.isFinite(observedAt) && newer;
+  if (refreshed && !known) return { animate: false, label: activityLabel(activity, work, presentation), state };
+  const fresh = refreshed && known;
   const label = current?.label || activityLabel(activity, work, presentation);
   return {
     animate: Boolean(fresh && key && current?.execution === key && ['active', 'starting'].includes(current.kind)),

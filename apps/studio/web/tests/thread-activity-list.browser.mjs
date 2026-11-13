@@ -343,9 +343,17 @@ try {
         await detailActivity('Detail execution · Detail-only headline');
         await page.evaluate(() => { window.location.hash = ''; });
       }
-      await expectActivity(false, 'Starting…' + staleSuffix);
+      // A fresh read that cannot confirm the execution says what it read (the row's own status),
+      // never that it is out of date; only the failed refresh is, keeping the last confirmed label.
+      if (failure === 'unknown') {
+        const trailing = row(title).locator('.list-row-trailing');
+        await page.waitForFunction(() => !document.querySelector('.thread-list [data-thread-activity="list"]')?.textContent.includes('Starting'));
+        const label = (await trailing.innerText()).trim();
+        assert.ok(label && !label.includes(staleSuffix.trim()), `A fresh unknown read is not out of date: ${label}`);
+        assert.equal(await row(title).locator('[data-thread-activity-mark]').count(), 0);
+      } else await expectActivity(false, 'Starting…' + staleSuffix);
     }
-    console.log('PASS offscreen list retains its own Starting label through unknown/failure; detail stays fresh and independent.');
+    console.log('PASS offscreen list: a fresh unknown shows its own label, a failure keeps Starting as out of date; detail stays fresh and independent.');
 
     generation++;
     const wakeRows = Array.from({ length: 100 }, (_, index) => ({
@@ -412,6 +420,12 @@ try {
     console.log('PASS retained, nonreturned tail expires despite repeated successful polls for unrelated rows.');
   }
 
+  // One refresh must not announce every row: list rows are plain text, not live regions.
+  const surfaces = await page.locator('[data-thread-activity="list"]').all();
+  assert.ok(surfaces.length > 0, 'An activity surface is shown');
+  for (const surface of surfaces) {
+    assert.equal(await surface.locator('[role="status"], [aria-live]').count(), 0, 'List rows are not live regions');
+  }
   assert.deepEqual(errors, [], 'No App page errors');
   console.log(`PASS list activity ${baselineOnly ? 'baseline' : 'D2 scenarios'}; evidence: ${evidenceDirectory}`);
 } finally {

@@ -200,11 +200,15 @@ export function Detail({
     useThreadViewState<View>(conversation.id, defaultView);
   // Files for this conversation's next message upload to the thread as they are attached.
   const files = useComposerAttachments({ threadId: thread.id }, conversation.id);
-  // Moving work with an empty draft turns Send into Stop (typed text still steers the agent, as Send);
-  // stoppable work that is not moving keeps its stop in the thread header menu.
-  const stopSurface: StopSurface | null = activity.animate
-    ? (!draft.trim() && files.items.length === 0 ? "composer" : null)
-    : canStop(thread.teamWork) ? "header" : null;
+  // Stopping needs `execute` (as accepting a preview needs `approve`); without it, Send stays Send.
+  // Moving work with an empty draft turns Send into Stop only in the thread's own conversation,
+  // where typed text steers the delivery agent; discussions and documents send to Chief and keep
+  // Send, so there (as for stoppable work that is not moving) the stop is in the thread header menu.
+  const mayStop = thread.permissions?.execute === true;
+  const ownConversation = conversation.id === thread.id;
+  const stopSurface: StopSurface | null = !mayStop || !canStop(thread.teamWork) ? null
+    : activity.animate && ownConversation ? (!draft.trim() && files.items.length === 0 ? "composer" : null)
+    : "header";
   const workActions = useTeamWorkActions(command, stopSurface);
   const view = normalizeThreadView(storedView, thread.revision) as View;
   useEffect(() => { if (storedView !== view) setView(view); }, [storedView, view, setView]);

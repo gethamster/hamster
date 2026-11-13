@@ -299,6 +299,12 @@ try {
   fixture.release();
   noChildTransport(detailReadsAfterNavigation);
 
+  // One refresh must not announce every row: chief thread references are plain text, not live regions.
+  const surfaces = await page.locator('[data-thread-activity="chief"]').all();
+  assert.ok(surfaces.length > 0, 'An activity surface is shown');
+  for (const surface of surfaces) {
+    assert.equal(await surface.locator('[role="status"], [aria-live]').count(), 0, 'Chief thread references are not live regions');
+  }
   assert.deepEqual(errors, [], 'No App page errors');
   console.log(`PASS Chief structured child activity, shared summary lifecycle, protocol anchoring and navigation; evidence: ${evidenceDirectory}`);
 } finally {
