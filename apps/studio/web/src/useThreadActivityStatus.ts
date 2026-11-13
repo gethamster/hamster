@@ -4,7 +4,7 @@ import { pollActivity } from "./activity-poll.mjs";
 import { useMountEffect } from "./hooks/useMountEffect";
 import { readThreadActivity, THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
 import type { ThreadActivityReaderInput, ThreadActivityReaderState } from "./thread-activity.mjs";
-import { trackThreadRequest } from "./thread-requests.mjs";
+import { lastIssued, trackThreadRequest } from "./thread-requests.mjs";
 import type { ThreadDetail, ThreadSummary } from "./thread-shapes";
 
 type Observation = {
@@ -142,10 +142,11 @@ export function useThreadActivityStatus(thread: ThreadDetail | undefined, listSc
   return { status: { animate: status.animate, label: status.label }, observe, fail, listStatus, missingListStatus, observeList, failList };
 }
 
-/** Key by the route: the open thread's read starts at once and repeats while the tab is visible. */
+/** Key by the route: the open thread's read starts at once and repeats while the tab is visible.
+ * `onRead` gets the read's ticket (`thread-requests.mjs`), so a caller can tell a read issued after a moment. */
 export function ThreadActivityRead({ id, onRead, onFailure }: {
   id: string;
-  onRead: (thread: ThreadDetail) => void;
+  onRead: (thread: ThreadDetail, ticket: number) => void;
   onFailure: (id: string, error: unknown) => void;
 }) {
   const callbacks = useRef({ onRead, onFailure });
@@ -154,8 +155,10 @@ export function ThreadActivityRead({ id, onRead, onFailure }: {
     live: true,
     generation: signal => async () => {
       try {
-        const next = await trackThreadRequest(id, request<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(id)}`, { signal }));
-        if (!signal.aborted) callbacks.current.onRead(next);
+        const read = trackThreadRequest(id, request<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(id)}`, { signal }));
+        const ticket = lastIssued();
+        const next = await read;
+        if (!signal.aborted) callbacks.current.onRead(next, ticket);
       } catch (error) {
         if (!signal.aborted) callbacks.current.onFailure(id, error);
       }

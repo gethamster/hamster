@@ -26,7 +26,7 @@ export function TeamWorkSummary({ work, projectId, proposals = [], members = [],
   members?: { id: string; name: string }[];
   actions: TeamWorkActions;
 }) {
-  const { pending, decide, error } = actions;
+  const { pending, decide } = actions;
   const notice = workRecoveryNotice(work);
   const workspace = workspaceLine(work);
   const summary = workSummaryText(work);
@@ -37,7 +37,7 @@ export function TeamWorkSummary({ work, projectId, proposals = [], members = [],
   const questions = work?.questions ?? [];
   if (!work?.state && !notice && proposals.length === 0) return null;
   if (!notice && !workspace && !sourceChanges.length && !detail && !waiting && !work?.scopeBinding
-    && !exhausted.length && !questions.length && !proposals.length && !error) return null;
+    && !exhausted.length && !questions.length && !proposals.length) return null;
   return <section className="lifecycle-section" aria-label="Shared team work">
     <PanelContentHeader title="Shared work" />
     <div className="detail-row-body">
@@ -71,7 +71,6 @@ export function TeamWorkSummary({ work, projectId, proposals = [], members = [],
             <Button variant="outline" disabled={pending} onClick={() => void decide(proposal, "reject")}>Reject</Button></p>
           : <p>Knowledge changed since this proposal was published; review the current revision in Knowledge.</p>}
       </EvidenceDisclosure>)}
-      {error && <p role="alert">{error}</p>}
     </div>
   </section>;
 }

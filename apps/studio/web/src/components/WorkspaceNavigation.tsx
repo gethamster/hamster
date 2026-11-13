@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { Dialog } from "@base-ui/react/dialog";
 import { Button } from "@/components/ui/button";
+import { toast } from "./ui/sonner";
 import type { PinTarget } from "../PinButton";
 import { pinKey } from "../pins.mjs";
 import {
@@ -51,6 +52,7 @@ export function WorkspaceNavigation({
   projects,
   projectId,
   onProjectChange,
+  pinsUncertain = "",
 }: {
   creating: boolean;
   systemActive: boolean;
@@ -78,6 +80,8 @@ export function WorkspaceNavigation({
   onThreads: () => void;
   onOpenPin: (target: PinTarget) => void;
   onUnpin: (target: PinTarget) => void;
+  /** The uncertain outcome of the last unpin here, said under the pins until App clears it. */
+  pinsUncertain?: string;
 }) {
   const mobileMenuId = useId();
   const mobileTrigger = useRef<HTMLButtonElement>(null);
@@ -101,7 +105,6 @@ export function WorkspaceNavigation({
       return false;
     }
   });
-  const [storageError, setStorageError] = useState(false);
   const navigation = useRef<HTMLElement>(null);
   const dragStart = useRef<{
     pointer: number;
@@ -133,13 +136,17 @@ export function WorkspaceNavigation({
     dragStart.current = null;
     setDragWidth(null);
   }
+  // The preference lives in this browser: a failed write toasts, and the next good write dismisses it.
   function changeCollapsed(value: boolean) {
     setCollapsed(value);
+    let saved = false;
     try {
-      setStorageError(!saveSidebarCollapsed(window.localStorage, value));
+      saved = saveSidebarCollapsed(window.localStorage, value);
     } catch {
-      setStorageError(true);
+      // Reading `localStorage` itself throws where storage is blocked; that is a failed write too.
     }
+    if (saved) toast.dismiss("prefs:sidebar");
+    else toast.error("Menu preference could not be saved in this browser.", { id: "prefs:sidebar" });
   }
   const navigationContent = (compact = false) => (
     <div className={`nav-content${compact ? " nav-content-compact" : ""}`}>
@@ -198,7 +205,7 @@ export function WorkspaceNavigation({
       </nav>}
       {onSignals && <nav aria-label="Signals"><Button aria-label="Signals" title={compact ? "Signals" : undefined} className="nav-row" variant="ghost" aria-current={signalsActive ? "page" : undefined} onClick={() => navigate(onSignals)}><Activity size={16} aria-hidden="true" />{!compact && "Signals"}</Button></nav>}
       {onReleases && <nav aria-label="Releases"><Button aria-label="Releases" title={compact ? "Releases" : undefined} className="nav-row" variant="ghost" aria-current={releasesActive ? "page" : undefined} onClick={() => navigate(onReleases)}><Package size={16} aria-hidden="true" />{!compact && "Releases"}</Button></nav>}
-      {!compact && pins.length > 0 && <nav aria-label="Pinned">
+      {!compact && (pins.length > 0 || pinsUncertain) && <nav aria-label="Pinned">
         <div className="nav-section-label" aria-hidden="true">Pinned</div>
         {pins.map(({ target, title, description, active }) => (
           <PinnedNavigationItem
@@ -211,6 +218,7 @@ export function WorkspaceNavigation({
             onUnpin={() => onUnpin(target)}
           />
         ))}
+        {pinsUncertain && <p className="nav-uncertain" role="alert">{pinsUncertain}</p>}
       </nav>}
     </div>
   );
@@ -286,11 +294,6 @@ export function WorkspaceNavigation({
         {navigationContent(!showContent)}
         {accountMenu}
       </div>
-      {storageError && (
-        <span className="sr-only" role="status">
-          Menu preference could not be saved in this browser.
-        </span>
-      )}
       <ResizeHandle
         active={dragging}
         className="nav-resize-handle"

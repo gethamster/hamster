@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiSession, operationId, post, request } from "./api";
 import { singleFlight } from "./single-flight.mjs";
 import { userMessage } from "./api-errors.mjs";
@@ -15,12 +15,14 @@ const empty = ():IntelligencePresentation=>({inputs:[],records:[]});
 export function useIntelligence(orgId:string,resourceId?:string,conversationId?:string,{active=true,poll=true}={}) {
   const [value,setValue]=useState<IntelligencePresentation>(empty);
   const [error,setError]=useState("");
-  // Empty states describe a presentation that loaded; a failed load reports `error` instead.
+  // Empty states describe a presentation that loaded; a load that failed before any answered reports `error` instead.
   const [loaded,setLoaded]=useState(false);
+  // Whether a read answered for these arguments; a later failed read keeps that value and says nothing.
+  const shown=useRef(false);
   const [revision,setRevision]=useState(0);
   const refresh=useCallback(()=>setRevision(current=>current+1),[]);
   useEffect(()=>{
-    setValue(empty());setError("");setLoaded(false);
+    setValue(empty());setError("");setLoaded(false);shown.current=false;
   },[orgId,resourceId,conversationId,active]);
   useEffect(()=>{
     if(!orgId||!active)return;
@@ -32,7 +34,7 @@ export function useIntelligence(orgId:string,resourceId?:string,conversationId?:
     let recoveryTimer:number|undefined;
     const load=singleFlight(async()=>{
       window.clearTimeout(recoveryTimer);
-      try {const result=await request<IntelligencePresentation>(`/api/v1/intelligence/presentation?${params}`,{signal:abort.signal});if(!abort.signal.aborted){const next={...empty(),...result};setValue(previous=>JSON.stringify(previous)===JSON.stringify(next)?previous:next);setError("");setLoaded(true);recoveryAttempts=0;}}
+      try {const result=await request<IntelligencePresentation>(`/api/v1/intelligence/presentation?${params}`,{signal:abort.signal});if(!abort.signal.aborted){const next={...empty(),...result};setValue(previous=>JSON.stringify(previous)===JSON.stringify(next)?previous:next);setError("");setLoaded(true);shown.current=true;recoveryAttempts=0;}}
       catch(cause){
         if(abort.signal.aborted)return;
         if(cause instanceof ApiError&&cause.status===503&&cause.code==="agent_session_starting"){
@@ -41,7 +43,7 @@ export function useIntelligence(orgId:string,resourceId?:string,conversationId?:
           recoveryTimer=window.setTimeout(()=>void load(),Math.min(recoveryAttempts,5)*1000);
           return;
         }
-        setValue(empty());setError(userMessage(cause));setLoaded(false);
+        if(!shown.current)setError(userMessage(cause));
       }
     });
     void load();const timer=poll?window.setInterval(()=>{if(!document.hidden)void load();},3000):undefined;

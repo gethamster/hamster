@@ -8,12 +8,10 @@ import { toast } from "./ui/sonner";
 import "./thread-navigation.css";
 import { BackButton } from "./BackButton";
 import { overlayPositioning } from "./overlay";
-import { userMessage } from "../api-errors.mjs";
+import { useThreadAction } from "../thread-action";
 
 type ThreadNode = { id: string; title: string; parentId: string | null };
 type Result = void | Promise<void>;
-const errorText = (error: unknown) =>
-  userMessage(error, "Studio couldn’t finish that. Refresh the page.");
 
 export function ThreadBackButton({
   current,
@@ -44,10 +42,10 @@ export function ThreadMessageAction({
 }) {
   const [open, setOpen] = useState(false);
   const [sending, setSending] = useState<string | null>(null);
-  const [error, setError] = useState("");
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listId = useId();
+  const runThreadAction = useThreadAction();
   const targets = nodes.filter((node) => node.id !== currentId);
   const parentTitle = (node: ThreadNode) => node.parentId ? nodes.find((candidate) => candidate.id === node.parentId)?.title : undefined;
   // The targets are every conversation in the workspace, so the menu always filters (on title and parent).
@@ -56,18 +54,15 @@ export function ThreadMessageAction({
   const activeIndex = Math.min(active, Math.max(matches.length - 1, 0));
   const message = text.trim();
   if (!targets.length || !message) return null;
+  // A failure toasts under `thread:forward`, which a good forward dismisses; the menu stays open to try another thread.
+  // The success has its own id: sonner applies that dismissal a frame later, to every toast with the id.
   async function send(target: ThreadNode) {
     setSending(target.id);
-    setError("");
-    try {
-      await onSend(target.id, message);
-      setOpen(false);
-      toast.success(`Sent to “${target.title}”.`, { id: "thread:forward" });
-    } catch (caught) {
-      setError(errorText(caught));
-    } finally {
-      setSending(null);
-    }
+    const sent = await runThreadAction(async () => onSend(target.id, message), "thread:forward");
+    setSending(null);
+    if (!sent) return;
+    setOpen(false);
+    toast.success(`Sent to “${target.title}”.`, { id: "thread:forward-sent" });
   }
   return (
     <span className="thread-message-action">
@@ -76,7 +71,6 @@ export function ThreadMessageAction({
         onOpenChange={(next) => {
           if (sending) return;
           setOpen(next);
-          setError("");
           setQuery("");
           setActive(0);
         }}
@@ -91,7 +85,6 @@ export function ThreadMessageAction({
         <Popover.Portal>
           <Popover.Positioner side="bottom" align="start" {...overlayPositioning} className="action-menu-positioner">
             <Popover.Popup className="overlay-surface action-menu thread-send-menu" aria-label="Send to thread">
-              {error && <p className="action-menu-error" role="alert">{error}</p>}
               <SearchInput label="Search threads" placeholder="Search threads…" value={query}
                 onChange={(value) => { setQuery(value); setActive(0); }}
                 inputProps={{

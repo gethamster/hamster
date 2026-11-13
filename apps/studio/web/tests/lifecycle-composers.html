@@ -1,19 +1,20 @@
 <!doctype html><html><body><div id="root"></div><script type="module">
-  // Fixture for the typed forms of the thread panels: each mounts with the real `command` and
+  // Fixture for the forms and actions of the thread panels: each mounts with the real `command` and
   // `post`, so the test answers `/api/v1/threads/<id>/commands` and the inbox's `/inputs` route.
-  // `onError` toasts `thread:action` as `ThreadDetail.tsx` does, so a failure sent there shows.
+  // The panels sit inside the thread's action outcome (as `App.tsx` provides it), whose line shows an
+  // uncertain outcome at the top of the page, as the thread's header does.
   import '/src/index.css';
   import React, { useState } from 'react';
   import { createRoot } from 'react-dom/client';
   import { command } from '/src/api.ts';
   import { Toaster, toast } from '/src/components/ui/sonner.tsx';
+  import { ThreadActionOutcomeContext, ThreadUncertainLine } from '/src/thread-action.tsx';
   import { LifecycleQuestions } from '/src/LifecyclePanel.tsx';
   import { PrototypePanel } from '/src/PrototypePanel.tsx';
   import { IntelligenceInbox } from '/src/IntelligenceInbox.tsx';
   import { ReleaseLifecycle } from '/src/ReleaseLifecycle.tsx';
   import { ContextPanel, ReleaseReview, ThreadArtifacts } from '/src/ThreadJobs.tsx';
   const h = React.createElement;
-  const onError = message => { if (message) toast.error(message, { id: 'thread:action' }); else toast.dismiss('thread:action'); };
   // The ids of the toasts still showing, so the test can tell which action a toast belongs to.
   window.activeToastIds = () => toast.getToasts().map(item => item.id);
   const commandFor = id => (action, payload) => command(id, 1, action, payload);
@@ -30,7 +31,7 @@
   const finding = { id: 'f1', versionId: 'v1', title: 'Checkout is slow', stage: 'preview', status: 'open', scope: 'agreed', evidence: 'p95 is 4 s.' };
   const thread = (id, extra = {}) => ({ id, title: 'Checkout', brief: 'Make checkout fast.', revision: 1, phase: 'prototype', members,
     records: { prototypes: [], artifacts: [], releases: [] }, lifecycle: lifecycle('awaiting-approval'), ...extra });
-  const artifact = { id: 'a1', title: 'Plan', body: '# Plan\n\nShip it.', version: 1, reviews: [{ reviewerId: 'ada', status: 'pending' }], permissions: { approve: true } };
+  const artifact = { id: 'a1', title: 'Plan', body: '# Plan\n\nShip it.', version: 1, reviews: [{ reviewerId: 'ada', status: 'pending' }], permissions: { approve: true, requestReview: true } };
   const threads = {
     questions: thread('thread-questions', { lifecycle: lifecycle('awaiting-approval', { questions: [question] }) }),
     prototype: thread('thread-prototype', {
@@ -41,6 +42,8 @@
         preview: { state: 'ready', validation_id: 'v1', commit_sha: 'abc123', preview_id: 'p1', artifact_digest: 'sha256:d1', url: preview } },
     }),
     observation: thread('thread-observation', { phase: 'released', lifecycle: lifecycle('verified') }),
+    followup: thread('thread-followup', { phase: 'released', lifecycle: lifecycle('verified'),
+      records: { prototypes: [], artifacts: [], releases: [], signals: [{ id: 's1', text: 'Checkout errors doubled.', revision: 1, at: '2026-01-02T10:00:00Z' }] } }),
     links: thread('thread-links'),
     release: thread('thread-release'),
     artifact: thread('thread-artifact', { records: { prototypes: [], artifacts: [artifact], releases: [] } }),
@@ -52,15 +55,22 @@
     return h(React.Fragment, null, h('div', { ref: setToolbar, 'data-toolbar': '' }), children(toolbar));
   }
   const section = (name, child) => h('div', { 'data-case': name, style: { margin: '24px 0' } }, child);
-  createRoot(document.getElementById('root')).render(h('main', { style: { maxWidth: '42rem', margin: '0 auto', padding: '32px 16px' } },
+  function Outcome({ children }) {
+    const [line, setLine] = useState('');
+    return h(ThreadActionOutcomeContext.Provider, { value: { report: setLine, clear: () => setLine('') } }, h(ThreadUncertainLine, { message: line }), children);
+  }
+  createRoot(document.getElementById('root')).render(h('main', { style: { maxWidth: '42rem', margin: '0 auto', padding: '32px 16px' } }, h(Outcome, null,
     section('questions', h(LifecycleQuestions, { thread: threads.questions, command: commandFor('thread-questions'), currentUserId: 'ada' })),
     section('prototype', h(PrototypePanel, { thread: threads.prototype, command: commandFor('thread-prototype'), currentUserId: 'ada' })),
     section('inbox', h(IntelligenceInbox, { conversationId: 'chief-1', inputs: [input], onReplied: () => {} })),
-    section('observation', h(ReleaseLifecycle, { thread: threads.observation, command: commandFor('thread-observation'), currentUserId: 'ada', onFollowUp: () => {} })),
+    section('observation', h(ReleaseLifecycle, { thread: threads.observation, command: commandFor('thread-observation'), currentUserId: 'ada',
+      onFollowUp: async () => {} })),
+    section('followup', h(ReleaseLifecycle, { thread: threads.followup, command: commandFor('thread-followup'), currentUserId: 'ada',
+      onFollowUp: text => commandFor('thread-followup')('create_discussion', { title: text }).then(() => {}) })),
     section('links', h(ContextPanel, { thread: threads.links, command: commandFor('thread-links'), currentUserId: 'ada' })),
     section('release', h(Toolbar, null, toolbar => h(ReleaseReview, { thread: threads.release, command: commandFor('thread-release'), currentUserId: 'ada', toolbar,
-      onOpenArtifact: () => {}, onFollowUp: () => {} }))),
-    section('artifact', h(Toolbar, null, toolbar => h(ThreadArtifacts, { thread: threads.artifact, command: commandFor('thread-artifact'), currentUserId: 'ada', onError, toolbar,
+      onOpenArtifact: () => {}, onFollowUp: async () => {} }))),
+    section('artifact', h(Toolbar, null, toolbar => h(ThreadArtifacts, { thread: threads.artifact, command: commandFor('thread-artifact'), currentUserId: 'ada', toolbar,
       selectedRecordId: 'a1', onOpenRecord: () => {}, onOpenGuidance: () => {}, onAddReviewer: () => {} }))),
-    h(Toaster)));
+    h(Toaster))));
 </script></body></html>

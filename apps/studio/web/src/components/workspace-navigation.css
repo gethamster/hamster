@@ -100,6 +100,17 @@
   color: var(--text-muted);
 }
 
+/* An unpin's uncertain outcome under the pins: the rows' inline padding, at the pin description's
+   size, in the colour of the thread's own uncertain line (`.thread-uncertain`, chat.css). */
+.nav-uncertain {
+  margin: var(--space-1) 0 0;
+  padding: 0 var(--space-2);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  color: var(--destructive);
+  overflow-wrap: anywhere;
+}
+
 /* Collapsed icon rail */
 .workspace-nav .nav-content-compact .nav-title-row { min-width: 0; }
 .workspace-nav[data-collapsed="true"] .desktop-navigation { gap: var(--space-4); align-items: center; }

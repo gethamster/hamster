@@ -900,14 +900,15 @@ try {
   const showToast = t => t.tab.evaluate(async text => (await import('/src/components/ui/sonner.tsx')).toast.error(text, { id: 'geometry', duration: Infinity }), longToast);
   async function expectClear(t, state) {
     await t.settle();
-    await t.tab.waitForFunction(() => !document.getAnimations().some(animation => animation.playState === 'running' && animation.effect?.target?.closest?.('[data-sonner-toaster]')));
+    await t.tab.waitForFunction(() => !document.getAnimations().some(animation => animation.playState === 'running' && animation.effect?.target?.closest?.('[data-sonner-toaster], .confirm-popover')));
     await t.settle();
     const gap = await t.tab.evaluate(() => {
       const toasts = [...document.querySelectorAll('li[data-sonner-toast]:not([data-removed="true"])')].map(toast => toast.getBoundingClientRect().bottom);
       const covered = [document.querySelector('.detail-pane form.chat-composer'), document.querySelector('.confirm-popover')].filter(Boolean).map(element => element.getBoundingClientRect().top);
       return Math.min(...covered) - Math.max(...toasts);
     });
-    assert.ok(gap >= 0, `${state}: the toast clears the composer (gap ${gap} px)`);
+    // Toasts sit 8 px (sonner's gap) above the composer, or above the open confirmation once it has slid into place.
+    assert.ok(gap >= 7.5, `${state}: the toast sits 8 px clear of the composer (gap ${gap} px)`);
   }
   for (const viewport of [{ width: 1440, height: 900 }, { width: 900, height: 900 }, { width: 600, height: 900 }, { width: 599, height: 900 }, { width: 390, height: 844 }]) {
     const at = `At ${viewport.width} px`;

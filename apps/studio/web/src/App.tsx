@@ -34,7 +34,9 @@ import { THREAD_PAGE_SIZE, mergePolledPage, pollLimit, readCachedList, writeCach
 import { filterThreads } from "./threads.mjs";
 import { ApiError, request, post, command as apiCommand, resendCommand, operationId } from "./api";
 import { observeThreadRead, retryThreadMessage, sendThreadMessage } from "./thread-message-send";
-import { trackThreadRequest } from "./thread-requests.mjs";
+import { lastIssued, trackThreadRequest } from "./thread-requests.mjs";
+import { runAction } from "./run-action";
+import { ThreadActionOutcomeContext } from "./thread-action";
 import { useAuth } from "./auth/AuthBoundary";
 import { SharedDocument } from "./SharedDocument";
 import { SignalsPage } from "./SignalsPage";
@@ -50,7 +52,7 @@ import { IntelligenceInbox, pendingInbox } from "./IntelligenceInbox";
 import { IntelligenceRecordView, intelligenceRecordIcon } from "./IntelligenceRecords";
 import { EmailConfirmations } from "./EmailConfirmations";
 import { HostedDashboard } from "./auth/HostedDashboard";
-import { userMessage } from "./api-errors.mjs";
+import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 // The index's registry stays in its lazy chunk; App only needs to know the hash is the index's.
 const isIndexHash = (hash: string) => /^#dev\/components(?:\?|$)/.test(hash);
 const McpAppsIndex = lazy(() => import("./McpAppsIndex").then(module => ({ default: module.McpAppsIndex })));
@@ -120,7 +122,16 @@ function WorkspaceApp() {
   const [loading,setLoading] = useState(true);
   const [loaded,setLoaded] = useState(false);
   const [pending,setPending] = useState(false);
-  const [notice,setNotice] = useState("");
+  // The first list page's failure while nothing is listed, said in the list area until a poll answers.
+  const [listError,setListError] = useState("");
+  // The open thread's failed read that shows in place of it: a refusal, or any failure while nothing of it is shown. `route` is the read's `activityRoute`.
+  const [readFailure,setReadFailure] = useState<{route:string;message:string;refused:boolean}|null>(null);
+  // An uncertain outcome of a no-form action (`isTransientError`), said in one line until a good read issued after it or the next action:
+  // under an open thread's header (`scope` is its id) or in the sidebar's Pinned section (`scope` "pins"). `after` is the latest request
+  // issued when it was said: `lastIssued()` for a thread, the list poll count for "pins".
+  const [uncertain,setUncertain] = useState<{scope:string;message:string;after:number}|null>(null);
+  const listPolls = useRef(0);
+  function reportUncertain(scope:string,message:string){setUncertain({scope,message,after:scope==="pins"?listPolls.current:lastIssued()});}
   const [navigationKey,setNavigationKey] = useState(0);
   const [query,setQuery] = useState("");
   const [filter,setFilter] = useState<string[]>([]);
@@ -187,7 +198,7 @@ function WorkspaceApp() {
   useEffect(()=>{
     // The tab's last first page shows at once; the first fetch replaces it.
     loadedRef.current=false;
-    setItems(orgId?readCachedList(listCache,orgId):[]);setNextCursor(null);detailCache.current.clear();setLoading(true);setLoaded(false);createdRef.current=[];
+    setItems(orgId?readCachedList(listCache,orgId):[]);setNextCursor(null);detailCache.current.clear();setLoading(true);setLoaded(false);setListError("");createdRef.current=[];
     if(!orgId)setLoading(false);
   },[orgId]);
   useEffect(()=>{
@@ -199,6 +210,7 @@ function WorkspaceApp() {
         // A response belongs to the organization it was read for.
         const scope=orgId;
         return async()=>{
+          const poll=++listPolls.current;
           try {
             const issued=createdRef.current.length;
             // A poll refreshes every loaded thread, within the server's page limit.
@@ -211,29 +223,39 @@ function WorkspaceApp() {
               observeList(acceptedThreadObservations(previous,polled),scope,polled);
               itemsRef.current=next;setItems(next);writeCachedList(listCache,orgId,next);
               if(!beyond)setNextCursor(cursor);
-              loadedRef.current=true;setLoading(false);setLoaded(true);
+              loadedRef.current=true;setLoading(false);setLoaded(true);setListError("");
+              setUncertain(line=>line?.scope==="pins"&&poll>line.after?null:line);
             }
-          } catch(error){if(!signal.aborted){threadActivity.failList(error,scope);setNotice(userMessage(error));setLoading(false);}}
+          } catch(error){
+            if(signal.aborted)return;
+            // A failed poll over a list says nothing (its activity reads as out of date); with nothing listed, its reason shows in the list area.
+            threadActivity.failList(error,scope);setLoading(false);
+            if(!itemsRef.current.length)setListError(userMessage(error));
+          }
         };
       },
       // Inactive summaries still populate the list once, even from a hidden tab.
       begin:refresh=>{if(!summariesActive||!document.hidden)void refresh();},
     });
   },[orgId,threadsActive,chiefActive,summariesActive]);
-  async function loadMore(){
+  /** `started`: the person pressed Load more, so its failure toasts; a load the list started itself fails silently. */
+  async function loadMore(started=false){
     if(!nextCursor||loadingMore)return;
     const generation=organizationGeneration.current;
     setLoadingMore(true);
     const scope=orgId;
     try{
-      const response=await request<{threads:ThreadSummary[];nextCursor:string|null}>(listUrl(THREAD_PAGE_SIZE,nextCursor));
-      if(generation!==organizationGeneration.current)return;
-      const accepted=acceptedThreadObservations(itemsRef.current,response.threads,true);
-      observeList(accepted,scope,response.threads);
-      itemsRef.current=[...itemsRef.current,...accepted];setItems(itemsRef.current);
-      setNextCursor(response.nextCursor);
-    }catch(error){if(generation===organizationGeneration.current){threadActivity.failList(error,scope);setNotice(userMessage(error));}}
-    finally{setLoadingMore(false);}
+      await runAction(async()=>{
+        try{
+          const response=await request<{threads:ThreadSummary[];nextCursor:string|null}>(listUrl(THREAD_PAGE_SIZE,nextCursor));
+          if(generation!==organizationGeneration.current)return;
+          const accepted=acceptedThreadObservations(itemsRef.current,response.threads,true);
+          observeList(accepted,scope,response.threads);
+          itemsRef.current=[...itemsRef.current,...accepted];setItems(itemsRef.current);
+          setNextCursor(response.nextCursor);
+        }catch(error){if(generation===organizationGeneration.current)threadActivity.failList(error,scope);throw error;}
+      },{toastId:"threads:load-more",describe:failure=>started&&generation===organizationGeneration.current?userMessage(failure):null});
+    }finally{setLoadingMore(false);}
   }
   useEffect(()=>{
     const route=(event:HashChangeEvent)=>{
@@ -321,17 +343,19 @@ function WorkspaceApp() {
   const projectThreadIds = new Set(items.filter(inProject).map(item => item.id));
   const availablePins=pins.filter(target=>target.section==="Threads"&&projectThreadIds.has(target.threadId)&&conversations.some(node=>node.id===target.id));
   const navigationGeneration = organizationGeneration.current;
-  function openThread(id:string){if(navigationGeneration !== organizationGeneration.current)return;setNativeRecordId(null);setNavigationKey(value=>value+1);setSection("Threads");setCreating(false);setSelected(id);setRecordTarget(null);window.location.hash=new URLSearchParams({thread:id}).toString();}
+  function openThread(id:string){if(navigationGeneration !== organizationGeneration.current)return;toast.dismiss("threads:open");setNativeRecordId(null);setNavigationKey(value=>value+1);setSection("Threads");setCreating(false);setSelected(id);setRecordTarget(null);window.location.hash=new URLSearchParams({thread:id}).toString();}
   function openRecord(ownerId:string,kind:string,id:string){
     const node=conversationForRecord(conversations,ownerId,kind,id);
-    if(!node){setNotice("This object is not available.");return;}
+    if(!node){toast.error("This object is not available.",{id:"threads:open"});return;}
     openThread(node.id);setRecordTarget({section:kind==="artifact"?"Artifacts":kind==="prototype"?"Prototypes":"Releases",threadId:ownerId,id,title:node.title});
   }
-  async function pin(target:PinTarget){
+  /** Pins or unpins `target`; its failure toasts, and an uncertain outcome shows in `scope`'s line (the open thread's id, or "pins" from the sidebar). */
+  async function pin(target:PinTarget,scope:string){
     const node=conversations.find(node=>node.id===target.id);
     const id=node?.ownerId||target.threadId;
-    try{await dispatch(id,pins.some(pin=>pin.id===target.id)?"unpin":"pin",node && conversationResource(node)!==id?{resourceId:conversationResource(node)}:{});}
-    catch(error){setNotice(userMessage(error));}
+    setUncertain(null);
+    await runAction(()=>dispatch(id,pins.some(pin=>pin.id===target.id)?"unpin":"pin",node && conversationResource(node)!==id?{resourceId:conversationResource(node)}:{}),
+      {toastId:"threads:pin",onUncertain:message=>reportUncertain(scope,message)});
   }
   function openPin(target:PinTarget){if(target.section==="Threads")openThread(target.id);else openRecord(target.threadId,target.section==="Artifacts"?"artifact":target.section==="Prototypes"?"prototype":"release",target.id);}
   /** A read of a thread settles its sent messages whose copy it holds, before a merge may keep
@@ -418,7 +442,7 @@ function WorkspaceApp() {
           setCreating(false);
           setRecordTarget(null);
           setIdea("");
-          setNotice("");
+          setUncertain(null);
           setQuery("");
           setSection("Threads");
           history.replaceState(null, "", window.location.pathname);
@@ -463,16 +487,9 @@ function WorkspaceApp() {
           setRecordTarget(null);
         }}
         onOpenPin={openPin}
-        onUnpin={pin}
+        onUnpin={target => void pin(target, "pins")}
+        pinsUncertain={uncertain?.scope === "pins" ? uncertain.message : ""}
       />
-      {notice && (
-        <div className="storage-notice" role="status">
-          {notice}
-          <Button variant="ghost" size="sm" onClick={() => setNotice("")}>
-            Dismiss
-          </Button>
-        </div>
-      )}
       <PageShell
         screenKey={`${section}:${creating ? "new" : nativeRecordId || selected || "list"}:${recordTarget?.id || ""}`}
       >
@@ -530,9 +547,10 @@ function WorkspaceApp() {
                 {visibleNativeRecords.map(nativeRow)}
               </section>}
               {intelligence.error&&<p role="alert">{intelligence.error}</p>}
+              {listError && !items.length && <EmptyList role="alert" message={listError} />}
               {loading && !items.length && <LoadingPulse label="Loading threads…" />}
-              {nextCursor && <LoadMore busy={loadingMore} onLoad={() => void loadMore()} />}
-              {/* Empty states describe a list that loaded; a failed load shows its error in the notice and keeps retrying. */}
+              {nextCursor && <LoadMore busy={loadingMore} onLoad={started => void loadMore(started)} />}
+              {/* Empty states describe a list that loaded; a failed first page shows its reason above, and the poll keeps retrying. */}
               {loaded && !visible.length && !visibleNativeRecords.length && (listItems.length || intelligence.records.length
                 ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter([]); setGroup("None"); changeListPreference({type: "all"}); } }} />
                 : <EmptyList message="No threads yet." action={{ label: "New thread", disabled: !orgId, onClick: () => startThread() }} />)}
@@ -544,12 +562,19 @@ function WorkspaceApp() {
         </>:<PageContent><p role="status">This record is unavailable.</p><Button variant="ghost" onClick={backToThreads}>Back to threads</Button></PageContent>)}
         {/* The open thread is read whether or not its row is in the loaded list. */}
         {threadsActive && openId && <ThreadActivityRead key={activityRoute} id={openId}
-          onRead={next => {
+          onRead={(next, ticket) => {
             threadActivity.observe(next);
             settleSent(next);
             setDetail(previous => previous?.id === next.id ? newerThread(previous, next) : next);
+            setReadFailure(null);
+            setUncertain(line => line?.scope === next.id && ticket > line.after ? null : line);
           }}
-          onFailure={(id, error) => { threadActivity.fail(id, error); setNotice(userMessage(error)); }}
+          onFailure={(id, error) => {
+            threadActivity.fail(id, error);
+            // A failed poll over the thread says nothing; a refusal, or a failure with nothing of it shown, takes its place.
+            const outcome = failedReadOutcome(error, { shown: detailRef.current?.id === id, started: false });
+            if (outcome !== "silent") setReadFailure({ route: activityRoute, message: userMessage(error), refused: outcome === "refused" });
+          }}
         />}
         {section === "Threads" && (creating || listed) && (
           <section className="detail-pane">
@@ -562,8 +587,12 @@ function WorkspaceApp() {
                 disabled={pending || !orgId}
                 target={orgId ? {orgId, ...(projectId ? {projectId} : {})} : null}
               />
+            ) : readFailure?.route === activityRoute && (readFailure.refused || !thread) ? (
+              <PageContent><p role="alert">{readFailure.message}</p><Button variant="ghost" onClick={backToThreads}>Back to threads</Button></PageContent>
             ) : thread ? (
+              <ThreadActionOutcomeContext.Provider value={{ report: message => reportUncertain(thread.id, message), clear: () => setUncertain(null) }}>
               <Detail
+                uncertain={uncertain?.scope === thread.id ? uncertain.message : ""}
                 activity={threadActivity.status}
                 key={conversation!.id}
                 inbox={<IntelligenceInbox conversationId={actualConversationId} inputs={workIntelligence.inputs} onReplied={workIntelligence.refresh}/>}
@@ -607,15 +636,16 @@ function WorkspaceApp() {
                   (p) => p.section === "Threads" && p.id === (conversation!.object && conversation!.object.kind!=="artifact"?thread.id:conversation!.id),
                 )}
                 togglePin={() =>
-                  pin({
+                  void pin({
                     section: "Threads",
                     threadId: conversation!.id,
                     id: conversation!.object && conversation!.object.kind!=="artifact"?thread.id:conversation!.id,
                     title: conversation!.object && conversation!.object.kind!=="artifact"?thread.title:conversation!.title,
-                  })
+                  }, thread.id)
                 }
                 command={(action,payload) => dispatch(thread.id,action,payload)}
               />
+              </ThreadActionOutcomeContext.Provider>
             ) : (
               <LoadingPulse label="Loading thread…" />
             )}
@@ -626,16 +656,16 @@ function WorkspaceApp() {
   );
 }
 
-/** Loads the next page as it nears the viewport; the button also loads it directly. */
-function LoadMore({busy,onLoad}:{busy:boolean;onLoad:()=>void}) {
+/** Loads the next page as it nears the viewport; the button also loads it directly (`started`: the person pressed it). */
+function LoadMore({busy,onLoad}:{busy:boolean;onLoad:(started:boolean)=>void}) {
   const ref=useRef<HTMLButtonElement>(null);
   const load=useRef(onLoad); load.current=onLoad;
   useEffect(()=>{
     const element=ref.current;
     if(!element||typeof IntersectionObserver==="undefined")return;
-    const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))load.current();},{rootMargin:"400px"});
+    const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))load.current(false);},{rootMargin:"400px"});
     observer.observe(element);
     return ()=>observer.disconnect();
   },[]);
-  return <Button ref={ref} variant="ghost" onClick={onLoad} disabled={busy}>{busy?"Loading…":"Load more threads"}</Button>;
+  return <Button ref={ref} variant="ghost" onClick={()=>onLoad(true)} disabled={busy}>{busy?"Loading…":"Load more threads"}</Button>;
 }

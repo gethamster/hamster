@@ -7,6 +7,7 @@ import { ActionMenuContent } from "./ActionMenuContent";
 import { initials as initialsOf } from "../initials.mjs";
 import "./account-menu.css";
 import { userMessage } from "../api-errors.mjs";
+import { runAction } from "../run-action";
 
 export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
   orgId: string;
@@ -16,18 +17,18 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
   const { session, logout } = useAuth();
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState("");
   const name = session.user.name || session.user.email || "Account";
   const initials = initialsOf(name);
 
+  // A failure toasts under the id the other sign-out buttons use, with the menu left open to try again.
+  // Signing out again is safe, so an outcome that may have gone through is told like any failure.
   async function signOut() {
     setPending(true);
-    setError("");
-    try { await logout(); }
-    catch (cause) {
-      setError(userMessage(cause, "Could not sign out. Try again."));
-      setPending(false);
-    }
+    const signedOut = await runAction(logout, {
+      toastId: "auth:sign-out",
+      describe: failure => userMessage(failure, "Could not sign out. Try again."),
+    });
+    if (!signedOut) setPending(false);
   }
 
   return <div className="account-menu-anchor">
@@ -36,7 +37,7 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
         aria-label={`Account menu for ${name}`} title={name}>
         <span className="account-avatar" aria-hidden="true">{initials}</span>
       </Menu.Trigger>
-      <ActionMenuContent label="Account" className="account-menu" error={error}>
+      <ActionMenuContent label="Account" className="account-menu">
         <div className="account-menu-identity">
           <strong>{name}</strong>
           {session.user.email && <span>{session.user.email}</span>}

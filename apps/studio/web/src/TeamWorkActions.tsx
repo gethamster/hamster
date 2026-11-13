@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 import { ActionMenuContent } from "./components/ActionMenuContent";
 import { ConfirmPopover } from "./components/ConfirmPopover";
 import type { ThreadCommand } from "./api";
-import { userMessage } from "./api-errors.mjs";
+import { isTransientError, userMessage } from "./api-errors.mjs";
+import { useThreadAction } from "./thread-action";
 import type { KnowledgeProposal } from "./thread-shapes";
 
 /** Where stop is offered: the thread's own composer while the work moves and the draft is empty, otherwise the header menu. */
@@ -17,10 +18,6 @@ export type TeamWorkActions = {
   pending: boolean;
   /** A stop is in flight. Stop and decisions are unrelated, so each has its own guard. */
   stopping: boolean;
-  /** A proposal decision's failure. */
-  error: string;
-  /** A stop's failure, shown in its confirmation. */
-  stopError: string;
   /** Where stop is shown: where an open confirmation was opened, otherwise where it is offered. */
   stopSurface: StopSurface | null;
   confirmingStop: boolean;
@@ -39,49 +36,54 @@ export type TeamWorkActions = {
 export function useTeamWorkActions(command: ThreadCommand, offered: StopSurface | null, stoppable: boolean): TeamWorkActions {
   const [pending, setPending] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [error, setError] = useState("");
-  const [stopError, setStopError] = useState("");
   const [confirmingOn, setConfirmingOn] = useState<StopSurface | null>(null);
   const deciding = useRef(false);
   const stopInFlight = useRef(false);
+  const runThreadAction = useThreadAction();
   if (confirmingOn && !stoppable && !stopInFlight.current) setConfirmingOn(null);
   const open = stoppable ? confirmingOn : null;
   const stopSurface = open ?? (stoppable ? offered : null);
-  /** One action at a time per guard, synchronously, so repeated clicks send one request. */
-  async function run(guard: { current: boolean }, setBusy: (busy: boolean) => void, action: () => Promise<unknown>, report: (message: string) => void, fallback: string) {
+  /** One action at a time per guard, synchronously, so repeated clicks send one request. A failure
+   * toasts under `toastId`; an uncertain outcome shows under the thread's header (`useThreadAction`).
+   * Resolves the failure, if there was one. */
+  async function run(guard: { current: boolean }, setBusy: (busy: boolean) => void, action: () => Promise<unknown>, toastId: string, fallback: string) {
     if (guard.current) return;
     guard.current = true;
-    setBusy(true); report("");
-    try { await action(); }
-    catch (error) { report(userMessage(error, fallback)); }
+    setBusy(true);
+    let failure: unknown;
+    try { await runThreadAction(action, toastId, cause => { failure = cause; return userMessage(cause, fallback); }); }
     finally { guard.current = false; setBusy(false); }
+    return failure;
   }
   return {
     pending,
     stopping,
-    error,
-    stopError,
     stopSurface,
     confirmingStop: open !== null,
     requestStop: () => { if (!stopInFlight.current && stopSurface) setConfirmingOn(stopSurface); },
     cancelStop: () => { if (!stopInFlight.current) setConfirmingOn(null); },
-    stop: () => run(stopInFlight, setStopping, async () => {
-      await command("stop");
-      setConfirmingOn(null);
-    }, setStopError, "The work could not be stopped. Refresh the page."),
-    decide: (proposal: KnowledgeProposal, action: "accept" | "reject") => run(
+    stop: async () => {
+      const failure = await run(stopInFlight, setStopping, async () => {
+        await command("stop");
+        setConfirmingOn(null);
+      }, "work:stop", "The work could not be stopped. Refresh the page.");
+      // An outcome not known closes the confirmation: its sentence is in the line under the
+      // thread's header, which the header menu's confirmation would cover.
+      if (isTransientError(failure)) setConfirmingOn(null);
+    },
+    decide: async (proposal: KnowledgeProposal, action: "accept" | "reject") => { await run(
       deciding, setPending,
       () => command("accept_knowledge", { fileId: proposal.fileId, revision: proposal.revision, action }),
-      setError,
+      "work:proposal-decision",
       "The decision could not be recorded. Refresh the page.",
-    ),
+    ); },
   };
 }
 
-/** The stop warning, shown in a stop's popover. A failed stop keeps it open with its error. */
+/** The stop warning, shown in a stop's popover. A failed stop toasts and keeps it open, so its
+ * Stop work is the retry; an outcome not known closes it (`stop`). */
 export function WorkStopConfirmation({ actions }: { actions: TeamWorkActions }) {
   return <>
-    {actions.stopError && <p className="field-error mb-3" role="alert">{actions.stopError}</p>}
     <ConfirmInline label="Stop this work" message="Stop this work? Its environment is deleted, unpushed changes are lost, and its agent takes no more messages."
       confirmLabel="Stop work" busy={actions.stopping} onConfirm={() => void actions.stop()} onCancel={actions.cancelStop} />
   </>;

@@ -94,6 +94,13 @@
 .conversation > .conversation-composer {
   flex-shrink: 0;
 }
+/* The uncertain outcome of a thread's no-form action, in its own row under the thread's header. */
+.thread-uncertain {
+  margin: 0 0 var(--space-3);
+  color: var(--destructive);
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+}
 /* An empty conversation holds its prompt and composer at the optical centre,
    the same lift as the new-thread page; the first message docks it to the bottom. */
 .conversation[data-empty] {

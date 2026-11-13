@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { createActivityFixture, elapse, evidence, settle, staleSuffix, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
+import { noToast } from './toasts.mjs';
 
 const fixture = await createActivityFixture();
 let browser;
@@ -211,6 +212,9 @@ try {
     fixture.failList(status);
     await until(() => fixture.reads.list > before, `The actual list poll attempts refresh ${status}`);
     await expectActivity(false, activeLabel + staleSuffix);
+    // A poll the person did not start says nothing over the list: no banner, no toast.
+    assert.equal(await page.getByRole('button', { name: 'Dismiss', exact: true }).count(), 0, `No banner after the ${status} list poll`);
+    await noToast(page, `No toast after the ${status} list poll`);
     await refresh(snapshot());
     await expectActivity(true, activeLabel);
   }

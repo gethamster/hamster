@@ -102,12 +102,6 @@ textarea {
   height: 240px;
   margin-bottom: var(--space-4);
 }
-.storage-notice {
-  padding: var(--space-2) var(--space-6);
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
-  background: var(--hover-solid);
-}
 .form-error {
   font-size: var(--text-meta);
   line-height: var(--text-meta--line-height);
