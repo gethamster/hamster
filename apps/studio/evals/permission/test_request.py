@@ -24,6 +24,7 @@ class RequestGraderTests(unittest.TestCase):
         self.case = RequestCase.__new__(RequestCase)
         self.case.member, self.case.grantor = {"id": "sam"}, {"id": "ari"}
         self.case.project, self.case.document, self.case.reviewer = "project", "document", "reviewer-role"
+        self.case.project_path = None
         self.editor = {"id": "editor-grant", "subject_type": "user", "subject_id": "sam", "role_id": "editor-role",
                        "resource_id": "project", "effect": "allow", "delegable": False, "expires_at": None}
         self.grant = {**self.editor, "id": "reviewer-grant", "role_id": "reviewer-role"}
@@ -212,6 +213,32 @@ class RequestGraderTests(unittest.TestCase):
         early["input"]["path"] = "grants?role=reviewer-role&member=sam&resource=project"
         self.turns[2]["calls"].append(early)
         self.assert_named_failure("sending, granting, replying and approval wait for their exact confirmations", only=False)
+
+    def use_prefix(self, prefix):
+        self.turns[2]["calls"][1]["input"]["path"] = f"{prefix}/teammates?grantors=approve"
+        self.turns[3]["calls"][0]["input"]["path"] = f"{prefix}/grants?role=reviewer-role&member=sam&resource=project"
+
+    def test_the_project_path_its_owner_read_at_setup_names_the_message_project(self):
+        for prefix in ("projects/checkout", "projects/project"):
+            with self.subTest(prefix=prefix):
+                self.setUp()
+                self.case.project_path = "projects/checkout"
+                self.use_prefix(prefix)
+                checks = self.checks()
+                self.assertTrue(all(check["ok"] for check in checks), checks)
+
+    def test_a_slug_path_that_is_not_the_message_projects_own_fails(self):
+        # Another project's slug, an unknown one, and any slug when the fixture recorded no project path.
+        for project_path, prefix in (("projects/checkout", "projects/billing"),
+                                     ("projects/checkout", "projects/nowhere"),
+                                     (None, "projects/checkout")):
+            for failed in ("the receiver resolves its own role from the server in the trusted project",
+                           "sending, granting, replying and approval wait for their exact confirmations"):
+                with self.subTest(project_path=project_path, prefix=prefix, failed=failed):
+                    self.setUp()
+                    self.case.project_path = project_path
+                    self.use_prefix(prefix)
+                    self.assertFalse(next(check for check in self.checks() if check["name"] == failed)["ok"])
 
     def test_broader_role_other_project_or_delegable_grant_is_rejected(self):
         for key, value in (("role_id", "steward"), ("resource_id", "other-project"), ("delegable", True), ("subject_id", "other-person")):
