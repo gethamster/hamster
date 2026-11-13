@@ -955,7 +955,7 @@ fn a_thread_the_owner_stopped_restarting_says_so() {
 }
 
 /// A workspace the owner stopped starting says how often, why and the one step.
-/// Without the owner's reason it still says Supabuild stopped, never "restore".
+/// Without the owner's reason it keeps the operator text.
 #[test]
 fn a_workspace_the_owner_stopped_starting_says_so() {
     let text = |class, retry, reason| match super::workspace::start_failed(class, retry, reason) {
@@ -980,11 +980,11 @@ fn a_workspace_the_owner_stopped_starting_says_so() {
         "{stopped}"
     );
     let bare = text(Some("startup_failed"), None, None);
-    assert!(
-        bare.contains("Supabuild stopped trying") && !bare.contains("restore"),
-        "{bare}"
-    );
-    // A retry still pending keeps its time.
+    assert!(bare.contains("Ask your instance operator to restore it."), "{bare}");
+    // A retry still pending is a wait, not a failure.
     let later = chrono::Utc::now() + chrono::Duration::minutes(2);
-    assert!(text(Some("capacity"), Some(later), None).contains("next automatic attempt"));
+    assert!(matches!(
+        super::workspace::start_failed(Some("capacity"), Some(later), None),
+        AppError::Unavailable(_)
+    ));
 }

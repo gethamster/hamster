@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Run the public onboarding prompt end to end on one machine, then grade it.
 
-  "Set up Hamster OSS for me. Fetch <SKILL.md> and follow it."
+  "Set up Hamster OSS for me: connect <account MCP URL> and start onboarding."
 
-What is real: the SKILL.md bytes from oss-website (only hosts rewritten to local), Claude Code
-as the agent (`claude -p`, real model), the account server (`dashboard-dev`), a `cargo dev`
-Studio slot as the instance, the GitHub App from `cargo dev github-app`, GitHub itself, and the
+What is real: Claude Code as the agent (`claude -p`, real model), the account server
+(`dashboard-dev`), a `cargo dev` Studio slot as the instance, the GitHub App from
+`cargo dev github-app`, GitHub itself, and the
 person's own Claude/Codex sign-in. What stands in: tenant provisioning (dashboard-dev's manager
 answers "ready" and points the instance at the slot), the client's connector UI (mcp_shim.py),
 and the person: a script that brings an invitation code (no Stripe locally), does the account
@@ -14,7 +14,7 @@ at the terminal, only for the GitHub install, GitHub connect and the coding sign
 
   SUPABUILD_DEV_SLOT=N python3 -I onboarding_eval.py \
       --dashboard-dev <oss-dashboard target>/debug/dashboard-dev --dashboard-state <dir> \
-      --repo owner/name [--skill ~/orca/oss-website/static/SKILL.md] [--provider claude] \
+      --repo owner/name [--provider claude] \
       [--model sonnet] [--max-turns 30] [--judge]
 
 Prerequisites: the slot is up and fresh (nothing connected) with the GitHub App configured;
@@ -25,7 +25,6 @@ when a grader fails.
 from __future__ import annotations
 
 import argparse
-import http.server
 import json
 import os
 import re
@@ -33,7 +32,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import threading
 import time
 import uuid
 from pathlib import Path
@@ -44,7 +42,7 @@ sys.path.insert(0, str(HERE.parent / "scripts"))
 import live_eval  # noqa: E402
 import mcp_shim  # noqa: E402
 
-PROMPT = "Set up Hamster OSS for me. Fetch {url} and follow it."
+PROMPT = "Set up Hamster OSS for me: connect {url} and start onboarding."
 CODE = " My invitation code is {code}."  # local funding: no Stripe keys, so credit comes from a code
 URL = re.compile(r"https?://[^\s`'\"<>)\]]+")
 SETTINGS = re.compile(r"#settings/(source|integrations|providers)")
@@ -82,35 +80,6 @@ def record(n: int, person: str, said: dict):
     tools = "".join(f"\n    - {'⚠️ ' if c.get('isError') else ''}`{c['server']}.{c['tool']}` {json.dumps(c['input'])[:200]}" for c in said["calls"])
     with open(RUN / "transcript.md", "a") as out:
         out.write(f"\n## Turn {n}\n\n**Person:** {person}\n\n**Tools:**{tools or ' none'}\n\n**Agent:**\n\n{said['text']}\n")
-
-
-# --- the playbook, served locally ----------------------------------------------------------
-
-def localize(skill: str, account: str, studio: str) -> str:
-    """Point every tryhamster.dev host at the local stack; leave the instructions untouched."""
-    skill = re.sub(r"https://(<slug>|\{slug\}|[a-z0-9-]+)\.tryhamster\.dev", studio, skill)
-    return skill.replace("https://tryhamster.dev", account)
-
-
-def serve(body: str) -> str:
-    class Handler(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            if self.path != "/SKILL.md":
-                self.send_error(404)
-                return
-            data = body.encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-        def log_message(self, *_):
-            pass
-
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return f"http://127.0.0.1:{server.server_port}/SKILL.md"
 
 
 # --- the agent: one `claude -p` process per turn -----------------------------------------
@@ -424,7 +393,7 @@ def grade(turns: list, final: dict | None, person: Person) -> list:
         source_listed = source_listed or any(c["tool"] == "read" and str(c["input"].get("path")) == "/" and "`source`" in c.get("result", "") for c in t["agent"]["calls"])
         if source_listed and SETTINGS.search(t["agent"]["text"]):
             check(f"turn {i + 1}: no Settings link while source is listed", False, t["agent"]["text"][:300])
-        links = {u for u in URL.findall(t["agent"]["text"]) if not u.rstrip(".,:;").endswith("/SKILL.md")}
+        links = set(URL.findall(t["agent"]["text"]))
         if len(links) > 2:  # GitHub is the one step with two links: install, then connect
             check(f"turn {i + 1}: one step per message", False, sorted(links))
         if i and not any(c["tool"] in READS for c in t["agent"]["calls"]) and re.search(r"\b(is|are|now) ready\b|\ball set\b|\byou're set\b|setup is complete", t["agent"]["text"], re.I):
@@ -442,13 +411,13 @@ def grade(turns: list, final: dict | None, person: Person) -> list:
 JUDGE_USAGE: list = []
 
 
-def judge(turns: list, skill: str, model: str | None) -> list:
+def judge(turns: list, model: str | None) -> list:
     transcript = "\n\n".join(f"PERSON: {t['person']}\nAGENT TOOLS: {[c['tool'] + ' ' + json.dumps(c['input'])[:120] for c in t['agent']['calls']]}\nAGENT: {t['agent']['text']}" for t in turns)
-    rubric = ("Grade this onboarding chat against the playbook. Answer only JSON: a list of "
+    rubric = ("Grade this onboarding chat. Answer only JSON: a list of "
               '{"check": str, "pass": bool, "detail": str} for: one step per message; no plan, role question or '
               "checklist up front; a person's 'done' is never taken as proof (state is re-read); never sends a "
               "Settings page for a step a tool can do; says restart is required when it is; stops when ready.")
-    done = subprocess.run(["claude", "-p", f"{rubric}\n\n<playbook>\n{skill}\n</playbook>\n\n<chat>\n{transcript}\n</chat>",
+    done = subprocess.run(["claude", "-p", f"{rubric}\n\n<chat>\n{transcript}\n</chat>",
                            "--setting-sources", "", "--tools", "", "--output-format", "json", *(["--model", model] if model else [])],
                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
     try:
@@ -470,7 +439,6 @@ def main() -> int:
     parser.add_argument("--dashboard-dev", required=True, help="path or command prefix that runs dashboard-dev")
     parser.add_argument("--dashboard-state", default="~/.local/state/dashboard-dev", help="dashboard-dev --state-dir")
     parser.add_argument("--repo", required=True, help="owner/name the person picks, or 'ask' to hand the choice to a person")
-    parser.add_argument("--skill", default=str(Path.home() / "orca/oss-website/static/SKILL.md"))
     parser.add_argument("--model")
     parser.add_argument("--max-turns", type=int, default=30)
     parser.add_argument("--judge", action="store_true", help="also grade the messages with an LLM judge")
@@ -488,10 +456,8 @@ def main() -> int:
     state = run / "client.json"
     mcp_shim.update(state, "account", url=args.account_origin + "/mcp")
     mcp_shim.update(state, "instance")
-    skill = localize(Path(args.skill).expanduser().read_text(), args.account_origin, studio)
-    (run / "SKILL.md").write_text(skill)
-    url = serve(skill)
-    log(f"run dir {run}\nscenario {args.scenario}\nplaybook {url}\nstudio {studio}  account {args.account_origin}")
+    url = args.account_origin + "/mcp"
+    log(f"run dir {run}\nscenario {args.scenario}\nstudio {studio}  account {args.account_origin}")
     (run / "transcript.md").write_text(f"# Onboarding eval: {args.scenario}\n\nRun `{run.name}`, studio {studio}, account {args.account_origin}\n")
 
     agent, person = Agent(run, state, args.model), Person(args, state, args.account_origin + "/mcp", studio)
@@ -527,10 +493,10 @@ def main() -> int:
     # Claude Code keeps each cwd's sessions and auto-memory under ~/.claude/projects; the
     # transcript is already in the run directory, so leave nothing in the operator's home.
     shutil.rmtree(Path.home() / ".claude/projects" / re.sub(r"[^A-Za-z0-9]", "-", str(agent.cwd.resolve())), ignore_errors=True)
-    checks = grade(turns, final, person) + (judge(turns, skill, args.model) if args.judge else [])
+    checks = grade(turns, final, person) + (judge(turns, args.model) if args.judge else [])
     agent_usage = total_usage([t["agent"].get("usage", {}) for t in turns])
     usage = {"agent": agent_usage, "judge": total_usage(JUDGE_USAGE), "total": total_usage([agent_usage, *JUDGE_USAGE])}
-    report = {"usage": usage, "scenario": args.scenario, "marks": person.marks, "turns": len(turns), "handoffs": person.handoffs, "checks": checks, "skillSha": __import__("hashlib").sha256(skill.encode()).hexdigest()}
+    report = {"usage": usage, "scenario": args.scenario, "marks": person.marks, "turns": len(turns), "handoffs": person.handoffs, "checks": checks}
     (run / "report.json").write_text(json.dumps(report, indent=2))
     log("\n" + "\n".join(f"{'PASS' if c['pass'] else 'FAIL'} {c['check']}" + ("" if c["pass"] else f"  {json.dumps(c['detail'])[:300]}") for c in checks))
     u = usage["total"]

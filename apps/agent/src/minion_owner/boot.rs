@@ -563,6 +563,41 @@ pub async fn healthy(http: &reqwest::Client, port: u16, within: Duration) -> Res
     bail!("agent on port {port} did not become ready")
 }
 
+/// How often the owner asks a sandbox whether the agent of a waiting generation stopped.
+/// A healthy agent serves in about 16 s, so this adds one or two commands to a start.
+pub const STOP_CHECK: Duration = Duration::from_secs(10);
+
+/// Prints what `apps/agent/sandbox/entry.sh` recorded when the agent of generation `$1`
+/// stopped. Prints nothing while that agent runs, or before the entry took that boot.
+pub const STOPPED_SCRIPT: &str = r#"current=/sandbox/.system-minion/current
+[ "$(cat "$current/ready" 2>/dev/null)" = "$1" ] || exit 0
+cat "$current/stopped" 2>/dev/null || true"#;
+
+/// The agent of a waiting generation stopped before it served. Holds what the entry
+/// recorded: the exit status, then the agent's startup error when it wrote one.
+#[derive(Debug)]
+pub struct AgentStopped(String);
+
+impl AgentStopped {
+    pub fn from_report(report: &str) -> Self {
+        let cause = report
+            .lines()
+            .map(|line| line.trim().replace(char::is_control, " "))
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(": ");
+        Self(cause)
+    }
+}
+
+impl std::fmt::Display for AgentStopped {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "the agent stopped before it served: {}", self.0)
+    }
+}
+
+impl std::error::Error for AgentStopped {}
+
 #[cfg(test)]
 mod tests {
     #[test]

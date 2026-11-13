@@ -37,7 +37,7 @@ try {
   const send = form.getByRole('button', { name: 'Send message', exact: true });
   const confirmation = page.getByRole('dialog', { name: 'Stop work', exact: true });
   const cancel = confirmation.getByRole('button', { name: 'Cancel', exact: true });
-  // Blocked or ended work takes no message, so the composer names Chief, who gets it; other work keeps its own text.
+  // Blocked or ended work still takes a message: it goes to Chief, not the delivery agent, so the composer names Chief; other work keeps its own text.
   const toChief = { placeholder: 'Message Chief…', description: THREAD_WORDS.askHelp };
   const toThread = { placeholder: 'Message the thread…', description: '' };
   const composerGuide = () => input.evaluate(field => ({

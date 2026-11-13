@@ -18,6 +18,7 @@ import { ListPanel } from "./components/ListPanel";
 import { NewThreadPage } from "./NewThreadPage";
 import { type PinTarget, type Section } from "./PinButton";
 import { SystemConversation } from "./SystemConversation";
+import { FirstProject } from "./FirstProject";
 import { Detail } from "./ThreadDetail";
 import { ThreadActivityRead, useThreadActivityStatus } from "./useThreadActivityStatus";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
@@ -146,6 +147,14 @@ function WorkspaceApp() {
   const [createError,setCreateError] = useState("");
   const availableProjects = useMemo(() => session.projects.filter(project => project.orgId === orgId && !project.archived), [session.projects, orgId]);
   const [projectId, setProjectId] = useProjectSelection(orgId, availableProjects);
+  const [createdProjectId, setCreatedProjectId] = useState("");
+  useEffect(() => {
+    if (!createdProjectId || !availableProjects.some(project => project.id === createdProjectId)) return;
+    setProjectId(createdProjectId);
+    setCreatedProjectId("");
+    setSection("System");
+    window.location.hash = "system";
+  }, [createdProjectId, availableProjects, setProjectId]);
   const [archiveReleaseProject, setArchiveReleaseProject] = useState(() =>
     releasesRoute(window.location.hash)?.projectId || "");
   const releaseProject = session.projects.some(project => project.id === archiveReleaseProject && project.orgId === orgId && project.archived)
@@ -508,10 +517,11 @@ function WorkspaceApp() {
       <PageShell
         screenKey={`${section}:${creating ? "new" : nativeRecordId || selected || "list"}:${recordTarget?.id || ""}`}
       >
+        {!availableProjects.length ? <FirstProject key={orgId} orgId={orgId} onCreated={setCreatedProjectId} /> : <>
         <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><SignalsPage orgId={orgId} active={section === "Signals"} /></RetainedPage>
         <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><PageContent><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></PageContent></RetainedPage>
 
-        {projectId ? <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} /> : section === "System" && <div className="empty-detail">Chief works in a project. Create a project to start a conversation.</div>}
+        {projectId && <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} />}
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
         {section === "Threads" && !creating && !listed && !nativeRecordId && (
           <ListPanel
@@ -668,6 +678,7 @@ function WorkspaceApp() {
             )}
           </section>
         )}
+        </>}
       </PageShell>
     </div>
     </UncertainLinesContext.Provider>

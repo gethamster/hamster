@@ -202,11 +202,12 @@ pub(super) fn start_failed(
     retry_at: Option<chrono::DateTime<chrono::Utc>>,
     lost_reason: Option<&str>,
 ) -> AppError {
+    // A scheduled replacement keeps accepted messages queued while the owner retries.
+    if retry_at.is_some() || class.is_none() {
+        return AppError::Unavailable(RECOVERING.into());
+    }
     // The owner stopped trying: say how often, why, and the one step that can help.
-    if class.is_some()
-        && retry_at.is_none()
-        && let Some((tries, cause)) =
-            super::minion::stopped_restarting(lost_reason.unwrap_or_default())
+    if let Some((tries, cause)) = super::minion::stopped_restarting(lost_reason.unwrap_or_default())
     {
         return AppError::WorkspaceStartFailed(format!(
             "Supabuild stopped trying to start Chief's workspace after {tries} tries. The last cause was: {cause}. Ask Chief again to try once more. If it fails again, the people who run the installation must fix it."
@@ -219,21 +220,14 @@ pub(super) fn start_failed(
         Some("unavailable") => "The workspace service is unavailable.",
         _ => "The workspace did not become ready.",
     };
-    let next = match retry_at {
-        Some(at) => format!("The next automatic attempt is at {}.", at.to_rfc3339()),
-        None if class.is_none() => {
-            "Automatic recovery is pending. The next attempt time is not available.".into()
-        }
-        None => "Supabuild stopped trying to start the workspace. Ask Chief again to try once more. If it fails again, the people who run the installation must fix it.".into(),
-    };
     AppError::WorkspaceStartFailed(format!(
-        "Chief's workspace could not start. {reason} {next}"
+        "Chief's workspace could not start. {reason} Ask your instance operator to restore it."
     ))
 }
 
 /// Request the project's team workspace under its stable Discovery principal.
 /// Idempotent; the lifecycle owner provisions a `requested` workspace.
-async fn ensure(state: &AppState, project: Uuid) -> AppResult<()> {
+pub(crate) async fn ensure(state: &AppState, project: Uuid) -> AppResult<()> {
     let org: Uuid =
         sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1 AND archived_at IS NULL")
             .bind(project)

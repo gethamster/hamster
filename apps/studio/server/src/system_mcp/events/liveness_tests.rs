@@ -73,6 +73,24 @@ async fn lost_asks(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(status["status"], "working", "{status}");
     assert!(status["progress"]["lastActivityAt"].is_string(), "{status}");
     assert!(status["progress"].get("stalled").is_none(), "{status}");
+    // The card times the ask, not the conversation: a conversation started half an hour ago
+    // and asked again two minutes ago reports the ask's start.
+    sqlx::query(
+        "UPDATE agent_conversations SET created_at=now()-interval '30 minutes' WHERE id=$1",
+    )
+    .bind(invocation)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "UPDATE backend_operations SET updated_at=now()-interval '2 minutes' WHERE resource_id=$1",
+    )
+    .bind(invocation)
+    .execute(&pool)
+    .await?;
+    let status = get().await?;
+    let started = chrono::DateTime::parse_from_rfc3339(status["createdAt"].as_str().unwrap())?;
+    let since = (chrono::Utc::now() - started.with_timezone(&chrono::Utc)).num_seconds();
+    assert!((60..180).contains(&since), "started {since}s ago: {status}");
     // A follow-up waits for the earlier ask to finish.
     let follow_up = json!({"message":"And then?","idempotencyKey":"follow-1","continueInvocationId":invocation});
     assert!(matches!(

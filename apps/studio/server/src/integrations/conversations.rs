@@ -369,11 +369,17 @@ async fn create(
             .await?
         }
     };
-    Ok(Json(
-        authorized(&state, user.user_id, id, "read")
-            .await?
-            .projection(),
-    ))
+    let conversation = authorized(&state, user.user_id, id, "read").await?;
+    if let Some(project) = conversation.project.filter(|_| input.scope.is_some())
+        && !crate::team_work::workspace::placed(&state, id).await?
+    {
+        // Request Chief's workspace while opening the conversation, before its first
+        // message. The project sweep retries registration failures independently.
+        if let Err(error) = crate::team_work::workspace::ensure(&state, project).await {
+            tracing::warn!(%project, %error, "Chief workspace request pending");
+        }
+    }
+    Ok(Json(conversation.projection()))
 }
 async fn create_chief(
     state: &AppState,
