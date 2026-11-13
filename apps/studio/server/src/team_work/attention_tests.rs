@@ -910,3 +910,81 @@ fn activity_starting_and_serving_outrank_capacity_and_backoff() {
     s.state = "completed".into();
     assert_eq!(derive_activity(&s, now)["kind"], "terminal");
 }
+
+/// An owner that stopped restarting an environment says so in its loss reason. The
+/// thread then tells the person what stopped, why and the one step, and says
+/// "recovering" only while a retry is really pending.
+#[test]
+fn a_thread_the_owner_stopped_restarting_says_so() {
+    let lost = |reason: &str, wake_requested: bool| {
+        let signals = Signals {
+            environment: Some("lost".into()),
+            lost_reason: Some(reason.into()),
+            wake_requested,
+            ..failed(false, true)
+        };
+        environment(&signals).unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let parked = "restarts stopped after 8 failed tries; last cause: agent did not answer";
+    let stopped = lost(parked, false);
+    assert!(
+        stopped.starts_with(
+            "Supabuild stopped trying to restart the delivery environment after 8 tries."
+        ),
+        "{stopped}"
+    );
+    assert!(
+        stopped.contains("The last cause was: agent did not answer."),
+        "{stopped}"
+    );
+    assert!(
+        stopped.contains("Send a message or retry the thread to try again."),
+        "{stopped}"
+    );
+    assert!(!stopped.contains("recovering"), "{stopped}");
+    // The person asked: a retry is pending.
+    assert!(lost(parked, true).contains("trying to restart the delivery environment again"));
+    // Any other loss, as an older owner reports it, keeps the recovering text.
+    assert_eq!(
+        lost("sandbox deleted", false),
+        "The delivery environment stopped serving (sandbox deleted); System is recovering it."
+    );
+}
+
+/// A workspace the owner stopped starting says how often, why and the one step.
+/// Without the owner's reason it still says Supabuild stopped, never "restore".
+#[test]
+fn a_workspace_the_owner_stopped_starting_says_so() {
+    let text = |class, retry, reason| match super::workspace::start_failed(class, retry, reason) {
+        AppError::WorkspaceStartFailed(text) => text,
+        other => panic!("{other:?}"),
+    };
+    let stopped = text(
+        Some("startup_failed"),
+        None,
+        Some("restarts stopped after 8 failed tries; last cause: agent readiness wait elapsed"),
+    );
+    assert!(
+        stopped.contains("stopped trying to start Chief's workspace after 8 tries"),
+        "{stopped}"
+    );
+    assert!(
+        stopped.contains("The last cause was: agent readiness wait elapsed."),
+        "{stopped}"
+    );
+    assert!(
+        stopped.contains("Ask Chief again to try once more."),
+        "{stopped}"
+    );
+    let bare = text(Some("startup_failed"), None, None);
+    assert!(
+        bare.contains("Supabuild stopped trying") && !bare.contains("restore"),
+        "{bare}"
+    );
+    // A retry still pending keeps its time.
+    let later = chrono::Utc::now() + chrono::Duration::minutes(2);
+    assert!(text(Some("capacity"), Some(later), None).contains("next automatic attempt"));
+}
