@@ -37,6 +37,25 @@ const DELIVERY_ATTEMPTS: i32 = 5;
 /// budget, their authority or session needed the reconciliation a retry performs, or their
 /// owner's access lapsed and a retry checks it again (`OwnerLapse::failure_code`).
 const RETRYABLE: &str = "(state='exhausted' OR (state='blocked' AND failure_code IN ('authority_or_session','owner_lapsed')))";
+/// Failure codes of the blocked deliveries `RETRYABLE` takes.
+const RETRYABLE_BLOCKS: [&str; 2] = ["authority_or_session", "owner_lapsed"];
+/// Whether `team.retry` takes a delivery in `state` with `failure_code`, as `RETRYABLE` decides
+/// in SQL, for a reader that holds the delivery as a thread status lists it.
+pub(crate) fn retryable(state: &str, failure_code: Option<&str>) -> bool {
+    state == "exhausted"
+        || (state == "blocked" && failure_code.is_some_and(|code| RETRYABLE_BLOCKS.contains(&code)))
+}
+#[cfg(test)]
+#[test]
+fn retryable_reads_the_set_retryable_selects() {
+    let codes = RETRYABLE_BLOCKS.map(|code| format!("'{code}'")).join(",");
+    assert_eq!(
+        RETRYABLE,
+        format!("(state='exhausted' OR (state='blocked' AND failure_code IN ({codes})))")
+    );
+    assert!(retryable("blocked", Some("owner_lapsed")) && retryable("exhausted", None));
+    assert!(!retryable("blocked", Some("connection_ended")) && !retryable("queued", None));
+}
 /// Lifecycle states no delivery, answer or question moves work out of: failed work
 /// resumes only through `team.retry`; completed and stopped work never resumes. `ended`
 /// is the same set for a state already read. Code that treats one of these states on its
@@ -584,7 +603,9 @@ pub(crate) async fn external(
             }
             sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id) VALUES($1,$2,$3,$4,$5)")
                 .bind(thread).bind(grant.actor_id).bind(op).bind(delivery).bind(grant.id).execute(&mut *tx).await?;
-            sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1")
+            // The block's reason no longer holds once its delivery is queued again: the work
+            // reads as freshly queued, with no progress, until it reports some or blocks again.
+            sqlx::query("UPDATE team_work SET state='queued',progress=CASE WHEN state='blocked' THEN '' ELSE progress END,updated_at=now() WHERE thread_id=$1")
                 .bind(thread)
                 .execute(&mut *tx)
                 .await?;
@@ -1939,11 +1960,15 @@ impl OwnerLapse {
     /// never can.
     fn failure_code(self) -> &'static str {
         match self {
-            Self::Ended => "connection_ended",
+            Self::Ended => CONNECTION_ENDED_CODE,
             _ => "owner_lapsed",
         }
     }
 }
+
+/// Failure code of a delivery blocked because the thread's starting connection ended: not in
+/// `RETRYABLE`, so nothing offers it a retry.
+pub(crate) const CONNECTION_ENDED_CODE: &str = "connection_ended";
 
 /// Records why running work just blocked because its owner's access lapsed, in the
 /// transaction that blocked it. While the owner's connection can come back (an account

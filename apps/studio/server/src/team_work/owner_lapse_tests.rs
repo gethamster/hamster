@@ -221,7 +221,11 @@ async fn postgres_a_lapsed_owner_blocks_with_its_reason_and_a_retry() -> anyhow:
         }
         f.call(&owner, "team.retry", retry).await?;
         assert_eq!(f.continuations().await?[0].1, "queued");
-        assert_eq!(f.work().await?.0, "queued");
+        // The block's reason no longer holds: the work reads as freshly queued, as a reader sees it.
+        let (work, progress, _) = f.work().await?;
+        assert_eq!((work.as_str(), progress.as_str()), ("queued", ""));
+        let read = super::status(&f.state, f.admin, f.org, f.thread).await?;
+        assert_eq!(read["progress"], json!(""), "{read}");
         Ok(())
     })
     .await
@@ -615,9 +619,8 @@ async fn put_owner(f: &Fixture, state_of: OwnerState) -> anyhow::Result<Option<i
 }
 
 /// Running work whose owner is put in `state_of` blocks on the background pass with the
-/// owner check's `sentence` for that state as the reason a person reads. Unless the
-/// connection ended, it leaves one continuation whose failure code, `owner_lapsed`, is what
-/// the thread card labels.
+/// owner check's `sentence` for that state as the reason a person reads, and one
+/// continuation whose failure code, `owner_lapsed`, is what the thread card labels.
 async fn blocking_case(state_of: OwnerState, sentence: &'static str) -> anyhow::Result<()> {
     probe("team_owner_block", |pool| async move {
         let f = Fixture::new(&pool).await?;
@@ -629,17 +632,16 @@ async fn blocking_case(state_of: OwnerState, sentence: &'static str) -> anyhow::
             ("blocked", sentence),
             "{state_of:?}"
         );
-        let failure = (sentence != CONNECTION_ENDED).then_some("owner_lapsed");
         let continuations = f.continuations().await?;
         let shown: Vec<_> = continuations
             .iter()
             .map(|(_, state, code, text)| (state.as_str(), code.as_deref(), text.as_str()))
             .collect();
-        let expected: Vec<_> = failure
-            .map(|code| ("blocked", Some(code), LAPSE_CONTINUATION))
-            .into_iter()
-            .collect();
-        assert_eq!(shown, expected, "{state_of:?}");
+        assert_eq!(
+            shown,
+            [("blocked", Some("owner_lapsed"), LAPSE_CONTINUATION)],
+            "{state_of:?}"
+        );
         let status = status(&f.state, f.admin, f.org, f.thread).await?;
         let waiting = &status["attention"]["waitingFor"];
         let reason = (
@@ -649,7 +651,7 @@ async fn blocking_case(state_of: OwnerState, sentence: &'static str) -> anyhow::
         );
         assert_eq!(
             reason,
-            (&json!("blocked"), &json!(sentence), &json!(failure)),
+            (&json!("blocked"), &json!(sentence), &json!("owner_lapsed")),
             "{state_of:?}: {waiting}"
         );
         Ok(())
@@ -663,10 +665,71 @@ async fn postgres_a_block_for_an_inactive_owner_says_so() -> anyhow::Result<()> 
     blocking_case(OwnerState::Inactive, OWNER_INACTIVE).await
 }
 
+/// Dispatch finds the thread's starting connection ended: the work stores that sentence, the
+/// delivery `connection_ended`, and nothing offers a retry that could never work: a member's
+/// message names new work, and the event names the ended connection without `retryWith`.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
-async fn postgres_a_block_for_an_ended_connection_says_so() -> anyhow::Result<()> {
-    blocking_case(OwnerState::Revoked, CONNECTION_ENDED).await
+async fn postgres_dispatch_for_an_ended_connection_offers_no_retry() -> anyhow::Result<()> {
+    probe("team_owner_dispatch_ended", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let member = member_grant(&f).await?;
+        let delivery = Uuid::new_v4();
+        sqlx::query("INSERT INTO team_deliveries(id,thread_id,text) VALUES($1,$2,'Carry on.')")
+            .bind(delivery)
+            .bind(f.thread)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE team_work SET state='queued' WHERE thread_id=$1")
+            .bind(f.thread)
+            .execute(&pool)
+            .await?;
+        put_owner(&f, OwnerState::Revoked).await?;
+        // The refused send is the delivery's outcome, not this pass's error.
+        let dispatched = dispatch_one(&f.state).await;
+        let (work, progress, _) = f.work().await?;
+        assert_eq!(
+            (work.as_str(), progress.as_str()),
+            ("blocked", CONNECTION_ENDED),
+            "{dispatched:?}"
+        );
+        let continuations = f.continuations().await?;
+        assert_eq!(
+            continuations
+                .iter()
+                .map(|(id, state, code, _)| (*id, state.as_str(), code.as_deref()))
+                .collect::<Vec<_>>(),
+            [(delivery, "blocked", Some(CONNECTION_ENDED_CODE))]
+        );
+        match f
+            .call(&member, "team.message", json!({"threadId":f.thread,"operationId":"m-1","message":"Carry on."}))
+            .await
+        {
+            Err(AppError::ConflictWithRecovery { recovery, .. }) => assert_eq!(
+                recovery,
+                "Read threads/<threadId> for its current state. Or start new work: create discovery?key=<key> with the request in body."
+            ),
+            other => panic!("{other:?}"),
+        }
+        let status = status(&f.state, f.admin, f.org, f.thread).await?;
+        let mut event = crate::system_mcp::events::observe::thread_payload("blocked", &status);
+        crate::system_mcp::events::observe::describe(
+            crate::system_mcp::events::THREAD_UPDATED,
+            "blocked",
+            &mut event,
+            f.admin,
+        );
+        assert!(event.get("retryWith").is_none(), "{event}");
+        assert!(
+            event["summary"]
+                .as_str()
+                .is_some_and(|summary| summary
+                    .contains("is blocked because the connection that started it ended")),
+            "{event}"
+        );
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

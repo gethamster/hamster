@@ -176,7 +176,7 @@ pub fn definitions() -> Value {
         },
         {
             "name": THREAD_UPDATED,
-            "description": r#"A delivery thread in a project this connection covers started, reported progress (at most every 30 seconds while it runs), asked a question, is ready for the next message, is blocked on a delivery that needs a retry, completed with results, failed, or was stopped by a member; or its change became available to submit for review after the thread settled, was submitted for approval, approved or merged, or is held because its source moved or it conflicts with its base branch. The event data may be missing when a task wakes; read threads lists the project's delivery threads, and read threads/<threadId> returns one thread's current state."#,
+            "description": r#"A delivery thread in a project this connection covers started, reported progress (at most every 30 seconds while it runs), asked a question, is ready for the next message, is blocked (on a delivery that needs a retry, or because the connection that started it ended), completed with results, failed, or was stopped by a member; or its change became available to submit for review after the thread settled, was submitted for approval, approved or merged, or is held because its source moved or it conflicts with its base branch. The event data may be missing when a task wakes; read threads lists the project's delivery threads, and read threads/<threadId> returns one thread's current state."#,
             "delivery": ["webhook"],
             "inputSchema": {
                 "type": "object",

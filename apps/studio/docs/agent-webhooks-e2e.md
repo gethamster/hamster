@@ -81,12 +81,14 @@ key, or paste them in **Settings → Agents → Cursor → Webhook** and select 
    (title, who proposed it, what it asks, and the Studio link) so you can decide in the
    chat, the card only when you ask.
 3. Ask Dots: "Tell me when a teammate messages me, when a decision is waiting for me, and
-   when my threads and Discovery asks need me." (or say yes to its offer, which also
-   watches setup steps). Dots subscribes to `message.updated`, `decision.requested`,
-   `thread.updated` and `discovery.updated` itself; Studio checks its callback with a
-   signed challenge first. How Dots answers each event comes from these instructions, not
-   from the event: payloads carry facts only.
-4. Ask Dots to `read help` again. Expect four `client` subscriptions,
+   when my threads and Discovery asks need me." Dots subscribes to `message.updated`,
+   `decision.requested`, `thread.updated` and `discovery.updated` itself. Or say yes to
+   its offer: then Dots also subscribes to `setup.updated` for browser setup steps, five
+   events in all. Studio checks its callback with a signed challenge first. How Dots
+   answers each event comes from these instructions, not from the event: payloads carry
+   facts only.
+4. Ask Dots to `read help` again. Expect four `client` subscriptions if you asked as in
+   step 3, or five (the fifth is `setup.updated`) if you said yes to the offer. Also expect
    `messageDelivery.connection` `receiving`, the step "This client subscribed itself
    (events/subscribe) to …" naming them, and no `suggestion`. A watch without
    `message.updated` keeps `messageDelivery.connection` at `none` and keeps the
@@ -238,7 +240,7 @@ send() { # send <event id> <body> [secret]: one POST signed with the subscriptio
 ## Pass criteria
 
 - [ ] Grok Bot: OAuth consent completes, Grok Bot offers Supabuild updates, and after one yes the routine exists, receives the `webhook.test` event, and shows in Settings → Agents.
-- [ ] Dots: OAuth consent completes, `read help` offers to watch Supabuild while `messageDelivery.connection` is `none`, and after you ask it reports `openai` with four `client` subscriptions, `messageDelivery.connection` `receiving` and no `suggestion`.
+- [ ] Dots: OAuth consent completes, `read help` offers to watch Supabuild while `messageDelivery.connection` is `none`, and after you ask it reports `openai` with four `client` subscriptions (five, with `setup.updated`, after a yes to the offer), `messageDelivery.connection` `receiving` and no `suggestion`.
 - [ ] Both clients receive started, question, progress and completed for the same thread.
 - [ ] An answer from each client, made with the event's `answerWith`, resumes the thread.
 - [ ] Dots announces a waiting decision in text (title, proposer, link) and opens the card only when asked.
