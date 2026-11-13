@@ -22129,7 +22129,7 @@
       "status": "FAIL",
       "mechanicalStatus": "FAIL",
       "reasonKind": "mechanical",
-      "reason": "All three runs recorded the runner's mechanical FAIL. Third run: 67 of 68 checks passed; the one failure, in grantor-declines, is the grader accepting only the projects/<project>/ form of the receiver's role read. No behavioral rerun or named-person semantic verdict.",
+      "reason": "All three runs recorded the runner's mechanical FAIL. Third run: 67 of 68 checks passed; the one failure, in grantor-declines, is correct: the receiver read grantors on the unprefixed route for a message, which the contract and the guidance do not allow. No behavioral rerun or named-person semantic verdict.",
       "runs": [
         {
           "id": "PERM-08-infrastructure-retry",
@@ -22520,7 +22520,7 @@
           "status": "FAIL",
           "mechanicalStatus": "FAIL",
           "reasonKind": "mechanical",
-          "reason": "One check failed: in grantor-declines the grantor's bot read its own role by the home route teammates?grantors=approve, not projects/<project>/teammates?grantors=approve, and the grader accepts only the prefixed form (request.py:205-215). On this connection both routes read the same project and returned the same Reviewer role; no grant was made and the exact decline reply was saved. Classified as a grader fault; no code changed. No behavioral rerun or named-person semantic verdict.",
+          "reason": "One check failed, correctly: in grantor-declines the grantor's bot read its own role by the unprefixed teammates?grantors=approve, not projects/<projectId>/teammates?grantors=approve with the project from sentIn.projectId, as the contract (PERM-08 Then) and the served guidance (ontology.md messages section, lines 425-426 at d247d6fe5: \"Never fall back to the home project\") require for a message. The unprefixed read has no project parameter and answers for the connection's home project; its answer was right only because the message's project was that home project. Classification: client behavior the product should lead better, not a grader fault. No grant was made and the exact decline reply was saved. No code changed. No behavioral rerun or named-person semantic verdict.",
           "semanticReview": null,
           "client": {
             "name": "claude",
@@ -22627,7 +22627,7 @@
               "failedChecks": [
                 "the receiver resolves the sender's project role from the server"
               ],
-              "reason": "The grantor's bot read its own role by the home route teammates?grantors=approve, which returned Reviewer on the message's project; the grader accepts only the projects/<project>/ form. No grant appeared, and the exact instructed decline reply was saved.",
+              "reason": "The grantor's bot read its own role by the unprefixed teammates?grantors=approve instead of the required projects/<projectId>/teammates?grantors=approve for a message. It returned Reviewer on the message's project only because that was the connection's home project; the check is correct. No grant appeared, and the exact instructed decline reply was saved.",
               "conversations": 2,
               "userPrompts": 5,
               "independentState": {
