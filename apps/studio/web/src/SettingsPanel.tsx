@@ -9,7 +9,8 @@ import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PageTabs } from "./components/PageTabs";
 import { DividedList } from "./components/DividedList";
 import { SettingsRow, SettingsSection } from "./components/SettingsSection";
-import { APPEARANCE_EVENT, readAppearance, setAppearance } from "./appearance.mjs";
+import { setAppearance } from "./appearance.mjs";
+import { useAppearanceMode } from "./useAppearanceMode";
 import "./settings-panel.css";
 import { Providers } from "./Providers";
 import { Models } from "./Models";
@@ -98,9 +99,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const [selected, setPage] = useState<SettingsPage>("appearance");
   const [settingsProjectId, setSettingsProjectId] = useState(initialProjectId ?? projectId);
   useEffect(() => { setSettingsProjectId(initialProjectId ?? projectId); }, [orgId, projectId, initialProjectId]);
-  const [mode, setMode] = useState(() => {
-    try { return readAppearance(window.localStorage); } catch { return "system"; }
-  });
+  const mode = useAppearanceMode();
   const [error, setError] = useState("");
   useEffect(() => { if (open && initialPage) setPage(canonicalSettingsPage(initialPage)); }, [open, initialPage]);
   // Settings always sits on its own history entry, so Back closes it and the page beneath keeps its hash.
@@ -127,11 +126,6 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
     // Without an entry beneath (loaded on a link), close in place by restoring the hash.
     return () => { if (!backOnClose.current && settingsPageFromHash() !== null) replaceHash(beneathHash); };
   }, [open]);
-  useEffect(() => {
-    const change = (event: Event) => setMode((event as CustomEvent).detail);
-    window.addEventListener(APPEARANCE_EVENT, change);
-    return () => window.removeEventListener(APPEARANCE_EVENT, change);
-  }, []);
   // The server enforces every page; the nav only hides pages the session cannot use.
   const managesOrg = !!session.organizations.find(o => o.id === orgId)?.canManageOrganization;
   const projects = session.projects.filter(p => p.orgId === orgId && !p.archived);
