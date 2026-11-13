@@ -383,19 +383,8 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
     };
     let thread: Uuid = row.get("thread_id");
     let generation: i64 = row.get("generation");
-    let observed = async {
-        let quiet = quiescence(state, &row).await?;
-        // `None`: the owner's access lapsed, which blocks the work for the reason read here,
-        // as the owner check reads it.
-        let lapse = match quiet {
-            Some(_) => None,
-            None => super::owner_lapse(state, row.get("grant_id"), thread).await?,
-        };
-        Ok::<_, AppError>((quiet, lapse))
-    }
-    .await;
-    let (quiet, lapse) = match observed {
-        Ok(observed) => observed,
+    let quiet = match quiescence(state, &row).await {
+        Ok(quiet) => quiet,
         Err(error) => {
             // Behind the others, so one thread that cannot be observed stalls none.
             sqlx::query("UPDATE team_delivery_environments SET updated_at=now() WHERE thread_id=$1 AND generation=$2 AND phase='suspend_requested'")
@@ -403,7 +392,8 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
             return Err(error);
         }
     };
-    let quiet = quiet.unwrap_or("blocked");
+    // `None`: the owner's access lapsed, which blocks the work.
+    let (quiet, lapsed) = (quiet.unwrap_or("blocked"), quiet.is_none());
     // A stop waits for the turn to finish, but not for a hung one. The signs are read
     // only for a turn that could be hung; a read that fails leaves the turn waited for.
     let work: String = row.get("state");
@@ -432,10 +422,8 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
         .bind(quiet)
         .execute(&mut *tx)
         .await?;
-        if let Some(lapse) = lapse
-            && observed.rows_affected() == 1
-        {
-            super::record_owner_lapse(&mut tx, thread, lapse).await?;
+        if lapsed && observed.rows_affected() == 1 {
+            super::record_owner_lapse(&mut tx, thread).await?;
         }
     }
     tx.commit().await?;

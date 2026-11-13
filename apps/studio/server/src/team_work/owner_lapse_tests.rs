@@ -1,9 +1,18 @@
-//! PostgreSQL contract probe: running work whose owner's access lapses is blocked with the
-//! owner check's own sentence for that state and a continuation a member retries once access
-//! returns, as dispatch blocks a delivery that lost its owner's authority. A connection that
-//! ended for good names no retry.
+//! PostgreSQL contract probe: running work whose owner's access lapses is blocked with its
+//! reason and a continuation a member retries once access returns, as dispatch blocks a
+//! delivery that lost its authority. A connection that ended for good names no retry.
 use super::*;
 use sqlx::PgPool;
+
+/// The access-lost refusal promises no resume: nothing the refused call sent is kept, and
+/// blocked work waits for a member's retry.
+#[test]
+fn the_access_lost_refusal_says_only_to_try_again() {
+    assert_eq!(
+        OWNER_ACCESS_LAPSED,
+        "The member who started this thread no longer has the access it needs, so the thread cannot continue. Try again once their access is restored."
+    );
+}
 
 /// One running thread whose owner's connection started it, with its first message delivered.
 struct Fixture {
@@ -158,7 +167,7 @@ async fn postgres_a_lapsed_owner_blocks_with_its_reason_and_a_retry() -> anyhow:
         f.member(false).await?;
         assert!(reconcile_one(&f.state).await?);
         let (work, progress, blocked_at) = f.work().await?;
-        assert_eq!((work.as_str(), progress.as_str()), ("blocked", OWNER_ACCESS_LAPSED));
+        assert_eq!((work.as_str(), progress.as_str()), ("blocked", AUTHORITY_BLOCKED));
         let continuations = f.continuations().await?;
         let [(delivery, state, failure, text)] = continuations.as_slice() else {
             panic!("one continuation: {continuations:?}");
@@ -174,7 +183,7 @@ async fn postgres_a_lapsed_owner_blocks_with_its_reason_and_a_retry() -> anyhow:
             (&waiting["kind"], &waiting["message"], &waiting["deliveryId"], &waiting["failureCode"]),
             (
                 &json!("blocked"),
-                &json!(OWNER_ACCESS_LAPSED),
+                &json!(AUTHORITY_BLOCKED),
                 &json!(delivery),
                 &json!("authority_or_session")
             ),
@@ -255,7 +264,7 @@ async fn postgres_each_lapse_gets_its_own_continuation() -> anyhow::Result<()> {
         let (work, progress, _) = f.work().await?;
         assert_eq!(
             (work.as_str(), progress.as_str()),
-            ("blocked", OWNER_ACCESS_LAPSED),
+            ("blocked", AUTHORITY_BLOCKED),
             "{dispatched:?}"
         );
         let continuations = f.continuations().await?;
@@ -316,7 +325,7 @@ async fn postgres_a_lapse_seen_while_suspending_blocks_alike() -> anyhow::Result
                 .await?;
         assert_eq!(phase, "quiesced");
         let (work, progress, _) = f.work().await?;
-        assert_eq!((work.as_str(), progress.as_str()), ("blocked", OWNER_ACCESS_LAPSED));
+        assert_eq!((work.as_str(), progress.as_str()), ("blocked", AUTHORITY_BLOCKED));
         let continuations = f.continuations().await?;
         assert_eq!(
             continuations
@@ -372,7 +381,7 @@ async fn postgres_a_connection_that_ended_names_no_retry() -> anyhow::Result<()>
             .execute(&pool)
             .await?;
         reconcile_one(&f.state).await?;
-        assert_eq!(f.work().await?.1, OWNER_INACTIVE);
+        assert_eq!(f.work().await?.1, AUTHORITY_BLOCKED);
         assert_eq!(f.continuations().await?.len(), 1);
         Ok(())
     })
@@ -573,156 +582,6 @@ async fn refusing_provider(
     Ok((environment, token, served))
 }
 
-/// Puts the owner's side in `state_of`. What it returns keeps a stand-in identity provider
-/// serving until it is dropped.
-async fn put_owner(f: &Fixture, state_of: OwnerState) -> anyhow::Result<Option<impl Sized>> {
-    let pool = &f.pool;
-    match state_of {
-        OwnerState::Inactive => {
-            sqlx::query("UPDATE users SET active=false WHERE id=$1")
-                .bind(f.owner)
-                .execute(pool)
-                .await?;
-        }
-        OwnerState::Revoked => {
-            sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
-                .bind(f.grant)
-                .execute(pool)
-                .await?;
-        }
-        OwnerState::Expired => {
-            sqlx::query(
-                "UPDATE agent_connections SET expires_at=now()-interval '1 second' WHERE id=$1",
-            )
-            .bind(f.grant)
-            .execute(pool)
-            .await?;
-        }
-        OwnerState::HomeArchived => {
-            sqlx::query("UPDATE projects SET archived_at=now() WHERE id=(SELECT project_id FROM agent_connections WHERE id=$1)")
-                .bind(f.grant)
-                .execute(pool)
-                .await?;
-        }
-        OwnerState::MembershipLost => f.member(false).await?,
-        OwnerState::ReadLost => drop_roles(f, &["Editor", "Executor"]).await?,
-        OwnerState::ExecuteLost => drop_roles(f, &["Executor"]).await?,
-        OwnerState::CoverageLost => {
-            sqlx::query("DELETE FROM agent_connection_projects WHERE connection_id=$1")
-                .bind(f.grant)
-                .execute(pool)
-                .await?;
-        }
-        OwnerState::RecheckRefused => return Ok(Some(refusing_provider(f).await?)),
-    }
-    Ok(None)
-}
-
-/// Running work whose owner is put in `state_of` blocks on the background pass with the
-/// owner check's `sentence` for that state as the reason a person reads, and one
-/// continuation a member retries.
-async fn blocking_case(state_of: OwnerState, sentence: &'static str) -> anyhow::Result<()> {
-    probe("team_owner_block", |pool| async move {
-        let f = Fixture::new(&pool).await?;
-        let _provider = put_owner(&f, state_of).await?;
-        assert!(reconcile_one(&f.state).await?);
-        let (work, progress, _) = f.work().await?;
-        assert_eq!(
-            (work.as_str(), progress.as_str()),
-            ("blocked", sentence),
-            "{state_of:?}"
-        );
-        let continuations = f.continuations().await?;
-        let shown: Vec<_> = continuations
-            .iter()
-            .map(|(_, state, code, text)| (state.as_str(), code.as_deref(), text.as_str()))
-            .collect();
-        assert_eq!(
-            shown,
-            [("blocked", Some("authority_or_session"), LAPSE_CONTINUATION)],
-            "{state_of:?}"
-        );
-        let status = status(&f.state, f.admin, f.org, f.thread).await?;
-        let waiting = &status["attention"]["waitingFor"];
-        let reason = (
-            &waiting["kind"],
-            &waiting["message"],
-            &waiting["failureCode"],
-        );
-        assert_eq!(
-            reason,
-            (
-                &json!("blocked"),
-                &json!(sentence),
-                &json!("authority_or_session")
-            ),
-            "{state_of:?}: {waiting}"
-        );
-        Ok(())
-    })
-    .await
-}
-
-#[tokio::test]
-#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
-async fn postgres_a_block_for_an_inactive_owner_says_so() -> anyhow::Result<()> {
-    blocking_case(OwnerState::Inactive, OWNER_INACTIVE).await
-}
-
-/// Dispatch finds the thread's starting connection ended: the work stores that reason, which
-/// names new work, instead of the generic authority line, and the delivery stays blocked.
-#[tokio::test]
-#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
-async fn postgres_dispatch_for_an_ended_connection_says_so() -> anyhow::Result<()> {
-    probe("team_owner_dispatch_ended", |pool| async move {
-        let f = Fixture::new(&pool).await?;
-        let delivery = Uuid::new_v4();
-        sqlx::query("INSERT INTO team_deliveries(id,thread_id,text) VALUES($1,$2,'Carry on.')")
-            .bind(delivery)
-            .bind(f.thread)
-            .execute(&pool)
-            .await?;
-        sqlx::query("UPDATE team_work SET state='queued' WHERE thread_id=$1")
-            .bind(f.thread)
-            .execute(&pool)
-            .await?;
-        put_owner(&f, OwnerState::Revoked).await?;
-        // The refused send is the delivery's outcome, not this pass's error.
-        let dispatched = dispatch_one(&f.state).await;
-        let (work, progress, _) = f.work().await?;
-        assert_eq!(
-            (work.as_str(), progress.as_str()),
-            ("blocked", CONNECTION_ENDED),
-            "{dispatched:?}"
-        );
-        let continuations = f.continuations().await?;
-        assert_eq!(
-            continuations
-                .iter()
-                .map(|(id, state, code, _)| (*id, state.as_str(), code.as_deref()))
-                .collect::<Vec<_>>(),
-            [(delivery, "blocked", Some("authority_or_session"))]
-        );
-        let status = status(&f.state, f.admin, f.org, f.thread).await?;
-        let waiting = &status["attention"]["waitingFor"];
-        assert_eq!(waiting["message"], json!(CONNECTION_ENDED), "{waiting}");
-        Ok(())
-    })
-    .await
-}
-
-#[tokio::test]
-#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
-async fn postgres_a_block_for_lost_access_says_so() -> anyhow::Result<()> {
-    blocking_case(OwnerState::MembershipLost, OWNER_ACCESS_LAPSED).await
-}
-
-#[tokio::test]
-#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
-async fn postgres_a_block_for_unconfirmed_access_says_so() -> anyhow::Result<()> {
-    blocking_case(OwnerState::RecheckRefused, OWNER_UNCONFIRMED).await
-}
-
 /// Another member's retry, answer and message, and the web composer's send, each reach the
 /// owner check and read `expected`; the owner's own client reads `own` for its retry.
 async fn owner_state_case(state_of: OwnerState) -> anyhow::Result<()> {
@@ -734,7 +593,43 @@ async fn owner_state_case(state_of: OwnerState) -> anyhow::Result<()> {
         }
         // The owner's own client, acting in the thread's project (the member's home).
         let owner = agent_access::active_grant(&f.state, f.grant, member.project_id).await?;
-        let _provider = put_owner(&f, state_of).await?;
+        let mut _provider = None;
+        match state_of {
+            OwnerState::Inactive => {
+                sqlx::query("UPDATE users SET active=false WHERE id=$1")
+                    .bind(f.owner)
+                    .execute(&pool)
+                    .await?;
+            }
+            OwnerState::Revoked => {
+                sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
+                    .bind(f.grant)
+                    .execute(&pool)
+                    .await?;
+            }
+            OwnerState::Expired => {
+                sqlx::query("UPDATE agent_connections SET expires_at=now()-interval '1 second' WHERE id=$1")
+                    .bind(f.grant)
+                    .execute(&pool)
+                    .await?;
+            }
+            OwnerState::HomeArchived => {
+                sqlx::query("UPDATE projects SET archived_at=now() WHERE id=(SELECT project_id FROM agent_connections WHERE id=$1)")
+                    .bind(f.grant)
+                    .execute(&pool)
+                    .await?;
+            }
+            OwnerState::MembershipLost => f.member(false).await?,
+            OwnerState::ReadLost => drop_roles(&f, &["Editor", "Executor"]).await?,
+            OwnerState::ExecuteLost => drop_roles(&f, &["Executor"]).await?,
+            OwnerState::CoverageLost => {
+                sqlx::query("DELETE FROM agent_connection_projects WHERE connection_id=$1")
+                    .bind(f.grant)
+                    .execute(&pool)
+                    .await?;
+            }
+            OwnerState::RecheckRefused => _provider = Some(refusing_provider(&f).await?),
+        }
         let (status, sentence) = match state_of {
             OwnerState::Inactive => (axum::http::StatusCode::CONFLICT, OWNER_INACTIVE),
             OwnerState::Revoked | OwnerState::Expired | OwnerState::HomeArchived => {
