@@ -12,7 +12,8 @@ const page = await context.newPage();
 page.setDefaultTimeout(10000);
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
-const reply = (route, body) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
+const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+const toastWith = (page, text) => page.locator('li[data-sonner-toast]').filter({ hasText: text });
 const method = { id: 'subscription', name: 'Subscription', instruction: '', fields: [], flow: 'oauth' };
 const library = [
   { id: 'claude-code', name: 'Claude', category: 'Subscription', slot: 'claude-code', methods: [method] },
@@ -27,6 +28,8 @@ let connections = [];
 const transportMessage = 'Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport.';
 let transportConfigured = false;
 let settingsUnavailable = false;
+let connectFailure = '';
+let providersFailure = null;
 await context.route('https://claude.com/**', route => route.fulfill({ contentType: 'text/html', body: '<p>Claude</p>' }));
 await context.route('**/api/**', route => reply(route, []));
 // Later routes win: the attempt-status pattern also matches `oauth/start`, so it goes first.
@@ -35,10 +38,12 @@ await context.route('**/auth/session', route => reply(route, { user: { id: 'memb
 await context.route('**/api/v1/provider-library', route => reply(route, { providers: library, canManageInstance: false }));
 await context.route('**/api/v1/providers', route => {
   if (route.request().method() === 'POST') {
+    if (connectFailure) return reply(route, { error: connectFailure }, 422);
     const input = route.request().postDataJSON();
     connections = [{ id: 'personal-key', libraryId: input.libraryId, method: input.method, name: input.name, scope: input.scope, state: 'active', selected: true, configuration: {}, revision: 1, canManage: true }];
     return reply(route, connections[0]);
   }
+  if (providersFailure) return reply(route, { error: providersFailure.error }, providersFailure.status);
   return reply(route, { connections, canManageInstance: false });
 });
 await context.route('**/api/v1/models/settings', route => settingsUnavailable
@@ -66,6 +71,11 @@ await context.route('**/api/v1/providers/oauth/*/code', route => {
   status = 'connected';
   return reply(route, { status: 'pending' });
 });
+await context.route('**/api/v1/providers/personal-key', route => {
+  const revoked = { ...connections[0], state: 'revoked' };
+  connections = [];
+  return reply(route, revoked);
+});
 try {
   await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html#settings/providers`);
   const providers = page.getByRole('region', { name: 'Providers', exact: true });
@@ -77,6 +87,13 @@ try {
   };
   const paste = providers.getByRole('textbox', { name: 'Paste the code from Claude', exact: true });
   const openSignIn = providers.getByRole('link', { name: 'Open sign-in', exact: true });
+  const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const pollProviders = async expected => {
+    const response = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/providers' && response.request().method() === 'GET' && response.status() === expected);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await response;
+    await frames();
+  };
 
   // A device-code sign-in shows its code and takes nothing back.
   await choose('Codex');
@@ -114,6 +131,13 @@ try {
   await providers.getByRole('button', { name: 'Add provider' }).click();
   await providers.getByRole('group', { name: 'Provider library' }).getByRole('button', { name: /^OpenRouter/ }).click();
   await providers.getByLabel('API key', { exact: true }).fill('fixture-key');
+  // A failed connect shows the server's reason at the form and keeps what was typed.
+  connectFailure = 'OpenRouter rejected that API key.';
+  await providers.getByRole('button', { name: 'Connect', exact: true }).click();
+  await providers.getByRole('alert').filter({ hasText: 'OpenRouter rejected that API key.' }).waitFor();
+  assert.equal(await toastWith(page, 'OpenRouter rejected that API key.').count(), 0, 'a failed connect is not toasted');
+  assert.equal(await providers.getByLabel('API key', { exact: true }).inputValue(), 'fixture-key');
+  connectFailure = '';
   await providers.getByRole('button', { name: 'Connect', exact: true }).click();
   await providers.getByText(transportMessage, { exact: true }).waitFor();
   await providers.getByRole('button', { name: 'Replace credentials', exact: true }).waitFor();
@@ -135,6 +159,48 @@ try {
   await providers.getByRole('button', { name: 'Replace credentials', exact: true }).click();
   await providers.getByRole('button', { name: 'Save', exact: true }).waitFor();
   await providers.getByRole('button', { name: 'Back to providers', exact: true }).click();
+  // A poll that fails while providers are on screen shows nothing and keeps them.
+  providersFailure = { status: 503, error: 'Provider status is unavailable.' };
+  await pollProviders(503);
+  assert.ok(await providers.getByRole('button', { name: 'Replace credentials', exact: true }).isVisible(), 'a failed poll keeps the last providers');
+  assert.equal(await providers.getByRole('alert').count(), 0, 'a failed poll shows no inline alert');
+  assert.equal(await toastWith(page, 'Provider status is unavailable.').count(), 0, 'a failed poll shows no toast');
+  // A poll that loses access shows the refusal in place of the providers and closes an open form.
+  await providers.getByRole('button', { name: 'Replace credentials', exact: true }).click();
+  await providers.getByRole('button', { name: 'Save', exact: true }).waitFor();
+  providersFailure = { status: 403, error: 'You no longer have access to these providers.' };
+  await pollProviders(403);
+  await providers.getByRole('alert').filter({ hasText: 'You no longer have access to these providers.' }).waitFor();
+  assert.equal(await providers.getByRole('button', { name: 'Save', exact: true }).count(), 0, 'a refused poll closes the open form');
+  assert.equal(await providers.getByRole('button', { name: 'Replace credentials', exact: true }).count(), 0, 'a refused poll drops the stale providers');
+  assert.equal(await toastWith(page, 'You no longer have access to these providers.').count(), 0, 'a refusal is not toasted');
+  assert.equal(await providers.getByRole('button', { name: 'Try again', exact: true }).count(), 0, 'a refused poll offers no Try again');
+  // A later transient poll failure keeps the refusal and brings back no Try again.
+  providersFailure = { status: 503, error: 'Provider status is unavailable.' };
+  await pollProviders(503);
+  assert.ok(await providers.getByRole('alert').filter({ hasText: 'You no longer have access to these providers.' }).isVisible(), 'a transient failure keeps the refusal');
+  assert.equal(await providers.getByText('Provider status is unavailable.', { exact: true }).count(), 0, 'a transient failure does not replace the refusal');
+  assert.equal(await providers.getByRole('button', { name: 'Try again', exact: true }).count(), 0, 'a transient failure after a refusal offers no Try again');
+  // A first load that fails shows the reason in place, and Try again loads the providers.
+  providersFailure = { status: 503, error: 'Provider status is unavailable.' };
+  await page.reload();
+  await providers.getByRole('alert').filter({ hasText: 'Provider status is unavailable.' }).waitFor();
+  assert.equal(await toastWith(page, 'Provider status is unavailable.').count(), 0, 'a first-load failure is not toasted');
+  providersFailure = null;
+  await providers.getByRole('button', { name: 'Try again', exact: true }).click();
+  await providers.getByRole('button', { name: 'Replace credentials', exact: true }).waitFor();
+  assert.equal(await providers.getByRole('alert').count(), 0, 'a successful retry clears the load failure');
+  // A disconnect that succeeds while the reload fails shows the provider gone and warns that the list may be stale, not that the disconnect failed.
+  await providers.getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await providers.getByText('Disconnect OpenRouter? You cannot undo this.', { exact: true }).waitFor();
+  providersFailure = { status: 503, error: 'Provider status is unavailable.' };
+  await providers.getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await toastWith(page, 'Changes saved, but the latest providers could not be loaded. Refresh the page.').waitFor();
+  await providers.getByText('No providers connected', { exact: true }).waitFor();
+  assert.equal(await providers.getByRole('button', { name: 'Replace credentials', exact: true }).count(), 0, 'the disconnected provider is gone');
+  assert.equal(await toastWith(page, 'Could not refresh provider status.').count(), 0, 'a reload failure is not reported as a failed disconnect');
+  assert.equal(await providers.getByRole('alert').count(), 0, 'a reload failure after a disconnect leaves no inline alert');
+  providersFailure = null;
   assert.deepEqual(errors, []);
   console.log('provider sign-in browser test passed');
 } finally {

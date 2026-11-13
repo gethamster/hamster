@@ -45,6 +45,7 @@ let workUnavailable = false;
 let failWork = false;
 let failReloads = false;
 let refuseClose = false;
+let failStart = false;
 const failure = (route, status, error) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify({ error }) });
 const toastWith = text => page.locator("[data-sonner-toast]").filter({ hasText: text });
 const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -116,6 +117,7 @@ await page.route(url => url.pathname.startsWith(base), async route => {
       return reply(route, { items: proposal ? [proposal] : [] });
     case "/suggestions/suggestion-1/start":
       assert.match(route.request().postDataJSON().operationId, /^[a-f0-9-]{36}$/);
+      if (failStart) return failure(route, 500, "The thread could not start.");
       proposal = { ...suggestion, status: "started", thread_id: "thread-1" };
       return reply(route, proposal);
     case "/incidents/incident-1": return reply(route, incident);
@@ -253,7 +255,16 @@ try {
   await detailPanel.getByRole("alert").filter({ hasText: "Suggestions could not load." }).waitFor();
   assert.equal(await detailPanel.getByRole("button", { name: "Start Thread", exact: true }).count(), 1, "a failed first suggestions read keeps the suggestion just created and its Start Thread");
   failSuggestions = 0;
+  // A failed Start Thread toasts; the next successful start dismisses that toast before its own timer would.
+  failStart = true;
   await page.getByRole("button", { name: "Start Thread", exact: true }).click();
+  const startFailure = page.locator('[data-sonner-toast][data-removed="false"]').filter({ hasText: "The thread could not start." });
+  await startFailure.waitFor();
+  failStart = false;
+  const started = page.waitForResponse(response => response.url().endsWith(`${base}/suggestions/suggestion-1/start`) && response.status() === 200);
+  await page.getByRole("button", { name: "Start Thread", exact: true }).click();
+  await started;
+  await startFailure.waitFor({ state: "detached", timeout: 2000 });
   await page.getByRole("link", { name: "Open Thread" }).waitFor();
 
   failSuggestions = 500;
