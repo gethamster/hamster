@@ -97,6 +97,9 @@ struct Bind {
     repository: Repository,
     branch: Option<String>,
     takeover: bool,
+    /// The row is under another installation: the App was installed again on the
+    /// account, so GitHub gave it a new installation id for the same repository.
+    moved: bool,
 }
 
 /// [`save`] once `actor` passed the outer `manage_org` check, against `app`.
@@ -158,13 +161,12 @@ pub(crate) async fn save_with(
         let row = current
             .iter()
             .find(|row| row.binder.repository_id == selected.repository_id);
-        if row.is_some_and(|row| row.binder.installation_id != selected.installation_id) {
-            return Err(AppError::Invalid(
-                "Choose repositories from one GitHub account per project.".into(),
-            ));
-        }
+        // A row under another installation is the same repository after the App was
+        // installed again. It binds to the actor under the new installation, with the
+        // same checks as a new choice.
+        let moved = row.is_some_and(|row| row.binder.installation_id != selected.installation_id);
         match row {
-            Some(row) if row.binder.added_by.is_some() => {
+            Some(row) if row.binder.added_by.is_some() && !moved => {
                 let changed = branch.filter(|branch| *branch != row.branch);
                 if let Some(branch) = &changed
                     && *branch != row.default_branch
@@ -218,9 +220,18 @@ pub(crate) async fn save_with(
                     repository,
                     branch,
                     takeover: row.is_some(),
+                    moved,
                 });
             }
         }
+    }
+    if kept
+        .iter()
+        .any(|(row, _)| Some(row.binder.installation_id) != installation)
+    {
+        return Err(AppError::Invalid(
+            "Choose repositories from one GitHub account per project.".into(),
+        ));
     }
     if let (Some(installation), false) = (installation, bound.is_empty()) {
         // New choices and claims use the actor's own current push authority.
@@ -326,7 +337,8 @@ pub(crate) async fn save_with(
     for bind in &bound {
         if bind.takeover {
             // Recheck ownership in the write itself: a concurrent claim must not be stolen.
-            let claimed = sqlx::query("UPDATE project_repositories SET added_by=$4,full_name=$5,default_branch=$6,base_branch=$7 WHERE org_id=$1 AND project_id=$2 AND repository_id=$3 AND installation_id=$8 AND added_by IS NULL")
+            // A moved row keeps no binder standing: its installation no longer serves it.
+            let claimed = sqlx::query("UPDATE project_repositories SET installation_id=$8,added_by=$4,full_name=$5,default_branch=$6,base_branch=$7 WHERE org_id=$1 AND project_id=$2 AND repository_id=$3 AND ((installation_id=$8 AND added_by IS NULL) OR ($9 AND installation_id<>$8))")
                 .bind(org)
                 .bind(project)
                 .bind(bind.repository.id as i64)
@@ -335,6 +347,7 @@ pub(crate) async fn save_with(
                 .bind(&bind.repository.default_branch)
                 .bind(&bind.branch)
                 .bind(installation)
+                .bind(bind.moved)
                 .execute(&mut *tx)
                 .await?;
             if claimed.rows_affected() != 1 {

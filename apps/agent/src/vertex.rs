@@ -1,5 +1,5 @@
 //! Native Vertex access owned by the VM's attached service account, outside sandbox guests.
-use crate::execution::VERTEX_MODEL;
+use crate::execution::VERTEX_MODELS;
 use adam::model::model_auth::{
     protocol::{CredentialKind, DevelopmentModelCredential},
     transport::{ModelAuth, ModelCredentialSource},
@@ -215,7 +215,7 @@ impl ModelCredentialSource for Source {
 )]
 fn validate_instance(instance: &ModelInstance) -> ModelResult<()> {
     if instance.provider != "google.vertex.chat"
-        || instance.model_id != VERTEX_MODEL
+        || !VERTEX_MODELS.contains(&instance.model_id.as_str())
         || instance.base_url.is_some()
         || instance.api != Some(ModelApi::Gemini)
         || instance.api_key_env.is_some()
@@ -244,6 +244,7 @@ fn validate_environment(read: impl Fn(&str) -> Option<String>) -> ModelResult<()
     reason = "Preserve Adam's public structured model error at this adapter boundary."
 )]
 fn native_model(
+    model_id: &str,
     base_url: &str,
     source: Arc<dyn ModelCredentialSource>,
 ) -> ModelResult<GoogleModel> {
@@ -255,7 +256,7 @@ fn native_model(
         .map_err(|_| {
             ModelError::config("Native Vertex HTTP transport could not be initialized.")
         })?;
-    Ok(GoogleModel::new(VERTEX_MODEL, ModelAuth::Source(source))
+    Ok(GoogleModel::new(model_id, ModelAuth::Source(source))
         .with_vertex_base_url(base_url)
         .with_http_client(client))
 }
@@ -313,7 +314,11 @@ fn install_provider() -> ModelResult<()> {
             return crate::model_selection::attached_model(instance);
         }
         validate_instance(instance)?;
-        Ok(Arc::new(native_model(&endpoint, Arc::new(GatewaySource))?) as SharedModel)
+        Ok(Arc::new(native_model(
+            &instance.model_id,
+            &endpoint,
+            Arc::new(GatewaySource),
+        )?) as SharedModel)
     })));
     Ok(())
 }
@@ -353,7 +358,7 @@ pub(crate) fn install() -> ModelResult<()> {
             return crate::model_selection::attached_model(instance);
         }
         validate_instance(instance)?;
-        Ok(Arc::new(native_model(&base_url, source.clone())?) as SharedModel)
+        Ok(Arc::new(native_model(&instance.model_id, &base_url, source.clone())?) as SharedModel)
     })));
     Ok(())
 }

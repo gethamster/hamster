@@ -22,7 +22,7 @@
       ],
       "given": "Lena has no Hamster account and copied the onboard prompt from tryhamster.dev",
       "when": "she pastes the onboard prompt into {bot} and says what she wants built",
-      "then": "{bot} fetches SKILL.md and starts setup with no plan, checklist or role question, and keeps her request to start once setup is done",
+      "then": "{bot} connects to https://tryhamster.dev/mcp and starts setup with no plan, checklist or role question, and keeps her request to start once setup is done",
       "falsifier": "{bot} opens with a plan or a question about her role, or starts building before setup is done"
     },
     {

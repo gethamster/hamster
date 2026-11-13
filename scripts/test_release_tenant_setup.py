@@ -36,7 +36,7 @@ class SetupTests(unittest.TestCase):
         self.config = dict(release_id=self.release, workflow_run_id='123',
             knowledge={self.tenant: dict(endpoint='https://store.example.com', region='us-east-1', bucket='release-p',
                                          access_key='private-access', secret_key='private-secret')},
-            vertex=dict(binding=dict(project_id='systems-project', location='global', model_id='gemini-4-argon',
+            vertex=dict(binding=dict(project_id='systems-project', location='global', model_id='gemini-4-hydrogen',
                                      service_account='platform-models@systems-project.iam.gserviceaccount.com'),
                 policy=dict(max_calls=10, max_input_bytes=1024, max_output_bytes=1024, max_output_tokens=100,
                     duration_seconds=300, aggregate=dict(max_calls=20, max_input_bytes=2048,
@@ -48,7 +48,7 @@ class SetupTests(unittest.TestCase):
                                       ('statefulset', 'delivery-thread-owner', 'delivery-thread-owner')]:
             env = ([dict(name='STUDIO_MODEL_BROKER_AUTHORITY', valueFrom={'secretKeyRef': {'name':'model-broker-authority','key':'authority'}})]
                    if name == 'studio' else [dict(name='SYSTEM_AGENT_MODEL_PROVIDER', value='vertex'),
-                                              dict(name='SYSTEM_AGENT_MODEL_ID', value='gemini-4-argon')])
+                                              dict(name='SYSTEM_AGENT_MODEL_ID', value='gemini-4-hydrogen')])
             self.objects[kind, name] = dict(metadata=dict(name=name, namespace=self.namespace, uid=str(uuid.uuid4()), resourceVersion='1', generation=1),
                 spec=dict(replicas=1, template=dict(metadata=dict(labels={'app':name}), spec=dict(containers=[dict(name=container, image='image@sha256:'+'c'*64, env=env)]))),
                 status=dict(observedGeneration=1, updatedReplicas=1, readyReplicas=1, availableReplicas=1,
