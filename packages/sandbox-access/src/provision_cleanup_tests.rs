@@ -128,7 +128,7 @@ async fn foreign_provider_on_later_page_prevents_provider_deletion() {
             ..Default::default()
         },
     );
-    let error = remove_runtime(&f.app, &binding, true)
+    let error = remove_runtime(&f.app, &binding, true, tokio::time::Instant::now())
         .await
         .expect_err("foreign provider");
     assert_eq!(
@@ -143,7 +143,7 @@ async fn foreign_provider_on_later_page_prevents_provider_deletion() {
 async fn provider_cleanup_resumes_after_partial_failure_and_preserves_noncascade() {
     let f = crate::test_fixture::fixture().await;
     let binding = seed(&f, "docker").await;
-    remove_runtime(&f.app, &binding, false)
+    remove_runtime(&f.app, &binding, false, tokio::time::Instant::now())
         .await
         .expect_err("normal deletion does not cascade");
     assert_eq!(f.state.providers.lock().await.len(), 4);
@@ -152,15 +152,15 @@ async fn provider_cleanup_resumes_after_partial_failure_and_preserves_noncascade
         .lock()
         .expect("refusals")
         .insert("docker/DeleteProviderProfile".into(), 14);
-    remove_runtime(&f.app, &binding, true)
+    remove_runtime(&f.app, &binding, true, tokio::time::Instant::now())
         .await
         .expect_err("profile cleanup interrupted");
     assert_eq!(f.state.providers.lock().await.len(), 1);
     f.state.provider_refusals.lock().expect("refusals").clear();
-    remove_runtime(&f.app, &binding, true)
+    remove_runtime(&f.app, &binding, true, tokio::time::Instant::now())
         .await
         .expect("resume profile cleanup");
-    remove_runtime(&f.app, &binding, true)
+    remove_runtime(&f.app, &binding, true, tokio::time::Instant::now())
         .await
         .expect("idempotent retry");
     assert_eq!(f.state.providers.lock().await.len(), 1);

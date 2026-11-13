@@ -178,7 +178,7 @@ bounds thread sandboxes, Studio hands the owner no start beyond that budget
 needing a kept slot first retires the completed thread kept longest.
 
 A member who may execute a thread stops its work for good with Studio's `stop`
-command or System MCP `delete threads/<threadId>` (`team.stop`). The work becomes
+command or System MCP `update threads/<threadId>/cancellation` (`team.stop`). The work becomes
 `stopped`, its unsent deliveries are withdrawn (`failure_code='stopped'`), its coding
 sessions are interrupted and its bindings revoked, so the runtime's callbacks are
 refused at once; the owner then retires the environment, and an activation for a

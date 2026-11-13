@@ -1382,6 +1382,7 @@ dependencies = [
  "sha2",
  "subtle",
  "system-model-federation",
+ "system-service-lifecycle",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -1407,6 +1408,19 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "system-service-lifecycle"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

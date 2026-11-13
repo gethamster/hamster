@@ -354,13 +354,30 @@ pub async fn admit(state: &AppState, args: Value) -> AppResult<Value> {
         json!({"accepted":true,"auth":auth(state,&context,conversation).await?,"conversationId":conversation,"eventId":id,"leaseId":lease,"reconcileOnly":reconcile,"context":context}),
     )
 }
+/// Thread `t` is correlated to the conversation and its actor holds a live binding on the
+/// thread's resource and mailbox. Arguments are SQL expressions; `actor` is text. Recovery
+/// applies this predicate before its batch limit.
+pub(super) fn bound_thread(
+    org: &str,
+    connection: &str,
+    workspace: &str,
+    key: &str,
+    conversation: &str,
+    actor: &str,
+    provider: &str,
+) -> String {
+    format!(
+        "t.org_id={org} AND t.connection_id={connection} AND t.provider_workspace={workspace} AND t.thread_key={key} AND t.conversation_id={conversation} AND EXISTS(SELECT 1 FROM intelligence_channel_bindings b WHERE b.org_id=t.org_id AND b.connection_id=t.connection_id AND b.resource_id=t.resource_id AND b.provider_workspace=t.provider_workspace AND b.provider={provider} AND b.actor_id::text={actor} AND b.revoked_at IS NULL)"
+    )
+}
 /// Validate a server-owned channel correlation before prewarming or dispatching a session.
 pub async fn channel_context(state: &AppState, args: &Value) -> AppResult<ExecutionContext> {
     let connection = configured(c::id(args, "connectionId")?)?;
     let key = c::text(args, "threadKey", 500)?;
     let conversation = c::id(args, "conversationId")?;
     let actor = c::id(args, "actorId")?;
-    let row=sqlx::query("SELECT t.resource_id,t.initiating_actor_id,t.audience FROM intelligence_channel_threads t WHERE org_id=$1 AND connection_id=$2 AND provider_workspace=$3 AND thread_key=$4 AND conversation_id=$5 AND EXISTS(SELECT 1 FROM intelligence_channel_bindings b WHERE b.org_id=t.org_id AND b.connection_id=t.connection_id AND b.resource_id=t.resource_id AND b.provider_workspace=t.provider_workspace AND b.provider=$7 AND b.actor_id=$6 AND b.revoked_at IS NULL)").bind(connection.organization_id).bind(connection.connection_id).bind(&connection.provider_workspace).bind(key).bind(conversation).bind(actor).bind(&connection.provider).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
+    let bound = bound_thread("$1", "$2", "$3", "$4", "$5", "$6", "$7");
+    let row=sqlx::query(&format!("SELECT t.resource_id,t.initiating_actor_id,t.audience FROM intelligence_channel_threads t WHERE {bound}")).bind(connection.organization_id).bind(connection.connection_id).bind(&connection.provider_workspace).bind(key).bind(conversation).bind(actor.to_string()).bind(&connection.provider).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
     if connection.provider == "email" {
         email_confirmations::require_context(state, connection.connection_id, conversation, actor)
             .await?;

@@ -87,8 +87,7 @@ impl SandboxAccess {
                 runtime.parse().map_err(|_| Error::NotConfigured)?,
             );
         }
-        let mut client = Grpc::new(self.channel().await?);
-        client.ready().await.map_err(|_| Error::Unavailable)?;
+        let mut client = self.connected().await?;
         let path = http::uri::PathAndQuery::try_from(format!("/openshell.v1.OpenShell/{method}"))
             .map_err(|_| Error::NotConfigured)?;
         let response = client

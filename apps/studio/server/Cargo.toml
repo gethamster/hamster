@@ -4,6 +4,7 @@ resolver = "3"
 
 [workspace.dependencies]
 system-identity = { path = "../../../packages/identity" }
+system-service-lifecycle = { path = "../../agent/extensions/service-lifecycle" }
 anyhow = "1"
 argon2 = "0.5"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
@@ -50,6 +51,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+system-service-lifecycle.workspace = true
 tempfile.workspace = true
 system-provider-library = { path = "../../../packages/provider-library" }
 system-github-authority = { path = "../../../packages/github-authority" }

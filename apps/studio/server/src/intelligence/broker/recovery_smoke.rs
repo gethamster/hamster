@@ -100,6 +100,191 @@ async fn snapshot(state: &AppState, ids: &[Uuid]) -> anyhow::Result<Value> {
     .await?)
 }
 
+/// Enqueues one full recovery batch of envelopes for a conversation.
+async fn fill(
+    state: &AppState,
+    scope: &Value,
+    resource: Uuid,
+    connection: Uuid,
+    thread: &Value,
+    recipient: &str,
+    tag: &str,
+) -> anyhow::Result<Vec<Uuid>> {
+    let mut ids = Vec::new();
+    for n in 0..20 {
+        let operation = format!("{tag}-{n}");
+        let receipt = enqueue_to(
+            state, scope, resource, connection, thread, &operation, recipient,
+        )
+        .await?;
+        ids.push(c::id(&receipt, "id")?);
+    }
+    Ok(ids)
+}
+
+/// Recovery leases only `live` although the refused envelopes, older in cursor order, hold
+/// the current policy revision; they keep their state and attempts. `live` then completes
+/// without a provider effect.
+async fn recovers_only(
+    state: &AppState,
+    connection: Uuid,
+    scope: &Value,
+    live: &Value,
+    refused: &[Uuid],
+    why: &str,
+) -> anyhow::Result<()> {
+    let revision = super::super::session_context(state, scope)
+        .await?
+        .policy_revision;
+    let before = snapshot(state, refused).await?;
+    for row in before.as_array().unwrap() {
+        assert_eq!(row["context"]["policyRevision"], json!(revision), "{why}");
+        assert_eq!(row["state"], "queued");
+        assert_eq!(row["attempts"], 0);
+    }
+    let recovered = ok(
+        state,
+        "channel.deliveries",
+        json!({"connectionId":connection,"limit":20}),
+    )
+    .await?;
+    assert_eq!(
+        recovered["deliveries"].as_array().unwrap().len(),
+        1,
+        "{why}"
+    );
+    assert_eq!(recovered["deliveries"][0]["id"], live["id"]);
+    ok(state, "event.complete", json!({"scope":scope,"id":live["id"],"leaseId":recovered["deliveries"][0]["leaseId"],"state":"complete","receipt":{"fixture":"no-provider-effect"}})).await?;
+    assert_eq!(snapshot(state, refused).await?, before);
+    Ok(())
+}
+
+/// Confirms and admits one email from `member`, mapped to `actor`, through the connection's
+/// current configuration, and binds the new conversation to `session`. Returns its scope,
+/// thread key and binding. Creating the conversation bumps the policy revision.
+async fn admit_confirmed(
+    state: &AppState,
+    owner: Uuid,
+    actor: Uuid,
+    org: Uuid,
+    connection: Uuid,
+    member: &str,
+    session: &str,
+) -> anyhow::Result<(Value, Value, Uuid)> {
+    let config = channels::configured(connection)?;
+    let context =
+        super::super::super::browser_context(state, owner, org, Some(config.resource_id)).await?;
+    let binding = channels::execute(state,&context,"channelbinding.create",json!({"connectionId":connection,"provider":"email","providerWorkspace":config.provider_workspace,"externalMemberId":member,"actorId":actor,"resourceId":config.resource_id})).await?;
+    let after = ok(
+        state,
+        "channel.cursor",
+        json!({"connectionId":connection,"provider":"email"}),
+    )
+    .await?["afterUid"]
+        .as_i64()
+        .unwrap();
+    let text = format!("Recovery witness for {session}.");
+    let message = format!("<{session}@example.com>");
+    let raw = json!({"connectionId":connection,"provider":"email","providerWorkspace":config.provider_workspace,"externalMemberId":member,"threadKey":message,"providerMessageId":format!("42:{}",after+1),"bodyDigest":hex::encode(sha2::Sha256::digest(text.as_bytes())),"text":text,"authenticationEvidence":{"trustedMta":"mx.example.com","dmarcAlignedPass":true,"messageId":message,"uidValidity":42,"uid":after+1}});
+    let staged = ok(state, "channel.email.stage", json!({"connectionId":connection,"providerWorkspace":config.provider_workspace,"threadKey":message,"afterUid":after,"input":raw,"subject":"Recovery witness","replyTo":message})).await?;
+    let confirmation = c::id(&staged, "confirmationId")?;
+    let digest: String = sqlx::query_scalar("SELECT digest FROM email_confirmations WHERE id=$1")
+        .bind(confirmation)
+        .fetch_one(&state.pool)
+        .await?;
+    post(
+        state,
+        channels::email_confirmations::router(),
+        actor,
+        &format!("/api/v1/email-confirmations/{confirmation}"),
+        json!({"digest":digest,"decision":"confirm"}),
+    )
+    .await?;
+    let envelope: Value =
+        sqlx::query_scalar("SELECT envelope FROM email_confirmations WHERE id=$1")
+            .bind(confirmation)
+            .fetch_one(&state.pool)
+            .await?;
+    let mut input = envelope["input"].clone();
+    input["confirmationId"] = json!(confirmation);
+    let admitted = ok(state, "channel.admit", input.clone()).await?;
+    assert_eq!(admitted["accepted"], true);
+    let conversation = c::id(&admitted, "conversationId")?;
+    ok(state, "channel.bind", json!({"id":admitted["eventId"],"leaseId":admitted["leaseId"],"conversationId":conversation,"connectionId":connection,"threadKey":input["threadKey"],"sessionId":session})).await?;
+    let scope = json!({"organizationId":org,"conversationId":conversation,"actorId":actor,"sessionId":session});
+    Ok((scope, input["threadKey"].clone(), c::id(&binding, "id")?))
+}
+
+fn configure(connections: &str) {
+    // The owning broker smoke runs alone; email_smoke restores the original configuration.
+    unsafe {
+        std::env::set_var("STUDIO_CHANNEL_CONNECTIONS_JSON", connections);
+    }
+}
+
+/// Repointing the connection to another resource or mailbox refuses envelopes of its former
+/// configuration without a policy change. `change` edits this connection's configured entry;
+/// `former` is a live conversation's scope, resource and thread key under the original one.
+async fn repointed(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    connection: Uuid,
+    former: (&Value, Uuid, &Value),
+    tag: &str,
+    change: impl FnOnce(&mut Value),
+) -> anyhow::Result<()> {
+    let (scope, resource, thread) = former;
+    let original = studio_core::env::var("STUDIO_CHANNEL_CONNECTIONS_JSON")?;
+    let mut entries: Vec<Value> = serde_json::from_str(&original)?;
+    change(
+        entries
+            .iter_mut()
+            .find(|entry| entry["connectionId"] == json!(connection))
+            .unwrap(),
+    );
+    let repointed = serde_json::to_string(&entries)?;
+    configure(&repointed);
+    // Admission bumps the policy revision, so it precedes the refused envelopes.
+    let member = format!("{tag}@example.com");
+    let (witness, witness_thread, _) =
+        admit_confirmed(state, actor, actor, org, connection, &member, tag).await?;
+    let target = channels::configured(connection)?.resource_id;
+    configure(&original);
+    let refused = fill(
+        state,
+        scope,
+        resource,
+        connection,
+        thread,
+        "owner@example.com",
+        tag,
+    )
+    .await?;
+    configure(&repointed);
+    let live = enqueue_to(
+        state,
+        &witness,
+        target,
+        connection,
+        &witness_thread,
+        &format!("{tag}-live"),
+        &member,
+    )
+    .await?;
+    recovers_only(
+        state,
+        connection,
+        &witness,
+        &live,
+        &refused,
+        "envelopes of a repointed connection must not occupy the recovery batch",
+    )
+    .await?;
+    configure(&original);
+    Ok(())
+}
+
 pub(super) async fn exercise(
     state: &AppState,
     actor: Uuid,
@@ -228,69 +413,35 @@ pub(super) async fn exercise(
     );
 
     // A revoked binding refuses current-revision envelopes without bumping the policy revision.
-    let context = super::super::super::browser_context(state, actor, org, Some(resource)).await?;
-    let binding = channels::execute(state,&context,"channelbinding.create",json!({"connectionId":connection,"provider":"email","providerWorkspace":"inbox@example.com","externalMemberId":"second@example.com","actorId":actor,"resourceId":resource})).await?;
-    let after = ok(
+    let (refused_scope, refused_thread, binding) = admit_confirmed(
         state,
-        "channel.cursor",
-        json!({"connectionId":connection,"provider":"email"}),
-    )
-    .await?["afterUid"]
-        .as_i64()
-        .unwrap();
-    let text = "Recovery revoked binding witness.";
-    let message = "<recovery-revoked-binding@example.com>";
-    let raw = json!({"connectionId":connection,"provider":"email","providerWorkspace":"inbox@example.com","externalMemberId":"second@example.com","threadKey":message,"providerMessageId":format!("42:{}",after+1),"bodyDigest":hex::encode(sha2::Sha256::digest(text.as_bytes())),"text":text,"authenticationEvidence":{"trustedMta":"mx.example.com","dmarcAlignedPass":true,"messageId":message,"uidValidity":42,"uid":after+1}});
-    let staged = ok(state, "channel.email.stage", json!({"connectionId":connection,"providerWorkspace":"inbox@example.com","threadKey":message,"afterUid":after,"input":raw,"subject":"Recovery revoked binding","replyTo":message})).await?;
-    let confirmation = c::id(&staged, "confirmationId")?;
-    let digest: String = sqlx::query_scalar("SELECT digest FROM email_confirmations WHERE id=$1")
-        .bind(confirmation)
-        .fetch_one(&state.pool)
-        .await?;
-    post(
-        state,
-        channels::email_confirmations::router(),
         actor,
-        &format!("/api/v1/email-confirmations/{confirmation}"),
-        json!({"digest":digest,"decision":"confirm"}),
+        actor,
+        org,
+        connection,
+        "second@example.com",
+        "email-revoked-binding-session",
     )
     .await?;
-    let envelope: Value =
-        sqlx::query_scalar("SELECT envelope FROM email_confirmations WHERE id=$1")
-            .bind(confirmation)
-            .fetch_one(&state.pool)
-            .await?;
-    let mut second = envelope["input"].clone();
-    second["confirmationId"] = json!(confirmation);
-    let admitted = ok(state, "channel.admit", second.clone()).await?;
-    assert_eq!(admitted["accepted"], true);
-    let refused_conversation = c::id(&admitted, "conversationId")?;
-    ok(state, "channel.bind", json!({"id":admitted["eventId"],"leaseId":admitted["leaseId"],"conversationId":refused_conversation,"connectionId":connection,"threadKey":second["threadKey"],"sessionId":"email-revoked-binding-session"})).await?;
-    let refused_scope = json!({"organizationId":org,"conversationId":refused_conversation,"actorId":actor,"sessionId":"email-revoked-binding-session"});
-    let mut refused = Vec::new();
-    for n in 0..20 {
-        refused.push(c::id(
-            &enqueue_to(
-                state,
-                &refused_scope,
-                resource,
-                connection,
-                &second["threadKey"],
-                &format!("recovery-revoked-binding-{n}"),
-                "second@example.com",
-            )
-            .await?,
-            "id",
-        )?);
-    }
+    let refused = fill(
+        state,
+        &refused_scope,
+        resource,
+        connection,
+        &refused_thread,
+        "second@example.com",
+        "recovery-revoked-binding",
+    )
+    .await?;
     let revision = super::super::session_context(state, &scope)
         .await?
         .policy_revision;
+    let context = super::super::super::browser_context(state, actor, org, Some(resource)).await?;
     channels::execute(
         state,
         &context,
         "channelbinding.revoke",
-        json!({"id":binding["id"]}),
+        json!({"id":binding}),
     )
     .await?;
     assert_eq!(
@@ -304,10 +455,6 @@ pub(super) async fn exercise(
         super::super::session_context(state, &refused_scope).await,
         Err(AppError::Forbidden)
     ));
-    let before_refused = snapshot(state, &refused).await?;
-    for row in before_refused.as_array().unwrap() {
-        assert_eq!(row["context"]["policyRevision"], json!(revision));
-    }
     let live = enqueue(
         state,
         &scope,
@@ -317,20 +464,15 @@ pub(super) async fn exercise(
         "recovery-live-binding",
     )
     .await?;
-    let recovered = ok(state, "channel.deliveries", batch.clone()).await?;
-    assert_eq!(
-        recovered["deliveries"].as_array().unwrap().len(),
-        1,
-        "20 current-revision envelopes on a revoked binding must not occupy the recovery batch"
-    );
-    assert_eq!(recovered["deliveries"][0]["id"], live["id"]);
-    ok(state, "event.complete", json!({"scope":scope,"id":live["id"],"leaseId":recovered["deliveries"][0]["leaseId"],"state":"complete","receipt":{"fixture":"no-provider-effect"}})).await?;
-    let after_refused = snapshot(state, &refused).await?;
-    for row in after_refused.as_array().unwrap() {
-        assert_eq!(row["state"], "queued");
-        assert_eq!(row["attempts"], 0);
-    }
-    assert_eq!(after_refused, before_refused);
+    recovers_only(
+        state,
+        connection,
+        &scope,
+        &live,
+        &refused,
+        "20 current-revision envelopes on a revoked binding must not occupy the recovery batch",
+    )
+    .await?;
 
     let revoked = enqueue(
         state,
@@ -390,5 +532,153 @@ pub(super) async fn exercise(
     .await?;
     tx.commit().await?;
     super::super::session_context(state, &scope).await?;
+
+    // An ended session generation refuses its envelopes without a policy change.
+    let ended = fill(
+        state,
+        &scope,
+        resource,
+        connection,
+        &input["threadKey"],
+        "owner@example.com",
+        "recovery-ended-session",
+    )
+    .await?;
+    crate::integrations::conversations::transcripts::end(
+        &state.pool,
+        conversation,
+        "email-recovery-session",
+        "recovery-smoke",
+    )
+    .await?;
+    channels::bind_session(state, conversation, "email-recovery-session-2").await?;
+    let scope = json!({"organizationId":org,"conversationId":conversation,"actorId":actor,"sessionId":"email-recovery-session-2"});
+    let live = enqueue(
+        state,
+        &scope,
+        resource,
+        connection,
+        &input["threadKey"],
+        "recovery-new-session",
+    )
+    .await?;
+    recovers_only(
+        state,
+        connection,
+        &scope,
+        &live,
+        &ended,
+        "envelopes of an ended session must not occupy the recovery batch",
+    )
+    .await?;
+
+    let elsewhere = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO resources(id,org_id,parent_id,kind,creator_id) VALUES($1,$2,$2,'thread',$3)",
+    )
+    .bind(elsewhere)
+    .bind(org)
+    .bind(actor)
+    .execute(&state.pool)
+    .await?;
+    repointed(
+        state,
+        actor,
+        org,
+        connection,
+        (&scope, resource, &input["threadKey"]),
+        "recovery-repointed-resource",
+        |entry| entry["resourceId"] = json!(elsewhere),
+    )
+    .await?;
+    repointed(
+        state,
+        actor,
+        org,
+        connection,
+        (&scope, resource, &input["threadKey"]),
+        "recovery-repointed-mailbox",
+        |entry| entry["providerWorkspace"] = json!("second-inbox@example.com"),
+    )
+    .await?;
+
+    // An invited member whose invitation lapses is no longer valid, without a policy change.
+    let invitee = Uuid::new_v4();
+    let subject = format!("recovery-invitee-{invitee}");
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,google_subject,name) VALUES($1,$2,'Recovery invitee')")
+        .bind(invitee)
+        .bind(&subject)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO browser_invitations(id,google_subject,org_id,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')")
+        .bind(Uuid::new_v4()).bind(&subject).bind(org)
+        .execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(org)
+        .bind(invitee)
+        .execute(&mut *tx)
+        .await?;
+    crate::authz::Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        invitee,
+        org,
+        "membership.invitation_accept",
+        json!({}),
+    )
+    .await?;
+    state
+        .authz
+        .grant_invited_member_in_tx(&mut tx, org, invitee)
+        .await?;
+    tx.commit().await?;
+    let (invited, invited_thread, _) = admit_confirmed(
+        state,
+        actor,
+        invitee,
+        org,
+        connection,
+        "invitee@example.com",
+        "email-invitee-session",
+    )
+    .await?;
+    let lapsed = fill(
+        state,
+        &invited,
+        resource,
+        connection,
+        &invited_thread,
+        "invitee@example.com",
+        "recovery-lapsed-member",
+    )
+    .await?;
+    // Stands in for the invitation's expiry passing; nothing records it.
+    sqlx::query("UPDATE browser_invitations SET expires_at=now()-interval '1 second' WHERE google_subject=$1 AND org_id=$2")
+        .bind(&subject).bind(org)
+        .execute(&state.pool).await?;
+    assert!(matches!(
+        super::super::session_context(state, &invited).await,
+        Err(AppError::Forbidden)
+    ));
+    // The owner's thread predates the invitee, so its audience matches the current one again.
+    let live = enqueue(
+        state,
+        &scope,
+        resource,
+        connection,
+        &input["threadKey"],
+        "recovery-member-live",
+    )
+    .await?;
+    recovers_only(
+        state,
+        connection,
+        &scope,
+        &live,
+        &lapsed,
+        "envelopes of a lapsed member must not occupy the recovery batch",
+    )
+    .await?;
     Ok(())
 }

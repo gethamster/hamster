@@ -27,6 +27,9 @@ mod project;
 
 pub(super) use project::record as record_project;
 pub(super) const PROJECT_OPERATION: &str = "feedback.project.submit";
+/// `create feedback/tools`: the same report as `submit_feedback`, by path. `submit_feedback`
+/// is no longer listed; a client that still calls it is served for now.
+pub(super) const TOOLS_OPERATION: &str = "feedback.tools.submit";
 const INTAKE_PRODUCER: &str = "studio:signals.feedback";
 const INTAKE_KIND: &str = "signals.feedback.received";
 const MAINTENANCE_PROJECT_ENV: &str = "STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID";
