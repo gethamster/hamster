@@ -115,7 +115,8 @@ async fn reserve_owned(
             connection.get::<i64, _>("revision"),
         )
     };
-    let (budget, input, output, window, max_tokens) = {
+    let mut held_until: Option<DateTime<Utc>> = None;
+    let (budget, input, output, window, max_tokens, aggregate) = {
         let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
         let row = interactive_window(
             &mut tx,
@@ -126,19 +127,30 @@ async fn reserve_owned(
         )
         .await?;
         let budget: Uuid = row.get("id");
+        // Window, then aggregate, then permit rows, as in `claim`. Both locks are held before
+        // the replacement reads the clock, so no wait after it shortens a permit's claim time.
+        let aggregate = aggregate(&mut tx, cfg, context.organization_id).await?;
         if native_deadline.is_none() {
             // A retry of the same request from the same session (the agent's wait-out sends
             // the same request hash with a new call id) replaces that session's unclaimed
-            // reservation for it. An unclaimed permit never had a lease, so it was never
-            // sent; a claimed one is never touched. The conversation lock held here also
-            // serializes this against a claim of that permit. Two identical requests running
-            // at once in one session would look like a retry: the first would lose its
-            // unclaimed reservation and its claim would be refused. No caller does that today
-            // (Adam and the agent make a session's model calls one after another).
-            sqlx::query("DELETE FROM model_call_permits WHERE interactive_budget_id=$1 AND tenant_id=$2 AND org_id=$3 AND actor_id=$4 AND conversation_id=$5 AND session_id=$6 AND scope=$7 AND provider=$8 AND model_id=$9 AND request_hash=$10 AND NOT native_call AND lease_id IS NULL AND completion IS NULL")
+            // reservation for it and inherits its expiry, so a replacement never extends the
+            // hold on that request's bytes. A reservation with `CLAIM_FLOOR_SECONDS` or less
+            // left, read on the database's clock now that every lock is held, is not
+            // replaced: it keeps counting its call but holds no more bytes, and the new one
+            // starts a fresh lifetime. So every permit can be claimed for at least
+            // `CLAIM_FLOOR_SECONDS`, a caller holding a request pays one call per unclaimed
+            // lifetime, and nothing is held twice. An unclaimed permit never had a lease, so
+            // it was never sent; a claimed one is never touched. The conversation lock held
+            // here also serializes this against a claim of that permit. Two identical
+            // requests running at once in one session would look like a retry: the first
+            // would lose its unclaimed reservation and its claim would be refused. No caller
+            // does that today (Adam and the agent make a session's model calls one after
+            // another).
+            let same_request = "interactive_budget_id=$1 AND tenant_id=$2 AND org_id=$3 AND actor_id=$4 AND conversation_id=$5 AND session_id=$6 AND scope=$7 AND provider=$8 AND model_id=$9 AND request_hash=$10 AND NOT native_call AND lease_id IS NULL AND completion IS NULL";
+            held_until = sqlx::query_scalar(&format!("WITH clock AS (SELECT clock_timestamp()+make_interval(secs=>{CLAIM_FLOOR_SECONDS}) AS floor), retired AS (UPDATE model_call_permits SET permit_expires_at=now() FROM clock WHERE {same_request} AND permit_expires_at>now() AND permit_expires_at<=clock.floor), replaced AS (DELETE FROM model_call_permits USING clock WHERE {same_request} AND permit_expires_at>clock.floor RETURNING permit_expires_at) SELECT max(permit_expires_at) FROM replaced"))
                 .bind(budget).bind(&cfg.tenant).bind(context.organization_id).bind(context.actor_id)
                 .bind(conversation).bind(session).bind(&args["scope"]).bind(provider).bind(model)
-                .bind(request_hash).execute(&mut *tx).await?;
+                .bind(request_hash).fetch_one(&mut *tx).await?;
         }
         let totals = budget_usage(&mut tx, budget, false).await?;
         let input = row
@@ -165,9 +177,9 @@ async fn reserve_owned(
             output,
             row.get::<i64, _>("max_output_bytes"),
             row.get::<i64, _>("max_output_tokens"),
+            aggregate,
         )
     };
-    let aggregate = aggregate(&mut tx, cfg, context.organization_id).await?;
     let totals = budget_usage(&mut tx, aggregate.get("id"), true).await?;
     if totals.get::<i64, _>("calls") >= aggregate.get::<i64, _>("max_calls") {
         return Err(exhausted());
@@ -222,7 +234,15 @@ async fn reserve_owned(
         reserve_output(output, max_tokens)
     };
     let permit = random()?;
-    let expires = (Utc::now() + Duration::seconds(60)).min(deadline);
+    // A native permit is claimed at once and never replaced, so it keeps the 60 s it had.
+    let lifetime = if native_deadline.is_some() {
+        CLAIM_FLOOR_SECONDS
+    } else {
+        UNCLAIMED_LIFETIME_SECONDS
+    };
+    let expires = held_until
+        .unwrap_or_else(|| Utc::now() + Duration::seconds(lifetime))
+        .min(deadline);
     sqlx::query("INSERT INTO model_call_permits(aggregate_budget_id,call_id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,interactive_budget_id,connection_id,connection_revision,provider,model_id,permit_hash,permit_expires_at,deadline,input_reserved,output_reserved,max_output_tokens,request_hash,native_call,provider_connection_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)")
  .bind(aggregate.get::<Uuid,_>("id")).bind(call).bind(&cfg.tenant).bind(context.organization_id).bind(context.actor_id).bind(context.conversation_id).bind(session).bind(&args["scope"]).bind(budget).bind(connection_id).bind(revision).bind(provider).bind(model).bind(hash(&permit)).bind(expires).bind(deadline).bind(input).bind(output).bind(max_tokens).bind(request_hash).bind(native_deadline.is_some()).bind(provider_connection_id).execute(&mut *tx).await?;
     tx.commit().await?;
@@ -232,6 +252,22 @@ async fn reserve_owned(
 }
 /// The broker's per-call input ceiling (its pilot maximum): no reservation or claim exceeds it.
 pub(crate) const MAX_CALL_INPUT_BYTES: i64 = 2_097_152;
+/// How long an unclaimed permit holds its reservation: the agent's wait-out, plus the claim
+/// floor, plus 5 s.
+const UNCLAIMED_LIFETIME_SECONDS: i64 = 110;
+/// The least time any permit, first or retry, has for its claim: a replacement inherits the
+/// earlier permit's expiry only when more than this is left. The broker contract promises a
+/// permit 60 s, which covers a relayed reservation reply (accepted up to 40 s late) and a
+/// model request queued in the guest relay. The agent's wait-out starts no attempt more than
+/// 45 s after its first, so its last attempt inherits with at least 110 - 45 = 65 s left.
+const CLAIM_FLOOR_SECONDS: i64 = 60;
+const _: () = assert!(
+    CLAIM_FLOOR_SECONDS >= 60
+        && UNCLAIMED_LIFETIME_SECONDS - CLAIM_FLOOR_SECONDS
+            > system_service_lifecycle::wait::Wait::CALLER
+                .budget
+                .as_secs() as i64
+);
 /// Stream framing every reservation covers on top of its tokens.
 const FRAMING_BYTES: i64 = 16 * 1024;
 /// Observed Vertex streams carry 23-40 bytes per token, plus fixed framing.
