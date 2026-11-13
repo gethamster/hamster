@@ -254,6 +254,11 @@ async fn model_refusals_answer_their_code_and_sentence() {
             "instance_model_budget_used",
             "This instance has used its model allowance for now. Try again later. If it keeps happening, ask your instance operator to raise it.",
         ),
+        (
+            AppError::ModelRequestTooLarge,
+            "model_request_too_large",
+            "This message and the conversation before it are too large for one model call. Send it again with fewer or smaller files, or start a new conversation.",
+        ),
     ] {
         let response = axum::response::IntoResponse::into_response(error);
         assert_eq!(response.status(), StatusCode::CONFLICT, "{code}");

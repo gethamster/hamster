@@ -58,6 +58,7 @@ pub(crate) const ADMISSION_REASONS: &[&str] = &[
     "installation_model_budget_used",
     "conversation_model_budget_used",
     "instance_model_budget_used",
+    "model_request_too_large",
 ];
 
 /// This listener's immutable package affinity, never an organization-default or model choice.
