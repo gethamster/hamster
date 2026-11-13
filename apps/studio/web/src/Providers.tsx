@@ -14,7 +14,7 @@ import { LoadingPulse } from './components/LoadingPulse';
 import { Field, formClass } from './admin/AdminControls';
 import { cancelProviderSignIn, changeProvider, connectProvider, loadProviders, providerSignInStatus, startProviderSignIn, submitProviderSignInCode, type LibraryProvider, type ProviderConnection, type ProviderScope, type ProviderSignIn } from './provider-connections';
 import { singleFlight } from './single-flight.mjs';
-import { failedReadOutcome, userMessage } from "./api-errors.mjs";
+import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
 import { loadModelSettings } from './model-settings';
 
@@ -95,22 +95,15 @@ export function Providers() {
     const outcome=failedReadOutcome(failure,{shown:shown.current,started});
     if(outcome==='refused')refuse(failure);
     else if(outcome==='in-place')setLoadError(userMessage(failure));
-    else if(outcome==='toast')toast.warning(userMessage(failure),{id:'providers:reload'});
+    else if(outcome==='toast')toast.warning('Changes saved, but the latest providers could not be loaded. Refresh the page.',{id:'providers:reload'});
   }
   // The reload after a successful change: its failure is not the change's failure.
   async function reload() {await refresh().catch(failure=>{if(mounted.current)readFailed(failure,true);});}
   // Without a toast id the failure belongs to the connect/update form and shows there.
-  async function act(work:()=>Promise<void>,toastId?:string) {if(busyRef.current)return;busyRef.current=true;setBusy(true);setError('');setOversizedFile(undefined);try{await work();}catch(failure){let message=userMessage(failure);try{await refresh();}catch(readFailure){if(failedReadOutcome(readFailure,{shown:shown.current,started:true})==='refused')refuse(readFailure);else message=`${message} Could not refresh provider status.`;}if(toastId)toast.error(message,{id:toastId});else if(mounted.current)setError(message);}finally{busyRef.current=false;if(mounted.current)setBusy(false);}}
-  // Shows the server's changed connection before the reload confirms it. A finished revoke comes back 'revoked', which the list omits; one connection is selected per slot and scope.
+  async function act(work:()=>Promise<void>,toastId?:string) {if(busyRef.current)return;busyRef.current=true;setBusy(true);setError('');setOversizedFile(undefined);try{await work();if(toastId)toast.dismiss(toastId);}catch(failure){let message=userMessage(failure);try{await refresh();}catch(readFailure){if(isAccessRefusal(readFailure))refuse(readFailure);else message=`${message} Could not refresh provider status.`;}if(toastId)toast.error(message,{id:toastId});else if(mounted.current)setError(message);}finally{busyRef.current=false;if(mounted.current)setBusy(false);}}
+  // Shows only the server's answer for this one connection until the reload confirms it; a finished revoke comes back 'revoked', which the list omits.
   function applied({state,...changed}:Omit<ProviderConnection,'state'>&{state:ProviderConnection['state']|'revoked'}) {
-    if(state==='revoked'){setData(current=>current&&{...current,connections:current.connections.filter(item=>item.id!==changed.id)});return;}
-    const updated={...changed,state};
-    setData(current=>{
-      if(!current)return current;
-      const slot=(item:ProviderConnection)=>current.library.find(entry=>entry.id===item.libraryId)?.slot;
-      const connections=current.connections.map(item=>item.id===updated.id?updated:updated.selected&&item.selected&&item.scope===updated.scope&&slot(item)===slot(updated)?{...item,selected:false}:item);
-      return {...current,connections:current.connections.some(item=>item.id===updated.id)?connections:[...connections,updated]};
-    });
+    setData(current=>current&&{...current,connections:state==='revoked'?current.connections.filter(item=>item.id!==changed.id):current.connections.some(item=>item.id===changed.id)?current.connections.map(item=>item.id===changed.id?{...changed,state}:item):[...current.connections,{...changed,state}]});
   }
   async function disconnect(connection:ProviderConnection) { await act(async()=>{try{applied(await changeProvider(connection,'revoke'));}finally{setRemoving(undefined);}await reload();},'providers:action'); }
   function close() {setProvider(null);setAdding(false);setExisting(undefined);setValues({});setRemoving(undefined);setError('');setOversizedFile(undefined);}

@@ -190,12 +190,12 @@ try {
   await providers.getByRole('button', { name: 'Try again', exact: true }).click();
   await providers.getByRole('button', { name: 'Replace credentials', exact: true }).waitFor();
   assert.equal(await providers.getByRole('alert').count(), 0, 'a successful retry clears the load failure');
-  // A disconnect that succeeds while the reload fails shows the provider gone and toasts the reload's sentence, not a failed disconnect.
+  // A disconnect that succeeds while the reload fails shows the provider gone and warns that the list may be stale, not that the disconnect failed.
   await providers.getByRole('button', { name: 'Disconnect', exact: true }).click();
   await providers.getByText('Disconnect OpenRouter? You cannot undo this.', { exact: true }).waitFor();
   providersFailure = { status: 503, error: 'Provider status is unavailable.' };
   await providers.getByRole('button', { name: 'Disconnect', exact: true }).click();
-  await toastWith(page, 'Provider status is unavailable.').waitFor();
+  await toastWith(page, 'Changes saved, but the latest providers could not be loaded. Refresh the page.').waitFor();
   await providers.getByText('No providers connected', { exact: true }).waitFor();
   assert.equal(await providers.getByRole('button', { name: 'Replace credentials', exact: true }).count(), 0, 'the disconnected provider is gone');
   assert.equal(await toastWith(page, 'Could not refresh provider status.').count(), 0, 'a reload failure is not reported as a failed disconnect');

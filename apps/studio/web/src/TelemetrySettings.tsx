@@ -13,7 +13,7 @@ import { SettingsStatus } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
 import './telemetry.css';
 import { Choice, Field, formClass } from './admin/AdminControls';
-import { failedReadOutcome, userMessage } from "./api-errors.mjs";
+import { isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
 
 type RecordRow = { id: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string };
@@ -53,15 +53,15 @@ export function TelemetrySettings({ orgId, projectId }: { orgId: string; project
     const current = generation.current;
     try { await refresh(); } catch (failure) {
       if (current !== generation.current) return;
-      if (failedReadOutcome(failure, { shown: true, started: true }) === 'refused') { setData(null); setError(userMessage(failure)); }
-      else toast.warning(userMessage(failure), { id: 'telemetry:reload' });
+      if (isAccessRefusal(failure)) { setData(null); setError(userMessage(failure)); }
+      else toast.warning('Changes saved, but the latest telemetry credentials could not be loaded. Refresh the page.', { id: 'telemetry:reload' });
     }
   }
   // The create form's rejection shows at the form; a row action's failure is toasted.
   async function act(work: () => Promise<void>, toastId?: string) {
     if (busy) return;
     const current = generation.current; setBusy(true); setError('');
-    try { await work(); } catch (failure) { if (toastId) toast.error(userMessage(failure), { id: toastId }); else if (current === generation.current) setError(userMessage(failure)); }
+    try { await work(); if (toastId) toast.dismiss(toastId); } catch (failure) { if (toastId) toast.error(userMessage(failure), { id: toastId }); else if (current === generation.current) setError(userMessage(failure)); }
     finally { if (current === generation.current) setBusy(false); }
   }
   const snippet = data && token ? `OTEL_EXPORTER_OTLP_ENDPOINT=${protocol === 'grpc' ? data.grpc_endpoint : data.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=${protocol}\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20${token}\nOTEL_SERVICE_NAME=${name || 'my-application'}` : '';
@@ -101,7 +101,6 @@ export function TelemetrySettings({ orgId, projectId }: { orgId: string; project
         onConfirm={() => void act(async () => {
           await post(`${base}/${item.id}/revoke`, { operationId: crypto.randomUUID() });
           setRevoking(null);
-          setData(current => current && { ...current, items: current.items.map(row => row.id === item.id ? { ...row, revoked_at: new Date().toISOString() } : row) });
           await reload();
         }, 'telemetry:action')} onCancel={() => setRevoking(null)} />} />)}</DividedList>}
     </div>

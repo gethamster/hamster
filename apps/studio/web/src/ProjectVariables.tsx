@@ -50,7 +50,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
   async function act(operation: () => Promise<void>, message = '', toastId?: string) {
     if (busy) return;
     setBusy(true); setError(''); setNotice('');
-    try { await operation(); if (mounted.current) setNotice(message); }
+    try { await operation(); if (toastId) toast.dismiss(toastId); if (mounted.current) setNotice(message); }
     catch (failure) { if (toastId) toast.error(userMessage(failure), { id: toastId }); else if (mounted.current) setError(userMessage(failure)); }
     finally { if (mounted.current) setBusy(false); }
   }
