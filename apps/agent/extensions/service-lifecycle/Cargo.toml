@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license-file = "LICENSE"
 publish = false
-description = "What a service needs to be replaced without its callers noticing: one bounded wait for an absent callee, a listener a successor can share, signal shutdown with a time bound, and a version identity"
+description = "What a service needs to be replaced without its callers noticing: one bounded wait for an absent callee, a listener a successor can share, signal shutdown with an optional handover time and a time bound, and a version identity"
 
 [workspace]
 
