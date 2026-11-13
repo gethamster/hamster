@@ -16,7 +16,6 @@ import type { ThreadCommand } from "./api";
 import type { ThreadDetail } from "./thread-shapes";
 import "./lifecycle-panel.css";
 import { userMessage } from "./api-errors.mjs";
-import { toast } from "./components/ui/sonner";
 
 type Action = Parameters<typeof updateLifecycle>[1];
 type Apply = (action: Action) => Promise<boolean>;
@@ -37,6 +36,7 @@ export function LifecyclePanel({ thread, command, currentUserId, context = "prot
   const selected = versionId || lifecycle.currentVersionId;
   const currentSelection=selected===lifecycle.currentVersionId;
   const currentVersion=lifecycle.versions.find((version:any)=>version.id===lifecycle.currentVersionId);
+  const [error, setError] = useState("");
   const questions = lifecycle.questions.filter((q: any) => q.versionId === selected);
   const findings = lifecycle.findings.filter((f: any) => f.versionId === selected);
   async function apply(action: Action) {
@@ -45,8 +45,8 @@ export function LifecyclePanel({ thread, command, currentUserId, context = "prot
       if(name === "release" && !currentSelection)throw new Error("Select the current preview to release.");
       const finding=name === "feedback" ? lifecycle.findings.find((item:any)=>item.id===(action as any).id) : undefined;
       const boundPayload=name === "release" ? {...payload,acceptanceOperationId:thread.acceptanceOperationId} : name === "feedback" ? {...payload,commit:currentVersion?.commit,text:[finding?.title,finding?.evidence].filter(Boolean).join("\n\n")} : payload;
-      await command(name,boundPayload);return true;}
-    catch(error){toast.error(userMessage(error),{id:"lifecycle:command"});return false;}
+      await command(name,boundPayload);setError("");return true;}
+    catch(error){setError(userMessage(error));return false;}
   }
   return <div className="lifecycle-panel">
     {context === "release" && <section aria-label="Release progress" className="lifecycle-section">
@@ -57,6 +57,7 @@ export function LifecyclePanel({ thread, command, currentUserId, context = "prot
     </section>}
     {questions.length > 0 && <section className="lifecycle-section" aria-label="Delivery questions"><PanelContentHeader title="Questions"/><DividedList>{questions.map((q: any) => <Question key={q.id} threadId={thread.id} question={q} members={thread.members} currentUserId={currentUserId} apply={apply} enabled={!!command}/>)}</DividedList></section>}
     {findings.length > 0 && <section className="lifecycle-section" aria-label="Lifecycle signals"><PanelContentHeader title="Signals"/><DividedList>{findings.map((finding: any) => <Finding key={finding.id} threadId={thread.id} finding={finding} apply={apply} enabled={!!command}/>)}</DividedList></section>}
+    {error && <p role="alert">{error}</p>}
   </div>;
 }
 function Question({threadId,question:q,members,currentUserId,apply,enabled}:{threadId:string;question:any;members:any[];currentUserId:string;apply:Apply;enabled:boolean}) {
@@ -80,10 +81,11 @@ function Finding({threadId,finding:f,apply,enabled}:{threadId:string;finding:any
 }
 
 export function LifecycleQuestions({thread,command,currentUserId}:{thread:ThreadDetail;command:ThreadCommand;currentUserId:string}) {
+ const [error,setError]=useState("");
  const questions=lifecycleFor(thread).questions.filter((q:any)=>q.status === "open");
  if(!questions.length)return null;
- async function apply(action:Action){try{const [name,payload]=lifecycleCommand(action);await command(name,name === "release" ? {...payload,acceptanceOperationId:thread.acceptanceOperationId}:payload);return true;}catch(error){toast.error(userMessage(error),{id:"lifecycle:question"});return false;}}
- return <section className="lifecycle-panel" aria-label="Delivery questions"><DividedList>{questions.map((q:any)=><Question key={q.id} threadId={thread.id} question={q} members={thread.members} currentUserId={currentUserId} apply={apply} enabled />)}</DividedList></section>;
+ async function apply(action:Action){try{const [name,payload]=lifecycleCommand(action);await command(name,name === "release" ? {...payload,acceptanceOperationId:thread.acceptanceOperationId}:payload);setError("");return true;}catch(error){setError(userMessage(error));return false;}}
+ return <section className="lifecycle-panel" aria-label="Delivery questions"><DividedList>{questions.map((q:any)=><Question key={q.id} threadId={thread.id} question={q} members={thread.members} currentUserId={currentUserId} apply={apply} enabled />)}</DividedList>{error&&<p role="alert">{error}</p>}</section>;
 }
 function lifecycleCommand(action:any):[string,Record<string,unknown>]{
  switch(action.type){
