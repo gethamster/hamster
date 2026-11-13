@@ -94,3 +94,71 @@ fn derived_connection_id_matches_the_published_vectors() {
         );
     }
 }
+fn installation(extra: Value) -> String {
+    let mut value = json!({"tenant_id":"tenant-fixture","binding":binding()});
+    value
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    value.to_string()
+}
+#[test]
+fn platform_connection_accepts_only_derived() {
+    use studio_core::model_access_vertex_config::{Installation, PlatformConnection};
+    let hosted =
+        Installation::parse(&installation(json!({"platform_connection":"derived"}))).unwrap();
+    assert_eq!(
+        hosted.platform_connection,
+        Some(PlatformConnection::Derived)
+    );
+    let standalone = Installation::parse(&installation(json!({}))).unwrap();
+    assert_eq!(standalone.platform_connection, None);
+    assert_eq!(standalone.binding, binding());
+    for other in [
+        json!("random"),
+        json!("Derived"),
+        json!(""),
+        json!(null),
+        json!(true),
+    ] {
+        let Err(AppError::Invalid(message)) =
+            Installation::parse(&installation(json!({ "platform_connection": other })))
+        else {
+            panic!("{other} is refused");
+        };
+        assert_eq!(
+            message, "Invalid native Vertex binding: platform_connection accepts only \"derived\".",
+            "{other}"
+        );
+    }
+    let Err(AppError::Invalid(message)) =
+        Installation::parse(&installation(json!({"platform_connections":"derived"})))
+    else {
+        panic!("an unknown field is refused");
+    };
+    assert_eq!(message, "Invalid native Vertex binding.");
+}
+/// The interlock: the binding struct of a Studio from before `platform_connection` (tenant
+/// and binding only, `deny_unknown_fields`, as on origin/main) refuses a binding that sets the
+/// field, so that server stops at start instead of adding a connection under another id.
+#[test]
+fn a_server_without_the_field_refuses_the_hosted_binding() {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct EarlierInstallation {
+        tenant_id: String,
+        binding: Binding,
+    }
+    let hosted = installation(json!({"platform_connection":"derived"}));
+    let refused = serde_json::from_str::<EarlierInstallation>(&hosted)
+        .err()
+        .unwrap();
+    assert!(
+        refused
+            .to_string()
+            .contains("unknown field `platform_connection`"),
+        "{refused}"
+    );
+    assert!(serde_json::from_str::<EarlierInstallation>(&installation(json!({}))).is_ok());
+}
