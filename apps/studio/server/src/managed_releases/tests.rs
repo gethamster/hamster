@@ -117,6 +117,7 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         initial_project,
     )
     .await?;
+    crate::dependency_preparations::slots_tests::exercise(state, org, initial_project).await?;
     let request = || {
         serde_json::from_value::<source_credentials::Request>(json!({
             "repository_id":"1","remote":"https://github.com/example/repository.git","branch":"main"
