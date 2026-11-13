@@ -92,7 +92,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     if (mutating.current) return;
     mutating.current = true; ++loadGeneration.current;
     setBusy(true); setFormError('');
-    try { await operation(); }
+    try { await operation(); toast.dismiss('agents:action'); }
     catch (failure) { if (!fail) toast.error(userMessage(failure), { id: 'agents:action' }); else if (mounted.current) fail(userMessage(failure)); }
     finally { mutating.current = false; if (mounted.current) setBusy(false); }
   }
@@ -113,18 +113,18 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     await reload();
   }
   // A read the person started: Try again, or the reload after their own change. After a change the list is on screen and
-  // already shows the change, so a failure only warns that the list may be out of date.
+  // already shows what the server confirmed, so a failure only warns that the rest may be out of date.
   async function reload() {
     try { await refresh(); } catch (failure) { listFailed(failure, true); }
   }
   function listFailed(failure: unknown, started: boolean) {
     if (!mounted.current) return;
-    const message = userMessage(failure);
     const outcome = failedReadOutcome(failure, { shown: listLoaded.current, started });
-    if (outcome === 'refused') { listLoaded.current = false; setData(null); setRefusal(message); }
-    else if (outcome === 'in-place') setLoadError(message);
-    else if (outcome === 'toast') toast.warning(message, { id: 'agents:reload' });
+    if (outcome === 'refused') { listLoaded.current = false; setData(null); setRefusal(userMessage(failure)); }
+    else if (outcome === 'in-place') setLoadError(userMessage(failure));
+    else if (outcome === 'toast') toast.warning('Changes saved, but the latest agent connections could not be loaded. Refresh the page.', { id: 'agents:reload' });
   }
+  /** Shows one connection as the server just confirmed it, before the reload. */
   function show(changed: AgentConnection) {
     setData(current => current && { ...current, connections: current.connections.map(item => item.id === changed.id ? changed : item) });
   }
@@ -136,7 +136,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     if (!renaming || mutating.current) return;
     const next = renaming.label.trim();
     if (!next || next === connection.label) { setRenaming(null); return; }
-    void act(async () => { await renameAgentConnection(connection.id, next); if (mounted.current) { setRenaming(null); show({ ...connection, label: next }); } await reload(); }, setFormError);
+    void act(async () => { const { connection: accepted } = await renameAgentConnection(connection.id, next); if (mounted.current) { setRenaming(null); show(accepted); } await reload(); }, setFormError);
   }
   function toggle(connection: AgentConnection, mode: RowMode) {
     setAccess(null); setRenaming(null); setFormError('');
@@ -182,9 +182,9 @@ export function AgentConnections({ orgId }: { orgId: string }) {
         <ProjectChecks projects={others} value={chosen} disabled={busy} onChange={setAlsoRow} />
         <div className="flex flex-wrap gap-2">
           <Button size="sm" disabled={busy} onClick={() => void act(async () => {
-            try { await setAgentConnectionProjects(connection.id, chosen); }
-            catch (failure) { throw new Error(`Couldn't change the projects of ${connection.label}: ${userMessage(failure)}`); }
-            if (mounted.current) { close(); show({ ...connection, alsoProjects: others.filter(item => chosen.includes(item.id)).map(({ id, name }) => ({ id, name })) }); }
+            const { connection: accepted } = await setAgentConnectionProjects(connection.id, chosen)
+              .catch(failure => { throw new Error(`Couldn't change the projects of ${connection.label}: ${userMessage(failure)}`); });
+            if (mounted.current) { close(); show(accepted); }
             await reload();
           }, setFormError)}>Save projects</Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={close}>Cancel</Button>

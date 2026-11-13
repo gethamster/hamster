@@ -39,7 +39,7 @@ export function EmailConfirmations() {
     setBusy({ id: email.id, decision });
     try {
       await post(`/api/v1/email-confirmations/${encodeURIComponent(email.id)}`, { digest: email.digest, decision });
-      if (current === generation.current) setEmails(items => items.filter(item => item.id !== email.id));
+      toast.dismiss('email-confirmations:respond'); if (current === generation.current) setEmails(items => items.filter(item => item.id !== email.id));
     } catch (cause) { toast.error(userMessage(cause), { id: 'email-confirmations:respond' }); }
     finally { if (current === generation.current) setBusy(null); }
   }

@@ -56,7 +56,7 @@ export function AgentConsent() {
 
   async function decide(approve: boolean, projectId: string, alsoProjectIds: string[]) {
     if (busy || !view) return;
-    setBusy(true);
+    setBusy(true); setError('');
     try {
       const response = await fetch('/oauth/authorize', {
         method: 'POST', credentials: 'same-origin',
@@ -67,7 +67,8 @@ export function AgentConsent() {
       if (!response.ok) throw new Error(result.error || 'Studio couldn’t connect the agent. Try again.');
       window.location.assign(result.redirectUrl);
     } catch (failure) {
-      toast.error(userMessage(failure, 'Studio couldn’t connect the agent. Try again.'), { id: 'agent-consent:connect' }); setBusy(false);
+      const message = userMessage(failure, 'Studio couldn’t connect the agent. Try again.');
+      if (approve) setError(message); else toast.error(message, { id: 'agent-consent:connect' }); setBusy(false);
     }
   }
   // An organization admin with no project creates the one this agent connects to.
@@ -107,7 +108,7 @@ export function AgentConsent() {
 
 /** A loaded connection request: who is connecting, what it may do, the project it works in, and any further projects
  * of the same organization it may also work in. The loader sends the person's choice; the form holds only what they pick. `onCreateProject` resolves to the new project's id, or "" when
- * it failed; `error` is why creating the project failed. */
+ * it failed. */
 export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject }: {
   view: ConsentView; busy: boolean; error: string;
   onDecide: (approve: boolean, projectId: string, alsoProjectIds: string[]) => void;

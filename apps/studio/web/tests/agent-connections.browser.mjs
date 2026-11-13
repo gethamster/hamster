@@ -58,15 +58,15 @@ try {
   await row.waitFor();
   assert.equal(await alertWith('Fixture list failure').count(), 0);
 
-  // A revoke that succeeds removes the row even when the reload after it fails; the reload's sentence is a warning of its own.
+  // A revoke that succeeds removes the row even when the reload after it fails; one warning says both halves.
   list = { status: 500, body: { error: 'Fixture list reload failure' } };
   await agents.getByRole('button', { name: 'Revoke', exact: true }).click();
   await page.getByRole('region', { name: 'Revoke Fixture agent', exact: true }).getByRole('button', { name: 'Revoke access', exact: true }).click();
-  const reloadWarning = toastWith(page, 'Fixture list reload failure');
+  const reloadWarning = toastWith(page, 'Changes saved, but the latest agent connections could not be loaded. Refresh the page.');
   await reloadWarning.waitFor();
   assert.equal(await reloadWarning.getAttribute('data-type'), 'warning', 'A failed reload after a revoke warns; it is not an error.');
   assert.equal(await row.count(), 0, 'The revoked row leaves the list although the reload failed.');
-  assert.equal(await toastWith(page, 'Couldn\'t revoke').count(), 0, 'A failed reload is not reported as a failed revoke.');
+  assert.equal(await toastWith(page, 'Fixture list reload failure').count() + await toastWith(page, 'Couldn\'t revoke').count(), 0, 'Only the one warning: no reload error, no revoke failure.');
   list = { status: 200, body: listed };
   await poll();
   await row.waitFor();
