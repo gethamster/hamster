@@ -1,0 +1,52 @@
+name: agent-retest-narrow
+on:
+  push:
+    paths:
+      - ".github/workflows/agent-retest-narrow.yml"
+permissions:
+  contents: write
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cursor/hosted-personal-provider-keys-e30c
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo test sandbox-access
+        working-directory: packages/sandbox-access
+        run: |
+          set -o pipefail
+          cargo test --lib library::tests::library_api_key_export -- --nocapture 2>&1 | tee /tmp/sa-test.txt
+          cargo test --lib library::tests -- --nocapture 2>&1 | tee -a /tmp/sa-test.txt
+      - name: cargo test studio
+        working-directory: apps/studio/server
+        run: |
+          set -o pipefail
+          cargo test hosted_provider_predicate_distinguishes_relay_sandbox_and_missing -- --nocapture 2>&1 | tee /tmp/studio-test.txt
+      - name: Publish results
+        if: always()
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          {
+            echo "# Narrow cargo test results"
+            echo "SHA: $(git rev-parse HEAD)"
+            echo "Ran: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo
+            echo "## packages/sandbox-access"
+            echo '```'
+            tail -n 80 /tmp/sa-test.txt 2>/dev/null || echo missing
+            echo '```'
+            echo "## apps/studio/server"
+            echo '```'
+            tail -n 80 /tmp/studio-test.txt 2>/dev/null || echo missing
+            echo '```'
+          } > .agent-test-results.md
+          cat .agent-test-results.md >> "$GITHUB_STEP_SUMMARY"
+          rm -f .github/workflows/agent-retest-narrow.yml .github/workflows/agent-fix-frame.yml
+          git add -A
+          git commit -m "chore: record narrow cargo results" || true
+          git push origin HEAD:cursor/hosted-personal-provider-keys-e30c || true
