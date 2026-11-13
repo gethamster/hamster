@@ -10,6 +10,7 @@ owns durable state. System runs the native Discovery and Delivery roles through 
 Reuse existing React components and
 [interface-design](../../.agents/skills/interface-design/SKILL.md).
 Toasts go through `apps/studio/web/src/components/ui/sonner.tsx` (`toast` and `Toaster`); one `Toaster` is mounted in `apps/studio/web/src/main.tsx`, and call sites never style a toast.
+A failed read the person did not start (a timer poll, a focus or visibility reload) shows nothing while data is on screen; a failed read the person started, or the reload after their own action, reports its server sentence (a toast while data stays, the reason in place when the pane is empty); a refusal (`isAccessRefusal`) replaces the content with that sentence, and no other failure hides data or controls. A form shows the server's rejection of its submission at the form (inline, `role="alert"`, linked with `aria-describedby`), while an action with no form reports its failure as a toast.
 New or edited user-facing copy in `apps/studio/web/src` uses the typographic ellipsis `…` and the curly apostrophe `’`. Code, comments, identifiers, string delimiters and server messages keep a straight `'`.
 System MCP capabilities are routes under the five path verbs, never new tools: apply
 [system-mcp-routes](../../.agents/skills/system-mcp-routes/SKILL.md).
