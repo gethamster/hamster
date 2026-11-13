@@ -21,12 +21,11 @@ let ourGitSelection=[];
 let readDelay=0;
 const slow=()=>new Promise(resolve=>setTimeout(resolve,readDelay));
 let failOurGitSelection=false;
-let failSourceRead=false,refuseGitHub=false;
+let failSourceRead=false;
 const repository={installationId:1,id:2,fullName:'example/repo',defaultBranch:'main'};
 await page.route('**/auth/session',route=>reply(route,{user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],projects:[{id:'project-1',orgId:'org-1',name:'First project'}]}));
 await page.route('**/api/v1/admin/organizations/org-1/github',async route=>{
   await slow();
-  if(refuseGitHub)return reply(route,{error:'You no longer have access to this organization.'},403);
   return reply(route,{configured:true,appSlug:'fixture-app',installUrl:null,installations:[{id:1,account:'example',accountType:'Organization'}],repositories:[repository],projects:[{id:'project-1',name:'First project'}],projectRepositories:selections});
 });
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source',async route=>{
@@ -102,31 +101,20 @@ try{
   assert.deepEqual(ourGitSelection,['our-2']);
   await page.getByRole('button',{name:'Cancel',exact:true}).click();
   await page.getByText('example/second: release/2026',{exact:true}).waitFor();
-  // A save that succeeded still shows when the reload after it fails; the reload's sentence is a warning toast.
+  // A save whose reload fails: one warning says it saved, and the row stays as it was.
   await page.getByRole('button',{name:'Choose',exact:true}).click();
   await page.getByRole('checkbox',{name:'example/first',exact:true}).check();
   failSourceRead=true;
   await save.click();
-  await toastWith(page,'Could not load the project source.').and(page.locator('[data-type="warning"]')).waitFor();
+  await toastWith(page,'Changes saved, but the latest source settings could not be loaded. Refresh the page.').and(page.locator('[data-type="warning"]')).waitFor();
   failSourceRead=false;
   await save.waitFor({state:'detached'});
   assert.deepEqual([...ourGitSelection].sort(),['our-1','our-2']);
-  await page.getByText('example/first: main',{exact:false}).waitFor();
-  await page.getByText('example/second: release/2026',{exact:false}).waitFor();
-  assert.equal(await page.getByRole('alert').filter({hasText:'Could not load the project source.'}).count(),0,'a failed reload after a save is a toast, not an inline alert');
+  await page.getByText('example/second: release/2026',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('alert').filter({hasText:'Could not load the project source.'}).count(),0,'a failed reload after a save says nothing inline');
   await page.setViewportSize({width:390,height:844});
   await page.getByRole('heading',{name:'Source',exact:true}).waitFor();
   if(process.env.SOURCE_BRANCH_SCREENSHOT)await page.screenshot({path:process.env.SOURCE_BRANCH_SCREENSHOT});
-  // The GitHub header's Refresh, refused: the server's sentence replaces the installations, in place.
-  await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html?harness=github-organization`);
-  const connections=page.getByRole('region',{name:'GitHub connections',exact:true});
-  await connections.getByText('example',{exact:true}).waitFor();
-  refuseGitHub=true;
-  await connections.getByRole('button',{name:'Refresh GitHub',exact:true}).click();
-  await connections.getByRole('alert').filter({hasText:'You no longer have access to this organization.'}).waitFor();
-  refuseGitHub=false;
-  assert.equal(await connections.getByText('example',{exact:true}).count(),0,'a refused Refresh drops the installations');
-  assert.equal(await toastWith(page,'You no longer have access to this organization.').count(),0,'a refusal stays in place, not in a toast');
   assert.deepEqual(errors,[]);
   console.log('GitHub base branch selection and multi-repository Our Git settings passed.');
 }finally{await browser.close();await server.close();}

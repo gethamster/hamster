@@ -391,8 +391,8 @@ async function run(theme) {
     failNextOrganizationLoad = true;
     await confirm.getByRole('button', { name: 'Disconnect GitHub for everyone', exact: true }).click();
     await section.getByText(thread, { exact: true }).waitFor();
-    await toastWith(page, 'Could not refresh GitHub installations.').waitFor();
-    assert.equal(await page.getByRole('alert').filter({ hasText: 'Could not refresh GitHub installations.' }).count(), 0, 'A failed refresh after an App action is a toast, not an inline alert');
+    await toastWith(page, 'Changes saved, but the latest GitHub settings could not be loaded. Refresh the page.').and(page.locator('[data-type="warning"]')).waitFor();
+    assert.equal(await page.getByText('Could not refresh GitHub installations.').count(), 0, 'A failed reload after an App action says only the warning');
     assert.equal(await section.getByRole('status').textContent(), thread, 'Disconnect remains survives a failed organization refresh');
     await disconnectedFact('1 member is still connected.');
     assert.deepEqual(writes.at(-1), { path: '/api/v1/admin/github/app/disconnect', method: 'POST', body: null });
