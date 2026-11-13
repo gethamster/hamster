@@ -1149,6 +1149,24 @@ pub fn thread_next_step(status: &Value) -> String {
 /// Offer teammate-message delivery independently of source and coding setup.
 /// Reuse a waiting notice's section; otherwise add a `## Messages from teammates` section.
 pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
+    with_offer(
+        result,
+        suggestion,
+        "Offer this on the first read of this conversation, without waiting for source or coding setup.",
+    );
+}
+
+/// `read source` once setup is finished: setup steps can keep an agent from making `read /`'s
+/// offer, so it comes again where setup ends.
+pub fn with_finished_setup_offer(result: &mut Value, suggestion: &Value) {
+    with_offer(
+        result,
+        suggestion,
+        "Setup is finished: unless you already made this offer in this conversation or the person answered it, make it now, after telling them they can deliver.",
+    );
+}
+
+fn with_offer(result: &mut Value, suggestion: &Value, when: &str) {
     if suggestion.is_null() {
         return;
     }
@@ -1162,7 +1180,7 @@ pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
                 "\n## Messages from teammates\n"
             };
         result["content"][0]["text"] = json!(format!(
-            "{text}{heading}\nOffer this on the first read of this conversation, without waiting for source or coding setup. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> {ask}\n"
+            "{text}{heading}\n{when} Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> {ask}\n"
         ));
     }
     result["structuredContent"]["suggestion"] = suggestion.clone();
@@ -1267,6 +1285,12 @@ fn setup_missing(source: &Value) -> bool {
     source["ready"] == false
         || source["sourceReady"] == false
         || source["codingSubscription"] == false
+}
+
+/// Setup is finished when `read source` shows the project's code and the member's coding
+/// subscription.
+pub fn setup_finished(source: &Value) -> bool {
+    source["sourceReady"] == true && source["codingSubscription"] == true
 }
 
 pub fn with_source(result: &mut Value, source: &Value) {
