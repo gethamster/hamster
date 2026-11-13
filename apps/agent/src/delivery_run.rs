@@ -599,8 +599,15 @@ fn cut(text: &str, bytes: usize) -> &str {
 /// Sends the report's screenshots to the thread, in order, through the same path for every
 /// repository: Studio's own Git has no pull request to carry them, and on GitHub Studio
 /// adds the thread's screenshots to the pull request after completion. Returns one line
-/// for each screenshot that was not attached, with its file and why.
-async fn attach<E: Effects>(effects: &E, input: &Input, report: &Report) -> Vec<String> {
+/// for each screenshot that was not attached, with its file and why. The operation IDs name
+/// the turn, as the checks' do: Studio replays an ID it stored, so a retake in a later turn
+/// of the round needs its own.
+async fn attach<E: Effects>(
+    effects: &E,
+    input: &Input,
+    progress: &Progress,
+    report: &Report,
+) -> Vec<String> {
     use base64::Engine;
     let mut unattached = Vec::new();
     for (index, shot) in report.screenshots.iter().enumerate() {
@@ -627,7 +634,10 @@ async fn attach<E: Effects>(effects: &E, input: &Input, report: &Report) -> Vec<
             );
             let png = png(&effects.screenshots(), &shot.path)?;
             let mut arguments = json!({
-                "operationId": format!("{}:screenshot:{index}", input.operation_id),
+                "operationId": format!(
+                    "{}:screenshot:{}:{index}",
+                    input.operation_id, progress.turns
+                ),
                 "index": index, "kind": "image", "caption": shot.caption,
                 "data": base64::engine::general_purpose::STANDARD.encode(png)});
             if let Some(side) = &shot.side {
@@ -1013,7 +1023,7 @@ async fn after<E: Effects>(
     }
     // Before completion: on GitHub, Studio adds the thread's screenshots to the pull request
     // once the thread completes.
-    let unattached = attach(effects, input, &report).await;
+    let unattached = attach(effects, input, progress, &report).await;
     let summary = summary(&report, &unattached);
     let mut next = "The delivery is complete and published. Suspend with knowledge_files action suspend, then tell the member what was delivered in one or two sentences.".to_owned();
     if !unattached.is_empty() {

@@ -24,6 +24,9 @@ struct Fake {
     screenshot_refusal: Option<&'static str>,
     /// Where the session saves screenshots; `/sandbox/.coding/screenshots` when unset.
     screenshots: Option<PathBuf>,
+    /// What Studio stored, in order: (operationId, index, data). Studio replays an
+    /// operationId it stored and stores nothing new (`team_work/screenshot.rs`, `replay`).
+    stored: Mutex<Vec<(String, u64, String)>>,
     /// Steers the session takes and System does not record, answered before `sessions`.
     unrecorded: Mutex<u32>,
     /// What the supervisor answers every steer after `unrecorded` with instead of taking it.
@@ -209,10 +212,19 @@ impl Effects for Fake {
             arguments["side"].as_str().unwrap_or("-"),
             arguments["data"].as_str().unwrap()
         ));
-        match self.screenshot_refusal {
-            Some(refusal) => anyhow::bail!(refusal),
-            None => Ok(json!({"screenshot":{"index":arguments["index"]}})),
+        if let Some(refusal) = self.screenshot_refusal {
+            anyhow::bail!(refusal);
         }
+        let operation = arguments["operationId"].as_str().unwrap();
+        let mut stored = self.stored.lock().unwrap();
+        if !stored.iter().any(|(stored, ..)| stored == operation) {
+            stored.push((
+                operation.to_owned(),
+                arguments["index"].as_u64().unwrap(),
+                arguments["data"].as_str().unwrap().to_owned(),
+            ));
+        }
+        Ok(json!({"screenshot":{"index":arguments["index"]}}))
     }
 
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value> {
@@ -1290,11 +1302,11 @@ async fn the_sessions_screenshots_reach_the_thread_without_a_pull_request() {
         calls[..2],
         [
             format!(
-                "attach:round-1:screenshot:0:0:Install on GitHub reads as plain text:before:{}",
+                "attach:round-1:screenshot:1:0:0:Install on GitHub reads as plain text:before:{}",
                 png_data(1)
             ),
             format!(
-                "attach:round-1:screenshot:1:1:Both actions are buttons:after:{}",
+                "attach:round-1:screenshot:1:1:1:Both actions are buttons:after:{}",
                 png_data(2)
             ),
         ],
@@ -1425,7 +1437,7 @@ async fn a_screenshot_studio_would_refuse_is_named_and_never_rejects_the_report(
         .calls()
         .into_iter()
         .filter_map(|call| {
-            call.strip_prefix("attach:round-1:screenshot:")
+            call.strip_prefix("attach:round-1:screenshot:1:")
                 .map(|rest| rest.split(':').next().unwrap().to_owned())
         })
         .collect();
@@ -1441,6 +1453,60 @@ async fn a_screenshot_studio_would_refuse_is_named_and_never_rejects_the_report(
         let line = format!("- {}: {reason}", path.display());
         assert!(summary.contains(&line), "{line}\n{summary}");
     }
+}
+
+#[tokio::test]
+async fn a_screenshot_retaken_in_a_later_turn_of_the_round_is_stored() {
+    // Studio replays a screenshot operationId it stored. After a refused completion the same
+    // call again found the work unpublished, the session's next turn retook the image, and an
+    // operationId without the turn would have kept the first one on the thread.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("after.png");
+    let take = |fill: u8| {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.resize(64, fill);
+        std::fs::write(&path, png).unwrap();
+    };
+    take(1);
+    let report = Report::parse(
+        &json!({"status":"delivered","summary":"The GitHub App buttons use the shared Button.",
+            "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4",
+                "commit":"149fbd3f1d61d3a722f6","pullRequest":null}],
+            "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}],
+            "screenshots":[{"path":path,"caption":"Both actions are buttons","side":"after"}]})
+        .to_string(),
+    );
+    let fake = Fake {
+        offered: one_repository(),
+        screenshots: Some(dir.path().into()),
+        refusal: Some("Provide bounded summary."),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle", "idle"])
+    .with_reports(vec![report.clone(), report.clone(), report])
+    .with_checks(&[true, true, true]);
+    let shown = || {
+        let stored = fake.stored.lock().unwrap();
+        stored
+            .iter()
+            .rfind(|(_, index, _)| *index == 0)
+            .map(|(_, _, data)| data.clone())
+    };
+    let first = run(&fake, &input("round-1", Some("Fix the buttons.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(first["state"], "failed", "{first}");
+    assert_eq!(shown(), Some(png_data(1)));
+
+    take(2);
+    fake.unpublished
+        .lock()
+        .unwrap()
+        .push_back("threads/0c69d7a4 is not pushed");
+    let again = run(&fake, &input("round-1", None), LONG).await.unwrap();
+    assert_eq!(again["state"], "failed", "{again}");
+    assert_eq!(fake.count("steer:round-1:turn:2:"), 1, "{:?}", fake.calls());
+    assert_eq!(shown(), Some(png_data(2)), "{:?}", fake.calls());
 }
 
 #[test]
