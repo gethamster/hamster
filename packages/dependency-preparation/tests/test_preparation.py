@@ -3,7 +3,9 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -293,6 +295,46 @@ class PreparationTests(unittest.TestCase):
         restored = sandbox / '.cache/uv/wheels-v5/pkg/pkg.py'
         self.assertEqual(restored.read_bytes(), b'pass')
         self.assertFalse(restored.parent.is_symlink())
+
+    def test_restored_cargo_git_database_opens_without_its_config(self):
+        """Foundry, 13 November 2026: a thread ran `cargo fetch --offline --locked` on a
+        restored cache that held every object of a locked Git dependency and failed:
+        the archive drops empty directories, so the database had no `refs` and Git
+        (and Cargo's libgit2) did not see a repository there."""
+        self.write('Cargo.toml', '[package]\nname="sample"\nversion="0.1.0"')
+        self.write('Cargo.lock', 'version = 4')
+        descriptor = prep.discover(self.repo, RUNTIME)['preparations'][0]
+        cache = self.root / 'cache'
+        database = cache / '.cargo/git/db/adam-3620757ced458e49'
+        source = self.root / 'adam'
+        git = lambda *args, **kwargs: subprocess.run(['git', *args], check=True, capture_output=True,
+                                                     text=True, env={'GIT_CONFIG_GLOBAL': '/dev/null',
+                                                                     'GIT_CONFIG_NOSYSTEM': '1',
+                                                                     'PATH': os.environ['PATH']}, **kwargs)
+        git('init', '-q', str(source))
+        (source / 'lib.rs').write_text('pub fn adam() {}\n')
+        git('-C', str(source), 'add', '.')
+        git('-C', str(source), '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'adam')
+        commit = git('-C', str(source), 'rev-parse', 'HEAD').stdout.strip()
+        git('init', '-q', '--bare', str(database))
+        git('-C', str(database), 'fetch', '-q', str(source), f'{commit}:refs/commit/{commit}')
+        git('-C', str(database), 'update-ref', '-d', f'refs/commit/{commit}')
+        (database / 'hooks/post-checkout').write_text('#!/bin/sh\nexit 1\n')
+        output = self.root / 'output'
+        manifest = prep.pack(cache, descriptor, output)
+        archive = output / 'dependencies.tar.gz'
+        with tarfile.open(archive) as packed:
+            names = packed.getnames()
+        self.assertFalse(any(name.endswith(('/config', '/post-checkout')) or '/refs/' in name for name in names))
+        for existing_cache in (False, True):
+            with self.subTest(existing_cache=existing_cache):
+                sandbox = self.root / ('existing' if existing_cache else 'fresh')
+                (sandbox / ('.cargo/git/db' if existing_cache else '')).mkdir(parents=True)
+                prep.restore(self.repo, RUNTIME, manifest, archive, sandbox)
+                restored = sandbox / database.relative_to(cache)
+                git('--git-dir', str(restored), 'cat-file', '-e', f'{commit}^{{commit}}')
+                self.assertFalse((restored / 'config').exists())
+                self.assertFalse((restored / 'hooks').exists())
 
     def test_boot_restores_only_matching_authorized_receipts(self):
         manifest, archive = self.package()

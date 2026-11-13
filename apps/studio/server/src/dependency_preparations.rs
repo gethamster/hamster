@@ -415,22 +415,82 @@ async fn private_inputs(
         .flatten()
     {
         let remote = dependency["remote"].as_str().ok_or(AppError::NotFound)?;
-        // Only currently linked sources receive project credentials. Public Git
-        // dependencies remain ordinary anonymous fetches in the isolated job.
-        let Some(source) = sources.iter().find(|source| {
-            source_remote(source).trim_end_matches(".git") == remote.trim_end_matches(".git")
-        }) else {
-            continue;
-        };
         let commit = dependency["commit"].as_str().ok_or(AppError::NotFound)?;
         let name = dependency["input"].as_str().ok_or(AppError::NotFound)?;
-        let bundle = source.bundle(Some(commit)).await?;
-        let temp = tempfile::tempdir().map_err(|error| AppError::Internal(error.into()))?;
-        let tree = bundle.checkout(&temp.path().join("source"), commit).await?;
+        // Only currently linked sources receive project credentials. Public Git
+        // dependencies remain ordinary anonymous fetches in the isolated job.
+        let Some((source, tree)) = holder(sources, remote, commit).await? else {
+            continue;
+        };
         inputs.insert(name.into(), json!({"source":source_request(source,client),"revision":revision(source,client,commit,&tree)}));
         mappings.push(dependency.clone());
     }
     Ok((Value::Object(inputs), mappings))
+}
+
+/// How likely a linked source is the repository a lockfile names at `wanted`: 0 for the
+/// same remote, 1 for a name that contains the other, as `oss-adam` does `adam`.
+///
+/// Foundry, 13 November 2026: System's `apps/agent` pins
+/// `https://github.com/gethamster/adam.git`, which the project links as
+/// `gethamster/oss-adam`. Only an exact remote received a bundle, so preparation fetched
+/// the private repository anonymously, failed, and threads started with no Cargo cache.
+fn likeness(remote: &str, full_name: &str, wanted: &str) -> Option<u8> {
+    let trim = |text: &str| {
+        text.trim_end_matches('/')
+            .trim_end_matches(".git")
+            .to_owned()
+    };
+    if trim(remote) == trim(wanted) {
+        return Some(0);
+    }
+    let name = |text: &str| {
+        let text = trim(text);
+        text.rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    };
+    let (ours, theirs) = (name(full_name), name(wanted));
+    (!ours.is_empty() && !theirs.is_empty() && (ours.contains(&theirs) || theirs.contains(&ours)))
+        .then_some(1)
+}
+
+/// The linked source that has `commit` (the commit, not the name, makes it the same
+/// code) and the tree it checks out to. A source matched only by name is passed over
+/// when it lacks the commit; any other failure, or the exact remote lacking it, is
+/// returned when no source had it, so the pass is deferred as before rather than
+/// preparing without the private dependency.
+async fn holder<'a>(
+    sources: &'a [crate::source::ProjectSource],
+    remote: &str,
+    commit: &str,
+) -> AppResult<Option<(&'a crate::source::ProjectSource, String)>> {
+    let mut candidates: Vec<_> = sources
+        .iter()
+        .filter_map(|source| {
+            likeness(&source_remote(source), &source.binding.full_name, remote)
+                .map(|rank| (rank, source))
+        })
+        .collect();
+    candidates.sort_by_key(|(rank, _)| *rank);
+    let mut failure = None;
+    for (rank, source) in candidates {
+        let checked = async {
+            let bundle = source.bundle(Some(commit)).await?;
+            let temp = tempfile::tempdir().map_err(|error| AppError::Internal(error.into()))?;
+            bundle.checkout(&temp.path().join("source"), commit).await
+        }
+        .await;
+        match checked {
+            Ok(tree) => return Ok(Some((source, tree))),
+            Err(AppError::NotFound) if rank > 0 => {}
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    failure.map_or(Ok(None), Err)
 }
 
 async fn save(
@@ -898,4 +958,44 @@ pub(crate) async fn exercise_permissions(
         .execute(&state.pool)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::likeness;
+
+    #[test]
+    fn a_locked_git_dependency_matches_its_remote_first_then_a_renamed_repository() {
+        let adam = "https://github.com/gethamster/adam.git";
+        for (remote, full_name, expected) in [
+            (
+                "https://github.com/gethamster/adam.git",
+                "gethamster/adam",
+                Some(0),
+            ),
+            (
+                "https://github.com/gethamster/adam",
+                "gethamster/adam",
+                Some(0),
+            ),
+            (
+                "https://github.com/gethamster/oss-adam.git",
+                "gethamster/oss-adam",
+                Some(1),
+            ),
+            (
+                "https://git.example.test/team/Adam.git",
+                "team/Adam",
+                Some(1),
+            ),
+            (
+                "https://github.com/gethamster/oss-system.git",
+                "gethamster/oss-system",
+                None,
+            ),
+            ("https://github.com/gethamster/.git", "gethamster/", None),
+        ] {
+            assert_eq!(likeness(remote, full_name, adam), expected, "{full_name}");
+        }
+    }
 }
