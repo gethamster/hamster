@@ -7,5 +7,4 @@ export function shouldSubmitOnEnter(
     keyCode?: number;
   },
   value: string,
-  stopAvailable?: boolean,
 ): boolean;

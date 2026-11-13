@@ -38,7 +38,9 @@
     "test:project-switcher": "node tests/project-switcher.browser.mjs",
     "test:team-work-summary": "node tests/team-work-summary.browser.mjs",
     "test:dev-components": "node tests/dev-components.browser.mjs && node tests/dev-components.browser.mjs --preview",
-    "test:github-app": "node tests/github-app.browser.mjs"
+    "test:github-app": "node tests/github-app.browser.mjs",
+    "test:account-security": "node tests/account-security.browser.mjs",
+    "test:agent-connections": "node tests/agent-connections.browser.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",

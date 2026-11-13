@@ -1,14 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { createActivityFixture, staleSuffix, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
+import { createActivityFixture, elapse, evidence, settle, staleSuffix, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
 
-const evidenceArgument = process.argv.find(argument => argument.startsWith('--evidence-dir='));
-const evidenceDirectory = resolve(evidenceArgument?.slice('--evidence-dir='.length)
-  || process.env.THREAD_ACTIVITY_EVIDENCE_DIR
-  || fileURLToPath(new URL('../../../../scratch/thread-activity', import.meta.url)));
 const fixture = await createActivityFixture();
 let browser;
 let version = 0;
@@ -33,6 +27,8 @@ try {
     headless: true,
   });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
+  // Browser time is the page's own clock, so the 15-second freshness limit passes without waiting for it.
+  await page.clock.install();
   page.setDefaultTimeout(10000);
   page.on('pageerror', error => errors.push(error.message));
   const row = (name = title) => page.locator('.thread-list').getByRole('button', { name: new RegExp(`^${name}\\b`) });
@@ -102,17 +98,16 @@ try {
   async function refresh(next) {
     const before = fixture.reads.list;
     fixture.setList([next]);
-    await until(() => fixture.reads.list > before, 'The existing App list poll requests the next summary');
+    await until(() => fixture.reads.list > before, 'The App list poll requests the next summary');
     await consumed(next);
   }
 
   await mount();
   assert.equal(fixture.reads.detail, 0, 'The unopened list uses no per-row detail reads');
-  await mkdir(evidenceDirectory, { recursive: true });
-  await page.screenshot({ path: resolve(evidenceDirectory, 'list-active.png'), fullPage: true });
+  await evidence(page, 'list-active.png');
   await refresh(snapshot({ kind: 'terminal', reason: 'completed', state: 'completed', stage: 'Execution complete', progress: '' }));
   await expectActivity(false, 'Execution complete');
-  await page.screenshot({ path: resolve(evidenceDirectory, 'list-completed.png'), fullPage: true });
+  await evidence(page, 'list-completed.png');
   console.log('PASS list active -> completed; real App list poll and screenshot evidence.');
 
   await refresh(snapshot());
@@ -224,7 +219,7 @@ try {
   fixture.holdList();
   await page.reload();
   await expectActivity(false, activeLabel + staleSuffix);
-  await page.waitForTimeout(150);
+  await settle(page);
   await expectActivity(false, activeLabel + staleSuffix);
   fixture.releaseList();
   await expectActivity(true, activeLabel);
@@ -243,7 +238,7 @@ try {
     window.dispatchEvent(new Event('focus'));
   });
   await until(() => fixture.reads.list > beforeFocus, 'A wake causes a real list request at once');
-  await page.waitForTimeout(150);
+  await settle(page);
   await expectActivity(true, activeLabel);
   fixture.releaseList();
   await expectActivity(true, activeLabel);
@@ -254,7 +249,7 @@ try {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
     document.dispatchEvent(new Event('visibilitychange'));
   });
-  await page.waitForTimeout(15500);
+  await elapse(page, 15_500);
   const beforeWake = fixture.reads.list;
   await page.evaluate(() => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
@@ -270,7 +265,7 @@ try {
   console.log('PASS wake: list rows keep fresh observations across a wake; a long absence is out of date until the poll answers.');
 
   fixture.holdList();
-  await page.waitForTimeout(15500);
+  await elapse(page, 15_500);
   await expectActivity(false, activeLabel + staleSuffix);
   fixture.releaseList();
   await expectActivity(true, activeLabel);
@@ -284,7 +279,7 @@ try {
   await expectActivity(true, activeLabel);
   const rejected = { ...accepted, version: accepted.version - 1 };
   fixture.setList([rejected]);
-  await page.waitForTimeout(15500);
+  await elapse(page, 15_500, '/api/v1/threads');
   await expectActivity(false, activeLabel + staleSuffix);
   await refresh(snapshot());
   await expectActivity(true, activeLabel);
@@ -421,7 +416,7 @@ try {
   await expectActivity(true, activeLabel, tailTitle);
   const beforeTailPoll = fixture.reads.list;
   await until(() => fixture.reads.list > beforeTailPoll, 'A successful unrelated poll returns only the first 500 summaries');
-  await page.waitForTimeout(15500);
+  await elapse(page, 15_500, '/api/v1/threads');
   await expectActivity(false, activeLabel + staleSuffix, tailTitle);
   await expectActivity(true, activeLabel, 'Paged thread 0');
   console.log('PASS retained, nonreturned tail expires despite repeated successful polls for unrelated rows.');
@@ -433,7 +428,7 @@ try {
     assert.equal(await surface.locator('[role="status"], [aria-live]').count(), 0, 'List rows are not live regions');
   }
   assert.deepEqual(errors, [], 'No App page errors');
-  console.log(`PASS list activity D2 scenarios; evidence: ${evidenceDirectory}`);
+  console.log('PASS thread list activity: row freshness, terminal facts, wake, paging and live regions');
 } finally {
   try { await browser?.close(); } finally { await fixture.close(); }
 }

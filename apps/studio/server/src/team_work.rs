@@ -893,7 +893,7 @@ async fn wake_for_follow_up(
             ),
             Some("blocked") => (
                 "This thread is blocked, so it takes no new messages.",
-                "Read threads/<threadId> for its current state.",
+                "Read threads/<threadId> for its current state. Or start new work: create discovery?key=<key> with the request in body.",
             ),
             Some("failed") => (
                 "This thread has failed, so it takes no new messages.",
@@ -1829,7 +1829,7 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
             .bind(delivery)
             .execute(&mut *tx)
             .await?;
-        sqlx::query(&format!("UPDATE team_work SET state='blocked',progress='Continuation requires renewed authority or session reconciliation.',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED}")).bind(thread).execute(&mut *tx).await?;
+        sqlx::query(&format!("UPDATE team_work SET state='blocked',progress=$2,updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED}")).bind(thread).bind(AUTHORITY_BLOCKED).execute(&mut *tx).await?;
     } else if matches!(&result, Err(AppError::AgentUnreachable)) {
         hold_for_unreachable_agent(&mut tx, delivery).await?;
     } else {
@@ -1867,6 +1867,43 @@ async fn withdraw_if_stopped(
         sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code=$2 WHERE id=$1 AND state<>'delivered'")
             .bind(delivery)
             .bind(code)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Progress of work blocked on its authority or session: a member's `team.retry` reconciles it.
+const AUTHORITY_BLOCKED: &str = "Continuation requires renewed authority or session reconciliation.";
+/// Progress of work whose starting connection ended for good (revoked, expired, or its home
+/// project archived): no connection comes back under its id, so no retry can continue it.
+const CONNECTION_ENDED: &str = "The connection that started this thread has ended, so the thread cannot continue. Start new work to continue it.";
+/// What a member's retry sends the agent after its owner's access lapsed and came back.
+const LAPSE_CONTINUATION: &str = "System paused this thread's work because the access of the member who started it lapsed. A member retried it once access returned. Continue from where you stopped in this conversation's history; do not repeat steps you already finished.";
+
+/// Records why running work just blocked because its owner's access lapsed, in the
+/// transaction that blocked it, as dispatch records an authority block. While the owner's
+/// connection can come back (a member restored, a role or project coverage given back),
+/// a continuation blocked on its authority waits for a member's `team.retry`, which
+/// checks that access again. A connection that ended for good gets the reason alone.
+async fn record_owner_lapse(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+) -> AppResult<()> {
+    let ended: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM team_work w JOIN agent_connections c ON c.id=w.grant_id JOIN projects p ON p.id=c.project_id WHERE w.thread_id=$1 AND c.revoked_at IS NULL AND c.expires_at>now() AND p.archived_at IS NULL)")
+        .bind(thread)
+        .fetch_one(&mut **tx)
+        .await?;
+    sqlx::query("UPDATE team_work SET progress=$2 WHERE thread_id=$1")
+        .bind(thread)
+        .bind(if ended { CONNECTION_ENDED } else { AUTHORITY_BLOCKED })
+        .execute(&mut **tx)
+        .await?;
+    if !ended {
+        sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,state,failure_code) VALUES($1,$2,$3,'blocked','authority_or_session')")
+            .bind(Uuid::new_v4())
+            .bind(thread)
+            .bind(LAPSE_CONTINUATION)
             .execute(&mut **tx)
             .await?;
     }
@@ -1971,6 +2008,10 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
     };
     let thread: Uuid = row.get("thread_id");
     let grant = thread_grant(state, row.get("grant_id"), thread).await;
+    let lapsed = matches!(
+        grant,
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound)
+    );
     let (lifecycle, progress) = match grant {
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => ("blocked", None),
         Err(error) => return Err(error),
@@ -2071,8 +2112,13 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
         }
     };
     // A question or answer recorded during the history read wins over this observation.
-    sqlx::query("UPDATE team_work SET state=$2,progress=COALESCE($4,progress),updated_at=now() WHERE thread_id=$1 AND state='running' AND updated_at=$3")
-        .bind(thread).bind(lifecycle).bind(row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")).bind(progress).execute(&state.pool).await?;
+    let mut tx = state.pool.begin().await?;
+    let observed = sqlx::query("UPDATE team_work SET state=$2,progress=COALESCE($4,progress),updated_at=now() WHERE thread_id=$1 AND state='running' AND updated_at=$3")
+        .bind(thread).bind(lifecycle).bind(row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")).bind(progress).execute(&mut *tx).await?;
+    if lapsed && observed.rows_affected() == 1 {
+        record_owner_lapse(&mut tx, thread).await?;
+    }
+    tx.commit().await?;
     Ok(true)
 }
 
@@ -2432,6 +2478,8 @@ mod continuation_link_tests;
 mod delegation_tests;
 #[cfg(test)]
 mod delivery_tests;
+#[cfg(test)]
+mod owner_lapse_tests;
 pub(crate) mod knowledge_bundle;
 pub mod minion;
 pub mod oauth_vault;
