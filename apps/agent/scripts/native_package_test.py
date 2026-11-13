@@ -229,6 +229,43 @@ class VertexExecutionIdentityTests(unittest.TestCase):
         self.assertEqual(args.model_id, "gemini-4-hydrogen")
         self.assertEqual(args.execution_profile, "studio")
 
+    def test_launch_uses_packaged_model_and_rejects_other_execution_mismatches(self):
+        import argparse
+        with tempfile.TemporaryDirectory() as temporary, contextlib.ExitStack() as stack:
+            root = pathlib.Path(temporary).resolve()
+            execution = self.execution()
+            manifest = {"application": {"revision": "source:fixture"},
+                        "platform": {"os": package.platform.system(), "architecture": package.platform.machine()},
+                        "build": {"execution": execution}, "artifacts": {"nativeDeploymentId": "build:fixture"}}
+            env = {**package.execution_environment(execution),
+                   "SYSTEM_AGENT_MODEL_ID": "gemini-4-argon",
+                   "SYSTEM_AGENT_STATE_DIR": str(root / "state"),
+                   "SYSTEM_OBSERVATION_SPOOL": str(root / "spool"),
+                   "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON": package.json.dumps({
+                       "tenant": {"applicationId": package.APPLICATION, "revision": "source:fixture"}})}
+            args = argparse.Namespace(package=str(root / "package"), manifest_sha256=None, arguments=[])
+            stack.enter_context(patch.object(package, "StopRequest"))
+            stack.enter_context(patch.object(package, "adopt_seal"))
+            stack.enter_context(patch.object(package, "verify", return_value=manifest))
+            stack.enter_context(patch.object(package, "runtime_snapshot", return_value=root / "state/app"))
+            native = stack.enter_context(patch.object(package, "exec_native"))
+            with patch.dict(os.environ, env, clear=True):
+                package.launch(args)
+            launched = native.call_args.args[3]
+            self.assertEqual(launched["SYSTEM_AGENT_MODEL_ID"], "gemini-4-hydrogen")
+            for key, value in package.execution_environment(execution).items():
+                self.assertEqual(launched[key], value)
+            for key, value in {"SYSTEM_AGENT_SANDBOX_BACKEND": "process",
+                               "SYSTEM_AGENT_PROFILE": "local",
+                               "SYSTEM_AGENT_MODEL_PROVIDER": "openai",
+                               "SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS": "4096",
+                               "ADAM_SANDBOX": "process"}.items():
+                with self.subTest(key=key), patch.dict(os.environ, {**env, key: value}, clear=True):
+                    native.reset_mock()
+                    with self.assertRaisesRegex(ValueError, "Runtime .* disagrees"):
+                        package.launch(args)
+                    native.assert_not_called()
+
     def test_vertex_startup_smoke_uses_public_binding_without_credential_fixtures(self):
         with tempfile.TemporaryDirectory() as temporary:
             state = pathlib.Path(temporary)
