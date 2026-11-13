@@ -287,6 +287,64 @@ async fn postgres_google_broker_connection_uses_verified_enrollment() -> anyhow:
     outcome
 }
 
+/// A customer connection spends the organization's own provider account, so it needs a
+/// recorded administrator who still administers the organization.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_customer_connection_needs_a_current_authorizer() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("customer_authorizer", 2).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, app, cookie, session) = seed(pool.clone()).await?;
+        let actor = id(&session["user"], "id")?;
+        let org = id(&session["organizations"][0], "id")?;
+        let csrf = text(&session, "csrfToken", 128)?;
+        let connection = Uuid::new_v4();
+        let path = format!("/api/v1/organizations/{org}/model-connections");
+        let created = http(
+            &app,
+            &path,
+            json!({"operationId":connection,"provider":"openai.responses","label":"Customer"}),
+            None,
+            &cookie,
+            csrf,
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::OK);
+        connections::enroll(&state, &config(), &enrollment(org, connection, "customer")).await?;
+        let selected = http(
+            &app,
+            &format!("{path}/{connection}"),
+            json!({"action":"select","revision":1}),
+            None,
+            &cookie,
+            csrf,
+        )
+        .await;
+        assert_eq!(selected.status(), StatusCode::OK);
+        let scope = conversation(&state, actor, org).await?;
+        let permit = permits::reserve(&state, &config(), &reserve(&scope)).await?;
+        assert_eq!(permit["connectionId"], connection.to_string());
+        sqlx::query(
+            "UPDATE model_call_permits SET permit_expires_at=now() WHERE claimed_at IS NULL",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query("UPDATE model_connections SET authorized_by=NULL WHERE id=$1")
+            .bind(connection)
+            .execute(&pool)
+            .await?;
+        assert!(matches!(
+            permits::reserve(&state, &config(), &reserve(&scope)).await,
+            Err(AppError::Forbidden)
+        ));
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
 async fn enrollment_rows(pool: &PgPool) -> anyhow::Result<String> {
     Ok(sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.id),'[]'::jsonb)::text FROM model_connections c",

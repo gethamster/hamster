@@ -110,6 +110,15 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     let create = json!({"operationId":connection,"provider":PROVIDER,"label":"Studio Vertex"});
     let initial_policy = execute(&state, &cfg, "budget.policy", &json!({"scope":scope})).await?;
     assert!(initial_policy["connectionId"].as_str().is_some());
+    let recorded: Option<Uuid> =
+        sqlx::query_scalar("SELECT authorized_by FROM model_connections WHERE id=$1")
+            .bind(id(&initial_policy, "connectionId")?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        recorded, None,
+        "the operator's configuration, not a person, authorizes the added connection"
+    );
     assert_eq!(
         post(&app, &endpoint, create.clone(), None, "", "")
             .await
@@ -279,4 +288,74 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         true
     );
     Ok(())
+}
+
+/// The hosted transport: the same configured binding, with the broker claiming calls.
+fn brokered() -> Config {
+    let mut cfg = config();
+    cfg.brokered = true;
+    cfg
+}
+fn brokered_reserve(scope: &Value) -> Value {
+    let mut args = reserve(scope);
+    args["hostedBroker"] = json!(true);
+    args
+}
+/// An unclaimed permit holds the window's remaining output until it lapses; let it lapse
+/// so the next reservation in the same window is admitted.
+async fn lapse_unclaimed_permits(pool: &PgPool) -> anyhow::Result<()> {
+    sqlx::query("UPDATE model_call_permits SET permit_expires_at=now() WHERE claimed_at IS NULL")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The operator's configuration authorizes the platform connection, so no administrator's
+/// standing decides whether members can use it: not on the added row, and not on a row
+/// that records a person (an administrator's choice, or a row added before Studio
+/// stopped recording the first administrator).
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_platform_connection_outlives_every_administrator() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_no_administrator", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = brokered();
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        let first = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+        lapse_unclaimed_permits(&pool).await?;
+        sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND r.name='Organization administrator'")
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        assert!(
+            state
+                .authz
+                .check(actor, org, org, "manage_org")
+                .await
+                .is_err(),
+            "nobody administers the organization"
+        );
+        for recorded in [None, Some(actor)] {
+            sqlx::query("UPDATE model_connections SET authorized_by=$2 WHERE id=$1")
+                .bind(id(&first, "connectionId")?)
+                .bind(recorded)
+                .execute(&pool)
+                .await?;
+            let next = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+            assert_eq!(next["connectionId"], first["connectionId"]);
+            lapse_unclaimed_permits(&pool).await?;
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
 }

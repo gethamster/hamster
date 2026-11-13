@@ -63,7 +63,6 @@ async fn selected(
     org: Uuid,
 ) -> AppResult<PgRow> {
     connections::ensure_platform(
-        state,
         conn,
         &cfg.admission.tenant,
         PROVIDER,
@@ -78,14 +77,7 @@ async fn selected(
             "vertex: connection binding differs from configured model",
         ));
     }
-    connections::authorizer(
-        state,
-        conn,
-        row.get::<Option<Uuid>, _>("authorized_by")
-            .ok_or(AppError::Forbidden)?,
-        org,
-    )
-    .await?;
+    connections::authorized(state, conn, &row).await?;
     Ok(row)
 }
 /// Existing signed native callback authentication precedes budget admission and accounting.

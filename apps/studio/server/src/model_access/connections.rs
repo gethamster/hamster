@@ -16,11 +16,10 @@ fn platform_label(provider: &str) -> &'static str {
 /// An operator who configures a hosted model for this installation has authorized it for
 /// the installation's organizations, so an organization starts with that model's platform
 /// connection selected. It is created once: an organization that has had a connection for
-/// the provider (an administrator may have revoked it) keeps its own choice. The first active
-/// organization administrator is recorded as its authorizer, so revoking that person's
-/// administration still revokes the connection's use. Returns whether a connection was added.
+/// the provider (an administrator may have revoked it) keeps its own choice. The operator's
+/// configuration authorizes it, so no person is recorded. Returns whether a connection was
+/// added.
 pub(super) async fn ensure_platform(
-    state: &AppState,
     conn: &mut PgConnection,
     tenant: &str,
     provider: &str,
@@ -39,29 +38,11 @@ pub(super) async fn ensure_platform(
         return Ok(false);
     }
     // Broker enrollment must precede activation; native callers carry their configured binding.
-    if binding.is_none() {
+    let Some(binding) = binding else {
         return Err(AppError::HostedModelNotEnrolled);
-    }
-    let members: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT m.user_id FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.active AND u.active AND m.kind<>'guest' ORDER BY u.created_at,m.user_id LIMIT 64",
-    )
-    .bind(org)
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut admin_id = None;
-    for member in members {
-        // The caller's authorization may be scoped to one project; administration is not.
-        if authorizer(state, conn, member, org).await.is_ok() {
-            admin_id = Some(member);
-            break;
-        }
-    }
-    let Some(admin_id) = admin_id else {
-        tracing::warn!(%org, provider, "hosted model connection not added: the organization has no administrator");
-        return Ok(false);
     };
-    let added = sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,authorized_by,is_default) VALUES($1,$2,$3,$4,'platform',$5,'active',$6,$7,true) ON CONFLICT DO NOTHING")
-        .bind(Uuid::new_v4()).bind(org).bind(tenant).bind(provider).bind(platform_label(provider)).bind(binding).bind(admin_id)
+    let added = sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,is_default) VALUES($1,$2,$3,$4,'platform',$5,'active',$6,true) ON CONFLICT DO NOTHING")
+        .bind(Uuid::new_v4()).bind(org).bind(tenant).bind(provider).bind(platform_label(provider)).bind(binding)
         .execute(&mut *conn).await?.rows_affected() == 1;
     if added {
         tracing::info!(%org, provider, "added the operator-configured hosted model connection");
@@ -79,14 +60,24 @@ pub(super) async fn admin(
         .check_in_tx(conn, actor, org, org, "manage_org")
         .await
 }
-/// Revalidate the human who authorized this stored connection independently of
-/// the workload's project grant. This view never executes a workload operation.
-pub(super) async fn authorizer(
+/// Whether a stored connection may still be used. A platform-owned connection is
+/// authorized by the installation's operator, who configured or enrolled it, so no
+/// person's standing decides it; `authorized_by` only records who selected it, when a
+/// person did. A customer-owned connection spends the organization's own provider
+/// account, so the administrator recorded as its authorizer is revalidated on every use,
+/// independently of the workload's project grant.
+pub(super) async fn authorized(
     state: &AppState,
     conn: &mut PgConnection,
-    actor: Uuid,
-    org: Uuid,
+    row: &PgRow,
 ) -> AppResult<()> {
+    if row.get::<String, _>("ownership") == "platform" {
+        return Ok(());
+    }
+    let actor = row
+        .get::<Option<Uuid>, _>("authorized_by")
+        .ok_or_else(|| super::denied("connection has no authorizer"))?;
+    let org = row.get::<Uuid, _>("org_id");
     crate::authz::Authorization::new(state.pool.clone())
         .await?
         .check_in_tx(conn, actor, org, org, "manage_org")
@@ -229,10 +220,6 @@ pub(super) async fn valid(
     {
         return Err(AppError::Forbidden);
     }
-    if let Some(actor) = row.get::<Option<Uuid>, _>("authorized_by") {
-        authorizer(state, conn, actor, row.get("org_id")).await?;
-    } else {
-        return Err(AppError::Forbidden);
-    }
+    authorized(state, conn, &row).await?;
     Ok(row)
 }

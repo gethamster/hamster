@@ -89,7 +89,6 @@ async fn reserve_owned(
         // providers stay an administrator's choice.
         if provider == vertex::PROVIDER {
             connections::ensure_platform(
-                &scoped,
                 &mut tx,
                 &cfg.tenant,
                 provider,
@@ -99,10 +98,7 @@ async fn reserve_owned(
             .await?;
         }
         let connection=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR SHARE").bind(context.organization_id).bind(&cfg.tenant).bind(provider).fetch_optional(&mut *tx).await?.ok_or_else(|| no_hosted_connection(provider))?;
-        let actor = connection
-            .get::<Option<Uuid>, _>("authorized_by")
-            .ok_or_else(|| denied("reserve: connection has no authorizer"))?;
-        connections::authorizer(&scoped, &mut tx, actor, context.organization_id).await?;
+        connections::authorized(&scoped, &mut tx, &connection).await?;
         (
             Some(connection.get::<Uuid, _>("id")),
             None,
