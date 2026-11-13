@@ -196,7 +196,9 @@ async fn restarted(pool: &PgPool, thread: Uuid, reason: &str, hours: i32) -> any
 /// reporting `running` once a minute, and the runtime re-commits its unchanged
 /// checkpoint, while the minion's `delivery_run` returns `running`. None of these is
 /// progress: the thread is silent for the stall watchdog and idle for the backstop.
-/// Output that grows, or code that changes back to an earlier checkpoint, is progress.
+/// Output that grows, code that changes back to an earlier checkpoint, or a report
+/// with no size (Cursor) is progress. History events count while the attempt is in a
+/// writing state other than `running`.
 async fn unchanged_reports(
     state: &AppState,
     pool: &PgPool,
@@ -204,7 +206,7 @@ async fn unchanged_reports(
 ) -> anyhow::Result<()> {
     let (earlier, latest) = ("e".repeat(64), "f".repeat(64));
     let mut threads = Vec::new();
-    for (grown, returned) in [(false, false), (true, false), (false, true)] {
+    for case in ["silent", "grown", "returned", "cursor", "launching"] {
         let (thread, conversation) = running(pool, ids, 300).await?;
         let (id, sandbox): (Uuid, String) =
             sqlx::query_as("SELECT id,sandbox_id FROM team_delivery_bindings WHERE thread_id=$1")
@@ -230,22 +232,37 @@ async fn unchanged_reports(
                 .execute(pool).await?;
         }
         // What the agent's capture watcher sends for a live process (`coding_report`).
-        let report = |bytes: i64| {
-            json!({"attemptId":"att-silent","harness":"codex","nativeSessionId":"s-silent",
-                "turn":1,"state":"running","generation":1,"exitCode":null,"cancelled":false,
+        let harness = if case == "cursor" { "cursor" } else { "codex" };
+        let attempt_state = if case == "launching" {
+            "uncertain_launch"
+        } else {
+            "running"
+        };
+        let report = |bytes: Value| {
+            json!({"attemptId":"att-silent","harness":harness,"nativeSessionId":"s-silent",
+                "turn":1,"state":attempt_state,"generation":1,"exitCode":null,"cancelled":false,
                 "outputBytes":bytes})
         };
+        let (first, next) = match case {
+            "cursor" => (Value::Null, Value::Null),
+            "grown" => (json!(120), json!(480)),
+            _ => (json!(120), json!(120)),
+        };
         let mut tx = pool.begin().await?;
-        record_coding(&mut tx, &binding, &report(120)).await?;
+        record_coding(&mut tx, &binding, &report(first)).await?;
         tx.commit().await?;
         // Five hours pass. The process stays alive.
         sqlx::query("UPDATE team_coding_attempts SET updated_at=now()-interval '5 hours',progressed_at=now()-interval '5 hours' WHERE thread_id=$1")
             .bind(thread).execute(pool).await?;
         // The next minute's reports: the same process, and a checkpoint commit.
         let mut tx = pool.begin().await?;
-        record_coding(&mut tx, &binding, &report(if grown { 480 } else { 120 })).await?;
+        record_coding(&mut tx, &binding, &report(next)).await?;
         tx.commit().await?;
-        let digest = if returned { &earlier } else { &latest };
+        let digest = if case == "returned" {
+            &earlier
+        } else {
+            &latest
+        };
         crate::team_work::code_checkpoint::save(
             state,
             &binding,
@@ -260,7 +277,14 @@ async fn unchanged_reports(
             .bind(conversation).execute(pool).await?;
         threads.push((thread, conversation));
     }
-    let [(silent, quiet), (grown, talking), (returned, restored)] = threads[..] else {
+    let [
+        (silent, quiet),
+        (grown, talking),
+        (returned, restored),
+        (cursor, reporting),
+        (launching, history),
+    ] = threads[..]
+    else {
         unreachable!()
     };
     assert!(
@@ -275,6 +299,14 @@ async fn unchanged_reports(
         !stall::silent(state, returned, restored).await?,
         "code changed back to an earlier checkpoint is work"
     );
+    assert!(
+        !stall::silent(state, cursor, reporting).await?,
+        "a report with no size is work"
+    );
+    assert!(
+        !stall::silent(state, launching, history).await?,
+        "history events count while the attempt is not running"
+    );
     while idle_one(state).await? {}
     assert_eq!(
         phase(pool, silent).await?.0,
@@ -283,6 +315,7 @@ async fn unchanged_reports(
     );
     assert_eq!(phase(pool, grown).await?.0, "active");
     assert_eq!(phase(pool, returned).await?.0, "active");
+    assert_eq!(phase(pool, cursor).await?.0, "active");
     Ok(())
 }
 

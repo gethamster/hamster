@@ -1,14 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { createActivityFixture, staleSuffix, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
+import { createActivityFixture, elapse, evidence, settle, staleSuffix, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
 
-const evidenceArgument = process.argv.find(argument => argument.startsWith('--evidence-dir='));
-const evidenceDirectory = resolve(evidenceArgument?.slice('--evidence-dir='.length)
-  || process.env.THREAD_ACTIVITY_EVIDENCE_DIR
-  || fileURLToPath(new URL('../../../../scratch/thread-activity', import.meta.url)));
 const fixture = await createActivityFixture({ chief: true });
 let browser;
 let version = 0;
@@ -45,6 +39,8 @@ try {
     headless: true,
   });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
+  // Browser time is the page's own clock, so the 15-second freshness limit passes without waiting for it.
+  await page.clock.install();
   page.setDefaultTimeout(10000);
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(origin => {
@@ -89,13 +85,13 @@ try {
     await page.goto(`${fixture.base}#system`);
     await page.getByRole('textbox', { name: 'Message Chief', exact: true }).waitFor();
     await consumed(next);
-    await until(() => fixture.chiefStreamCount > 0, 'Chief opens its existing conversation stream');
+    await until(() => fixture.chiefStreamCount > 0, 'Chief opens its conversation stream');
     return next;
   }
   async function refresh(next) {
     const before = fixture.reads.list;
     fixture.setList([next]);
-    await until(() => fixture.reads.list > before, 'The existing organization summary poll requests the next child status');
+    await until(() => fixture.reads.list > before, 'The organization summary poll requests the next child status');
     await consumed(next);
   }
   function noChildTransport(detailBefore = 0) {
@@ -106,14 +102,27 @@ try {
 
   await mount();
   await expectActivity(true, activeLabel);
+  // The title link reads as part of its row: the row's text size, on the status label's baseline.
+  const typeset = await reference().evaluate(row => [row.querySelector('a'), row.querySelector('[data-thread-activity="chief"] span:last-child')].map(node => {
+    const marker = document.createElement('span');
+    marker.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline';
+    node.appendChild(marker);
+    const baseline = marker.getBoundingClientRect().top;
+    marker.remove();
+    const style = getComputedStyle(node);
+    return { fontSize: style.fontSize, lineHeight: style.lineHeight, baseline, decoration: style.textDecorationLine };
+  }));
+  const [link, statusLabel] = typeset;
+  assert.deepEqual([link.fontSize, link.lineHeight], [statusLabel.fontSize, statusLabel.lineHeight], `The link uses its row's text size: ${JSON.stringify(typeset)}`);
+  assert.equal(link.baseline, statusLabel.baseline, `The link sits on the status label's baseline: ${JSON.stringify(typeset)}`);
+  assert.equal(link.decoration, 'underline', 'The link still looks like a link');
   await chiefIdle();
   noChildTransport();
-  await mkdir(evidenceDirectory, { recursive: true });
-  await page.screenshot({ path: resolve(evidenceDirectory, 'chief-active.png'), fullPage: true });
+  await evidence(page, 'chief-active.png');
   await refresh(snapshot({ kind: 'terminal', reason: 'completed', state: 'completed', stage: 'Execution complete', progress: '' }));
   await expectActivity(false, 'Execution complete');
   await chiefIdle();
-  await page.screenshot({ path: resolve(evidenceDirectory, 'chief-completed.png'), fullPage: true });
+  await evidence(page, 'chief-completed.png');
   await refresh(snapshot());
   await expectActivity(false, 'Execution complete');
 
@@ -168,7 +177,7 @@ try {
     window.dispatchEvent(new Event('focus'));
   });
   await until(() => fixture.reads.list > beforeFocus, 'Wake requests a fresh organization summary');
-  await page.waitForTimeout(150);
+  await settle(page);
   await expectActivity(true, activeLabel);
   fixture.releaseList();
   await expectActivity(true, activeLabel);
@@ -179,7 +188,7 @@ try {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
     document.dispatchEvent(new Event('visibilitychange'));
   });
-  await page.waitForTimeout(15500);
+  await elapse(page, 15_500);
   const beforeWake = fixture.reads.list;
   await page.evaluate(() => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
@@ -193,7 +202,7 @@ try {
   await expectActivity(true, activeLabel);
   await page.evaluate(() => { delete document.visibilityState; delete document.hidden; });
   fixture.holdList();
-  await page.waitForTimeout(15500);
+  await elapse(page, 15_500);
   await expectActivity(false, activeLabel + staleSuffix);
   fixture.releaseList();
   await expectActivity(true, activeLabel);
@@ -300,7 +309,7 @@ try {
   const beforeRetry = fixture.commands.length;
   await page.getByRole('combobox', { name: 'Message the thread' }).fill('Retry this failed work in a new execution.');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
-  await until(() => fixture.commands.length > beforeRetry, 'Explicit retry uses the existing command path');
+  await until(() => fixture.commands.length > beforeRetry, 'An explicit retry is sent as a thread message command');
   assert.equal(fixture.commands.at(-1).action, 'message');
   await page.locator('.detail-pane').getByText(retry.messages.at(-1).text, { exact: true }).waitFor();
   await page.evaluate(() => { window.location.hash = 'system'; });
@@ -326,7 +335,7 @@ try {
     assert.equal(await surface.locator('[role="status"], [aria-live]').count(), 0, 'Chief thread references are not live regions');
   }
   assert.deepEqual(errors, [], 'No App page errors');
-  console.log(`PASS Chief structured child activity, shared summary lifecycle, protocol anchoring and navigation; evidence: ${evidenceDirectory}`);
+  console.log(`PASS Chief structured child activity, shared summary lifecycle, protocol anchoring and navigation`);
 } finally {
   try { await browser?.close(); } finally { await fixture.close(); }
 }

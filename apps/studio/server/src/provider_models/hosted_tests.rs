@@ -58,40 +58,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     cfg.policy.max_output_bytes = 65_536;
     cfg.policy.aggregate.max_output_bytes = 131_072;
     let registry_tenant = "provider-registry-fixture";
-    unsafe {
-        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", registry_tenant);
-        std::env::set_var(
-            "STUDIO_PROVIDER_CREDENTIALS_CONFIG",
-            "/fixture/operator-config",
-        );
-        std::env::set_var(
-            "STUDIO_VERTEX_BINDING_JSON",
-            json!({"tenant_id":cfg.tenant,"binding":{
-            "project_id":"system-test","location":"global","model_id":"gemini-4-argon",
-            "service_account":"test-vertex@system-test.iam.gserviceaccount.com"}})
-            .to_string(),
-        );
-        std::env::set_var(
-            "STUDIO_VERTEX_POLICY_JSON",
-            serde_json::to_string(&cfg.policy)?,
-        );
-        std::env::set_var(
-            "STUDIO_VERTEX_BROKER_AUTHORITY",
-            "isolated-broker-authority-not-a-production-secret",
-        );
-        std::env::set_var("STUDIO_VERTEX_TRANSPORT", "broker");
-        std::env::set_var(
-            "STUDIO_HARNESS_SERVICE_SECRET",
-            "isolated-native-authority-not-a-production-secret",
-        );
-        std::env::remove_var("STUDIO_MODEL_BROKER_AUTHORITY");
-        std::env::remove_var("STUDIO_MODEL_INTERACTIVE_POLICY_JSON");
-        std::env::remove_var("STUDIO_MODEL_TENANT_ID");
-        std::env::set_var(
-            "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON",
-            serde_json::to_string(&cfg.policy)?,
-        );
-    }
+    hosted_openrouter_env(&cfg, registry_tenant)?;
     let identity = crate::identity_fixture::Fixture::start().await?;
     let (state, app, cookie, session) = seed(pool.clone()).await?;
     let app = app.merge(router().with_state(state.clone()));
@@ -104,12 +71,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(conversation)
         .execute(&pool)
         .await?;
-    let provider = Uuid::new_v4();
-    let name = system_provider_library::connection_name(&provider.simple().to_string());
-    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,$2,'openrouter','api-key','openrouter','personal',$3,$3,'Mine',$4,$5,'active',true)")
-        .bind(provider).bind(registry_tenant).bind(actor).bind(&name).bind(system_provider_library::profile_name(&provider.simple().to_string())).execute(&pool).await?;
-    sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,owner_user_id,role,connection_id,model_id,updated_by) VALUES($1,'personal',$2,'system',$3,'particle-ai/particle-1',$2)")
-        .bind(registry_tenant).bind(actor).bind(provider).execute(&pool).await?;
+    let (provider, name) = personal_openrouter(&pool, registry_tenant, actor).await?;
     let (scoped, context) = crate::intelligence::budgets::scoped(&state, &scope).await?;
     let choice = selected(&scoped, &context, None).await?.unwrap();
     assert_eq!(choice.provider, "openrouter");
@@ -532,4 +494,160 @@ async fn native_reserve(
         )
         .await
         .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_cancelled_openrouter_call_leaves_room_for_the_next_call() -> anyhow::Result<()> {
+    let scratch =
+        studio_db::test_util::TestSchema::create("openrouter_reservation_share", 8).await?;
+    let result = cancelled_openrouter_call(scratch.pool()).await;
+    scratch.drop().await?;
+    result
+}
+
+// #443's incident for a personal OpenRouter call: a call that was claimed and then
+// reported cancelled keeps its reservation until its deadline, and the next calls in the
+// same conversation are still admitted. Run where the Vertex rule binds (100 tokens) and
+// where a third of the window binds (50 tokens).
+async fn cancelled_openrouter_call(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    studio_db::migrate(&pool).await?;
+    let mut cfg = crate::model_access::smoke::config();
+    cfg.policy.max_output_bytes = 65_536;
+    cfg.policy.aggregate.max_output_bytes = 131_072;
+    let registry_tenant = "provider-registry-fixture";
+    hosted_openrouter_env(&cfg, registry_tenant)?;
+    let (state, app, _, session) = seed(pool.clone()).await?;
+    let app = app.merge(router().with_state(state.clone()));
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (provider, _) = personal_openrouter(&pool, registry_tenant, actor).await?;
+    // (requested tokens, each of the first two reservations, the third reservation)
+    for (tokens, each, third) in [
+        // The Vertex rule (16 KiB + 100 x 64 = 22,784) is more than a third of the 64 KiB
+        // window (21,845), so each call reserves the Vertex rule and two fit in full.
+        (100, 22_784, 65_536 - 2 * 22_784),
+        // A third of the window (21,845) is between the Vertex rule (19,584) and the
+        // framed need (16 KiB + 50 x 1024 = 67,584), so three calls fit in full.
+        (50, 21_845, 21_845),
+    ] {
+        let scope = conversation(&state, actor, org).await?;
+        sqlx::query("UPDATE agent_conversations SET thread_id=NULL WHERE id=$1")
+            .bind(serde_json::from_value::<Uuid>(
+                scope["conversationId"].clone(),
+            )?)
+            .execute(&pool)
+            .await?;
+        let (call, lease, first) = reserve_and_claim(&state, &pool, &scope, tokens).await?;
+        // The stream was cancelled after relaying 1,000 bytes.
+        let cancelled = json!({"tenant_id":cfg.tenant,"call_id":call,"lease_id":lease,
+            "connection_id":provider,"connection_revision":1,"outcome":"cancelled","output_bytes":1000});
+        assert_eq!(
+            http(
+                &app,
+                "/internal/models/complete",
+                cancelled,
+                Some(BROKER_AUTHORITY),
+                "",
+                ""
+            )
+            .await
+            .status(),
+            axum::http::StatusCode::OK
+        );
+        let (_, _, second) = reserve_and_claim(&state, &pool, &scope, tokens).await?;
+        // The cancelled call still holds its whole reservation, not the 1,000 bytes it
+        // relayed, so the third call gets only what the first two left.
+        let (_, _, last) = reserve_and_claim(&state, &pool, &scope, tokens).await?;
+        assert_eq!(
+            [first, second, last],
+            [each, each, third],
+            "{tokens} tokens"
+        );
+    }
+    Ok(())
+}
+
+const BROKER_AUTHORITY: &str = "isolated-broker-authority-not-a-production-secret";
+
+/// Hosted transport through the broker, with personal providers resolved per call.
+fn hosted_openrouter_env(
+    cfg: &crate::model_access::config::Config,
+    registry_tenant: &str,
+) -> anyhow::Result<()> {
+    unsafe {
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", registry_tenant);
+        std::env::set_var(
+            "STUDIO_PROVIDER_CREDENTIALS_CONFIG",
+            "/fixture/operator-config",
+        );
+        std::env::set_var(
+            "STUDIO_VERTEX_BINDING_JSON",
+            json!({"tenant_id":cfg.tenant,"binding":{
+            "project_id":"system-test","location":"global","model_id":"gemini-4-argon",
+            "service_account":"test-vertex@system-test.iam.gserviceaccount.com"}})
+            .to_string(),
+        );
+        std::env::set_var(
+            "STUDIO_VERTEX_POLICY_JSON",
+            serde_json::to_string(&cfg.policy)?,
+        );
+        std::env::set_var("STUDIO_VERTEX_BROKER_AUTHORITY", BROKER_AUTHORITY);
+        std::env::set_var("STUDIO_VERTEX_TRANSPORT", "broker");
+        std::env::set_var(
+            "STUDIO_HARNESS_SERVICE_SECRET",
+            "isolated-native-authority-not-a-production-secret",
+        );
+        std::env::remove_var("STUDIO_MODEL_BROKER_AUTHORITY");
+        std::env::remove_var("STUDIO_MODEL_INTERACTIVE_POLICY_JSON");
+        std::env::remove_var("STUDIO_MODEL_TENANT_ID");
+        std::env::set_var(
+            "STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON",
+            serde_json::to_string(&cfg.policy)?,
+        );
+    }
+    Ok(())
+}
+
+/// The actor's personal OpenRouter connection, selected as their System model.
+async fn personal_openrouter(
+    pool: &sqlx::PgPool,
+    registry_tenant: &str,
+    actor: Uuid,
+) -> anyhow::Result<(Uuid, String)> {
+    let provider = Uuid::new_v4();
+    let name = system_provider_library::connection_name(&provider.simple().to_string());
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,$2,'openrouter','api-key','openrouter','personal',$3,$3,'Mine',$4,$5,'active',true)")
+        .bind(provider).bind(registry_tenant).bind(actor).bind(&name).bind(system_provider_library::profile_name(&provider.simple().to_string())).execute(pool).await?;
+    sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,owner_user_id,role,connection_id,model_id,updated_by) VALUES($1,'personal',$2,'system',$3,'particle-ai/particle-1',$2)")
+        .bind(registry_tenant).bind(actor).bind(provider).execute(pool).await?;
+    Ok((provider, name))
+}
+
+/// Reserve one personal OpenRouter call and claim it, as the broker does on send. The
+/// claim replaces the call's input reservation (everything left) with its wire bytes.
+/// Returns the call, its lease and its reserved output bytes.
+async fn reserve_and_claim(
+    state: &AppState,
+    pool: &sqlx::PgPool,
+    scope: &Value,
+    tokens: i64,
+) -> anyhow::Result<(Uuid, Uuid, i64)> {
+    let request = json!({"scope":scope,"hostedBroker":true,"callId":Uuid::new_v4(),
+        "requestHash":"a".repeat(64),"provider":"openrouter.chat","modelId":"particle-ai/particle-1",
+        "inputBytes":500,"requestedOutputTokens":tokens});
+    let receipt = budgets::try_execute(state, "budget.reserve", &request)
+        .await?
+        .unwrap();
+    let call: Uuid = serde_json::from_value(receipt["callId"].clone())?;
+    let lease = Uuid::new_v4();
+    sqlx::query("UPDATE model_call_permits SET lease_id=$2,claimed_at=now(),wire_sha256=repeat('b',64),wire_input_bytes=600 WHERE call_id=$1")
+        .bind(call)
+        .bind(lease)
+        .execute(pool)
+        .await?;
+    let output = receipt["outputBytes"]
+        .as_i64()
+        .ok_or_else(|| anyhow::anyhow!("reservation without outputBytes"))?;
+    Ok((call, lease, output))
 }

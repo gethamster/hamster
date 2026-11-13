@@ -56,6 +56,10 @@ async fn postgres_thread_minion_generations_suspension_and_code_checkpoints() ->
 {
     let url = std::env::var("TEST_DATABASE_URL")?;
     let _environment = crate::integrations::conversations::fake_harness::Environment::capture();
+    // The idle pause this test turns on must not outlive it.
+    let _idle = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_WORKSPACE_IDLE_SECONDS",
+    ]);
     let (runtime, server) = crate::integrations::conversations::fake_harness::Harness::default()
         .serve()
         .await?;
@@ -2988,10 +2992,9 @@ async fn unasked(
 }
 
 /// A coding session outlives the turn that started it, and the runtime refuses its own
-/// suspension while one runs. While it runs the runtime checkpoints its code at least
-/// once a minute, so the backstop leaves a thread up while its generation changed its
-/// code within the hold, past a preview hold's ceiling too. An old change, or one of an
-/// earlier generation, holds nothing.
+/// suspension while one runs. A checkpoint of changed code within the hold leaves the
+/// thread up for the backstop, past a preview hold's ceiling too. An old change, or one
+/// of an earlier generation, holds nothing.
 async fn coding_session(
     state: &AppState,
     pool: &PgPool,

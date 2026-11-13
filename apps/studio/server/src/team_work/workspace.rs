@@ -11,7 +11,10 @@ const WAKING: &str = "The team workspace is waking; retry shortly.";
 const STARTING: &str = "Chief's workspace is starting. Retry your message in a minute.";
 const RECOVERING: &str =
     "Chief's workspace is recovering. An automatic start attempt is in progress.";
-const REQUESTED: &str = "Chief's workspace is waiting for a start attempt. It has not started yet.";
+/// A workspace that has never started: `phase` is `requested` only before the first start,
+/// so no message has reached it.
+pub(crate) const REQUESTED: &str =
+    "Chief's workspace is waiting for a start attempt. It has not started yet.";
 
 /// A workspace or agent session that is still starting or waking: background
 /// loops retry it, so it is not a platform failure. Other `Unavailable` errors are.
