@@ -1271,6 +1271,14 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         assert_eq!(down.unwrap_err().to_string(), "still down");
         assert!(started.elapsed() <= UNAVAILABLE.budget);
         assert!(started.elapsed() >= UNAVAILABLE.budget - UNAVAILABLE.cap);
+        // Studio holds an unclaimed reservation 60 s, and a retry inherits its expiry only
+        // with more than 10 s left (`UNCLAIMED_LIFETIME_SECONDS`, `CLAIM_FLOOR_SECONDS` in
+        // Studio's `permits.rs`). The last attempt of an honest wait-out starts early enough
+        // to inherit the first reservation's expiry with more than 10 s left for its claim,
+        // so the wait-out holds one reservation. Change the three together.
+        let (studio_lifetime, studio_claim_floor) =
+            (Duration::from_secs(60), Duration::from_secs(10));
+        assert!(UNAVAILABLE.budget + studio_claim_floor < studio_lifetime);
 
         // Cancelling the turn ends the wait.
         let abort = CancelToken::new();

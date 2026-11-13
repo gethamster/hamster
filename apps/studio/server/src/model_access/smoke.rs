@@ -1837,3 +1837,241 @@ async fn postgres_a_stale_claim_never_takes_a_reused_call_id() -> anyhow::Result
     scratch.drop().await?;
     outcome
 }
+
+/// Moves time `seconds` forward for every unclaimed hold, by moving each permit's expiry
+/// back by that much.
+async fn advance(pool: &PgPool, seconds: f64) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE model_call_permits SET permit_expires_at=permit_expires_at-make_interval(secs=>$1)",
+    )
+    .bind(seconds)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+/// A permit's unclaimed expiry, if its row still exists.
+async fn expiry(
+    pool: &PgPool,
+    permit: &Value,
+) -> anyhow::Result<Option<chrono::DateTime<chrono::Utc>>> {
+    Ok(
+        sqlx::query_scalar("SELECT permit_expires_at FROM model_call_permits WHERE call_id=$1")
+            .bind(id(permit, "callId")?)
+            .fetch_optional(pool)
+            .await?,
+    )
+}
+/// Seconds until a permit's unclaimed expiry, by the database's clock.
+async fn left(pool: &PgPool, permit: &Value) -> anyhow::Result<f64> {
+    Ok(sqlx::query_scalar(
+        "SELECT extract(epoch FROM permit_expires_at-now())::float8 FROM model_call_permits WHERE call_id=$1",
+    )
+    .bind(id(permit, "callId")?)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// A retry 44 s or 49 s after the first reservation replaces it and inherits its expiry
+/// (16 s and 11 s left), at no further call. One at 51 s (9 s left) or 61 s (expired)
+/// leaves the earlier row counting its call, holding no bytes, and starts a fresh
+/// lifetime. Each retry's claim succeeds, and the request's bytes are held once.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_retry_inherits_the_hold_unless_it_is_nearly_over() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("reservation_hold_age", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, scope) = hosted_conversation(&pool).await?;
+        let cfg = blueprint();
+        let mut calls = 0;
+        for (n, (hash, after, inherits)) in [
+            ("44", 44.0, true),
+            ("49", 49.0, true),
+            ("51", 51.0, false),
+            ("61", 61.0, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let first = permits::reserve(&state, &cfg, &request(&scope, hash, 1000)).await?;
+            advance(&pool, after).await?;
+            let held_until = expiry(&pool, &first).await?;
+            let retry = permits::reserve(&state, &cfg, &request(&scope, hash, 1000)).await?;
+            if inherits {
+                calls += 1;
+                assert_eq!(expiry(&pool, &first).await?, None, "{hash}");
+                assert_eq!(expiry(&pool, &retry).await?, held_until, "{hash}");
+            } else {
+                calls += 2;
+                assert!(left(&pool, &first).await? <= 0.0, "{hash}");
+                assert!(left(&pool, &retry).await? > 50.0, "{hash}");
+            }
+            let (counted, input, _) = window_usage(&pool, &scope).await?;
+            assert_eq!((counted, input), (calls, 1000 * (n as i64 + 1)), "{hash}");
+            claimed(&state, &cfg, &retry, 1000).await?;
+            assert_eq!(window_usage(&pool, &scope).await?.0, calls, "{hash}");
+        }
+        assert_eq!(calls, 6);
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// A retry late in its earlier reservation's lifetime, of a request near the room left, is
+/// admitted: the earlier row holds no more bytes once it is not replaced. Another request
+/// that does not fit beside it is still refused.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_late_retry_near_the_room_is_admitted_and_held_once() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("reservation_hold_room", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, scope) = hosted_conversation(&pool).await?;
+        let cfg = policy(8192, 67_108_864);
+        permits::reserve(&state, &cfg, &request(&scope, "a", 5000)).await?;
+        advance(&pool, 51.0).await?;
+        let retry = permits::reserve(&state, &cfg, &request(&scope, "a", 5000)).await?;
+        assert_eq!(window_usage(&pool, &scope).await?.1, 5000);
+        assert!(matches!(
+            permits::reserve(&state, &cfg, &request(&scope, "b", 3193)).await,
+            Err(AppError::Conflict(_))
+        ));
+        claimed(&state, &cfg, &retry, 5000).await?;
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// A caller that re-sends one 2 MiB request every 30 s and never lets it be claimed holds
+/// its bytes for at most one unclaimed lifetime per call: 40 reservations over 20 minutes
+/// count 20 calls, and the 41st, at 1,200 s, is refused by the window's 20-call limit.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_held_request_pays_a_call_per_unclaimed_lifetime() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("reservation_holder", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, scope) = hosted_conversation(&pool).await?;
+        let cfg = blueprint();
+        let mut seconds = 0;
+        loop {
+            match permits::reserve(&state, &cfg, &request(&scope, "e", 2_097_152)).await {
+                Ok(_) => {
+                    let (calls, input, _) = window_usage(&pool, &scope).await?;
+                    assert_eq!(
+                        (calls, input),
+                        (seconds / 60 + 1, 2_097_152),
+                        "at {seconds} s"
+                    );
+                }
+                Err(AppError::Conflict(_)) => break,
+                Err(error) => anyhow::bail!("at {seconds} s: {error:?}"),
+            }
+            anyhow::ensure!(seconds < 3000, "still held at {seconds} s");
+            advance(&pool, 30.0).await?;
+            seconds += 30;
+        }
+        assert_eq!(seconds, 1200);
+        assert_eq!(window_usage(&pool, &scope).await?, (20, 0, 0));
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// Sixteen conversations each re-send two 2 MiB requests every 30 s, holding the instance's
+/// whole 64 MiB input window. They pay 32 calls a minute, so the instance's 200 calls run
+/// out: at 360 s only 8 more are admitted, and from 420 s every one is refused and nothing
+/// is held.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_holders_of_the_whole_instance_are_bounded_by_its_calls() -> anyhow::Result<()> {
+    let scratch =
+        studio_db::test_util::TestSchema::create("reservation_instance_holders", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, app, cookie, session) = seed(pool.clone()).await?;
+        customer_connection(&state, &app, &cookie, &session, "openai.responses").await?;
+        let actor = id(&session["user"], "id")?;
+        let org = id(&session["organizations"][0], "id")?;
+        let cfg = blueprint();
+        let mut holders = Vec::new();
+        for _ in 0..16 {
+            holders.push(conversation(&state, actor, org).await?);
+        }
+        let mut admitted = Vec::new();
+        for _ in 0..=14 {
+            let mut now = 0;
+            for scope in &holders {
+                for hash in ["a", "b"] {
+                    match permits::reserve(&state, &cfg, &request(scope, hash, 2_097_152)).await {
+                        Ok(_) => now += 1,
+                        Err(AppError::Conflict(_)) => {}
+                        Err(error) => anyhow::bail!("{error:?}"),
+                    }
+                }
+            }
+            admitted.push(now);
+            advance(&pool, 30.0).await?;
+        }
+        // Every 30 s from 0 s to 420 s.
+        let mut expected = vec![32; 12];
+        expected.extend([8, 8, 0]);
+        assert_eq!(admitted, expected);
+        let aggregate: Uuid = sqlx::query_scalar(
+            "SELECT id FROM model_aggregate_budgets WHERE tenant_id='tenant-fixture' AND deadline>now()",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let usage = permits::budget_usage(&mut *pool.acquire().await?, aggregate, true).await?;
+        assert_eq!(usage.get::<i64, _>("calls"), 200);
+        assert_eq!(usage.get::<i64, _>("input"), 0);
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// The agent's wait-out through a 45 s outage: attempts with its pauses (0.25 s doubling
+/// to 2 s, none started after 45 s), none claimed. They hold one reservation and count one
+/// call. The person then sends the message again at 50 s, after recovery: it is admitted
+/// with a fresh lifetime (the earlier hold had 10 s left) and answered at once.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_45_second_outage_holds_one_call_and_a_resend_is_answered() -> anyhow::Result<()>
+{
+    let scratch = studio_db::test_util::TestSchema::create("reservation_long_outage", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, scope) = hosted_conversation(&pool).await?;
+        let cfg = blueprint();
+        let (mut elapsed, mut pause) = (0.0, 0.25);
+        loop {
+            permits::reserve(&state, &cfg, &request(&scope, "a", 300_000)).await?;
+            if elapsed + pause > 45.0 {
+                break;
+            }
+            advance(&pool, pause).await?;
+            elapsed += pause;
+            pause = f64::min(pause * 2.0, 2.0);
+        }
+        assert_eq!(permit_rows(&pool, &scope).await?.len(), 1);
+        assert_eq!(window_usage(&pool, &scope).await?.0, 1);
+        advance(&pool, 50.0 - elapsed).await?;
+        let resent = permits::reserve(&state, &cfg, &request(&scope, "a", 300_000)).await?;
+        assert!(left(&pool, &resent).await? > 50.0);
+        let lease = claimed(&state, &cfg, &resent, 302_048).await?;
+        settle(&state, &cfg, &lease, "completed", 4000).await?;
+        assert_eq!(window_usage(&pool, &scope).await?, (2, 302_048, 4000));
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
