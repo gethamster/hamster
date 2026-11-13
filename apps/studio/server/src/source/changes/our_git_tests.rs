@@ -289,6 +289,19 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .0;
     assert_eq!(stale.head_sha, head);
     assert!(!stale.can_approve);
+    assert_eq!(
+        stale.latest_change_id,
+        Some(format!("thread:{thread}:{repository}"))
+    );
+    let latest = changes::detail(
+        State(state.clone()),
+        user,
+        Path((org, project, stale.latest_change_id.clone().unwrap())),
+    )
+    .await?
+    .0;
+    assert_eq!(latest.head_sha, next);
+    assert!(latest.can_review);
     assert!(!stale.diff.unwrap().contains("second change"));
     assert!(matches!(
         changes::approve(
