@@ -8,8 +8,3 @@ export function deliveryStatus(webhook, formatTime = at => new Date(at).toLocale
     ? { ok: false, text: `Last delivery failed ${at}: ${webhook.lastDeliveryError}` }
     : { ok: true, text: `Last delivered ${at}.` };
 }
-
-/** Shown right after Test and save succeeds. */
-export function testAccepted(webhook) {
-  return `Test event accepted by ${webhook.host}. Studio will send events here.`;
-}

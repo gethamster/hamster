@@ -87,9 +87,10 @@ export type UndeliveredMessage = { operationId: string; expectedVersion: number 
 export function resendCommand(id: string, message: UndeliveredMessage) {
   return post(`/api/v1/threads/${encodeURIComponent(id)}/commands`, message);
 }
-export async function consumeNdjson(path: string, onEvent: (event: any) => void, signal: AbortSignal) {
+export async function consumeNdjson(path: string, onEvent: (event: any) => void, signal: AbortSignal, onContact?:()=>void) {
   const response = await studioFetch(path, { credentials: 'same-origin', signal });
   if (!response.ok) throw await responseError(response);
+  onContact?.();
   const reader = response.body?.getReader();
   if (!reader) return;
   const decoder = new TextDecoder();
@@ -97,6 +98,7 @@ export async function consumeNdjson(path: string, onEvent: (event: any) => void,
   try {
     while (true) {
       const { done, value } = await reader.read();
+      if(value?.byteLength)onContact?.();
       pending += decoder.decode(value, { stream: !done });
       const lines = pending.split('\n'); pending = lines.pop() || '';
       for (const line of lines) if (line.trim()) onEvent(JSON.parse(line));

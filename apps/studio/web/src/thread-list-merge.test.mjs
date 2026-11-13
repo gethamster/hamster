@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeThreadList, newerThread, summaryOf } from './thread-list-merge.mjs';
+import { acceptedThreadObservations, mergeThreadList, newerThread, summaryOf } from './thread-list-merge.mjs';
 
 const running = { id: 't1', version: 1, teamWork: { state: 'running', progress: 'Completing thread delivery', attention: { stage: 'Execution in progress' } } };
 const done = { id: 't1', version: 1, teamWork: { state: 'completed', progress: 'Delivered', attention: { stage: 'Execution complete' } } };
@@ -87,4 +87,45 @@ test("a poll at a command's version that moves only the phase still updates the 
   const next = mergeThreadList([commanded], [polled]);
   assert.equal(next[0].phase, 'prototype');
   assert.equal(mergeThreadList(next, [{ ...polled }]), next, 'the same poll again changes nothing');
+});
+
+test('only returned rows accepted by version are successful list observations', () => {
+  const retained = { id: 'tail', version: 1 };
+  const created = { id: 'created', version: 1 };
+  const previous = [{ ...running, version: 3 }, retained, created];
+  const older = { ...done, version: 2 };
+  assert.deepEqual(acceptedThreadObservations(previous, [older]), []);
+  assert.deepEqual(acceptedThreadObservations(previous, []), []);
+  const equal = { ...done, version: 3 };
+  assert.deepEqual(acceptedThreadObservations(previous, [equal]), [equal]);
+  assert.equal(mergeThreadList(previous, [equal, retained], ['created'])[1], equal);
+});
+
+test('same-version activity changes are accepted without changing listed statuses', () => {
+  const active = { ...running, teamWork: { ...running.teamWork, activity: { kind: 'active' } } };
+  const waiting = { ...active, teamWork: { ...active.teamWork, activity: { kind: 'waiting' } } };
+  assert.deepEqual(acceptedThreadObservations([active], [waiting]), [waiting]);
+  assert.equal(mergeThreadList([active], [waiting])[0], waiting);
+});
+
+test('pagination observes new rows but never discarded duplicate IDs', () => {
+  const duplicate = { ...done, version: 9 };
+  const added = { ...running, id: 't2' };
+  assert.deepEqual(acceptedThreadObservations([running], [duplicate, added], true), [added]);
+  assert.deepEqual(acceptedThreadObservations([running], [duplicate], true), []);
+});
+
+test('unlisted command summaries retain activity without adding unrelated detail fields', () => {
+  const activity = { kind: 'starting', reason: 'dispatching', execution: null, observedAt: '2026-11-12T10:00:00Z' };
+  const summary = summaryOf({ ...detail, teamWork: { ...detail.teamWork, activity } });
+  assert.deepEqual(summary.teamWork, { attention: detail.teamWork.attention, activity });
+  assert.equal('results' in summary.teamWork, false);
+});
+
+test('listed command summaries keep the list activity until a list response replaces it', () => {
+  const activity = { kind: 'active', observedAt: '2026-11-12T10:00:00Z' };
+  const listed = { ...running, teamWork: { ...running.teamWork, activity } };
+  const commanded = summaryOf({ ...detail, teamWork: { ...detail.teamWork, activity: { ...activity, kind: 'terminal' } } }, listed);
+  assert.equal(commanded.teamWork, listed.teamWork);
+  assert.equal(commanded.teamWork.activity, activity);
 });

@@ -8,7 +8,8 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { LoadingPulse } from './components/LoadingPulse';
 import { Choice, Field, formClass } from './admin/AdminControls';
 import { singleFlight } from './single-flight.mjs';
-import { userMessage } from "./api-errors.mjs";
+import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
+import { toast } from './components/ui/sonner';
 
 type Schedule = { enabled: boolean; minute_utc: number };
 type UpdatePolicy = 'automatic' | 'nightly' | 'manual';
@@ -46,13 +47,18 @@ export function SystemUpdates() {
   const [schedule, setSchedule] = useState<Schedule>({ enabled: false, minute_utc: 180 });
   const [policy, setPolicy] = useState<UpdatePolicy>('automatic');
   const [dirty, setDirty] = useState(false), [sending, setSending] = useState(false);
-  const [error, setError] = useState(''), [loadError, setLoadError] = useState(''), [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(''), [loading, setLoading] = useState(true);
+  const [formError, setFormError] = useState<{ form: 'track' | 'policy'; message: string } | null>(null);
   const [scheduleRequest, setScheduleRequest] = useState<string | null>(null);
   const [track, setTrack] = useState<Track>('general-release'), [trackDirty, setTrackDirty] = useState(false);
   const [trackRequest, setTrackRequest] = useState<string | null>(null);
   const [features, setFeatures] = useState<Features | null>(null);
   const [details, setDetails] = useState<ReleaseDetails | null>(null), [loadingDetails, setLoadingDetails] = useState(false);
+  const [detailsError, setDetailsError] = useState('');
   const revision = useRef(0);
+  // Refs, because the poll closure outlives this render.
+  const shown = useRef(report); shown.current = report;
+  const shownFeatures = useRef(features); shownFeatures.current = features;
   useEffect(() => {
     let alive = true;
     const load = singleFlight(async () => {
@@ -60,14 +66,27 @@ export function SystemUpdates() {
       try {
         const value = await request<Report>('/api/v1/system/updates');
         let effective: Features | null = null;
-        let featureError = '';
+        let featureFailure: unknown = null;
         try { effective = await request<Features>('/api/v1/system/features'); }
-        catch (cause) { featureError = userMessage(cause, 'Release features are unavailable. Refresh the page.'); }
+        catch (cause) { featureFailure = cause; }
         if (alive && started === revision.current) {
-          setReport(value); setFeatures(effective); setLoadError(featureError);
-          setDetails(current => current?.manifest_digest === effective?.manifest_digest && effective?.flags['studio.release-details'] === true ? current : null);
+          setReport(value);
+          if (featureFailure === null) {
+            setFeatures(effective); setLoadError('');
+            setDetails(current => current?.manifest_digest === effective?.manifest_digest && effective?.flags['studio.release-details'] === true ? current : null);
+          }
+          else {
+            const outcome = failedReadOutcome(featureFailure, { shown: !!shownFeatures.current, started: false });
+            if (outcome === 'refused') { setFeatures(null); setDetails(null); setLoadError(userMessage(featureFailure, 'Release features are unavailable. Refresh the page.')); }
+            else if (outcome === 'in-place') setLoadError(userMessage(featureFailure, 'Release features are unavailable. Refresh the page.'));
+          }
         }
-      } catch (e) { if (alive) setLoadError(userMessage(e, 'Update status is unavailable. Refresh the page.')); }
+      } catch (e) {
+        if (!alive) return;
+        const outcome = failedReadOutcome(e, { shown: !!shown.current, started: false });
+        if (outcome === 'refused') { setReport(null); setFeatures(null); setDetails(null); setLoadError(userMessage(e, 'Update status is unavailable. Refresh the page.')); }
+        else if (outcome === 'in-place') setLoadError(userMessage(e, 'Update status is unavailable. Refresh the page.'));
+      }
       finally { if (alive) setLoading(false); }
     });
     void load();
@@ -81,16 +100,21 @@ export function SystemUpdates() {
     }
   }, [report, dirty]);
   useEffect(() => { if (!trackDirty && report?.status) setTrack(report.status.track ?? 'general-release'); }, [report, trackDirty]);
-  async function act(action: { action: string; [key: string]: unknown }) {
+  async function act(action: { action: string; [key: string]: unknown }, form?: 'track' | 'policy') {
     if (sending || report?.pending) return;
     revision.current += 1;
-    setSending(true); setError('');
+    setSending(true); setFormError(null);
     try {
       const accepted = await post<{requestId: string}>('/api/v1/system/updates', action);
       setReport(current => ({ status: current?.status ?? null, pending: accepted.requestId, supported_actions: current?.supported_actions }));
       if (action.action === 'schedule' || action.action === 'automatic') setScheduleRequest(accepted.requestId);
       if (action.action === 'track') setTrackRequest(accepted.requestId);
-    } catch (e) { setError(userMessage(e, 'The update request could not be saved. Refresh the page.')); }
+      if (!form) toast.dismiss('updates:action');
+    } catch (e) {
+      const message = userMessage(e, 'The update request could not be saved. Refresh the page.');
+      if (form) setFormError({ form, message });
+      else toast.error(message, { id: 'updates:action' });
+    }
     finally { setSending(false); }
   }
   useEffect(() => {
@@ -106,9 +130,13 @@ export function SystemUpdates() {
     }
   }, [report, trackRequest]);
   async function loadDetails() {
-    setLoadingDetails(true); setError('');
-    try { setDetails(await request<ReleaseDetails>('/api/v1/system/release-details')); }
-    catch (cause) { setError(userMessage(cause, 'Release details are unavailable. Refresh the page.')); }
+    setLoadingDetails(true); setDetailsError('');
+    try { setDetails(await request<ReleaseDetails>('/api/v1/system/release-details')); toast.dismiss('updates:details'); }
+    catch (cause) {
+      const message = userMessage(cause, 'Release details are unavailable. Refresh the page.');
+      if (isAccessRefusal(cause)) setDetailsError(message);
+      else toast.error(message, { id: 'updates:details' });
+    }
     finally { setLoadingDetails(false); }
   }
   const status = report?.status, available = status?.available;
@@ -120,13 +148,14 @@ export function SystemUpdates() {
   return <section className="grid w-full min-w-0 gap-5">
     <PanelContentHeader title="Updates" />
     {loading && <LoadingPulse label="Loading update status…" />}
-    {(error || loadError) && <p role="alert" className="text-sm text-destructive">{error || loadError}</p>}
+    {loadError && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
     {report && <>
-      {supports('track') ? <form className={formClass} onSubmit={event => { event.preventDefault(); void act({ action: 'track', track }); }}>
+      {supports('track') ? <form className={formClass} aria-describedby={formError?.form === 'track' ? 'update-track-error' : undefined} onSubmit={event => { event.preventDefault(); void act({ action: 'track', track }, 'track'); }}>
         <Choice label="Release track" items={tracks} value={track} disabled={busy} onValueChange={value => {
           setTrack(value as Track); setTrackDirty(true);
         }} />
         <Button className="justify-self-start" variant="secondary" disabled={busy || !trackDirty} type="submit">Save track</Button>
+        {formError?.form === 'track' && <p id="update-track-error" role="alert" className="text-sm text-destructive">{formError.message}</p>}
       </form> : <SettingsStatus label="Release track" description={tracks.find(item => item.id === track)?.name} />}
       {status?.installed?.release_id ? <p className="text-sm">Installed release: {status.installed.release_id}</p> : <SettingsStatus label="Installed release" description="Not checked" />}
       {status?.installed_track && status.installed_track !== status.track && <p className="text-sm">Installed track: {tracks.find(item => item.id === status.installed_track)?.name}. Waiting for a compatible update on the selected track.</p>}
@@ -154,10 +183,11 @@ export function SystemUpdates() {
         {details && <div role="group" className="grid gap-3 text-sm" aria-label="Release details">
           <DividedList as="div" card>{Object.entries(details.artifact_digests).map(([component, digest]) => <SettingsRow key={component} label={component} description={<span className="break-all">{digest}</span>} />)}</DividedList>
         </div>}
+        {detailsError && <p role="alert" className="text-sm text-destructive">{detailsError}</p>}
       </div>}
-      {supports('schedule') ? <form className={formClass} onSubmit={event => {
+      {supports('schedule') ? <form className={formClass} aria-describedby={formError?.form === 'policy' ? 'update-policy-error' : undefined} onSubmit={event => {
         event.preventDefault();
-        void act(policy === 'automatic' ? { action: 'automatic' } : { action: 'schedule', schedule: { ...schedule, enabled: policy === 'nightly' } });
+        void act(policy === 'automatic' ? { action: 'automatic' } : { action: 'schedule', schedule: { ...schedule, enabled: policy === 'nightly' } }, 'policy');
       }}>
         <Choice label="Update policy" items={policies} value={policy} disabled={busy} onValueChange={value => { setPolicy(value as UpdatePolicy); setDirty(true); }} />
         {policy === 'nightly' && <Field label="Nightly time (UTC)"><Input className="[color-scheme:light] dark:[color-scheme:dark]" type="time" required value={time} disabled={busy} onChange={e => {
@@ -165,6 +195,7 @@ export function SystemUpdates() {
           if (Number.isFinite(hour) && Number.isFinite(minute)) { setSchedule({ ...schedule, minute_utc: hour * 60 + minute }); setDirty(true); }
         }} /></Field>}
         <Button className="justify-self-start" variant="secondary" disabled={busy || !dirty} type="submit">Save update policy</Button>
+        {formError?.form === 'policy' && <p id="update-policy-error" role="alert" className="text-sm text-destructive">{formError.message}</p>}
       </form> : <div className="grid gap-3 text-sm">
         <p>Update policy: {policies.find(item => item.id === policy)?.name}</p>
         {supports('automatic') && policy !== 'automatic' && <Button className="justify-self-start" variant="secondary" disabled={busy} onClick={() => void act({ action: 'automatic' })}>Use automatic updates</Button>}

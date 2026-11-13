@@ -14,7 +14,8 @@ import { LoadingPulse } from './components/LoadingPulse';
 import { Field, formClass } from './admin/AdminControls';
 import { cancelProviderSignIn, changeProvider, connectProvider, loadProviders, providerSignInStatus, startProviderSignIn, submitProviderSignInCode, type LibraryProvider, type ProviderConnection, type ProviderScope, type ProviderSignIn } from './provider-connections';
 import { singleFlight } from './single-flight.mjs';
-import { userMessage } from "./api-errors.mjs";
+import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
+import { toast } from './components/ui/sonner';
 import { loadModelSettings } from './model-settings';
 
 const icon = (category: string) => category === 'Subscription' ? <Terminal size={18}/> : category === 'Cloud' ? <Cloud size={18}/> : <Plug size={18}/>;
@@ -30,20 +31,27 @@ export function Providers() {
   const [name,setName] = useState('');
   const [values,setValues] = useState<Record<string,string>>({});
   const [busy,setBusy] = useState(false);
+  // The connect/update form's rejection, shown at the form.
   const [error,setError] = useState('');
+  // Why no providers are shown: the first load failed (Try again), or a read was refused and the list was dropped (no retry can pass).
+  const [loadError,setLoadError] = useState('');
+  const [refusal,setRefusal] = useState('');
+  const [oversizedFile,setOversizedFile] = useState<string>();
   const [removing,setRemoving] = useState<string>();
   const [signIn,setSignIn] = useState<ProviderSignIn>();
   // Sign-in finished and the credentials are being saved to the workspace.
   const [saving,setSaving] = useState(false);
-  const [copied,setCopied] = useState<'copied'|'failed'>();
+  const [copied,setCopied] = useState(false);
   const [code,setCode] = useState('');
   const signInWindow = useRef<Window|null>(null);
   const operation = useRef(crypto.randomUUID());
   const mounted = useRef(true);
   const busyRef = useRef(false);
   const loadGeneration = useRef(0);
+  // The poll's closure can't read `data`; this says whether providers are on screen.
+  const shown = useRef(false);
   useEffect(()=>{ const controller=new AbortController(); mounted.current=true;
-    const poll=singleFlight(()=>refresh(controller.signal).catch(failure=>{if(!controller.signal.aborted)setError(userMessage(failure));}));
+    const poll=singleFlight(()=>refresh(controller.signal).catch(failure=>{if(!controller.signal.aborted)readFailed(failure,false);}));
     const load=()=>{if(!document.hidden && !busyRef.current)void poll();};
     void poll();
     const timer=window.setInterval(load,10000); document.addEventListener('visibilitychange',load);
@@ -58,7 +66,7 @@ export function Providers() {
       try {
         const result=await providerSignInStatus(attemptId!,controller.signal);
         if(controller.signal.aborted)return;
-        if(result.status==='connected') {signInWindow.current?.close();setSignIn(undefined);close();await refresh();return;}
+        if(result.status==='connected') {signInWindow.current?.close();setSignIn(undefined);close();await reload();return;}
         if(result.status==='cancelled') {signInWindow.current?.close();setSignIn(undefined);return;}
         setSaving(result.status==='saving');
         if(result.status==='error')throw new Error(result.message||'Sign-in didn’t finish. Try again.');
@@ -66,13 +74,13 @@ export function Providers() {
       }catch(failure){if(!controller.signal.aborted){setSignIn(undefined);signInWindow.current?.close();setError(userMessage(failure));}}
     }
     void poll();
-    return()=>{setSaving(false);setCopied(undefined);controller.abort();clearTimeout(timer);signInWindow.current?.close();void cancelProviderSignIn(attemptId).catch(()=>{});};
+    return()=>{setSaving(false);setCopied(false);controller.abort();clearTimeout(timer);signInWindow.current?.close();void cancelProviderSignIn(attemptId).catch(()=>{});};
   },[attemptId]);
   async function refresh(signal?: AbortSignal) {
     const generation=++loadGeneration.current;
     const next=await loadProviders(signal);
     if(mounted.current&&!signal?.aborted&&generation===loadGeneration.current){
-      setData(next);
+      shown.current=true;setData(next);setLoadError('');setRefusal('');
       setExisting(current=>current?next.connections.find(connection=>connection.id===current.id)??current:undefined);
     }
     const settings=next.connections.length?await loadModelSettings(signal).catch(()=>undefined):undefined;
@@ -81,15 +89,30 @@ export function Providers() {
       setTransportNotices([...new Set(connections?.filter(connection=>connection.usable===false&&connection.unusableReason==='hosted_provider_transport_not_configured').flatMap(connection=>connection.unusableMessage?[connection.unusableMessage]:[])??[])]);
     }
   }
-  async function act(work:()=>Promise<void>) {if(busyRef.current)return;busyRef.current=true;setBusy(true);setError('');try{await work();}catch(failure){if(mounted.current)setError(userMessage(failure));try{await refresh();}catch{if(mounted.current)setError(`${(failure as Error).message} Could not refresh provider status.`);}}finally{busyRef.current=false;if(mounted.current)setBusy(false);}}
-  async function disconnect(connection:ProviderConnection) { await act(async()=>{try{await changeProvider(connection,'revoke');await refresh();}finally{setRemoving(undefined);}}); }
-  function close() {setProvider(null);setAdding(false);setExisting(undefined);setValues({});setRemoving(undefined);setError('');}
+  // A refusal drops the list and any open form until a good load; a later non-refusal failure leaves it on screen.
+  function refuse(failure:unknown) {shown.current=false;setData(null);setTransportNotices([]);setRefusal(userMessage(failure));close();setSignIn(undefined);}
+  function readFailed(failure:unknown,started:boolean) {
+    const outcome=failedReadOutcome(failure,{shown:shown.current,started});
+    if(outcome==='refused')refuse(failure);
+    else if(outcome==='in-place')setLoadError(userMessage(failure));
+    else if(outcome==='toast')toast.warning('Changes saved, but the latest providers could not be loaded. Refresh the page.',{id:'providers:reload'});
+  }
+  // The reload after a successful change: its failure is not the change's failure.
+  async function reload() {await refresh().catch(failure=>{if(mounted.current)readFailed(failure,true);});}
+  // Without a toast id the failure belongs to the connect/update form and shows there.
+  async function act(work:()=>Promise<void>,toastId?:string) {if(busyRef.current)return;busyRef.current=true;setBusy(true);setError('');setOversizedFile(undefined);try{await work();if(toastId)toast.dismiss(toastId);}catch(failure){let message=userMessage(failure);try{await refresh();}catch(readFailure){if(isAccessRefusal(readFailure))refuse(readFailure);else message=`${message} Could not refresh provider status.`;}if(toastId)toast.error(message,{id:toastId});else if(mounted.current)setError(message);}finally{busyRef.current=false;if(mounted.current)setBusy(false);}}
+  // Shows only the server's answer for this one connection until the reload confirms it; a finished revoke comes back 'revoked', which the list omits.
+  function applied({state,...changed}:Omit<ProviderConnection,'state'>&{state:ProviderConnection['state']|'revoked'}) {
+    setData(current=>current&&{...current,connections:state==='revoked'?current.connections.filter(item=>item.id!==changed.id):current.connections.some(item=>item.id===changed.id)?current.connections.map(item=>item.id===changed.id?{...changed,state}:item):[...current.connections,{...changed,state}]});
+  }
+  async function disconnect(connection:ProviderConnection) { await act(async()=>{try{applied(await changeProvider(connection,'revoke'));}finally{setRemoving(undefined);}await reload();},'providers:disconnect'); }
+  function close() {setProvider(null);setAdding(false);setExisting(undefined);setValues({});setRemoving(undefined);setError('');setOversizedFile(undefined);}
   function choose(item:LibraryProvider, connection?:ProviderConnection) {
     const selected=item.methods.find(method=>method.id===connection?.method)??item.methods[0];
     setProvider(item);setExisting(connection);setMethod(selected.id);setName(connection?.name??item.name);
     setScope(connection?.scope==='instance'?'instance':'personal');
     setValues(Object.fromEntries(selected.fields.map(field=>[field.id,connection?.configuration[field.id]??field.defaultValue])));
-    operation.current=crypto.randomUUID();setError('');
+    operation.current=crypto.randomUUID();setError('');setOversizedFile(undefined);
   }
   const selectedMethod=provider?.methods.find(item=>item.id===method);
   const signingIn=!!signIn;
@@ -117,10 +140,10 @@ export function Providers() {
     <PanelContentHeader title={provider ? `${existing?(existing.reconnect||existing.state!=='active'?'Reconnect':'Update'):'Connect'} ${provider.name}` : adding?'Provider library':'Providers'} actions={provider||adding
       ? <Button variant="ghost" size="icon-sm" aria-label="Back to providers" disabled={busy||signingIn} onClick={close}><ArrowLeft size={16}/></Button>
       : <PanelAddAction label="Add provider" open={false} navigation disabled={busy||!data} onToggle={()=>{setAdding(true);setSearch('');}} />}/>
-    {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+    {(refusal||error||loadError)&&<p role="alert" className="text-sm text-destructive">{refusal||error||loadError}</p>}
     {!adding&&!provider&&transportNotices.map(message=><SettingsStatus key={message} label="Provider transport unavailable" description={message} />)}
-    {!data && !error && <LoadingPulse label="Loading providers…" />}
-    {!data && error && <Button variant="secondary" size="sm" className="justify-self-start" onClick={()=>void act(refresh)}>Try again</Button>}
+    {!data && !refusal && !loadError && <LoadingPulse label="Loading providers…" />}
+    {!data && !refusal && loadError && <Button variant="secondary" size="sm" className="justify-self-start" onClick={()=>{setLoadError('');void refresh().catch(failure=>readFailed(failure,true));}}>Try again</Button>}
     {adding&&!provider&&<>
       <SearchInput label="Search providers" value={search} autoFocus onChange={setSearch}/>
       {data && !data.library.length && <SettingsStatus label="No providers available" />}
@@ -131,7 +154,7 @@ export function Providers() {
         </Button>)}
       </div>
     </>}
-    {provider&&selectedMethod&&<form className={formClass} autoComplete="off" onSubmit={event=>{event.preventDefault();if(selectedMethod.flow==='oauth'){void (signIn?submitCode():beginSignIn());return;}void act(async()=>{await connectProvider(provider,method,scope,name,values,operation.current,existing);close();await refresh();});}}>
+    {provider&&selectedMethod&&<form className={formClass} autoComplete="off" onSubmit={event=>{event.preventDefault();if(selectedMethod.flow==='oauth'){void (signIn?submitCode():beginSignIn());return;}void act(async()=>{applied(await connectProvider(provider,method,scope,name,values,operation.current,existing));close();await reload();});}}>
       {provider.methods.length>1&&!existing&&<PageTabs ariaLabel="Connection method" value={method} onChange={value=>{const next=provider.methods.find(item=>item.id===value)!;setMethod(value);setValues(Object.fromEntries(next.fields.map(field=>[field.id,field.defaultValue])));operation.current=crypto.randomUUID();}} items={provider.methods.map(item=>({value:item.id,label:item.name,disabled:busy||signingIn}))}/>}
       <Field label="Name"><Input value={name} maxLength={120} disabled={busy||signingIn} readOnly={!!existing} required onChange={event=>setName(event.target.value)}/></Field>
       <SettingsRow label="Access" control={<PageTabs ariaLabel="Provider access" value={scope} onChange={setScope} items={[
@@ -140,19 +163,19 @@ export function Providers() {
       ]}/>}/>
       {selectedMethod.instruction&&<p className="text-sm text-muted-foreground">{selectedMethod.instruction}</p>}
       {selectedMethod.flow!=='oauth'&&selectedMethod.fields.map(field=><Field key={field.id} label={field.label}>{field.multiline
-        ? <div className="grid gap-2"><textarea aria-label={field.label} value={values[field.id]??''} rows={5} spellCheck={false} autoComplete="off" required={field.required} disabled={busy} className="w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 font-mono text-xs outline-none" onChange={event=>setValues({...values,[field.id]:event.target.value})}/><label className="justify-self-start text-sm"><span className="cursor-pointer underline underline-offset-4">Choose JSON file</span><input type="file" accept=".json,application/json" className="sr-only" disabled={busy} onChange={event=>{const file=event.target.files?.[0];if(file){if(file.size>65536){setError('Choose a JSON file smaller than 64 KiB.');return;}void file.text().then(text=>setValues(current=>({...current,[field.id]:text})));}}}/></label></div>
+        ? <div className="grid gap-2"><textarea aria-label={field.label} value={values[field.id]??''} rows={5} spellCheck={false} autoComplete="off" required={field.required} disabled={busy} className="w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 font-mono text-xs outline-none" onChange={event=>setValues({...values,[field.id]:event.target.value})}/><label className="justify-self-start text-sm"><span className="cursor-pointer underline underline-offset-4">Choose JSON file</span><input type="file" accept=".json,application/json" className="sr-only" disabled={busy} onChange={event=>{const file=event.target.files?.[0];if(file){if(file.size>65536){setOversizedFile(field.id);return;}void file.text().then(text=>setValues(current=>({...current,[field.id]:text})));}}}/></label>{oversizedFile===field.id&&<p role="alert" className="text-sm text-destructive">Choose a JSON file smaller than 64 KiB.</p>}</div>
         : <Input value={values[field.id]??''} type={field.secret?'password':'text'} required={field.required} disabled={busy} readOnly={!!existing&&!existing.reconnect&&!field.secret} maxLength={65536} autoComplete="off" spellCheck={false} onChange={event=>setValues({...values,[field.id]:event.target.value})}/>}</Field>)}
       {signIn&&(saving
         ? <p role="status" className="text-sm">Signed in with {provider.name}. Saving to your workspace…</p>
-        : <div className="grid gap-2"><p role="status" className="text-sm">Finish signing in with {provider.name}.</p>{signIn.userCode&&<div className="flex items-center gap-2"><code className="text-sm">{signIn.userCode}</code><Button type="button" size="sm" variant="ghost" onClick={()=>void navigator.clipboard.writeText(signIn.userCode!).then(()=>setCopied('copied'),()=>setCopied('failed'))}><Copy size={14}/>{copied==='copied'?'Copied':'Copy code'}</Button>{copied==='failed'&&<span role="status" className="text-xs text-muted-foreground">Copy failed. Select the code and copy it.</span>}</div>}<a href={signIn.authorizationUrl} target="_blank" rel="noopener noreferrer" className="w-fit text-sm underline underline-offset-4">Open sign-in</a></div>)}
+        : <div className="grid gap-2"><p role="status" className="text-sm">Finish signing in with {provider.name}.</p>{signIn.userCode&&<div className="flex items-center gap-2"><code className="text-sm">{signIn.userCode}</code><Button type="button" size="sm" variant="ghost" onClick={()=>void navigator.clipboard.writeText(signIn.userCode!).then(()=>{setCopied(true);toast.dismiss('providers:copy-code');},()=>{setCopied(false);toast.error('Copy failed. Select the code and copy it.',{id:'providers:copy-code'});})}><Copy size={14}/>{copied?'Copied':'Copy code'}</Button></div>}<a href={signIn.authorizationUrl} target="_blank" rel="noopener noreferrer" className="w-fit text-sm underline underline-offset-4">Open sign-in</a></div>)}
       {signIn?.codeEntry&&<Field label={`Paste the code from ${provider.name}`}><Input value={code} required disabled={busy} maxLength={4096} autoComplete="off" spellCheck={false} onChange={event=>setCode(event.target.value)}/></Field>}
-      <div className="settings-form-actions">{(!signingIn||signIn?.codeEntry&&!saving)&&<Button type="submit" size="sm" disabled={busy}>{busy?'Connecting…':signingIn?'Continue':selectedMethod.flow==='oauth'?`Sign in with ${provider.name}`:existing&&!existing.reconnect?'Save':'Connect'}</Button>}<Button type="button" size="sm" variant="ghost" disabled={busy||saving} onClick={()=>signingIn?void cancelSignIn().catch(failure=>setError(userMessage(failure))):close()}>Cancel</Button></div>
+      <div className="settings-form-actions">{(!signingIn||signIn?.codeEntry&&!saving)&&<Button type="submit" size="sm" disabled={busy}>{busy?'Connecting…':signingIn?'Continue':selectedMethod.flow==='oauth'?`Sign in with ${provider.name}`:existing&&!existing.reconnect?'Save':'Connect'}</Button>}<Button type="button" size="sm" variant="ghost" disabled={busy||saving} onClick={()=>signingIn?void cancelSignIn().then(()=>toast.dismiss('providers:cancel-sign-in'),failure=>toast.error(userMessage(failure),{id:'providers:cancel-sign-in'})):close()}>Cancel</Button></div>
     </form>}
     {!adding&&!provider&&data&&!data.connections.length&&<SettingsStatus label="No providers connected" />}
     {!adding&&!provider&&<SettingsSection><DividedList card>{data?.connections.map(connection=>{
       const item=data.library.find(item=>item.id===connection.libraryId);
       return <DetailRow key={connection.id} icon={icon(item?.category??'API')} title={connection.name} meta={<>{item?.name??connection.libraryId} · {connection.scope==='personal'?'Just me':connection.scope==='instance'?'Entire instance':'Team'} · {connection.state==='active'?(connection.selected?'Connected':'Available'):connection.state==='revoking'?'Disconnect pending':'Reconnect required'}</>} actions={connection.canManage&&removing!==connection.id&&<>
-        {connection.state==='active'&&!connection.selected&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>void act(async()=>{await changeProvider(connection,'select');await refresh();})}>Use provider</Button>}
+        {connection.state==='active'&&!connection.selected&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>void act(async()=>{applied(await changeProvider(connection,'select'));await reload();},'providers:use')}>Use provider</Button>}
         {connection.state!=='revoking'&&item&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>choose(item,connection)}>{connection.reconnect||connection.state!=='active'||item.methods.find(method=>method.id===connection.method)?.flow==='oauth'?'Reconnect':'Replace credentials'}</Button>}
         <Button variant="secondary" size="sm" disabled={busy} onClick={()=>connection.state==='revoking'?void disconnect(connection):setRemoving(connection.id)}>{connection.state==='revoking'?'Retry disconnect':'Disconnect'}</Button>
       </>} panel={removing===connection.id&&<ConfirmInline label={`Disconnect ${connection.name}`} message={`Disconnect ${connection.name}? You cannot undo this.`} confirmLabel={busy?'Disconnecting…':'Disconnect'} busy={busy}

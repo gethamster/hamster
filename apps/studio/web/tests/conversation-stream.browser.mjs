@@ -1,6 +1,8 @@
 // Real HTTP response bodies stay open after a reply, as the live agent stream does.
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { mkdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { chromium, webkit } from 'playwright';
 import { createServer } from 'vite';
 
@@ -16,6 +18,10 @@ let interruptedStreams = 0;
 let presentationFailures = 3;
 const retainedQueries = [];
 const sockets = new Set();
+let ownScenario;
+const ownActivity = "[data-thread-activity='chief-response']";
+const ownMark = `${ownActivity} [data-thread-activity-mark]`;
+const screenshotDirectory = process.env.THREAD_ACTIVITY_SCREENSHOT_DIR || fileURLToPath(new URL('../../../../scratch/thread-activity/', import.meta.url));
 const root = fileURLToPath(new URL('..', import.meta.url));
 const json = (response, body) => { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(body)); };
 const server = await createServer({ root, server: { host: '127.0.0.1', port: 0 }, plugins: [{
@@ -42,6 +48,30 @@ const server = await createServer({ root, server: { host: '127.0.0.1', port: 0 }
       }
       if (path.endsWith('/outbound-connections')) { reads.connections++; return json(response, { requests: connections }); }
       const conversation = { id: 'old', orgId: 'org', projectId: 'project', scope: 'personal', title: 'Conversation', messages: [], agentSessionId: 'active-session', streamCursor: { sessionId: 'active-session', nextIndex: 7 } };
+      if (ownScenario && (path === '/api/v1/conversations' || path === '/api/v1/conversations/old' || path.endsWith('/stream') || path === '/api/v1/conversations/old/messages')) {
+        const fixture = ownScenario;
+        if (path === '/api/v1/conversations/old/messages') {
+          let body = ''; for await (const chunk of request) body += chunk;
+          const post = JSON.parse(body);
+          fixture.posts.push(post);
+          fixture.agentSessionId = fixture.postSessionId;
+          return json(response, { conversationId: 'old', operationId: post.operationId, state: 'complete', deliveryId: `runtime:${post.operationId}`, result: { agentSessionId: fixture.postSessionId } });
+        }
+        const snapshot = { ...conversation, agentSessionId: fixture.agentSessionId, streamCursor: fixture.agentSessionId ? conversation.streamCursor : null, events: fixture.events, pendingMessages: fixture.pendingMessages };
+        if (path === '/api/v1/conversations') return json(response, [snapshot]);
+        const kind = path.endsWith('/stream') ? 'stream' : 'snapshot';
+        fixture.contacts[kind]++;
+        if (fixture.hold[kind]) { fixture.held.push({ kind, response }); return; }
+        if (fixture.status[kind]) {
+          response.statusCode = fixture.status[kind];
+          return json(response, { code: 'access_revoked', error: fixture.error });
+        }
+        if (kind === 'snapshot') return json(response, snapshot);
+        response.setHeader('Content-Type', 'application/x-ndjson');
+        response.flushHeaders();
+        fixture.streams.push(response);
+        return;
+      }
       if (path === '/api/v1/conversations') return json(response, [conversation]);
       if (path === '/api/v1/conversations/old') { reads.snapshot++; return json(response, conversation); }
       if (path.endsWith('/messages')) {
@@ -92,7 +122,9 @@ const settle = () => page.evaluate(() => new Promise(resolve => requestAnimation
 async function waitFor(predicate, attempts = 100) { for (let i = 0; i < attempts; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 20)); } assert.ok(predicate(), 'Expected fixture request'); }
 
 try {
-  await page.addInitScript(() => sessionStorage.setItem('studio:recovery-user:org:project:chief', 'old'));
+  await page.addInitScript(origin => {
+    if (location.origin === origin) sessionStorage.setItem('studio:recovery-user:org:project:chief', 'old');
+  }, new URL(server.resolvedUrls.local[0]).origin);
   await page.goto(`${server.resolvedUrls.local[0]}#system`);
   await page.getByText('Live history', { exact: true }).waitFor();
   await waitFor(() => presentationFailures === 0 && reads.presentation === 4, 500);
@@ -200,10 +232,214 @@ try {
     }
   });
   assert.deepEqual(refusal, { message: 'You no longer have access to this conversation.', status: 403, code: 'access_revoked' });
+
+  // Keep these independent documents after the legacy exact read/cursor assertions.
+  const event = (type, turnId, data = {}) => ({ type, meta: { id: `own-${++eventSequence}` }, data: { turnId, ...data } });
+  let eventSequence = 0;
+  async function freshOwnScenario(events = [], options = {}) {
+    await page.goto('about:blank');
+    inputs = [];
+    connections = [];
+    ownScenario = { events, agentSessionId: 'active-session', postSessionId: 'replacement-session', posts: [], pendingMessages: [], streams: [], held: [], contacts: { stream: 0, snapshot: 0 }, status: {}, hold: {}, error: '', ...options };
+    await page.goto(`${server.resolvedUrls.local[0]}#system`);
+    await waitFor(() => options.hold?.snapshot ? ownScenario.held.some(item => item.kind === 'snapshot') : ownScenario.streams.length > 0);
+    await input.waitFor();
+    await settle();
+    return ownScenario;
+  }
+  async function consumed(fixture, ...events) {
+    const marker = `Consumed ${++eventSequence}`;
+    fixture.streams.at(-1).write([...events, event('message.completed', 'barrier', { message: marker })].map(value => JSON.stringify(value)).join('\n') + '\n');
+    await page.getByText(marker, { exact: true }).waitFor();
+    await settle();
+  }
+  async function assertOwnMark(present, message) {
+    assert.equal(await page.locator(ownMark).count(), present ? 1 : 0, message);
+  }
+  await mkdir(screenshotDirectory, { recursive: true });
+  for (const terminal of ['turn.completed', 'turn.failed', 'turn.cancelled', 'session.completed', 'session.failed', 'session.cancelled']) {
+    const fixture = await freshOwnScenario();
+    await consumed(fixture, event('session.started', undefined, { sessionId: 'active-session' }));
+    await assertOwnMark(false, 'A session alone is not confirmed turn work.');
+    fixture.streams.at(-1).write(JSON.stringify(event('turn.started', 'own-turn')) + '\n' + JSON.stringify(event('reasoning.appended', 'own-turn', { reasoningDelta: 'Private reasoning' })) + '\n');
+    await page.locator(ownActivity).getByText('Thinking…', { exact: true }).waitFor();
+    await assertOwnMark(true, 'Actual thinking is shown beside the shared mark.');
+    await consumed(fixture, event('message.appended', 'own-turn', { messageDelta: 'The reply has begun.' }));
+    await page.getByText('The reply has begun.', { exact: true }).waitFor();
+    await assertOwnMark(true, 'First assistant text does not finish the confirmed turn.');
+    const genericLabels = await page.locator(ownActivity).getByText('Working on it…', { exact: true }).evaluateAll(elements => elements.map(element => {
+      const box = element.getBoundingClientRect();
+      return { width: box.width, height: box.height };
+    }));
+    assert.equal(await page.locator(ownActivity).getByRole('status').filter({ hasText: 'Working on it…' }).count(), 1, 'The generic working label remains exposed to assistive technology.');
+    assert.ok(genericLabels.length > 0 && genericLabels.every(box => box.width > 0 && box.width <= 1 && box.height > 0 && box.height <= 1), 'Working on it is visually hidden, not removed from layout.');
+    if (terminal === 'turn.completed') await page.screenshot({ path: resolve(screenshotDirectory, 'chief-own-turn-active.png') });
+    await consumed(fixture, event(terminal, terminal.startsWith('session.') ? undefined : 'own-turn'));
+    await assertOwnMark(false, `${terminal} ends only Chief's own activity.`);
+    assert.equal(fixture.streams.at(-1).writableEnded, false, 'Terminal work is consumed before HTTP EOF.');
+    if (terminal === 'turn.completed') await page.screenshot({ path: resolve(screenshotDirectory, 'chief-own-turn-ended.png') });
+    if (terminal.startsWith('session.')) await consumed(fixture, event('session.started', undefined, { sessionId: `replacement-${terminal}` }));
+    await consumed(fixture, event('turn.started', 'new-valid-turn'));
+    await assertOwnMark(true, 'A genuinely new turn may work after a terminal turn.');
+  }
+
+  for (const source of ['stream', 'snapshot']) for (const status of [401, 403, 404]) {
+    const fixture = await freshOwnScenario();
+    await consumed(fixture, event('turn.started', 'access-turn'));
+    await assertOwnMark(true);
+    fixture.error = 'You no longer have access to this conversation.';
+    fixture.status[source] = status;
+    if (source === 'snapshot') fixture.hold.stream = true;
+    fixture.streams.at(-1).end();
+    await page.getByRole('alert').filter({ hasText: fixture.error }).waitFor();
+    await settle();
+    assert.ok(fixture.contacts[source] > 0, `The actual conversation observation hits ${source} ${status}.`);
+    await assertOwnMark(false, 'Access refusal clears confirmed activity.');
+    assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getAttribute('aria-busy'), 'false', 'Access refusal clears responding as well as its mark.');
+    await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
+  }
+
+  const outage = await freshOwnScenario();
+  await page.clock.install();
+  await consumed(outage, event('turn.started', 'outage-turn'));
+  await page.clock.fastForward(16001);
+  await settle();
+  await assertOwnMark(true, 'A healthy open quiet stream is not a disconnected stream.');
+  assert.equal(await page.getByText('Reconnecting to Studio…', { exact: true }).count(), 0);
+  outage.streams.at(-1).write('\n\n');
+  await consumed(outage, event('reasoning.appended', 'outage-turn', { reasoningDelta: 'Still working' }));
+  outage.hold.stream = true;
+  outage.hold.snapshot = true;
+  const snapshotsBeforeOutage = outage.contacts.snapshot;
+  outage.streams.at(-1).end();
+  await waitFor(() => outage.contacts.snapshot > snapshotsBeforeOutage);
+  await page.clock.fastForward(16001);
+  await page.getByText('Reconnecting to Studio…', { exact: true }).waitFor();
+  await assertOwnMark(false, 'No mark promises work after all successful contact is stale.');
+  outage.events = [
+    event('turn.started', 'outage-turn'),
+    event('turn.completed', 'outage-turn'),
+    event('message.completed', 'snapshot-barrier', { message: 'Terminal recovery snapshot consumed' }),
+  ];
+  outage.pendingMessages = [{ operationId: 'retained-local', text: 'Retained local pending', state: 'pending' }];
+  outage.hold = {};
+  for (const { kind, response } of outage.held.splice(0)) {
+    if (kind === 'snapshot') json(response, { id: 'old', agentSessionId: 'active-session', events: outage.events, pendingMessages: outage.pendingMessages });
+    else {
+      response.setHeader('Content-Type', 'application/x-ndjson');
+      response.flushHeaders();
+      outage.streams.push(response);
+    }
+  }
+  await page.getByText('Terminal recovery snapshot consumed', { exact: true }).waitFor();
+  await page.clock.fastForward(1001);
+  await waitFor(() => outage.streams.length > 1);
+  await consumed(outage, event('turn.started', 'outage-turn'));
+  await assertOwnMark(false, 'Authoritative terminal history beats retained local pending and late same-turn start.');
+  await consumed(outage, event('turn.started', 'recovered-new-turn'));
+  await assertOwnMark(true, 'Recovery permits a new valid turn.');
+
+  const noSession = await freshOwnScenario();
+  const oldActive = event('turn.started', 'removed-session-turn');
+  await consumed(noSession, oldActive);
+  await assertOwnMark(true, 'The removed session was visibly active before refusal.');
+  noSession.status.stream = 404;
+  noSession.error = 'You no longer have access to this conversation.';
+  noSession.streams.at(-1).end('{"$eve":"stream.lease-ended","version":1}\n');
+  await page.getByRole('alert').filter({ hasText: noSession.error }).waitFor();
+  await assertOwnMark(false, 'The actual stream 404 clears its own activity.');
+  noSession.agentSessionId = null;
+  noSession.events = [oldActive, event('message.completed', 'removed-session-turn', { message: 'Authoritative no-session snapshot consumed' })];
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.getByText('Authoritative no-session snapshot consumed', { exact: true }).waitFor();
+  await settle();
+  await assertOwnMark(false, 'A successful snapshot with no session cannot revive retained active history.');
+  assert.equal(await page.locator(ownActivity).count(), 0, 'No session means neither a work mark nor reconnecting status.');
+  await page.clock.fastForward(16001);
+  await settle();
+  assert.equal(await page.locator(ownActivity).count(), 0, 'No-session authority remains idle beyond the freshness budget.');
+
+  const boundedHistory = await freshOwnScenario([
+    event('turn.started', 'historical-turn'),
+    event('turn.completed', 'historical-turn'),
+    event('session.failed', undefined),
+    event('session.started', undefined, { sessionId: 'active-session' }),
+    event('turn.started', 'current-session-turn'),
+    event('message.completed', 'current-session-turn', { message: 'Current session snapshot consumed' }),
+  ]);
+  await page.getByText('Current session snapshot consumed', { exact: true }).waitFor();
+  await settle();
+  await assertOwnMark(true, 'An unscoped terminal history prefix is bounded before the current explicit session start.');
+  await consumed(boundedHistory, event('turn.completed', 'current-session-turn'));
+  await assertOwnMark(false, 'The current session still respects its own terminal event.');
+
+  for (const initialStatus of [200, 403]) {
+    const fixture = await freshOwnScenario([], { hold: { snapshot: true }, agentSessionId: null, postSessionId: `new-send-session-${initialStatus}` });
+    const text = `Send while initial snapshot is held ${initialStatus}`;
+    await input.fill(text);
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    await waitFor(() => fixture.posts.length === 1 && fixture.streams.length === 1);
+    const received = event('message.received', 'new-send-turn', { message: text });
+    received.meta.deliveryIds = [`runtime:${fixture.posts[0].operationId}`];
+    await consumed(fixture, received, event('turn.started', 'new-send-turn'));
+    await assertOwnMark(true, 'A complete POST receipt and actual new turn establish current activity before the old read completes.');
+    const held = fixture.held.find(item => item.kind === 'snapshot' && !item.response.destroyed && !item.response.writableEnded);
+    assert.ok(held, 'The initial snapshot is still independently held.');
+    const responseConsumed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/conversations/old' && response.status() === initialStatus);
+    held.response.statusCode = initialStatus;
+    json(held.response, initialStatus === 200
+      ? { id: 'old', agentSessionId: null, events: [], pendingMessages: [] }
+      : { code: 'access_revoked', error: 'Outdated initial snapshot refusal.' });
+    await (await responseConsumed).finished();
+    await consumed(fixture);
+    fixture.streams.at(-1).write(JSON.stringify(event('reasoning.appended', 'new-send-turn', { reasoningDelta: 'Current unscoped reasoning after the older read.' })) + '\n');
+    await page.locator(ownActivity).getByText('Thinking…', { exact: true }).waitFor();
+    await assertOwnMark(true, 'A late initial no-session snapshot or access refusal cannot clear newer send activity.');
+    assert.equal(await page.getByRole('alert').filter({ hasText: 'Outdated initial snapshot refusal.' }).count(), 0, 'A stale load catch cannot deny the newer stream.');
+    await consumed(fixture, event('turn.completed', 'new-send-turn'));
+    await assertOwnMark(false, 'Current unscoped terminal events still end the replacement turn.');
+  }
+
+  const restoredAccess = await freshOwnScenario();
+  await consumed(restoredAccess, event('turn.started', 'revoked-access-turn'));
+  restoredAccess.status.stream = 403;
+  restoredAccess.error = 'You no longer have access to this conversation.';
+  restoredAccess.streams.at(-1).end('{"$eve":"stream.lease-ended","version":1}\n');
+  await page.getByRole('alert').filter({ hasText: restoredAccess.error }).waitFor();
+  await assertOwnMark(false);
+  restoredAccess.status.stream = 0;
+  restoredAccess.hold.stream = true;
+  restoredAccess.postSessionId = 'restored-access-session';
+  await input.fill('A new authorized turn after access returns');
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  await waitFor(() => restoredAccess.posts.length === 1 && restoredAccess.held.some(item => item.kind === 'stream'));
+  await settle();
+  const waitingForChief = page.getByRole('button', { name: 'Waiting for Chief', exact: true });
+  assert.equal(await waitingForChief.isDisabled(), true, 'A complete POST receipt after refusal still blocks a second send until runtime delivery is received.');
+  assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getAttribute('aria-busy'), 'true', 'Accepted unreceived delivery remains admission-blocking despite the earlier refusal.');
+  await assertOwnMark(false, 'Admission waiting must not revive runtime animation while successful stream contact is still denied.');
+  const restoredStream = restoredAccess.held.find(item => item.kind === 'stream');
+  restoredAccess.hold.stream = false;
+  restoredStream.response.setHeader('Content-Type', 'application/x-ndjson');
+  restoredStream.response.flushHeaders();
+  restoredAccess.streams.push(restoredStream.response);
+  await settle();
+  assert.equal(await waitingForChief.isDisabled(), true, 'Opening the authorized stream alone does not acknowledge runtime delivery.');
+  const authorizedReceived = event('message.received', 'authorized-turn', { message: restoredAccess.posts[0].text });
+  authorizedReceived.meta.deliveryIds = [`runtime:${restoredAccess.posts[0].operationId}`];
+  await consumed(restoredAccess, authorizedReceived, event('turn.started', 'authorized-turn'));
+  await assertOwnMark(true, 'Current successful authorized stream contact clears the previous access-denied presentation.');
+  assert.equal(await waitingForChief.isDisabled(), true, 'Reconciled delivery keeps admission blocked while its confirmed turn is active.');
+  await consumed(restoredAccess, event('turn.completed', 'authorized-turn'));
+  await assertOwnMark(false);
+  await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
+  await input.fill('Next authorized message');
+  assert.equal(await page.getByRole('button', { name: 'Send message', exact: true }).isEnabled(), true, 'Delivery and turn completion together release admission for the next draft.');
   assert.deepEqual(errors, []);
   console.log('PASS idle Chief does not poll, stream leases resume by cursor, live requests appear, and sends preserve focus and delivery');
 } finally {
-  await browser.close();
-  for (const socket of sockets) socket.destroy();
-  await server.close();
+  try { await browser.close(); } finally {
+    for (const socket of sockets) socket.destroy();
+    await server.close();
+  }
 }
