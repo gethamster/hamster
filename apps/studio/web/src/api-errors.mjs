@@ -18,6 +18,18 @@ export function isAccessRefusal(error) {
   return refusalStatuses.has(error?.status);
 }
 
+/** What a failed read shows, from what its caller knows. `shown`: the read's data is on screen.
+ * `started`: the person started the read (Try again, Refresh, opening a detail, a reload after their action).
+ * - "refused": replace the content with the server's sentence, whoever started the read.
+ * - "silent": an automatic refresh failed over data on screen; keep the data and say nothing.
+ * - "toast": the person's read failed over data on screen; keep the data and report it in a toast.
+ * - "in-place": nothing is loaded; show the reason where the content would be. */
+export function failedReadOutcome(error, { shown, started }) {
+  if (isAccessRefusal(error)) return "refused";
+  if (!shown) return "in-place";
+  return started ? "toast" : "silent";
+}
+
 const engineErrors = [TypeError, SyntaxError, RangeError, ReferenceError, EvalError, URIError];
 const genericFailure = "Studio couldn’t finish that. Refresh the page.";
 /** The text a person sees for a failure. Studio and local errors carry written messages. A
