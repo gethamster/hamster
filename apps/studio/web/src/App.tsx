@@ -521,12 +521,13 @@ function WorkspaceApp() {
         {section==="Threads"&&nativeRecordId&&(nativeRecord?<>
           <IntelligenceRecordView orgId={orgId} record={nativeRecord} onBack={backToThreads} onOpen={openIntelligenceSource}/>
         </>:<PageContent><p role="status">This record is unavailable.</p><Button variant="ghost" onClick={backToThreads}>Back to threads</Button></PageContent>)}
+        {/* As on main, the open thread is read whether or not its row is in the loaded list. */}
+        {threadsActive && openId && <ThreadActivityRead key={activityRoute} id={openId}
+          onRead={next => { threadActivity.observe(next); setDetail(previous => previous?.id === next.id ? newerThread(previous, next) : next); }}
+          onFailure={(id, error) => { threadActivity.fail(id, error); setNotice(userMessage(error)); }}
+        />}
         {section === "Threads" && (creating || listed) && (
           <section className="detail-pane">
-          {threadsActive && openId && <ThreadActivityRead key={activityRoute} id={openId}
-            onRead={next => { threadActivity.observe(next); setDetail(previous => previous?.id === next.id ? newerThread(previous, next) : next); }}
-            onFailure={(id, error) => { threadActivity.fail(id, error); setNotice(userMessage(error)); }}
-          />}
             {creating ? (
               <NewThreadPage
                 value={idea}

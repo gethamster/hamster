@@ -546,7 +546,7 @@ export function Detail({
               canSubmitEmpty={files.items.length > 0 && files.canSend(draft)}
               submitDisabled={files.busy}
               stopAction={stopSurface === "composer" ? {
-                disabled: workActions.pending,
+                disabled: workActions.stopping,
                 confirming: workActions.confirmingStop,
                 onConfirmingChange: confirming => confirming ? workActions.requestStop() : workActions.cancelStop(),
                 confirmation: <WorkStopConfirmation actions={workActions} />,

@@ -13,7 +13,10 @@ import type { KnowledgeProposal } from "./thread-shapes";
 export type StopSurface = "composer" | "header";
 
 export type TeamWorkActions = {
+  /** A proposal decision is in flight. */
   pending: boolean;
+  /** A stop is in flight. Stop and decisions are unrelated, so each has its own guard. */
+  stopping: boolean;
   /** A proposal decision's failure. */
   error: string;
   /** A stop's failure, shown in its confirmation. */
@@ -35,34 +38,39 @@ export type TeamWorkActions = {
  */
 export function useTeamWorkActions(command: ThreadCommand, offered: StopSurface | null, stoppable: boolean): TeamWorkActions {
   const [pending, setPending] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [error, setError] = useState("");
   const [stopError, setStopError] = useState("");
   const [confirmingOn, setConfirmingOn] = useState<StopSurface | null>(null);
-  const inFlight = useRef(false);
-  if (confirmingOn && !stoppable && !inFlight.current) setConfirmingOn(null);
+  const deciding = useRef(false);
+  const stopInFlight = useRef(false);
+  if (confirmingOn && !stoppable && !stopInFlight.current) setConfirmingOn(null);
   const open = stoppable ? confirmingOn : null;
   const stopSurface = open ?? (stoppable ? offered : null);
-  async function run(action: () => Promise<unknown>, report: (message: string) => void, fallback: string) {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setPending(true); report("");
+  /** One action at a time per guard, synchronously, so repeated clicks send one request. */
+  async function run(guard: { current: boolean }, setBusy: (busy: boolean) => void, action: () => Promise<unknown>, report: (message: string) => void, fallback: string) {
+    if (guard.current) return;
+    guard.current = true;
+    setBusy(true); report("");
     try { await action(); }
     catch (error) { report(userMessage(error, fallback)); }
-    finally { inFlight.current = false; setPending(false); }
+    finally { guard.current = false; setBusy(false); }
   }
   return {
     pending,
+    stopping,
     error,
     stopError,
     stopSurface,
     confirmingStop: open !== null,
-    requestStop: () => { if (!inFlight.current && stopSurface) setConfirmingOn(stopSurface); },
-    cancelStop: () => { if (!inFlight.current) setConfirmingOn(null); },
-    stop: () => run(async () => {
+    requestStop: () => { if (!stopInFlight.current && stopSurface) setConfirmingOn(stopSurface); },
+    cancelStop: () => { if (!stopInFlight.current) setConfirmingOn(null); },
+    stop: () => run(stopInFlight, setStopping, async () => {
       await command("stop");
       setConfirmingOn(null);
     }, setStopError, "The work could not be stopped. Refresh the page."),
     decide: (proposal: KnowledgeProposal, action: "accept" | "reject") => run(
+      deciding, setPending,
       () => command("accept_knowledge", { fileId: proposal.fileId, revision: proposal.revision, action }),
       setError,
       "The decision could not be recorded. Refresh the page.",
@@ -75,7 +83,7 @@ export function WorkStopConfirmation({ actions }: { actions: TeamWorkActions }) 
   return <>
     {actions.stopError && <p className="field-error mb-3" role="alert">{actions.stopError}</p>}
     <ConfirmInline label="Stop this work" message="Stop this work? Its environment is deleted, unpushed changes are lost, and its agent takes no more messages."
-      confirmLabel="Stop work" busy={actions.pending} onConfirm={() => void actions.stop()} onCancel={actions.cancelStop} />
+      confirmLabel="Stop work" busy={actions.stopping} onConfirm={() => void actions.stop()} onCancel={actions.cancelStop} />
   </>;
 }
 
@@ -89,7 +97,7 @@ export function ThreadActionsMenu({ actions }: { actions: TeamWorkActions }) {
   return <>
     <Menu.Root>
       <Menu.Trigger ref={trigger} render={<Button variant="ghost" size="icon-sm" className="text-muted-foreground hover:text-foreground" />}
-        aria-label="Thread actions" title="Thread actions" disabled={actions.pending}>
+        aria-label="Thread actions" title="Thread actions" disabled={actions.stopping}>
         <MoreVertical size={16} aria-hidden="true" />
       </Menu.Trigger>
       <ActionMenuContent label="Thread actions" side="bottom" align="end">
