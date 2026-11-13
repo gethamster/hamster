@@ -14,7 +14,15 @@ provider, hosted, or Vertex admission configuration is present. An operator can
 override the local limits with that variable; provider and model selection stays
 in Settings → Models.
 
-Hosted mode requires all three values:
+Hosted production tenants, release-test tenants and the self-hosted profile use the
+brokered Vertex binding (`STUDIO_VERTEX_BINDING_JSON` with
+`STUDIO_VERTEX_TRANSPORT=broker`, see [Native Vertex model access](native-vertex-models.md#hosted-and-self-hosted-installations)).
+Its `STUDIO_VERTEX_POLICY_JSON` takes the policy shape below, and Studio adds the
+platform connection from that configuration with a derived id.
+
+The `STUDIO_MODEL_*` hosted mode remains for operator-enrolled OpenAI and
+Anthropic connections through the broker. It cannot run beside the Vertex binding
+and requires all three values:
 
 - `STUDIO_MODEL_TENANT_ID`: trusted placement, ASCII letters/digits/hyphen, 1–128 characters.
 - `STUDIO_MODEL_BROKER_AUTHORITY`: independent 32–256 printable ASCII secret.
@@ -100,6 +108,15 @@ a record stores only a label/provider and returns its setup reference; it cannot
 activate an identity or accept cloud/provider account IDs as authority. An
 OpenShell connection does not itself attest hosted exchange or inference.
 
+`authorized_by` is the person who authorized a connection, when a person did: the
+administrator who created or selected it. A platform-owned connection is
+authorized by the installation's operator, who configured or enrolled it, so its
+use never depends on a person: the connection Studio adds from a Vertex binding
+records none, and a recorded administrator who is later demoted does not stop it.
+A customer-owned connection spends the organization's own provider account, so it
+is usable only while its recorded administrator still administers the
+organization, and never without one.
+
 A separate broker-authenticated `POST /internal/models/connections/enroll`
 attests a broker-owned verified connection binding:
 
@@ -110,8 +127,12 @@ attests a broker-owned verified connection binding:
 The broker/operator must actually verify exchange and inference first. The route
 requires independent broker authority, recent verification timestamps and the
 existing admin-created customer record. It trusts that authority's attestation;
-local fixtures do not verify a real provider. A platform alias can be enrolled by
-that operator authority directly and then selected by an administrator. An exact
+local fixtures do not verify a real provider. In the `STUDIO_MODEL_*` mode a
+platform alias can be enrolled by that operator authority directly and then
+selected by an administrator; until a Vertex connection is enrolled, a hosted
+reserve for it is refused with HTTP 409, code `hosted_model_not_enrolled` and
+`retryable: false`. An installation with a Vertex binding adds its platform
+connection itself and does not enroll it. An exact
 authenticated replay of an active enrollment returns its current connection
 without changing selection, authorization, revision or timestamps, even when its
 stored verification is older than 24 hours. Timestamp identity is evaluated at

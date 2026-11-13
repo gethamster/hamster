@@ -48,8 +48,32 @@ STUDIO_VERTEX_BINDING_JSON={"tenant_id":"example-project","binding":{"project_id
 The existing private `STUDIO_HARNESS_SERVICE_SECRET` authenticates native Agent
 callbacks. Vertex adds no enrollment authority, API key, operator certificate or
 consumer-model OAuth flow. Credential export from an OpenShell provider is not
-part of this path. The old model credential-broker configuration is incompatible
-with native Vertex configuration.
+part of this path. Native Vertex configuration refuses to start beside
+`STUDIO_MODEL_BROKER_AUTHORITY`.
+
+## Hosted and self-hosted installations
+
+Hosted production tenants, release-test tenants and the self-hosted profile use
+this binding with `STUDIO_VERTEX_TRANSPORT=broker`. The trusted model broker then
+claims each call, and `STUDIO_VERTEX_BROKER_AUTHORITY` holds its separate
+authority, injected from the `model-broker-authority` Secret. Studio adds the
+platform connection from this configuration; nothing enrolls it into Studio.
+
+The platform connection's id is derived, so the broker's entry and Studio agree
+without a message between them. It is the RFC 4122 version 5 UUID in the URL
+namespace of
+`https://horde.sh/tenants/<tenant_id>/organizations/<organization>/model-connections/google.vertex.chat`,
+at revision 1. `<tenant_id>` is the binding's `tenant_id` as written, and
+`<organization>` is the organization's lower-case hyphenated UUID. A hosted
+tenant's broker entry carries the connection of the installation's configured
+organization (`STUDIO_BOOTSTRAP_ORGANIZATION_ID`). The self-hosted profile's broker
+sync reads every bound row from Studio's database instead.
+
+The `STUDIO_MODEL_*` hosted mode in
+[Studio model admission](model-studio-admission.md#operator-configuration) remains
+for operator-enrolled OpenAI and Anthropic connections through the broker. No
+hosted tenant runs it with this binding: the two configurations refuse to start
+together.
 
 The Agent uses these public target settings alongside the normal Studio profile:
 
@@ -66,18 +90,14 @@ SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT=example-vertex@example-project.iam.gservicea
 
 ## Authorize the configured model
 
-With a configured native Vertex binding, each organization starts with its
-platform connection selected. Studio adds it on the organization's first model
-call and records the first active organization administrator as its authorizer.
-Studio adds it once: an organization that has had a connection for the provider
-keeps it, so a connection an administrator revoked stays revoked.
-
-Hosted broker installations need a separately verified operator enrollment.
-Without a configured binding or an existing connection, Studio refuses admission
-with HTTP 409, code `hosted_model_not_enrolled`, and `retryable: false`:
-"The hosted model is not enrolled for this instance. Ask your instance operator
-to enroll it." Studio creates no active connection or enrollment evidence.
-Retrying or connecting a coding subscription cannot supply that enrollment.
+With a configured Vertex binding, each organization starts with its platform
+connection selected. Studio adds it on the organization's first model call, with
+the derived id above. The operator authorized it by configuring the binding, so
+Studio records no person as its `authorized_by`, and the connection stays usable
+whatever happens to the organization's administrators. Studio adds it once: an
+organization that has had a connection for the provider keeps it. A connection an
+administrator revoked stays revoked, and a database that lost the row adds the
+same id again on the next call.
 
 An administrator can also manage the connection through the retained authenticated
 organization-admin admission API. These operations manage the configured VM
@@ -95,7 +115,11 @@ Both operations require the administrator's current session and CSRF token.
 The server supplies the configured model binding. A caller cannot substitute a
 project, principal, model, provider credential or verification timestamp.
 Repeated creation with the same operation identity preserves the existing
-connection and never revives a revoked connection.
+connection and never revives a revoked connection. Selecting a connection records
+that administrator as its `authorized_by`; for a platform connection that records
+the choice and does not tie the connection's use to that person. On a hosted
+installation the broker knows the derived platform connection only, so a second
+connection made through this API cannot make calls until it is unselected.
 
 An active connection denotes authorization to use the configured VM model. It
 does not claim that a credential lookup or inference succeeded. Studio writes no
