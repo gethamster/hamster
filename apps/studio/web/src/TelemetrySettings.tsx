@@ -95,7 +95,7 @@ export function TelemetrySettings({ orgId, projectId }: { orgId: string; project
         <div className="settings-form-actions"><Button type="submit" disabled={busy}>Create credential</Button><Button variant="ghost" type="button" disabled={busy} onClick={() => setAdding(false)}>Cancel</Button></div>
       </form>}
     </>}
-    {token && <div className="grid gap-2"><p className="text-sm">Save this configuration now. The token is shown once.</p><pre className="overflow-x-auto rounded-lg border p-3 text-xs">{snippet}</pre><div className="flex gap-2"><Button size="sm" variant="secondary" onClick={() => void navigator.clipboard.writeText(snippet).then(() => setCopied(true), () => toast.error('Studio can’t copy the configuration. Select it and copy it.', { id: 'telemetry:copy' }))}><Copy size={14} />{copied ? 'Copied' : 'Copy configuration'}</Button><Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button></div></div>}
+    {token && <div className="grid gap-2"><p className="text-sm">Save this configuration now. The token is shown once.</p><pre className="overflow-x-auto rounded-lg border p-3 text-xs">{snippet}</pre><div className="flex gap-2"><Button size="sm" variant="secondary" onClick={() => void navigator.clipboard.writeText(snippet).then(() => { setCopied(true); toast.dismiss('telemetry:copy'); }, () => toast.error('Studio can’t copy the configuration. Select it and copy it.', { id: 'telemetry:copy' }))}><Copy size={14} />{copied ? 'Copied' : 'Copy configuration'}</Button><Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button></div></div>}
     {!configured ? <SettingsStatus label="Telemetry" description="Not configured" /> : data && !adding && !token && !data.items.length ? <SettingsStatus label="No application credentials" action={<Button size="sm" variant="secondary" disabled={busy} onClick={() => { setAdding(true); operation.current = crypto.randomUUID(); }}>Add application</Button>} /> : noMatches && !adding && <SettingsStatus label="No matching application credentials" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
     {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={`${item.environment} · ${item.revoked_at ? 'Revoked' : item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`}
       actions={!item.revoked_at && <Button size="sm" variant="outline" disabled={busy || item.scope !== 'product'} aria-expanded={revoking === item.id} onClick={() => setRevoking(revoking === item.id ? null : item.id)}>Revoke</Button>}
@@ -104,7 +104,7 @@ export function TelemetrySettings({ orgId, projectId }: { orgId: string; project
           await post(`${base}/${item.id}/revoke`, { operationId: crypto.randomUUID() });
           setRevoking(null);
           await reload();
-        }, 'telemetry:action')} onCancel={() => setRevoking(null)} />} />)}</DividedList>}
+        }, 'telemetry:revoke')} onCancel={() => setRevoking(null)} />} />)}</DividedList>}
     </div>
   </section>;
 }

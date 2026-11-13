@@ -110,7 +110,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
         actions={(record.kind === 'variable' || secretsAvailable) && <><Button variant="ghost" size="sm" disabled={busy} onClick={() => begin(record)}>{record.kind === 'secret' ? 'Replace' : 'Edit'}</Button>
           <Button variant="ghost" size="sm" disabled={busy} aria-expanded={deleting === record.id} onClick={() => setDeleting(deleting === record.id ? null : record.id)}>Delete</Button></>}
         panel={deleting === record.id && <ConfirmInline label={`Delete ${record.name}`} message={`Delete ${record.name}? You cannot undo this.`} confirmLabel="Delete" busy={busy}
-          onConfirm={() => void act(() => remove(record), '', 'variables:action')} onCancel={() => setDeleting(null)} />}>
+          onConfirm={() => void act(() => remove(record), '', 'variables:delete')} onCancel={() => setDeleting(null)} />}>
         {record.kind === 'variable' && <code className="break-all whitespace-pre-wrap text-sm">{record.value}</code>}
       </DetailRow>)}</DividedList>}
   </div>;

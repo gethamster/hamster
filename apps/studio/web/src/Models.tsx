@@ -64,9 +64,9 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
         ...current.defaults.filter(item=>item.scope!==scope||item.role!==role),
         ...(selected.connectionId?[{...selected,scope,role}]:[]),
       ]}:current);
-      setDrafts(current=>({...current,[key(scope,role)]:selected}));toast.dismiss('models:save');
+      setDrafts(current=>({...current,[key(scope,role)]:selected}));toast.dismiss(`models:save:${key(scope,role)}`);
     } catch(failure) {
-      toast.error(userMessage(failure),{id:'models:save'});
+      toast.error(userMessage(failure),{id:`models:save:${key(scope,role)}`});
       setDrafts(current=>({...current,[key(scope,role)]:previous}));
     } finally {applying.current=false;setBusy(undefined);}
   }
