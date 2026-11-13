@@ -64,9 +64,9 @@ try {
     await page.close();
   }
   {
-    // A passkey added before the list reload fails still reads registered; the list stays and the reload's sentence is a warning.
+    // A passkey added before the list reload fails reads saved in one warning; the list stays.
     let added = false;
-    const sentence = 'The passkey list is temporarily unavailable.';
+    const warning = 'Changes saved, but the latest passkeys could not be loaded. Refresh the page.';
     const page = await open('#settings/security', {
       init: () => {
         const bytes = () => new Uint8Array([1, 2, 3]).buffer;
@@ -75,15 +75,16 @@ try {
       },
       passkeys: route => {
         if (route.request().method() === 'POST') { added = true; return reply(route, { flowId: 'flow-1', passkeyId: 'passkey-2', publicKeyCredentialCreationOptions: { challenge: 'AQID', user: { id: 'AQID', name: 'owner' } } }); }
-        return added ? reply(route, { error: sentence }, 500) : reply(route, { passkeys: [{ id: 'passkey-1', name: 'Laptop' }] });
+        return added ? reply(route, { error: 'The passkey list is temporarily unavailable.' }, 500) : reply(route, { passkeys: [{ id: 'passkey-1', name: 'Laptop' }] });
       },
     });
     await page.getByRole('tab', { name: 'Passkeys', exact: true }).click();
     await page.getByText('Laptop', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Add a passkey', exact: true }).click();
-    await toastWith(page, 'Passkey registered.').waitFor();
-    await toastWith(page, sentence).waitFor();
-    assert.equal(await toastWith(page, sentence).getAttribute('data-type'), 'warning', 'The reload failure is a warning, not an error.');
+    await toastWith(page, warning).waitFor();
+    assert.equal(await toastWith(page, warning).getAttribute('data-type'), 'warning', 'The reload failure is a warning, not an error.');
+    await settle(page);
+    assert.equal(await toastWith(page, 'Passkey registered.').count(), 0, 'No separate success toast sits beside the warning.');
     assert.ok(await page.getByText('Laptop', { exact: true }).isVisible(), 'The list on screen stays after the reload fails.');
     assert.equal(await inlineAlert(page, 'Passkeys are unavailable. Try reopening Security.').count(), 0, 'The reload failure does not replace the list.');
     assert.equal(await toastWith(page, 'The change could not be completed.').count(), 0, 'The reload failure is not reported as the add failing.');

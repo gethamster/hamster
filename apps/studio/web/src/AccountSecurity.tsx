@@ -14,7 +14,7 @@ import { PageTabs } from './components/PageTabs';
 import { SettingsRow } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
 import { creationOptions, credentialJson, expiry, passwordRequirements, pendingProviderConnectionKey, type PasswordPolicy } from './auth/identity-client';
-import { failedReadOutcome, userMessage } from "./api-errors.mjs";
+import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
 
 type Enrollment = { flowId: string; secret: string; expiresAt: number };
@@ -26,7 +26,7 @@ const loadConfigured = (path: string) => request<{ configured: boolean }>(path).
   return value.configured;
 });
 /** A first load's in-place reason: a refusal's own sentence, otherwise the tab's. */
-const loadFailure = (error: unknown, sentence: string) => failedReadOutcome(error, { shown: false, started: false }) === 'refused' ? userMessage(error, sentence) : sentence;
+const loadFailure = (error: unknown, sentence: string) => isAccessRefusal(error) ? userMessage(error, sentence) : sentence;
 /** A tab's loading pulse; a load error replaces it as an alert. */
 function LoadStatus({ error, children }: { error: string; children: string }) {
   return error ? <p role="alert" className="text-sm">{error}</p> : <LoadingPulse label={children} />;
@@ -80,7 +80,7 @@ export function AccountSecurity() {
     return () => { alive.current = false; passkeyAbort.current?.abort(); };
   }, []);
   function clearEnrollment() { setTotp(null); setCode(''); }
-  /** Loads the passkey list; false when it could not be read. `afterAction`: the person's add started this read. */
+  /** Loads the passkey list; true when it shows, or when after an add the saved-but-stale warning says so. */
   function refreshPasskeys(afterAction = false) {
     return request<{ passkeys: Passkey[] }>('/api/v1/identity/me/passkeys').then(value => {
       if (alive.current) { setPasskeys(value.passkeys); setPasskeysError(''); }
@@ -89,8 +89,8 @@ export function AccountSecurity() {
       if (!alive.current) return false;
       const sentence = 'Passkeys are unavailable. Try reopening Security.';
       const outcome = failedReadOutcome(e, { shown: passkeys !== null, started: afterAction });
-      if (outcome === 'toast') toast.warning(userMessage(e, sentence), { id: 'security:reload' });
-      else { setPasskeys(null); setPasskeysError(outcome === 'refused' ? userMessage(e, sentence) : sentence); }
+      if (outcome === 'toast') { toast.warning('Changes saved, but the latest passkeys could not be loaded. Refresh the page.', { id: 'security:reload' }); return true; }
+      setPasskeys(null); setPasskeysError(outcome === 'refused' ? userMessage(e, sentence) : sentence);
       return false;
     });
   }
@@ -103,7 +103,7 @@ export function AccountSecurity() {
   async function act(work: () => Promise<void>, inline = false) {
     if (operating.current) return;
     operating.current = true; setBusy(true); setError('');
-    try { await work(); }
+    try { await work(); toast.dismiss('security:action'); }
     catch (e) {
       const reauthenticate = e instanceof ApiError && e.code === 'reauthentication_required';
       const expired = e instanceof ApiError && (e.code === 'flow_expired' || e.code === 'login_expired');
@@ -144,7 +144,7 @@ export function AccountSecurity() {
       if (Date.now() >= expiresAt) throw new Error('Passkey registration expired. Start registration again.');
       await request(`/api/v1/identity/me/passkeys/${encodeURIComponent(value.passkeyId)}`, { method: 'POST', body: JSON.stringify({ flowId: value.flowId, publicKeyCredential: credentialJson(credential), passkeyName: passkeyName.trim() || defaultPasskeyName }) });
       if (alive.current) setPasskeyName('');
-      // The refreshed list confirms the new passkey; the toast is only for when it cannot be shown.
+      // The refreshed list or the saved-but-stale warning confirms the new passkey; the toast is only for when neither shows.
       if (!alive.current || !await refreshPasskeys(true)) toast.success('Passkey registered.', { id: 'security:passkey' });
     });
     passkeyAbort.current = null; if (alive.current) setPasskeyPending(false);
