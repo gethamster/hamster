@@ -322,6 +322,21 @@ pub(crate) async fn member_approval(
     }
 }
 
+/// Whether the member may publish knowledge in the grant's project now: Chief publishes a
+/// capture's proposal as them, under the same `edit` check (`super::publish`).
+pub(crate) async fn member_edits(state: &AppState, grant: &Grant) -> AppResult<bool> {
+    let member = crate::member_state(state).await?;
+    match member
+        .authz
+        .check(grant.actor_id, grant.org_id, grant.project_id, "edit")
+        .await
+    {
+        Ok(()) => Ok(true),
+        Err(AppError::Forbidden | AppError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// A member decides one proposal from their agent host, with their own approve authority.
 pub(crate) async fn decide_as_member(
     state: &AppState,
