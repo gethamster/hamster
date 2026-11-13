@@ -1,0 +1,87 @@
+name: retest-hosted-keys
+on:
+  workflow_dispatch:
+  push:
+    branches: [cursor/hosted-personal-provider-keys-e30c]
+    paths:
+      - "packages/sandbox-access/**"
+      - "apps/studio/server/**"
+      - ".github/workflows/retest-hosted-keys.yml"
+permissions:
+  contents: write
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cursor/hosted-personal-provider-keys-e30c
+      - name: Apply Frame fix if needed
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          from pathlib import Path
+          cargo = Path("packages/sandbox-access/Cargo.toml")
+          text = cargo.read_text()
+          if 'http-body = "1"' not in text:
+              text = text.replace('http = "1"\n', 'http = "1"\nhttp-body = "1"\n', 1)
+              cargo.write_text(text)
+          proxy = Path("packages/sandbox-access/src/proxy.rs")
+          text = proxy.read_text()
+          changed = False
+          if "use http_body::Frame;" not in text:
+              text = text.replace(
+                  "use http_body_util::{BodyExt, StreamBody};",
+                  "use http_body::Frame;\nuse http_body_util::{BodyExt, StreamBody};",
+                  1,
+              )
+              changed = True
+          if "http_body_util::Frame::" in text:
+              text = text.replace("http_body_util::Frame::", "Frame::")
+              changed = True
+          old = """    use crate::proto::openshell::v1::{
+        GetProviderCredentialsRequest, GetProviderCredentialsResponse,
+    };"""
+          if old in text:
+              text = text.replace(old, "    use crate::proto::openshell::v1::GetProviderCredentialsRequest;", 1)
+              changed = True
+          if changed:
+              proxy.write_text(text)
+          print("proxy_changed", changed)
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          rm -f .agent-test-results.md .github/workflows/agent-fix-frame.yml .github/workflows/agent-finalize.yml
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "fix(sandbox-access): use http_body::Frame for credential export response"
+            git push origin HEAD:cursor/hosted-personal-provider-keys-e30c
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+      - name: cargo test sandbox-access
+        working-directory: packages/sandbox-access
+        run: set -o pipefail; cargo test --lib library::tests::library_api_key_export -- --nocapture 2>&1 | tee /tmp/sa-test.txt
+      - name: cargo test studio
+        working-directory: apps/studio/server
+        run: set -o pipefail; cargo test hosted_provider_predicate_distinguishes_relay_sandbox_and_missing -- --nocapture 2>&1 | tee /tmp/studio-test.txt
+      - name: results
+        if: always()
+        run: |
+          set -euo pipefail
+          git fetch origin cursor/hosted-personal-provider-keys-e30c
+          git reset --hard origin/cursor/hosted-personal-provider-keys-e30c
+          {
+            echo "# Narrow cargo test results"
+            echo "SHA: $(git rev-parse HEAD)"
+            echo "Ran: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "## packages/sandbox-access"; echo '```'; tail -n 40 /tmp/sa-test.txt 2>/dev/null || echo missing; echo '```'
+            echo "## apps/studio/server"; echo '```'; tail -n 40 /tmp/studio-test.txt 2>/dev/null || echo missing; echo '```'
+          } > .agent-test-results.md
+          cat .agent-test-results.md >> "$GITHUB_STEP_SUMMARY"
+          rm -f .github/workflows/retest-hosted-keys.yml .github/workflows/agent-fix-frame.yml
+          git add -A
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore: record narrow cargo results" || true
+          git push origin HEAD:cursor/hosted-personal-provider-keys-e30c || true
