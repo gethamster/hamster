@@ -57,6 +57,17 @@ aggregate/conversation allowances and broker pilot ceilings: 2 MiB input, 16 MiB
 output, 64000 requested output tokens and 30 minutes. These are bounded call/byte
 limits, with no currency or exact total-token promise.
 
+Each call reserves its own request size as input bytes (`inputBytes`, the agent's
+serialized request), within what the conversation and aggregate windows have left and
+at most 2 MiB. The broker measures the provider wire body, which adds provider
+defaults and can be larger. Then the claim tops the reservation up to the wire size
+when both windows have room for the difference, and otherwise refuses the claim. A
+reservation for the same request (the same request hash) from the same session
+replaces that session's earlier unclaimed reservation for it. So the agent's retries
+while Studio or the broker is unavailable hold one reservation and count one call. A
+claimed reservation is never replaced. A native call claims its reservation at once
+with its own size, so it is neither topped up nor replaced.
+
 Each call reserves output bytes for its stream, within what the conversation and
 aggregate windows have left. Most calls reserve 16 KiB plus 64 bytes per output token
 (the Vertex rule), where `tokens` is what the call requests, at most
@@ -229,10 +240,15 @@ and connection selection are checked at claim and through
 stop on any denial, timeout or authorization outage.
 
 Only the bound broker lease may call `/internal/models/complete`. A completed
-receipt requires both valid provider token counters and a bounded byte count;
-missing receipt, failure, cancellation or unknown send retains the complete
-reservation. Completion is idempotent for the exact receipt and may record usage
-after revocation. It creates no new resource access. Existing native
+receipt requires both valid provider token counters and a bounded byte count.
+A completed or failed receipt charges its measured output bytes. A failed receipt
+with no output byte counts nothing: no call, no input and no output. The broker sends
+one only when no provider body byte reached it: the send never left the broker, or
+the provider answered with an error status. Counting the second case as nothing
+assumes that a provider does not bill a request it answered with an error status. A
+missing receipt, a cancellation or an unknown send keeps the complete reservation
+until the call's deadline. Completion is idempotent for the exact receipt and may
+record usage after revocation. It creates no new resource access. Existing native
 `budget.settle` cannot settle/refund hosted broker calls.
 
 Hosted `strict_tokens` is rejected until an authorized provider counting flow
