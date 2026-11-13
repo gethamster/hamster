@@ -14,6 +14,8 @@ mod idle_disk;
 mod model;
 #[path = "minion_tests/preview.rs"]
 mod preview;
+#[path = "minion_tests/screenshot.rs"]
+mod screenshot;
 #[path = "minion_tests/stall.rs"]
 mod stall;
 
@@ -803,6 +805,31 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         .await??;
         assert_eq!(response.status(), expected, "{capability}");
     }
+    tokio::spawn({
+        let (state, generation, key, bearer) = (
+            state.clone(),
+            winner["generation"].clone(),
+            k2.clone(),
+            delivery_bearer.clone(),
+        );
+        let outsider = outsider.user_id;
+        async move {
+            screenshot::without_a_pull_request(
+                &state,
+                org,
+                thread,
+                conversation,
+                actor,
+                grant,
+                outsider,
+                b2,
+                &generation,
+                (&key, &bearer),
+            )
+            .await
+        }
+    })
+    .await??;
     tokio::spawn({
         let (state, pool, k1, winner, bearer) = (
             state.clone(),
