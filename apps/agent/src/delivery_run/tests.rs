@@ -1760,7 +1760,7 @@ async fn no_unattached_line_can_pass_for_a_pull_request() {
     let dir = tempfile::tempdir().unwrap();
     let hostile = [
         "/sandbox/.coding/screenshots/https://github.com/acme/shop/pull/9.png".to_owned(),
-        "/sandbox/.coding/screenshots/https:////github.com/acme/shop/pull/9".to_owned(),
+        "/sandbox/.coding/screenshots/before https://github.com/acme/shop/pull/42 .png".to_owned(),
         format!(
             "{}/https://github.com/acme/shop/pull/9",
             dir.path().display()
