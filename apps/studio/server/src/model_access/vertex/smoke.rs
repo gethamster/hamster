@@ -466,6 +466,120 @@ async fn postgres_brokered_revoked_connection_stays_revoked() -> anyhow::Result<
     outcome
 }
 
+/// The operator replacement in docs/native-vertex-models.md ("Replace an organization's
+/// Vertex connection"), applied to an organization whose selected Vertex row has a random id
+/// and permits (a connection enrolled by hand): the documented deletes, then the next call
+/// adds the derived connection and gets a permit for it.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_operator_replacement_yields_the_derived_connection() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_replacement", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = brokered();
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let tenant = cfg.admission.tenant.clone();
+        let derived = connections::platform_connection_id(&tenant, org, PROVIDER);
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        // An earlier installation's row: the same binding under a random id, selected.
+        let hand = Uuid::new_v4();
+        sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,is_default) VALUES($1,$2,$3,$4,'platform','Studio Vertex','active',$5,true)")
+            .bind(hand).bind(org).bind(&tenant).bind(PROVIDER).bind(cfg.binding.value()?)
+            .execute(&pool).await?;
+        let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+        assert_eq!(permit["connectionId"], json!(hand));
+        lapse_unclaimed_permits(&pool).await?;
+        let permits = "SELECT count(*) FROM model_call_permits WHERE org_id=$1";
+        let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
+        assert_eq!(held, 1);
+
+        let mut tx = pool.begin().await?;
+        sqlx::query("DELETE FROM model_call_permits WHERE org_id = $1 AND connection_id IN (SELECT id FROM model_connections WHERE org_id = $1 AND tenant_id = $2 AND provider = 'google.vertex.chat')")
+            .bind(org).bind(&tenant).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM model_connections WHERE org_id = $1 AND tenant_id = $2 AND provider = 'google.vertex.chat'")
+            .bind(org).bind(&tenant).execute(&mut *tx).await?;
+        tx.commit().await?;
+
+        let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+        assert_eq!(permit["connectionId"], json!(derived));
+        assert_eq!(permit["connectionRevision"], 1);
+        let confirmed: (Uuid, i64, String, String, bool, Option<Uuid>) = sqlx::query_as(
+            "SELECT id, revision, ownership, state, is_default, authorized_by FROM model_connections WHERE org_id = $1 AND tenant_id = $2 AND provider = 'google.vertex.chat'",
+        )
+        .bind(org)
+        .bind(&tenant)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(
+            confirmed,
+            (derived, 1, "platform".into(), "active".into(), true, None)
+        );
+        let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
+        assert_eq!(held, 1, "only the new call's permit");
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// Two first calls of one organization at once: both see no row, one inserts the derived
+/// connection, the other's insert adds nothing and finds that row. One row, two successes.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_concurrent_first_calls_share_the_derived_connection() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_first_call_race", 8).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = brokered();
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        // Hold back inserts (not reads) so both calls pass the existence check before either
+        // inserts.
+        let mut gate = pool.begin().await?;
+        sqlx::query("LOCK TABLE model_connections IN SHARE ROW EXCLUSIVE MODE")
+            .execute(&mut *gate)
+            .await?;
+        let calls: Vec<_> = (0..2)
+            .map(|_| {
+                let (state, cfg, args) = (state.clone(), cfg.clone(), json!({"scope": scope}));
+                tokio::spawn(async move { execute(&state, &cfg, "budget.policy", &args).await })
+            })
+            .collect();
+        let mut waiting = 0;
+        for _ in 0..200 {
+            waiting = sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'INSERT INTO model_connections%'",
+            )
+            .fetch_one(&pool)
+            .await?;
+            if waiting == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(waiting, 2, "both first calls reach the insert");
+        gate.commit().await?;
+        for call in calls {
+            let policy = call.await?.map_err(|error| anyhow::anyhow!("{error:?}"))?;
+            assert_eq!(policy["connectionId"], json!(derived));
+        }
+        assert_eq!(
+            connection_rows(&pool, org).await?,
+            vec![(derived, "active".to_owned(), true, 1, None)]
+        );
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
 /// Chief (system), the discovery specialists and the delivery steward reserve through the
 /// same derived connection; their role changes only which Settings choice applies.
 #[tokio::test]
