@@ -298,7 +298,7 @@ async fn selected_customer_connection(
 ) -> anyhow::Result<(Uuid, Value)> {
     let actor = id(&session["user"], "id")?;
     let org = id(&session["organizations"][0], "id")?;
-    let connection = customer_connection(state, app, cookie, session).await?;
+    let connection = customer_connection(state, app, cookie, session, "openai.responses").await?;
     let scope = conversation(state, actor, org).await?;
     let permit = permits::reserve(state, &config(), &reserve(&scope)).await?;
     assert_eq!(permit["connectionId"], connection.to_string());
@@ -308,12 +308,13 @@ async fn selected_customer_connection(
     Ok((connection, scope))
 }
 
-/// A customer connection the administrator created, enrolled and selected.
+/// A customer connection for `provider` the administrator created, enrolled and selected.
 async fn customer_connection(
     state: &AppState,
     app: &Router,
     cookie: &str,
     session: &Value,
+    provider: &str,
 ) -> anyhow::Result<Uuid> {
     let org = id(&session["organizations"][0], "id")?;
     let csrf = text(session, "csrfToken", 128)?;
@@ -322,14 +323,16 @@ async fn customer_connection(
     let created = http(
         app,
         &path,
-        json!({"operationId":connection,"provider":"openai.responses","label":"Customer"}),
+        json!({"operationId":connection,"provider":provider,"label":"Customer"}),
         None,
         cookie,
         csrf,
     )
     .await;
     assert_eq!(created.status(), StatusCode::OK);
-    connections::enroll(state, &config(), &enrollment(org, connection, "customer")).await?;
+    let mut enrolled = enrollment(org, connection, "customer");
+    enrolled["provider"] = json!(provider);
+    connections::enroll(state, &config(), &enrolled).await?;
     let selected = http(
         app,
         &format!("{path}/{connection}"),
@@ -1281,7 +1284,7 @@ fn policy(window_input: i64, aggregate_input: i64) -> config::Config {
 /// A conversation of the session's organization whose selected connection is ready.
 async fn hosted_conversation(pool: &PgPool) -> anyhow::Result<(AppState, Value)> {
     let (state, app, cookie, session) = seed(pool.clone()).await?;
-    customer_connection(&state, &app, &cookie, &session).await?;
+    customer_connection(&state, &app, &cookie, &session, "openai.responses").await?;
     let scope = conversation(
         &state,
         id(&session["user"], "id")?,
@@ -1638,6 +1641,107 @@ async fn postgres_concurrent_reserves_and_claims_of_one_request_never_deadlock()
             .fetch_one(&pool)
             .await?;
             assert_eq!(unclaimed, 1, "round {round}");
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// Only the same session's unclaimed reservation for the same request on the same model is
+/// replaced. The same request hash from another session of the conversation, from another
+/// conversation, for another model or through another provider keeps its reservation.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_replacement_touches_only_the_same_sessions_request() -> anyhow::Result<()> {
+    let scratch =
+        studio_db::test_util::TestSchema::create("reservation_replacement_key", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, app, cookie, session) = seed(pool.clone()).await?;
+        for provider in ["openai.responses", "anthropic.messages"] {
+            customer_connection(&state, &app, &cookie, &session, provider).await?;
+        }
+        let actor = id(&session["user"], "id")?;
+        let org = id(&session["organizations"][0], "id")?;
+        let scope = conversation(&state, actor, org).await?;
+        let cfg = blueprint();
+        // A conversation's other sessions are its specialists, under the root session.
+        let mut other_session = scope.clone();
+        other_session["sessionId"] = json!(Uuid::new_v4().to_string());
+        other_session["parentSessionId"] = scope["rootSessionId"].clone();
+        other_session["parentCallId"] = json!("call-researcher");
+        other_session["specialist"] = json!("researcher");
+        let other_conversation = conversation(&state, actor, org).await?;
+        let mut other_model = request(&scope, "a", 1000);
+        other_model["modelId"] = json!("another-fixture-model");
+        let mut other_provider = request(&scope, "a", 1000);
+        other_provider["provider"] = json!("anthropic.messages");
+        let replaced = permits::reserve(&state, &cfg, &request(&scope, "a", 1000)).await?;
+        let mut kept = Vec::new();
+        for args in [
+            request(&other_session, "a", 1000),
+            request(&other_conversation, "a", 1000),
+            other_model,
+            other_provider,
+        ] {
+            kept.push(id(&permits::reserve(&state, &cfg, &args).await?, "callId")?);
+        }
+        let last = permits::reserve(&state, &cfg, &request(&scope, "a", 1000)).await?;
+        kept.push(id(&last, "callId")?);
+        kept.sort();
+        let mut present: Vec<Uuid> = sqlx::query_scalar("SELECT call_id FROM model_call_permits")
+            .fetch_all(&pool)
+            .await?;
+        present.sort();
+        assert_eq!(present, kept);
+        assert!(!present.contains(&id(&replaced, "callId")?));
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// A claim that needs a top-up and a reservation of another request race for the
+/// conversation's last room. Exactly one wins, and the window never holds more than it
+/// allows.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_top_up_and_a_reservation_never_both_take_the_last_room() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("reservation_top_up_race", 8).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, app, cookie, session) = seed(pool.clone()).await?;
+        customer_connection(&state, &app, &cookie, &session, "openai.responses").await?;
+        let actor = id(&session["user"], "id")?;
+        let org = id(&session["organizations"][0], "id")?;
+        let cfg = policy(8192, 67_108_864);
+        for round in 0..20 {
+            let scope = conversation(&state, actor, org).await?;
+            // 7,692 bytes are left; the top-up wants 3,500 of them and the reservation 7,000.
+            let permit = permits::reserve(&state, &cfg, &request(&scope, "a", 500)).await?;
+            let claim = tokio::spawn({
+                let (state, cfg, permit) = (state.clone(), cfg.clone(), permit.clone());
+                async move { claimed(&state, &cfg, &permit, 4000).await }
+            });
+            let reserve = tokio::spawn({
+                let (state, cfg, args) = (state.clone(), cfg.clone(), request(&scope, "c", 7000));
+                async move { permits::reserve(&state, &cfg, &args).await }
+            });
+            let (claim, reserve) = (claim.await?, reserve.await?);
+            match (&claim, &reserve) {
+                (Ok(lease), Err(AppError::Conflict(_))) => {
+                    assert_eq!(lease["max_input_bytes"], 4000)
+                }
+                (Err(AppError::Forbidden), Ok(_)) => {}
+                other => anyhow::bail!("round {round}: {other:?}"),
+            }
+            assert!(
+                window_usage(&pool, &scope).await?.1 <= 8192,
+                "round {round}"
+            );
         }
         anyhow::Ok(())
     }

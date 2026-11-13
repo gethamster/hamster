@@ -1361,3 +1361,53 @@ async fn postgres_native_reservations_are_neither_replaced_nor_topped_up() -> an
     scratch.drop().await?;
     outcome
 }
+
+/// On the native path the agent reports its own usage. A report that breaks a limit is
+/// settled `failed` whatever byte count it names, so a native `failed` receipt with zero
+/// output bytes still charges the call, its input and its whole output reservation, as
+/// before. A native request above the current policy's input limit is refused even inside
+/// a window opened under a larger policy.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_native_receipts_and_limits_charge_as_before() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_native_receipts", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = config();
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        let receipt = execute(&state, &cfg, "budget.reserve", &reserve(&scope)).await?;
+        // Zero bytes, but more output tokens than the call was allowed.
+        let report = json!({"scope":scope,"callId":receipt["callId"],"outputBytes":0,
+            "inputTokens":40,"outputTokens":513});
+        let settled = execute(&state, &cfg, "budget.settle", &report).await?;
+        assert_eq!(settled["providerBudgetViolation"], true);
+        let reserved: i64 =
+            sqlx::query_scalar("SELECT output_reserved FROM model_call_permits WHERE call_id=$1")
+                .bind(id(&receipt, "callId")?)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(
+            super::super::smoke::window_usage(&pool, &scope).await?,
+            (1, 500, reserved)
+        );
+
+        let mut wider = config();
+        wider.admission.policy.max_input_bytes = 16_384;
+        let opened = super::super::smoke::conversation(&state, actor, org).await?;
+        let first = execute(&state, &wider, "budget.reserve", &reserve(&opened)).await?;
+        let done = json!({"scope":opened,"callId":first["callId"],"outputBytes":10,
+            "inputTokens":4,"outputTokens":2});
+        execute(&state, &wider, "budget.settle", &done).await?;
+        let mut large = reserve(&opened);
+        large["inputBytes"] = json!(9000);
+        let refused = execute(&state, &cfg, "budget.reserve", &large).await;
+        assert!(matches!(refused, Err(AppError::Forbidden)), "{refused:?}");
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
