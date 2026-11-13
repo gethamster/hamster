@@ -72,10 +72,10 @@ impl HostedProviderUnusableReason {
     pub(super) fn error(self) -> AppError {
         match self {
             Self::ProviderNotSupportedOnHostedTransport => {
-                AppError::ProviderNotSupportedOnHostedTransport
+                ModelRefusal::ProviderNotSupportedOnHostedTransport.into()
             }
             Self::HostedProviderTransportNotConfigured => {
-                AppError::HostedProviderTransportNotConfigured
+                ModelRefusal::HostedProviderTransportNotConfigured.into()
             }
         }
     }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
@@ -845,7 +845,8 @@ try {
     await t.input.fill(text);
     await t.input.press('Enter');
     const message = await t.command();
-    const upstream = 'Upstream 429 from api.provider.example: org-7f3a quota exceeded';
+    const { coded: codedEvent, upstream } = JSON.parse(await readFile(new URL('./fixtures/failed-turns.json', import.meta.url), 'utf8'));
+    const { sentences, earlierSentences } = JSON.parse(await readFile(new URL('../src/model-refusals.json', import.meta.url), 'utf8'));
     streamed = [
       { type: 'turn.started', meta: { id: 'turn-1-start' }, data: { turnId: 'turn-1' } },
       { type: 'turn.failed', meta: { id: 'turn-1-failed' }, data: { turnId: 'turn-1', code: 'MODEL_CALL_FAILED', message: upstream } },
@@ -864,16 +865,23 @@ try {
     assert.equal(await t.tab.locator('.detail-pane [role="alert"]').filter({ hasText: 'temporarily unavailable' }).count(), 0, 'A failed read shows nothing');
     conversationStatus = 200;
     // A refusal Studio coded for the person: its sentence, from the same map Chief reads.
-    const coded = 'This conversation has used its model allowance for now. Try again later.';
+    const coded = sentences[codedEvent.data.details.personFacingReason];
     streamed = [...streamed,
       { type: 'turn.started', meta: { id: 'turn-2-start' }, data: { turnId: 'turn-2' } },
-      { type: 'turn.failed', meta: { id: 'turn-2-failed' }, data: { turnId: 'turn-2', code: 'MODEL_CALL_FAILED', message: upstream, details: { personFacingReason: 'conversation_model_budget_used', retryable: false } } },
+      { type: codedEvent.type, meta: { id: 'turn-2-failed' }, data: { turnId: 'turn-2', ...codedEvent.data, message: upstream } },
     ];
     await failedRows.filter({ hasText: coded }).waitFor();
     assert.equal(await failedRows.count(), 1, 'Still one failed-turn row');
     assert.equal((await t.tab.locator('body').innerText()).includes('org-7f3a'), false, 'The upstream text is nowhere on the page');
     await capture('failed-turn-coded', t.tab);
-    streamed = [...streamed, { type: 'turn.started', meta: { id: 'turn-3-start' }, data: { turnId: 'turn-3' } }];
+    // An agent from before agent-harness level 2 sends Studio's sentence as the message.
+    streamed = [...streamed,
+      { type: 'turn.started', meta: { id: 'turn-3-start' }, data: { turnId: 'turn-3' } },
+      { type: 'turn.failed', meta: { id: 'turn-3-failed' }, data: { turnId: 'turn-3', code: 'MODEL_CALL_FAILED', message: earlierSentences[0] } },
+    ];
+    await failedRows.filter({ hasText: earlierSentences[0] }).waitFor();
+    assert.equal(await failedRows.count(), 1, 'Still one failed-turn row');
+    streamed = [...streamed, { type: 'turn.started', meta: { id: 'turn-4-start' }, data: { turnId: 'turn-4' } }];
     await failedRows.first().waitFor({ state: 'detached' });
     await message.route.fulfill({ json: detailAt(at + 1, [copy(message.body)]) });
     await t.tab.close();

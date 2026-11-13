@@ -53,7 +53,7 @@ pub(super) async fn ensure_platform(
     // Without a configured binding the connection must be enrolled first; a Vertex binding,
     // native or brokered, supplies it.
     let Some(binding) = binding else {
-        return Err(AppError::HostedModelNotEnrolled);
+        return Err(ModelRefusal::HostedModelNotEnrolled.into());
     };
     let id = platform_connection_id(tenant, org, provider);
     let added = sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,is_default) VALUES($1,$2,$3,$4,'platform',$5,'active',$6,true) ON CONFLICT DO NOTHING")
@@ -84,7 +84,7 @@ pub(super) async fn ensure_platform(
 /// Only an operator can repair this organization's platform connection: the documented
 /// replacement procedure in docs/native-vertex-models.md.
 pub(super) fn operator_refusal() -> AppError {
-    AppError::PlatformConnectionNotAdded
+    ModelRefusal::PlatformConnectionNotAdded.into()
 }
 pub(super) async fn admin(
     state: &AppState,

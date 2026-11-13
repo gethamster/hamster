@@ -117,7 +117,7 @@ async fn reserve_owned(
             connection.get::<i64, _>("revision"),
         )
     };
-    let (budget, input, output, window, max_tokens) = {
+    let (budget, input, output, window, max_tokens, aggregate) = {
         let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
         let row = interactive_window(
             &mut tx,
@@ -142,28 +142,44 @@ async fn reserve_owned(
                 .bind(conversation).bind(session).bind(&args["scope"]).bind(provider).bind(model)
                 .bind(request_hash).execute(&mut *tx).await?;
         }
-        // A request above the conversation's whole window can never be admitted in it.
-        if input_bytes > row.get::<i64, _>("max_input_bytes") {
-            return Err(too_large(
+        // A request that can never fit is refused before any remaining-allowance check, so
+        // nobody is told to try again later for a request no window will ever admit. The
+        // aggregate row is locked after the conversation's, as everywhere.
+        let aggregate = aggregate(&mut tx, cfg, context.organization_id).await?;
+        for (limit, check) in [
+            (
+                row.get::<i64, _>("max_input_bytes"),
                 "reserve: request above the conversation's input window",
-            ));
+            ),
+            (
+                aggregate.get::<i64, _>("max_input_bytes"),
+                "reserve: request above the instance's input window",
+            ),
+            (
+                native_deadline.map_or(i64::MAX, |_| cfg.policy.max_input_bytes),
+                "reserve: native request above the policy's input limit",
+            ),
+        ] {
+            if input_bytes > limit {
+                return Err(too_large(check));
+            }
         }
         let totals = budget_usage(&mut tx, budget, false).await?;
         let input = row
             .get::<i64, _>("max_input_bytes")
             .checked_sub(totals.get("input"))
             .filter(|n| *n > 0)
-            .ok_or(AppError::ConversationModelBudgetUsed)?;
+            .ok_or(ModelRefusal::ConversationModelBudgetUsed)?;
         let output = row
             .get::<i64, _>("max_output_bytes")
             .checked_sub(totals.get("output"))
             .filter(|n| *n > 0)
-            .ok_or(AppError::ConversationModelBudgetUsed)?;
+            .ok_or(ModelRefusal::ConversationModelBudgetUsed)?;
         if totals.get::<i64, _>("calls") >= i64::from(row.get::<i32, _>("max_calls"))
             || row.get::<DateTime<Utc>, _>("deadline") <= Utc::now()
             || input_bytes > input
         {
-            return Err(AppError::ConversationModelBudgetUsed);
+            return Err(ModelRefusal::ConversationModelBudgetUsed.into());
         }
         // The interactive window decides admission (checked above); an admitted
         // call is not cut short when the window ends.
@@ -173,41 +189,30 @@ async fn reserve_owned(
             output,
             row.get::<i64, _>("max_output_bytes"),
             row.get::<i64, _>("max_output_tokens"),
+            aggregate,
         )
     };
-    let aggregate = aggregate(&mut tx, cfg, context.organization_id).await?;
-    if input_bytes > aggregate.get::<i64, _>("max_input_bytes") {
-        return Err(too_large(
-            "reserve: request above the instance's input window",
-        ));
-    }
     let totals = budget_usage(&mut tx, aggregate.get("id"), true).await?;
     if totals.get::<i64, _>("calls") >= aggregate.get::<i64, _>("max_calls") {
-        return Err(AppError::InstanceModelBudgetUsed);
+        return Err(ModelRefusal::InstanceModelBudgetUsed.into());
     }
     let input = input.min(
         aggregate
             .get::<i64, _>("max_input_bytes")
             .checked_sub(totals.get("input"))
             .filter(|n| *n > 0)
-            .ok_or(AppError::InstanceModelBudgetUsed)?,
+            .ok_or(ModelRefusal::InstanceModelBudgetUsed)?,
     );
     let output = output.min(
         aggregate
             .get::<i64, _>("max_output_bytes")
             .checked_sub(totals.get("output"))
             .filter(|n| *n > 0)
-            .ok_or(AppError::InstanceModelBudgetUsed)?,
+            .ok_or(ModelRefusal::InstanceModelBudgetUsed)?,
     );
     // The conversation's own input was checked above, so only the instance's can fall short.
     if input_bytes > input {
-        return Err(AppError::InstanceModelBudgetUsed);
-    }
-    // A native call is also bounded by the current policy, whose window may predate it.
-    if native_deadline.is_some() && input_bytes > cfg.policy.max_input_bytes {
-        return Err(too_large(
-            "reserve: native request above the policy's input limit",
-        ));
+        return Err(ModelRefusal::InstanceModelBudgetUsed.into());
     }
     let input = input_bytes;
     let output = output.min(16_777_216).min(if native_deadline.is_some() {
@@ -248,7 +253,7 @@ async fn reserve_owned(
 /// smaller one can pass, so it is the person's refusal, and the log names the check.
 fn too_large(check: &'static str) -> AppError {
     tracing::warn!(check, "hosted model admission refused: request too large");
-    AppError::ModelRequestTooLarge
+    ModelRefusal::ModelRequestTooLarge.into()
 }
 /// The broker's per-call input ceiling (its pilot maximum): no reservation or claim exceeds it.
 pub(crate) const MAX_CALL_INPUT_BYTES: i64 = 2_097_152;

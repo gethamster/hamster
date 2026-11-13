@@ -76,7 +76,7 @@
     "studio-agent-api": {
       "summary": "The agent calls Studio under /internal/agent/: tool operations, documents, the broker, external native admission, and OAuth and model authorization.",
       "provider": "studio",
-      "serves": {"min": 1, "max": 2},
+      "serves": {"min": 1, "max": 3},
       "consumers": {
         "agent": {"speaks": 1}
       }

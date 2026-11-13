@@ -2,7 +2,7 @@
 use super::{connections, id, number, text};
 use crate::{
     AppState,
-    error::{AppError, AppResult},
+    error::{AppError, AppResult, ModelRefusal},
 };
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -119,7 +119,7 @@ async fn derived_selected(
     // An administrator can select an active connection again; any other state needs the
     // operator's replacement procedure.
     Err(if derived_active(conn, cfg, org).await? {
-        AppError::PlatformConnectionReselect
+        ModelRefusal::PlatformConnectionReselect.into()
     } else {
         connections::operator_refusal()
     })

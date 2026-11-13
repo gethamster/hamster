@@ -1,0 +1,13 @@
+{
+  "coded": {
+    "type": "turn.failed",
+    "data": {
+      "code": "MODEL_CALL_FAILED",
+      "details": {
+        "personFacingReason": "conversation_model_budget_used",
+        "retryable": false
+      }
+    }
+  },
+  "upstream": "Upstream 429 from api.provider.example: org-7f3a quota exceeded"
+}

@@ -12,7 +12,7 @@ pub(crate) mod smoke;
 pub mod vertex;
 use crate::{
     AppState,
-    error::{AppError, AppResult},
+    error::{AppError, AppResult, ModelRefusal},
 };
 pub use routes::router;
 use serde_json::{Value, json};
@@ -47,7 +47,7 @@ pub(crate) fn no_hosted_connection(provider: &str) -> AppError {
         provider,
         "hosted model admission denied: no active default connection"
     );
-    AppError::HostedModelNotTurnedOn
+    ModelRefusal::HostedModelNotTurnedOn.into()
 }
 fn hash(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))

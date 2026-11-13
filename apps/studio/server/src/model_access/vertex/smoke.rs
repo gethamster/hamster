@@ -1174,7 +1174,10 @@ async fn postgres_every_vertex_state_names_who_can_act() -> anyhow::Result<()> {
                     assert_eq!((rows[0].0, rows[0].2), (derived, true), "{name}");
                 }
                 (Some(code), Err(error)) => {
-                    assert_eq!(error.model_refusal_code(), Some(code), "{name}: {error:?}");
+                    assert!(
+                        matches!(&error, AppError::ModelRefusal(refusal) if refusal.code() == code),
+                        "{name}: {error:?}"
+                    );
                     super::super::smoke::assert_refused(error, code).await;
                     assert_eq!(connection_rows(&pool, org).await?.len(), rows.len(), "{name}");
                 }
@@ -1485,7 +1488,12 @@ async fn postgres_native_receipts_and_limits_charge_as_before() -> anyhow::Resul
         large["inputBytes"] = json!(9000);
         let refused = execute(&state, &cfg, "budget.reserve", &large).await;
         assert!(
-            matches!(refused, Err(AppError::ModelRequestTooLarge)),
+            matches!(
+                refused,
+                Err(AppError::ModelRefusal(
+                    crate::error::ModelRefusal::ModelRequestTooLarge
+                ))
+            ),
             "{refused:?}"
         );
         anyhow::Ok(())

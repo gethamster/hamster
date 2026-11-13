@@ -15,9 +15,6 @@ fn number(value: &Value, key: &str) -> AppResult<i64> {
         .filter(|n| *n >= 0)
         .ok_or(AppError::Forbidden)
 }
-fn exhausted() -> AppError {
-    AppError::InstallationModelBudgetUsed
-}
 fn config() -> AppResult<studio_core::model_access_config::Config> {
     if let Ok(policy) = studio_core::env::var("STUDIO_PROVIDER_INTERACTIVE_POLICY_JSON") {
         let policy = serde_json::from_str(&policy).map_err(|_| {
@@ -120,8 +117,9 @@ fn projection(
     cfg: &studio_core::model_access_config::Config,
 ) -> AppResult<Value> {
     let deadline: DateTime<Utc> = row.get("deadline");
+    // An ended window is replaced by the next call (`interactive_window`).
     if deadline <= Utc::now() {
-        return Err(exhausted());
+        return Err(ModelRefusal::ConversationModelBudgetUsed.into());
     }
     Ok(
         json!({"kind":"bounded_calls","budgetId":row.get::<Uuid,_>("id"),"connectionId":selection.connection_id,"connectionRevision":selection.connection_revision,
@@ -173,6 +171,14 @@ async fn reserve(
         .fetch_one(&mut *tx)
         .await?;
     let policy = projection(&row, selection, &cfg)?;
+    let aggregate = crate::model_access::aggregate(&mut tx, &cfg, ctx.organization_id).await?;
+    // These are the hosted path's windows, so they answer with the same refusals
+    // (`model_access::permits`): first a request no window can ever hold, then a used window.
+    if input > number(&policy, "maxInputBytes")?
+        || input > aggregate.get::<i64, _>("max_input_bytes")
+    {
+        return Err(ModelRefusal::ModelRequestTooLarge.into());
+    }
     // Shared admission windows include calls made before a model-default change, counted
     // by the same rule as hosted calls.
     let totals =
@@ -183,13 +189,12 @@ async fn reserve(
             .checked_add(input)
             .is_none_or(|v| v > number(&policy, "maxInputBytes").unwrap_or(0))
     {
-        return Err(exhausted());
+        return Err(ModelRefusal::ConversationModelBudgetUsed.into());
     }
     let output = number(&policy, "maxOutputBytes")?
         .checked_sub(totals.get("output"))
         .filter(|v| *v > 0)
-        .ok_or_else(exhausted)?;
-    let aggregate = crate::model_access::aggregate(&mut tx, &cfg, ctx.organization_id).await?;
+        .ok_or(ModelRefusal::ConversationModelBudgetUsed)?;
     let aggregate_totals =
         crate::model_access::budget_usage(&mut tx, aggregate.get::<Uuid, _>("id"), true).await?;
     if aggregate_totals.get::<i64, _>("calls") >= aggregate.get::<i64, _>("max_calls")
@@ -198,14 +203,14 @@ async fn reserve(
             .checked_add(input)
             .is_none_or(|v| v > aggregate.get::<i64, _>("max_input_bytes"))
     {
-        return Err(exhausted());
+        return Err(ModelRefusal::InstanceModelBudgetUsed.into());
     }
     let output = output.min(
         aggregate
             .get::<i64, _>("max_output_bytes")
             .checked_sub(aggregate_totals.get("output"))
             .filter(|v| *v > 0)
-            .ok_or_else(exhausted)?,
+            .ok_or(ModelRefusal::InstanceModelBudgetUsed)?,
     );
     let max_tokens = number(&policy, "maxTokens")?;
     let requested = args["requestedOutputTokens"]

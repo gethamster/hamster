@@ -296,16 +296,18 @@ try {
   }
 
   // A failed model call reads through the one map from Studio's code to its sentence. The coded
-  // event is the one the agent emits for Studio's coded 409 (`coded-refusal.turn-failed.json`,
-  // checked against the agent's real output in `model_broker`'s end-to-end test). Without a
-  // known code Chief shows its fixed line; the agent's message (here a provider's upstream text)
-  // is nowhere on the page.
+  // event is the one the agent emits for Studio's coded 409 (`fixtures/failed-turns.json`,
+  // checked against the agent's real output in `model_broker`'s end-to-end test). An agent from
+  // before agent-harness level 2 sends Studio's sentence as the message instead, which shows only
+  // when it is exactly one of Studio's sentences. Without either Chief shows its fixed line; the
+  // agent's message (here a provider's upstream text) is nowhere on the page.
   {
-    const upstream = 'Upstream 429 from api.provider.example: org-7f3a quota exceeded';
-    const coded = JSON.parse(await readFile(new URL('./coded-refusal.turn-failed.json', import.meta.url), 'utf8'));
+    const { coded, upstream } = JSON.parse(await readFile(new URL('./fixtures/failed-turns.json', import.meta.url), 'utf8'));
+    const { sentences, earlierSentences } = JSON.parse(await readFile(new URL('../src/model-refusals.json', import.meta.url), 'utf8'));
     const failedTurn = page.getByRole('log', { name: 'Conversation', exact: true }).locator('p.failed-turn[role="alert"]');
     for (const [name, data, shown] of [
-      ['chief-coded-refusal', coded.data, 'This conversation has used its model allowance for now. Try again later.'],
+      ['chief-coded-refusal', { ...coded.data, message: upstream }, sentences[coded.data.details.personFacingReason]],
+      ['chief-earlier-agent', { code: 'MODEL_CALL_FAILED', message: earlierSentences[0] }, earlierSentences[0]],
       ['chief-uncoded-failure', { code: 'MODEL_CALL_FAILED', message: upstream }, 'Chief couldn’t get a response from the selected model. Try again.'],
     ]) {
       const fixture = await freshOwnScenario();

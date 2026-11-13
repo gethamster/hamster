@@ -310,10 +310,8 @@ pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Optio
         .rev()
         .find(|e| matches!(e["type"].as_str(), Some("session.failed" | "turn.failed")))
     {
-        let text = AppError::failed_turn_refusal(&failed["data"]).map_or_else(
-            || "Chief's turn failed.".to_owned(),
-            |refusal| refusal.to_string(),
-        );
+        let text = crate::error::ModelRefusal::failed_turn_sentence(&failed["data"])
+            .unwrap_or("Chief's turn failed.");
         return ("failed", Some(json!({"code":-32000,"message":text})));
     }
     if !requests.is_empty() {
@@ -1052,14 +1050,25 @@ mod tests {
                 Some(json!({"code":-32000,"message":"Chief's turn failed."}))
             )
         );
+        let refused = crate::error::ModelRefusal::ConversationModelBudgetUsed;
+        let ask_error =
+            |sentence: &str| ("failed", Some(json!({"code":-32000,"message":sentence})));
         assert_eq!(
             failed(json!({"code":"MODEL_CALL_FAILED","message":"anything",
-                "details":{"personFacingReason":"conversation_model_budget_used","retryable":false}})),
-            (
-                "failed",
-                Some(json!({"code":-32000,
-                    "message":"This conversation has used its model allowance for now. Try again later."}))
-            )
+                "details":{"personFacingReason":refused.code(),"retryable":true}})),
+            ask_error(refused.sentence())
+        );
+        // A failed session carries the reason the same way.
+        let session = [
+            json!({"type":"message.received"}),
+            json!({"type":"session.failed","data":{"code":"MODEL_CALL_FAILED","message":"anything",
+                "details":{"personFacingReason":refused.code()}}}),
+        ];
+        assert_eq!(status(&session, &[]), ask_error(refused.sentence()));
+        // An agent from before agent-harness level 2 sends Studio's sentence as the message.
+        assert_eq!(
+            failed(json!({"code":"MODEL_CALL_FAILED","message":refused.sentence()})),
+            ask_error(refused.sentence())
         );
     }
 

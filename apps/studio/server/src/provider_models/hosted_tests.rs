@@ -186,7 +186,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let refused = budgets::try_execute(&state, "budget.reserve", &oversized)
         .await
         .unwrap_err();
-    crate::model_access::smoke::assert_refused(refused, "installation_model_budget_used").await;
+    crate::model_access::smoke::assert_refused(refused, "model_request_too_large").await;
     let direct = budgets::try_execute(&state, "budget.reserve", &direct_request)
         .await?
         .unwrap();
