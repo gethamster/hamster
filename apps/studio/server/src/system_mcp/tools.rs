@@ -934,6 +934,16 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("unavailable" | "internal", Retry::Read) => {
             "Nothing changed. Retry this read shortly.".into()
         }
+        // Chief's workspace has never started (`team_work::workspace::REQUESTED`), so the ask
+        // did not reach it; repeating the call now cannot help.
+        ("unavailable", Retry::Key)
+            if route.operation == "chief.start"
+                && message == crate::team_work::workspace::REQUESTED =>
+        {
+            format!(
+                "The ask did not reach Chief's workspace, which has not started yet. Tell the person, and do not repeat the call now. Later, call {label} again with the same key and body: it is delivered at most once."
+            )
+        }
         ("unavailable" | "internal", Retry::Key) if route.operation == "chief.start" => format!(
             "The ask may not have reached Chief. Call {label} again with the same key and body: it is delivered at most once. A new key starts a separate ask."
         ),
@@ -951,6 +961,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("forbidden", _) if route.entity() == "grants" => "The member cannot grant or remove this role on this resource: that needs Manage access and the right to delegate each of the role's actions there, as in Settings > Access. Tell the person who can; nothing changed.".into(),
         ("not_found", _) if ["members", "invitations", "grants"].contains(&route.entity()) => "Check the ID with read members. Only this organization's members, roles, groups, grants and pending invitations are visible.".into(),
         ("forbidden", _) if route.operation == route::DECIDE_OPERATION => "Approval was refused under the person's own permissions. Check read decisions and name the missing action and project. If approve is missing, read teammates?grantors=approve and offer to message a returned person for the returned role. Send nothing without the person's yes. Role changes apply at once; no reconnect is needed. Nothing changed.".into(),
+        ("forbidden", _) if route.entity() == "knowledge" && route.verb == Verb::Create => "The person cannot edit this project's knowledge; an Editor or a Content steward can. Asking Chief does not help: Chief changes knowledge as the person. Tell the person who can; nothing changed.".into(),
         ("forbidden", _) if route.operation == route::CHANGES_APPROVE => "Approval was refused under the person's own Git permissions. Read access.approve and project state. Request a project role with teammates?grantors=git_merge only when Our Git lacks Merge Git on this project and has no separate repository access project, after the person's yes. Reviewer does not grant Merge Git; Content steward is broader and its other actions must be explained before confirmation. If the repository belongs to another access project, or the right is still missing after a project grant, do not ask again: this route does not apply. An administrator of that access project must change access in Settings > Access. A GitHub pull request instead requires organization administration. Nothing changed.".into(),
         ("forbidden", _) if route.entity() == "changes" => "The member's own Git permissions do not allow this: reading needs Read Git, submitting or rejecting Write Git, approving Merge Git on the project and the repository (organization admin for a GitHub pull request). Tell the person who can grant it; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "source" => "Only an organization admin may change the project's source or repository choices. Read source for the current setup status and githubNextStep; nothing changed.".into(),
