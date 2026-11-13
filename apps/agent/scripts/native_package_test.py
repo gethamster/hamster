@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Authored-source contracts and an explicit isolated native build gate; no model."""
+import contextlib
 import hashlib
 import os
 import pathlib
@@ -55,6 +56,136 @@ class LaunchVerificationCostTests(unittest.TestCase):
             (root / "sandbox/agent.json").write_text(package.json.dumps(record))
             with self.assertRaisesRegex(ValueError, "disagrees with its archive"):
                 package.verify_sandbox(root, manifest, executable=False)
+
+
+class SealedPackageTests(unittest.TestCase):
+    """A sealed image package is not read again at launch; anything else is."""
+
+    def package(self, directory):
+        root = pathlib.Path(directory) / "system-native"
+        (root / "bin").mkdir(parents=True)
+        (root / "bin/system-agent").write_bytes(b"executable")
+        (root / "manifest.json").write_text(package.json.dumps(
+            {"files": {"bin/system-agent": hashlib.sha256(b"executable").hexdigest()}}))
+        seal = root.with_name("system-native.seal")
+        seal.write_text(package.digest(root / "manifest.json") + "\n")
+        return root, seal
+
+    def reads(self, root, **options):
+        """Whether the seal was accepted, and whether the executable was then read."""
+        package._DIGESTS.clear()
+        sealed = package.adopt_seal(root, **options)
+        with patch.object(pathlib.Path, "open", side_effect=AssertionError("read")):
+            try:
+                package.digest(root / "bin/system-agent")
+            except AssertionError:
+                return sealed, True
+        return sealed, False
+
+    def image(self):
+        """Stands for the release image: root owns everything, the root is read-only."""
+        stack = contextlib.ExitStack()
+        stack.enter_context(patch.object(package, "unwritable", return_value=True))
+        stack.enter_context(patch.object(package, "read_only", return_value=True))
+        return stack
+
+    def test_a_sealed_package_this_process_cannot_write_is_not_read(self):
+        with tempfile.TemporaryDirectory() as directory, self.image():
+            root, _ = self.package(directory)
+            self.assertEqual(self.reads(root), (True, False))
+            self.assertEqual(package.digest(root / "bin/system-agent"), hashlib.sha256(b"executable").hexdigest())
+
+    def test_a_package_without_a_seal_or_with_another_manifests_seal_is_read(self):
+        with tempfile.TemporaryDirectory() as directory, self.image():
+            root, seal = self.package(directory)
+            for content in ("0" * 64 + "\n", "", "x" * 200):
+                seal.write_text(content)
+                self.assertEqual(self.reads(root), (False, True), content[:8])
+            seal.unlink()
+            self.assertEqual(self.reads(root), (False, True))
+            seal.symlink_to(root / "manifest.json")
+            self.assertEqual(self.reads(root), (False, True))
+
+    def test_a_package_this_process_could_have_written_is_read(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(package, "read_only", return_value=True):
+            root, seal = self.package(directory)
+            # The files of this test belong to the user that runs it.
+            self.assertFalse(package.unwritable(seal.lstat()))
+            self.assertEqual(self.reads(root), (False, True))
+            for writable in (root / "bin/system-agent", root / "bin", root, root / "manifest.json", seal):
+                inode = writable.lstat().st_ino
+                with patch.object(package, "unwritable", side_effect=lambda status: status.st_ino != inode):
+                    self.assertEqual(self.reads(root), (False, True), writable)
+
+    def test_a_package_on_a_writable_file_system_is_read_except_by_the_image_build(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(package, "unwritable", return_value=True):
+            root, _ = self.package(directory)
+            with patch.object(package, "read_only", return_value=False):
+                self.assertEqual(self.reads(root), (False, True))
+                self.assertEqual(self.reads(root, mounted_read_only=False), (True, False))
+            # The directory of this test is writable, and the real check says so.
+            self.assertFalse(package.read_only(root))
+
+    def test_only_a_file_of_root_that_others_cannot_write_counts(self):
+        status = lambda uid, mode: os.stat_result((mode, 1, 1, 1, uid, 0, 1, 0, 0, 0))
+        with patch.object(os, "geteuid", return_value=10001):
+            self.assertTrue(package.unwritable(status(0, 0o100644)))
+            self.assertFalse(package.unwritable(status(0, 0o100664)))
+            self.assertFalse(package.unwritable(status(0, 0o100646)))
+            self.assertFalse(package.unwritable(status(10001, 0o100644)))
+        with patch.object(os, "geteuid", return_value=0):
+            self.assertFalse(package.unwritable(status(0, 0o100644)))
+
+    def test_a_changed_sealed_file_is_read_again(self):
+        with tempfile.TemporaryDirectory() as directory, self.image():
+            root, _ = self.package(directory)
+            package._DIGESTS.clear()
+            self.assertTrue(package.adopt_seal(root))
+            (root / "bin/system-agent").write_bytes(b"another executable")
+            self.assertEqual(package.digest(root / "bin/system-agent"), hashlib.sha256(b"another executable").hexdigest())
+
+    def test_a_file_the_manifest_does_not_list_is_still_read(self):
+        with tempfile.TemporaryDirectory() as directory, self.image():
+            root, _ = self.package(directory)
+            (root / "bin/extra").write_bytes(b"unlisted")
+            package._DIGESTS.clear()
+            self.assertTrue(package.adopt_seal(root))
+            self.assertEqual(package.inventory(root)["bin/extra"], hashlib.sha256(b"unlisted").hexdigest())
+            self.assertNotEqual(package.inventory(root), package.read_json(root / "manifest.json")["files"])
+
+    def test_a_manifest_never_supplies_its_own_hash_and_a_malformed_one_is_not_a_seal(self):
+        with tempfile.TemporaryDirectory() as directory, self.image():
+            root, seal = self.package(directory)
+            for manifest in ({"files": {"bin/system-agent": "1" * 64, "manifest.json": "0" * 64}},
+                             {"files": {"../outside": "0" * 64}}, {"files": {"bin/system-agent": "short"}},
+                             {"files": {"bin/missing": "0" * 64}}, {"files": []}, {"files": {}}, {}, []):
+                (root / "manifest.json").write_text(package.json.dumps(manifest))
+                real = hashlib.sha256((root / "manifest.json").read_bytes()).hexdigest()
+                seal.write_text(real + "\n")
+                package._DIGESTS.clear()
+                self.assertFalse(package.adopt_seal(root), manifest)
+                self.assertEqual(package.digest(root / "manifest.json"), real)
+            (root / "manifest.json").write_text("not json")
+            seal.write_text(hashlib.sha256(b"not json").hexdigest())
+            self.assertFalse(package.adopt_seal(root))
+
+
+class LauncherStopRequestTests(unittest.TestCase):
+    def test_a_stop_request_during_launch_ends_the_launcher_at_the_next_step(self):
+        import signal
+        previous = signal.getsignal(signal.SIGTERM)
+        try:
+            stop = package.StopRequest()
+            stop.exit_if_requested()
+            os.kill(os.getpid(), signal.SIGTERM)
+            with self.assertRaises(SystemExit) as stopped:
+                stop.exit_if_requested()
+            self.assertEqual(stopped.exception.code, 143)
+            # A request recorded before the launch began (first lines of the script).
+            with patch.object(package, "_EARLY_STOP", [True]), self.assertRaises(SystemExit):
+                package.StopRequest().exit_if_requested()
+        finally:
+            signal.signal(signal.SIGTERM, previous)
 
 
 class VertexExecutionIdentityTests(unittest.TestCase):
