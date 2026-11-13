@@ -102,6 +102,20 @@ try {
 
   await mount();
   await expectActivity(true, activeLabel);
+  // The title link reads as part of its row: the row's text size, on the status label's baseline.
+  const typeset = await reference().evaluate(row => [row.querySelector('a'), row.querySelector('[data-thread-activity="chief"] span:last-child')].map(node => {
+    const marker = document.createElement('span');
+    marker.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline';
+    node.appendChild(marker);
+    const baseline = marker.getBoundingClientRect().top;
+    marker.remove();
+    const style = getComputedStyle(node);
+    return { fontSize: style.fontSize, lineHeight: style.lineHeight, baseline, decoration: style.textDecorationLine };
+  }));
+  const [link, statusLabel] = typeset;
+  assert.deepEqual([link.fontSize, link.lineHeight], [statusLabel.fontSize, statusLabel.lineHeight], `The link uses its row's text size: ${JSON.stringify(typeset)}`);
+  assert.equal(link.baseline, statusLabel.baseline, `The link sits on the status label's baseline: ${JSON.stringify(typeset)}`);
+  assert.equal(link.decoration, 'underline', 'The link still looks like a link');
   await chiefIdle();
   noChildTransport();
   await evidence(page, 'chief-active.png');
