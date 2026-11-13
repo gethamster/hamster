@@ -4,7 +4,7 @@
 //! A worker and every later receipt deliver whatever is still pending.
 use anyhow::ensure;
 use serde_json::Value;
-use std::{future::Future, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, future::Future, path::PathBuf, sync::Arc};
 
 /// What happens to an entry once it is delivered.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,19 +37,6 @@ impl Outbox {
             dir,
             settled,
             delivery: tokio::sync::Mutex::new(()),
-        }
-    }
-
-    /// The outbox at `dir`: `previous` when it is that outbox, so that a reload never
-    /// gives one directory two deliverers, else `dir` opened.
-    pub fn reopen(
-        previous: Option<&Arc<Self>>,
-        dir: PathBuf,
-        settled: Settled,
-    ) -> anyhow::Result<Arc<Self>> {
-        match previous {
-            Some(outbox) if outbox.dir == dir => Ok(outbox.clone()),
-            _ => Ok(Arc::new(Self::open(dir, settled)?)),
         }
     }
 
@@ -122,6 +109,32 @@ impl Outbox {
             std::fs::File::open(&self.dir)?.sync_all()?;
         }
         failed.map_or(Ok(()), Err)
+    }
+}
+
+/// The broker's outboxes: one instance per directory for the life of the process, so
+/// one `delivery` lock serialises every writer and deliverer of a directory, whichever
+/// tenant or table reaches it.
+#[derive(Default)]
+pub(crate) struct Outboxes(std::sync::Mutex<HashMap<PathBuf, Arc<Outbox>>>);
+
+impl Outboxes {
+    /// The outbox at `dir`, opened the first time the broker uses that directory.
+    pub fn get(&self, dir: &std::path::Path, settled: Settled) -> anyhow::Result<Arc<Outbox>> {
+        let mut open = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(outbox) = open.get(dir) {
+            ensure!(
+                outbox.settled == settled,
+                "one outbox directory holds two kinds of receipts"
+            );
+            return Ok(outbox.clone());
+        }
+        let outbox = Arc::new(Outbox::open(dir.to_path_buf(), settled)?);
+        open.insert(dir.to_path_buf(), outbox.clone());
+        Ok(outbox)
     }
 }
 

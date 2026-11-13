@@ -8,42 +8,31 @@ use crate::{
     authority::{Refused, Unavailable},
     config::Tenant,
     contract::Completion,
-    outbox::{Outbox, Settled},
+    outbox::Outbox,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::path::{Path, PathBuf};
 use system_service_lifecycle::wait::{Call, Failed, Reach, Wait, ride_through};
 
 const PATH: &str = "/internal/models/complete";
 
-/// The tenant's completion outbox: a directory of its own under
+/// The directory of the tenant's completion outbox: one of its own under
 /// `MODEL_BROKER_OUTBOX_DIR`, else beside the tenant's billing receipts. A tenant with
-/// neither has no outbox, and its receipts are sent again in memory. `previous` is the
-/// outbox the tenant had before a reload, kept when the directory is the same.
-pub(crate) fn open(
-    tenant_id: &str,
-    billing: Option<&Path>,
-    previous: Option<&Arc<Outbox>>,
-) -> anyhow::Result<Option<Arc<Outbox>>> {
-    let directory = match std::env::var_os("MODEL_BROKER_OUTBOX_DIR") {
+/// neither has no outbox, and its receipts are sent again in memory.
+pub(crate) fn directory(tenant_id: &str, billing: Option<&Path>) -> Option<PathBuf> {
+    match std::env::var_os("MODEL_BROKER_OUTBOX_DIR") {
         Some(root) => {
             Some(PathBuf::from(root).join(format!("{:x}", Sha256::digest(tenant_id.as_bytes()))))
         }
         None => billing.map(|billing| billing.join("completions")),
-    };
-    directory
-        .map(|directory| Outbox::reopen(previous, directory, Settled::Remove))
-        .transpose()
+    }
 }
 
 /// Delivers receipts a Studio restart or a broker restart left pending.
-pub(crate) async fn deliver_pending(tenant: Arc<Tenant>) {
+pub(crate) async fn deliver_pending(tenant: &Tenant) {
     if let Some(outbox) = &tenant.completions
-        && flush(&tenant, outbox).await.is_err()
+        && flush(tenant, outbox).await.is_err()
     {
         tracing::warn!("Model completion receipt delivery requires retry");
     }
@@ -118,7 +107,11 @@ async fn deliver(tenant: &Tenant, entry: &Value) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contract::{LeaseBinding, Outcome};
+    use crate::{
+        contract::{LeaseBinding, Outcome},
+        outbox::Settled,
+    };
+    use std::sync::Arc;
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{header, method, path},
@@ -136,8 +129,7 @@ mod tests {
                 token: zeroize::Zeroizing::new("authority-only".to_owned()),
             },
             connections: Vec::new(),
-            capacity: Arc::new(tokio::sync::Semaphore::new(4)),
-            rate: Default::default(),
+            limits: Default::default(),
         }
     }
 

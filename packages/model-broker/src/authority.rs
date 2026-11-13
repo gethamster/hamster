@@ -27,13 +27,16 @@ impl std::fmt::Display for Refused {
 }
 impl std::error::Error for Refused {}
 
-pub(crate) struct Authority {
-    pub client: reqwest::Client,
-    pub base: String,
-    pub token: Zeroizing<String>,
+/// What a configuration says about one authority: its endpoint, its trust bundle and its
+/// credential, each checked. Building one opens nothing.
+#[derive(PartialEq)]
+pub(crate) struct Binding {
+    base: String,
+    ca_pem: String,
+    token: Zeroizing<String>,
 }
-impl Authority {
-    pub fn new(base: &str, ca: &str, token: Zeroizing<String>) -> anyhow::Result<Self> {
+impl Binding {
+    pub fn new(base: &str, ca: &str, token: &str) -> anyhow::Result<Self> {
         let url = url::Url::parse(base)?;
         ensure!(
             url.scheme() == "https"
@@ -50,22 +53,39 @@ impl Authority {
             (32..=256).contains(&token.len()) && token.bytes().all(|c| c.is_ascii_graphic()),
             "invalid authority credential"
         );
-        let roots = reqwest::Certificate::from_pem_bundle(ca.as_bytes())?;
-        ensure!(!roots.is_empty(), "empty Studio trust bundle");
+        ensure!(
+            !reqwest::Certificate::from_pem_bundle(ca.as_bytes())?.is_empty(),
+            "empty Studio trust bundle"
+        );
+        Ok(Self {
+            base: base.trim_end_matches('/').to_owned(),
+            ca_pem: ca.to_owned(),
+            token,
+        })
+    }
+}
+
+pub(crate) struct Authority {
+    pub client: reqwest::Client,
+    pub base: String,
+    pub token: Zeroizing<String>,
+}
+impl Authority {
+    /// A client that trusts only the binding's bundle.
+    pub fn new(binding: &Binding) -> anyhow::Result<Self> {
         let mut builder = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(5))
             .connect_timeout(Duration::from_secs(3))
             .tls_built_in_root_certs(false);
-        for root in roots {
+        for root in reqwest::Certificate::from_pem_bundle(binding.ca_pem.as_bytes())? {
             builder = builder.add_root_certificate(root);
         }
-        let client = builder.build()?;
         Ok(Self {
-            client,
-            base: base.trim_end_matches('/').to_owned(),
-            token,
+            client: builder.build()?,
+            base: binding.base.clone(),
+            token: binding.token.clone(),
         })
     }
     pub async fn post<T: Serialize, R: DeserializeOwned>(

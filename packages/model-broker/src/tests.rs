@@ -49,15 +49,15 @@ use wiremock::{
     matchers::{header, method, path},
 };
 
-struct Fixture {
-    broker: Broker,
-    studio: MockServer,
+pub(crate) struct Fixture {
+    pub(crate) broker: Broker,
+    pub(crate) studio: MockServer,
     upstream: MockServer,
     call: Uuid,
     connection: Uuid,
 }
 impl Fixture {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let studio = MockServer::start().await;
         let upstream = MockServer::start().await;
         let connection = Uuid::new_v4();
@@ -81,17 +81,19 @@ impl Fixture {
                 source: Arc::new(super::config::CredentialSource::Fixed),
                 endpoint: format!("{}/v1/responses", upstream.uri()),
             }],
-            capacity: Arc::new(tokio::sync::Semaphore::new(4)),
-            rate: Default::default(),
+            limits: Default::default(),
         };
         Self {
             broker: Broker {
                 telemetry: Default::default(),
-                candidate: Default::default(),
-                table: Arc::new(std::sync::RwLock::new(Arc::new(super::config::Table {
-                    sha256: String::new(),
-                    tenants: vec![Arc::new(tenant)],
+                state: Arc::new(std::sync::RwLock::new(Arc::new(super::reload::State {
+                    table: Arc::new(super::config::Table {
+                        tenants: vec![Arc::new(tenant)],
+                        ..Default::default()
+                    }),
+                    candidate: super::reload::Candidate::Absent,
                 }))),
+                runtime: Default::default(),
                 client: reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
                     .build()
@@ -103,10 +105,10 @@ impl Fixture {
             connection,
         }
     }
-    fn lease(&self) -> serde_json::Value {
+    pub(crate) fn lease(&self) -> serde_json::Value {
         json!({"tenant_id":"one","call_id":self.call,"lease_id":Uuid::new_v4(),"organization_id":Uuid::new_v4(),"actor_id":Uuid::new_v4(),"conversation_id":Uuid::new_v4(),"session_id":"session","invocation_id":null,"provider":"openai.responses","model_id":"gpt-test","connection_id":self.connection,"connection_revision":1,"budget_kind":"bounded_calls","deadline_unix_ms":super::proxy::now_ms()+60_000,"max_input_bytes":1024,"max_output_bytes":4096,"max_output_tokens":12})
     }
-    async fn claim(&self, lease: serde_json::Value) {
+    pub(crate) async fn claim(&self, lease: serde_json::Value) {
         Mock::given(method("POST"))
             .and(path("/internal/models/claim"))
             .and(header("authorization", "Bearer authority-only"))
@@ -115,7 +117,7 @@ impl Fixture {
             .mount(&self.studio)
             .await;
     }
-    async fn completion(&self) {
+    pub(crate) async fn completion(&self) {
         Mock::given(path("/internal/models/complete"))
             .and(header("authorization", "Bearer authority-only"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"settled":true})))
@@ -129,14 +131,14 @@ impl Fixture {
             .mount(&self.upstream)
             .await;
     }
-    fn request(&self) -> Request<Body> {
+    pub(crate) fn request(&self) -> Request<Body> {
         request_as("one")
     }
     /// The settlement the broker posted for this fixture's call. A relayed body settles in
     /// the relay's own task after the body ends, so this waits for that request. A test
     /// must not end before it: wiremock pools its servers, so a settlement still in
     /// flight would land on a later test's server and show up as a stray request there.
-    async fn receipt(&self) -> serde_json::Value {
+    pub(crate) async fn receipt(&self) -> serde_json::Value {
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
                 if let Some(request) = self
@@ -159,8 +161,9 @@ impl Fixture {
 }
 
 /// The only tenant of a fixture's broker, to change before the broker serves a request.
-fn only_tenant(broker: &mut Broker) -> &mut super::config::Tenant {
-    let table = Arc::get_mut(&mut broker.table).unwrap().get_mut().unwrap();
+pub(crate) fn only_tenant(broker: &mut Broker) -> &mut super::config::Tenant {
+    let state = Arc::get_mut(&mut broker.state).unwrap().get_mut().unwrap();
+    let table = &mut Arc::get_mut(state).unwrap().table;
     Arc::get_mut(&mut Arc::get_mut(table).unwrap().tenants[0]).unwrap()
 }
 
@@ -168,9 +171,9 @@ fn only_tenant(broker: &mut Broker) -> &mut super::config::Tenant {
 /// below the ephemeral range, which no test server bound to port 0 is ever given. Binding
 /// and dropping a listener instead frees an ephemeral port that a server another test
 /// starts meanwhile can take, and the request meant to be refused reaches that test.
-const REFUSED: &str = "127.0.0.1:1";
+pub(crate) const REFUSED: &str = "127.0.0.1:1";
 use sha2::Digest;
-const TERMINAL: &str = "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}}\n\n";
+pub(crate) const TERMINAL: &str = "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}}\n\n";
 
 #[tokio::test]
 async fn real_http_flow_claims_once_strips_credentials_and_settles_verified_usage() {
@@ -700,7 +703,7 @@ async fn terminal_without_valid_usage_keeps_the_reservation_unknown() {
     assert!(receipt["output_tokens"].is_null());
 }
 
-const TEST_CA: &str = r#"-----BEGIN CERTIFICATE-----
+pub(crate) const TEST_CA: &str = r#"-----BEGIN CERTIFICATE-----
 MIICtDCCAZwCCQDq6fVF6hkE7DANBgkqhkiG9w0BAQsFADAcMRowGAYDVQQDDBFN
 b2RlbEJyb2tlclRlc3RDQTAeFw0yNjEwMjgxNDU0MDBaFw0zNjEwMjUxNDU0MDBa
 MBwxGjAYBgNVBAMMEU1vZGVsQnJva2VyVGVzdENBMIIBIjANBgkqhkiG9w0BAQEF
@@ -719,19 +722,30 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
 -----END CERTIFICATE-----
 "#;
 
-fn config_value(authority: &std::path::Path) -> serde_json::Value {
+pub(crate) fn config_value(authority: &std::path::Path) -> serde_json::Value {
     json!({"google_subject":"103490330938874148670","google_email":"platform-models@project.iam.gserviceaccount.com","tenants":[{"tenant_id":"one","ingress_token_sha256":hex::encode(sha2::Sha256::digest("a".repeat(64).as_bytes())),"studio_url":"https://studio.test/","studio_ca_pem":TEST_CA,"studio_authority_file":authority,"connections":[{"id":Uuid::new_v4(),"revision":1,"verified":true,"models":["gpt-test"],"federation":{"tenant":"one","owner":{"kind":"platform"},"google_subject":"103490330938874148670","google_email":"platform-models@project.iam.gserviceaccount.com","provider":{"kind":"openai","identity_provider_id":"idp_test","service_account_id":"sa_test"}}}]}]})
+}
+/// Validates `value` against the authority files it names, read as the broker reads them.
+fn validate(value: serde_json::Value) -> anyhow::Result<Vec<super::config::Binding>> {
+    let config: Config = serde_json::from_value(value).unwrap();
+    let authorities = config
+        .authority_files()
+        .into_iter()
+        .map(|file| {
+            let read = super::config::private_file(file, 256).map_err(|error| error.to_string());
+            (file.to_path_buf(), read)
+        })
+        .collect();
+    config.validate(&authorities)
 }
 #[test]
 fn enrollment_is_operator_bound_and_authority_credentials_are_separate() {
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), "b".repeat(64)).unwrap();
     let valid = config_value(file.path());
-    let config: Config = serde_json::from_value(valid.clone()).unwrap();
-    assert_eq!(config.build(&[]).unwrap().len(), 1);
+    assert_eq!(validate(valid.clone()).unwrap().len(), 1);
     std::fs::write(file.path(), "a".repeat(64)).unwrap();
-    let config: Config = serde_json::from_value(valid.clone()).unwrap();
-    assert!(config.build(&[]).is_err());
+    assert!(validate(valid.clone()).is_err());
     std::fs::write(file.path(), "b".repeat(64)).unwrap();
     for patch in [
         json!({"revision":0}),
@@ -743,12 +757,7 @@ fn enrollment_is_operator_bound_and_authority_credentials_are_separate() {
             .as_object_mut()
             .unwrap()
             .extend(patch.as_object().unwrap().clone());
-        assert!(
-            serde_json::from_value::<Config>(value)
-                .unwrap()
-                .build(&[])
-                .is_err()
-        );
+        assert!(validate(value).is_err());
     }
     let file2 = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file2.path(), "c".repeat(64)).unwrap();
@@ -761,32 +770,7 @@ fn enrollment_is_operator_bound_and_authority_credentials_are_separate() {
     value["tenants"].as_array_mut().unwrap().push(two);
     // The first Studio authority equals the second tenant's ingress credential.
     std::fs::write(file.path(), "c".repeat(64)).unwrap();
-    assert!(
-        serde_json::from_value::<Config>(value)
-            .unwrap()
-            .build(&[])
-            .is_err()
-    );
-}
-
-/// Readiness says the process loaded a configuration and serves, not that any tenant is
-/// enrolled: an empty broker is ready and refuses every call.
-#[tokio::test]
-async fn a_broker_with_no_tenants_is_ready_and_refuses_every_call() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = write_config(directory.path(), &tenants_config(directory.path(), &[]));
-    let broker = Broker::load(&path).unwrap();
-    assert_eq!(readiness(&broker).await, ready(&digest(&path), None, None));
-    assert_eq!(
-        status(&broker, request_as("one")).await,
-        StatusCode::UNAUTHORIZED
-    );
-    let response = broker
-        .router()
-        .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    assert!(validate(value).is_err());
 }
 
 #[test]
@@ -796,7 +780,7 @@ fn private_configuration_rejects_symlinks_shared_files_and_oversize_reads() {
     let file = directory.path().join("config.json");
     std::fs::write(&file, "{}").unwrap();
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(super::config::read(&file).is_err());
+    assert!(Broker::load(&file).is_err());
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(super::config::private_file(&file, 1).is_err());
     let link = directory.path().join("symlink");
@@ -1153,10 +1137,18 @@ async fn local_dashboard_records_only_verified_platform_usage() {
         let url = url::Url::parse(&config.url).unwrap();
         assert!(matches!(url.host_str(), Some("localhost" | "127.0.0.1")));
         let outbox = config.outbox_dir.clone();
+        let authorities: super::config::Authorities = [(
+            config.authority_file.clone(),
+            super::config::private_file(&config.authority_file, 256).map_err(|e| e.to_string()),
+        )]
+        .into();
+        let binding = config.validate(&authorities).unwrap();
         let tenant = only_tenant(&mut f.broker);
         tenant.id = resource.clone();
         tenant.connections[0].platform_funded = platform_funded;
-        tenant.billing = Some(config.build(None).unwrap());
+        tenant.billing = Some(
+            super::billing::Billing::start(&binding, &super::outbox::Outboxes::default()).unwrap(),
+        );
         let mut lease = f.lease();
         lease["tenant_id"] = json!(resource);
         f.claim(lease).await;
@@ -1352,7 +1344,7 @@ async fn selected_anthropic_key_uses_api_key_header() {
 }
 
 /// The tenant model ingress credential of tenant `id` in these configurations.
-fn ingress(id: &str) -> String {
+pub(crate) fn ingress(id: &str) -> String {
     match id {
         "one" => "a",
         "two" => "c",
@@ -1362,7 +1354,7 @@ fn ingress(id: &str) -> String {
 }
 
 /// Writes `bytes` as the private file `path`, replacing it whole.
-fn write_private(path: &std::path::Path, bytes: &[u8]) {
+pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8]) {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
     let temporary = path.with_extension("tmp");
     std::fs::OpenOptions::new()
@@ -1375,559 +1367,21 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) {
         .unwrap();
     std::fs::rename(temporary, path).unwrap();
 }
-
-/// A configuration of `tenants`, each with its own authority file in `directory`. Each
-/// tenant's Studio is a closed local port: a request its binding admits gets 503, and
-/// nothing leaves this host.
-fn tenants_config(directory: &std::path::Path, tenants: &[&str]) -> serde_json::Value {
-    let mut config = config_value(std::path::Path::new("/unused"));
-    let template = config["tenants"][0].take();
-    config["tenants"] = tenants
-        .iter()
-        .map(|id| {
-            let authority = directory.join(format!("{id}.authority"));
-            write_private(
-                &authority,
-                format!("{id}-studio-authority-{}", "x".repeat(32)).as_bytes(),
-            );
-            let mut tenant = template.clone();
-            tenant["tenant_id"] = json!(id);
-            tenant["ingress_token_sha256"] =
-                json!(hex::encode(sha2::Sha256::digest(ingress(id).as_bytes())));
-            tenant["studio_url"] = json!(format!("https://{REFUSED}/"));
-            tenant["studio_authority_file"] = json!(authority);
-            tenant["connections"][0]["federation"]["tenant"] = json!(id);
-            tenant
-        })
-        .collect();
-    config
-}
-
 /// Writes `config` as the broker's configuration file in `directory`.
-fn write_config(directory: &std::path::Path, config: &serde_json::Value) -> std::path::PathBuf {
+pub(crate) fn write_config(
+    directory: &std::path::Path,
+    config: &serde_json::Value,
+) -> std::path::PathBuf {
     let path = directory.join("config.json");
     write_private(&path, &serde_json::to_vec(config).unwrap());
     path
 }
-
-/// The SHA-256 of the file at `path`, in lowercase hex.
-fn digest(path: &std::path::Path) -> String {
-    hex::encode(sha2::Sha256::digest(std::fs::read(path).unwrap()))
-}
-
 /// A model call from tenant `id`, with a call permit.
-fn request_as(id: &str) -> Request<Body> {
+pub(crate) fn request_as(id: &str) -> Request<Body> {
     Request::post("/openai/v1/responses")
         .header("authorization", "Bearer opaque-permit")
         .header("x-model-service-authorization", format!("Bearer {}", ingress(id)))
         .header("content-type", "application/json")
         .body(Body::from(json!({"model":"gpt-test","input":"hello","stream":true,"max_output_tokens":12,"store":false}).to_string()))
         .unwrap()
-}
-
-async fn status(broker: &Broker, request: Request<Body>) -> StatusCode {
-    broker
-        .clone()
-        .router()
-        .oneshot(request)
-        .await
-        .unwrap()
-        .status()
-}
-
-async fn readiness(broker: &Broker) -> (StatusCode, serde_json::Value) {
-    let response = broker
-        .clone()
-        .router()
-        .oneshot(Request::get("/readyz").body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let body = to_bytes(response.into_body(), 1024).await.unwrap();
-    (status, serde_json::from_slice(&body).unwrap())
-}
-
-/// The readiness answer of a broker that loaded the file with digest `loaded`.
-fn ready(
-    loaded: &str,
-    candidate: Option<&str>,
-    accepted: Option<bool>,
-) -> (StatusCode, serde_json::Value) {
-    (
-        StatusCode::OK,
-        json!({"configuration_sha256": loaded, "candidate_sha256": candidate, "candidate_accepted": accepted}),
-    )
-}
-
-/// Gives every tenant of `config` billing, so the tenant has a billing and a completion
-/// outbox in `directory`, each with a receipt worker once the tenant is loaded.
-fn with_billing(directory: &std::path::Path, config: &mut serde_json::Value) {
-    for tenant in config["tenants"].as_array_mut().unwrap() {
-        let id = tenant["tenant_id"].as_str().unwrap().to_owned();
-        let authority = directory.join(format!("{id}.billing"));
-        write_private(
-            &authority,
-            format!("{id}-billing-authority-{}", "y".repeat(32)).as_bytes(),
-        );
-        tenant["billing"] = json!({"url":format!("https://{REFUSED}/"),"ca_pem":TEST_CA,"authority_file":authority,"outbox_dir":directory.join(format!("{id}-billing"))});
-    }
-}
-
-fn alive_tasks() -> usize {
-    tokio::runtime::Handle::current()
-        .metrics()
-        .num_alive_tasks()
-}
-
-const DELTA: &str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n";
-
-/// Admits a call from the fixture's tenant "one", loads a file of `tenants` while the
-/// call's response streams, then lets the provider finish. The call streams to its end
-/// and settles with the binding it was admitted with: the fixture's Studio, which the
-/// file does not name.
-async fn reload_during_a_call(tenants: &[&str]) -> (Fixture, tempfile::TempDir) {
-    let mut f = Fixture::new().await;
-    f.claim(f.lease()).await;
-    f.completion().await;
-    let release = Arc::new(tokio::sync::Notify::new());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let held = release.clone();
-    let app = axum::Router::new().route(
-        "/v1/responses",
-        axum::routing::post(move || {
-            let held = held.clone();
-            async move {
-                let stream = async_stream::stream! {
-                    yield Ok::<_, std::io::Error>(bytes::Bytes::from_static(DELTA.as_bytes()));
-                    held.notified().await;
-                    yield Ok(bytes::Bytes::from_static(TERMINAL.as_bytes()));
-                };
-                (
-                    [("content-type", "text/event-stream")],
-                    Body::from_stream(stream),
-                )
-            }
-        }),
-    );
-    let provider = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    only_tenant(&mut f.broker).connections[0].endpoint = format!("http://{address}/v1/responses");
-    let response = f
-        .broker
-        .clone()
-        .router()
-        .oneshot(f.request())
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let directory = tempfile::tempdir().unwrap();
-    let path = write_config(directory.path(), &tenants_config(directory.path(), tenants));
-    f.broker.reload(&path, &mut String::new());
-    release.notify_one();
-    assert_eq!(
-        to_bytes(response.into_body(), 8192).await.unwrap(),
-        format!("{DELTA}{TERMINAL}")
-    );
-    assert_eq!(f.receipt().await["outcome"], "completed");
-    provider.abort();
-    (f, directory)
-}
-
-async fn claims(f: &Fixture) -> usize {
-    f.studio
-        .received_requests()
-        .await
-        .unwrap()
-        .iter()
-        .filter(|r| r.url.path() == "/internal/models/claim")
-        .count()
-}
-
-#[tokio::test]
-async fn a_changed_valid_file_is_loaded_without_a_restart_and_spares_the_call_in_progress() {
-    let (f, _directory) = reload_during_a_call(&["one", "two"]).await;
-    // The new table admits both tenants, each with its new binding: a Studio that refuses
-    // the connection.
-    assert_eq!(
-        status(&f.broker, request_as("one")).await,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    assert_eq!(
-        status(&f.broker, request_as("two")).await,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    assert_eq!(claims(&f).await, 1);
-}
-
-#[tokio::test]
-async fn a_removed_tenant_finishes_its_call_in_progress_and_is_unknown_after() {
-    let (f, _directory) = reload_during_a_call(&["two"]).await;
-    assert_eq!(
-        status(&f.broker, request_as("one")).await,
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        status(&f.broker, request_as("two")).await,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    assert_eq!(claims(&f).await, 1);
-}
-
-/// Collects what the broker logs on this thread while it lives.
-struct Logs {
-    written: Arc<std::sync::Mutex<Vec<u8>>>,
-    _guard: tracing::subscriber::DefaultGuard,
-}
-struct LogWriter(Arc<std::sync::Mutex<Vec<u8>>>);
-impl std::io::Write for LogWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-impl Logs {
-    fn capture() -> Self {
-        let written = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let writer = written.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::INFO)
-            .with_writer(move || LogWriter(writer.clone()))
-            .finish();
-        Self {
-            written,
-            _guard: tracing::subscriber::set_default(subscriber),
-        }
-    }
-    fn lines(&self, message: &str) -> Vec<String> {
-        String::from_utf8(self.written.lock().unwrap().clone())
-            .unwrap()
-            .lines()
-            .filter(|line| line.contains(message))
-            .map(str::to_owned)
-            .collect()
-    }
-}
-
-#[tokio::test]
-async fn a_rejected_file_keeps_the_running_table_and_is_logged_once_per_file() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = write_config(
-        directory.path(),
-        &tenants_config(directory.path(), &["one"]),
-    );
-    let loaded = digest(&path);
-    let broker = Broker::load(&path).unwrap();
-    let mut seen = loaded.clone();
-    let logs = Logs::capture();
-    // The file adds tenant "two" but names tenant "one" twice: the whole file is refused.
-    let mut config = tenants_config(directory.path(), &["one", "two"]);
-    let one = config["tenants"][0].clone();
-    config["tenants"].as_array_mut().unwrap().push(one);
-    write_config(directory.path(), &config);
-    let duplicate = digest(&path);
-    for _ in 0..3 {
-        broker.reload(&path, &mut seen);
-    }
-    assert_eq!(readiness(&broker).await, ready(&loaded, None, None));
-    assert_eq!(
-        status(&broker, request_as("one")).await,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    assert_eq!(
-        status(&broker, request_as("two")).await,
-        StatusCode::UNAUTHORIZED
-    );
-    // Another rejected file is logged once more.
-    write_private(&path, b"{\"tenants\":");
-    let truncated = digest(&path);
-    for _ in 0..3 {
-        broker.reload(&path, &mut seen);
-    }
-    let rejected = logs.lines("configuration_rejected");
-    assert_eq!(rejected.len(), 2, "{rejected:#?}");
-    assert!(rejected[0].contains(&duplicate) && rejected[0].contains("duplicate tenant"));
-    assert!(rejected[1].contains(&truncated) && rejected[1].contains("line 1 column 11"));
-    // A valid file is loaded and logged with its digest and its tenant count.
-    write_config(
-        directory.path(),
-        &tenants_config(directory.path(), &["one", "two"]),
-    );
-    broker.reload(&path, &mut seen);
-    let installed = logs.lines("configuration_loaded");
-    assert_eq!(installed.len(), 1, "{installed:#?}");
-    assert!(installed[0].contains(&digest(&path)) && installed[0].contains("tenants=2"));
-    let all = logs.lines("");
-    assert!(
-        all.iter()
-            .all(|line| !line.contains("studio-authority") && !line.contains(&ingress("one"))),
-        "{all:#?}"
-    );
-}
-
-#[tokio::test]
-async fn a_tenant_kept_by_a_reload_keeps_its_rate_window() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = write_config(
-        directory.path(),
-        &tenants_config(directory.path(), &["one"]),
-    );
-    let broker = Broker::load(&path).unwrap();
-    let mut seen = digest(&path);
-    // A request without a call permit uses the rate window and is refused before Studio.
-    for _ in 0..60 {
-        let mut request = request_as("one");
-        request.headers_mut().remove("authorization");
-        assert_eq!(status(&broker, request).await, StatusCode::UNAUTHORIZED);
-    }
-    write_config(
-        directory.path(),
-        &tenants_config(directory.path(), &["one", "two"]),
-    );
-    broker.reload(&path, &mut seen);
-    assert_eq!(broker.table().sha256, digest(&path));
-    assert_eq!(
-        status(&broker, request_as("one")).await,
-        StatusCode::TOO_MANY_REQUESTS
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn readiness_reports_the_file_loaded_at_start_and_by_a_reload() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = write_config(
-        directory.path(),
-        &tenants_config(directory.path(), &["one"]),
-    );
-    let broker = Broker::load(&path).unwrap();
-    broker.watch(path.clone());
-    assert_eq!(readiness(&broker).await, ready(&digest(&path), None, None));
-    write_config(
-        directory.path(),
-        &tenants_config(directory.path(), &["one", "two"]),
-    );
-    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
-    assert_eq!(readiness(&broker).await, ready(&digest(&path), None, None));
-    // A file with no tenants is valid: it is loaded and the broker stays ready.
-    write_config(directory.path(), &tenants_config(directory.path(), &[]));
-    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-    assert_eq!(readiness(&broker).await, ready(&digest(&path), None, None));
-    // The same tick judges a candidate beside the configuration file.
-    let candidate = directory.path().join("candidate.json");
-    write_private(
-        &candidate,
-        &serde_json::to_vec(&tenants_config(directory.path(), &["two"])).unwrap(),
-    );
-    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-    assert_eq!(
-        readiness(&broker).await,
-        ready(&digest(&path), Some(&digest(&candidate)), Some(true))
-    );
-}
-
-/// Receipt workers deliver the outboxes of the table that holds their tenant. A reload
-/// ends them: a removed tenant's for good, a kept tenant's in favour of the new table's.
-#[tokio::test(start_paused = true)]
-async fn a_reload_ends_the_receipt_workers_of_the_table_it_replaces() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut config = tenants_config(directory.path(), &["one", "two"]);
-    with_billing(directory.path(), &mut config);
-    let idle = alive_tasks();
-    let path = write_config(directory.path(), &config);
-    let broker = Broker::load(&path).unwrap();
-    // A completion and a billing worker for each tenant.
-    assert_eq!(alive_tasks(), idle + 4);
-    config["tenants"].as_array_mut().unwrap().remove(0);
-    write_config(directory.path(), &config);
-    broker.reload(&path, &mut String::new());
-    assert_eq!(broker.table().sha256, digest(&path));
-    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
-    assert_eq!(alive_tasks(), idle + 2);
-}
-
-#[tokio::test]
-async fn a_file_rewritten_while_it_is_read_loads_whole_or_not_at_all() {
-    use std::io::Write;
-    let directory = tempfile::tempdir().unwrap();
-    let path = write_config(
-        directory.path(),
-        &tenants_config(directory.path(), &["one"]),
-    );
-    let old = std::fs::read(&path).unwrap();
-    let new = serde_json::to_vec(&tenants_config(directory.path(), &["one", "two"])).unwrap();
-    let broker = Broker::load(&path).unwrap();
-    let mut seen = digest(&path);
-    let tables = [
-        (hex::encode(sha2::Sha256::digest(&old)), vec!["one"]),
-        (hex::encode(sha2::Sha256::digest(&new)), vec!["one", "two"]),
-    ];
-    let loaded = |broker: &Broker| {
-        let table = broker.table();
-        let ids: Vec<_> = table.tenants.iter().map(|t| t.id.as_str()).collect();
-        tables
-            .iter()
-            .position(|(sha256, tenants)| *sha256 == table.sha256 && *tenants == ids)
-            .expect("the loaded table is one whole file")
-    };
-    // A file cut off halfway is refused.
-    write_private(&path, &new[..new.len() / 2]);
-    broker.reload(&path, &mut seen);
-    assert_eq!(loaded(&broker), 0);
-    // A writer rewrites the file in place, in two parts, while the broker reads it.
-    let writer = std::thread::spawn({
-        let path = path.clone();
-        let (old, new) = (old.clone(), new.clone());
-        move || {
-            for _ in 0..200 {
-                for bytes in [&old, &new] {
-                    let mut file = std::fs::OpenOptions::new()
-                        .write(true)
-                        .truncate(true)
-                        .open(&path)
-                        .unwrap();
-                    let (head, tail) = bytes.split_at(bytes.len() / 2);
-                    file.write_all(head).unwrap();
-                    std::thread::yield_now();
-                    file.write_all(tail).unwrap();
-                }
-            }
-        }
-    });
-    while !writer.is_finished() {
-        broker.reload(&path, &mut seen);
-        loaded(&broker);
-    }
-    writer.join().unwrap();
-    broker.reload(&path, &mut seen);
-    assert_eq!(loaded(&broker), 1);
-}
-
-#[tokio::test]
-async fn a_candidate_is_judged_without_being_served_and_loads_once_promoted() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = write_config(
-        directory.path(),
-        &tenants_config(directory.path(), &["one"]),
-    );
-    let loaded = digest(&path);
-    let broker = Broker::load(&path).unwrap();
-    let mut seen = loaded.clone();
-    let candidate = directory.path().join("candidate.json");
-    let mut config = tenants_config(directory.path(), &["one", "two"]);
-    with_billing(directory.path(), &mut config);
-    let bytes = serde_json::to_vec(&config).unwrap();
-    write_private(&candidate, &bytes);
-    let idle = alive_tasks();
-    broker.judge(&candidate);
-    assert_eq!(
-        readiness(&broker).await,
-        ready(&loaded, Some(&digest(&candidate)), Some(true))
-    );
-    // Accepted is not served: no receipt worker started, and its new tenant is unknown.
-    assert_eq!(alive_tasks(), idle);
-    assert_eq!(
-        status(&broker, request_as("two")).await,
-        StatusCode::UNAUTHORIZED
-    );
-    // Promotion writes the same bytes as the configuration file, which a reload loads.
-    write_private(&path, &bytes);
-    broker.reload(&path, &mut seen);
-    broker.judge(&candidate);
-    assert_eq!(
-        readiness(&broker).await,
-        ready(&digest(&candidate), Some(&digest(&candidate)), Some(true))
-    );
-    assert_eq!(
-        status(&broker, request_as("two")).await,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    std::fs::remove_file(&candidate).unwrap();
-    broker.judge(&candidate);
-    assert_eq!(readiness(&broker).await, ready(&digest(&path), None, None));
-}
-
-#[tokio::test]
-async fn a_refused_candidate_changes_nothing_and_is_logged_once() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = write_config(
-        directory.path(),
-        &tenants_config(directory.path(), &["one"]),
-    );
-    let loaded = digest(&path);
-    let broker = Broker::load(&path).unwrap();
-    let logs = Logs::capture();
-    // The candidate adds tenant "two" but names tenant "one" twice.
-    let candidate = directory.path().join("candidate.json");
-    let mut config = tenants_config(directory.path(), &["one", "two"]);
-    let one = config["tenants"][0].clone();
-    config["tenants"].as_array_mut().unwrap().push(one);
-    write_private(&candidate, &serde_json::to_vec(&config).unwrap());
-    let refused = digest(&candidate);
-    for _ in 0..3 {
-        broker.judge(&candidate);
-    }
-    assert_eq!(
-        readiness(&broker).await,
-        ready(&loaded, Some(&refused), Some(false))
-    );
-    assert_eq!(
-        status(&broker, request_as("one")).await,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    assert_eq!(
-        status(&broker, request_as("two")).await,
-        StatusCode::UNAUTHORIZED
-    );
-    let rejected = logs.lines("candidate_rejected");
-    assert_eq!(rejected.len(), 1, "{rejected:#?}");
-    assert!(rejected[0].contains(&refused) && rejected[0].contains("duplicate tenant"));
-    // A candidate that replaces it is judged again.
-    write_private(
-        &candidate,
-        &serde_json::to_vec(&tenants_config(directory.path(), &["one", "two"])).unwrap(),
-    );
-    broker.judge(&candidate);
-    assert_eq!(
-        readiness(&broker).await,
-        ready(&loaded, Some(&digest(&candidate)), Some(true))
-    );
-    assert_eq!(logs.lines("candidate_rejected").len(), 1);
-    let all = logs.lines("");
-    assert!(
-        all.iter()
-            .all(|line| !line.contains("studio-authority") && !line.contains(&ingress("one"))),
-        "{all:#?}"
-    );
-}
-
-#[tokio::test]
-async fn a_candidate_is_read_with_the_private_bounded_rules() {
-    use std::os::unix::fs::PermissionsExt;
-    let directory = tempfile::tempdir().unwrap();
-    let path = write_config(
-        directory.path(),
-        &tenants_config(directory.path(), &["one"]),
-    );
-    let loaded = digest(&path);
-    let broker = Broker::load(&path).unwrap();
-    let candidate = directory.path().join("candidate.json");
-    let bytes = serde_json::to_vec(&tenants_config(directory.path(), &["one", "two"])).unwrap();
-    write_private(&candidate, &bytes);
-    std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o644)).unwrap();
-    broker.judge(&candidate);
-    assert_eq!(readiness(&broker).await, ready(&loaded, None, Some(false)));
-    write_private(&candidate, &vec![b' '; 1024 * 1024 + 1]);
-    broker.judge(&candidate);
-    assert_eq!(readiness(&broker).await, ready(&loaded, None, Some(false)));
-    write_private(&candidate, &bytes);
-    broker.judge(&candidate);
-    assert_eq!(
-        readiness(&broker).await,
-        ready(&loaded, Some(&digest(&candidate)), Some(true))
-    );
 }

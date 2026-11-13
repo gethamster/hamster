@@ -1,5 +1,5 @@
 use crate::{
-    config::{self, Config, Table, Tenant},
+    config::{self, Tenant},
     contract::{ClaimRequest, Lease, Outcome},
     policy, stream,
 };
@@ -14,167 +14,26 @@ use axum::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    future::Future,
-    path::{Path as FilePath, PathBuf},
-    sync::{Arc, PoisonError, RwLock},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::{Arc, RwLock},
+    time::{SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
-/// How often the broker reads its configuration file again.
-const RELOAD: Duration = Duration::from_secs(5);
-
-/// Broker uses operator enrollment from its configuration file and Studio's durable
-/// single-use admission.
+/// Broker uses operator enrollment from its configuration file (see `reload.rs`) and
+/// Studio's durable single-use admission.
 #[derive(Clone)]
 pub struct Broker {
-    /// The loaded table. A reload swaps it whole; a request reads it once, at admission.
-    pub(crate) table: Arc<RwLock<Arc<Table>>>,
-    /// The verdict on the last candidate configuration judged.
-    pub(crate) candidate: Arc<RwLock<Candidate>>,
+    /// The loaded table and the candidate verdict, set together by the watcher. A request
+    /// reads the table once, at admission.
+    pub(crate) state: Arc<RwLock<Arc<crate::reload::State>>>,
+    /// What the broker keeps for its whole life: limits by tenant id, outboxes by directory.
+    pub(crate) runtime: Arc<crate::reload::Runtime>,
     pub(crate) client: reqwest::Client,
     pub(crate) telemetry: crate::telemetry::Telemetry,
 }
-/// What the broker last found in `candidate.json`, beside its configuration file.
-#[derive(Clone, Default, PartialEq)]
-pub(crate) enum Candidate {
-    #[default]
-    Absent,
-    /// The file breaks the private, bounded read rules, so it has no digest.
-    Unreadable(String),
-    Judged {
-        sha256: String,
-        accepted: bool,
-    },
-}
 impl Broker {
-    /// Loads the private configuration file at `path`. A file that fails validation
-    /// refuses start.
-    pub fn load(path: &FilePath) -> anyhow::Result<Self> {
-        let (sha256, raw) = config::read(path)?;
-        let tenants = Config::parse(&raw)?.build(&[])?;
-        let table = Arc::new(Table { sha256, tenants });
-        deliver_pending(&table);
-        Ok(Self {
-            table: Arc::new(RwLock::new(table)),
-            candidate: Default::default(),
-            client: config::client()?,
-            telemetry: crate::telemetry::Telemetry::from_env(),
-        })
-    }
-    /// Every 5 seconds for the life of the process, loads the configuration file at
-    /// `path` when it changed and judges `candidate.json` beside it.
-    pub fn watch(&self, path: PathBuf) {
-        let broker = self.clone();
-        let mut seen = broker.table().sha256.clone();
-        let candidate = path.with_file_name("candidate.json");
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(RELOAD).await;
-                broker.reload(&path, &mut seen);
-                broker.judge(&candidate);
-            }
-        });
-    }
-    /// Loads the configuration file at `path` when it is not `seen`, the last file read,
-    /// and passes the validation used at start: the table is swapped whole. A file that
-    /// fails keeps the running table and is logged once. A call in progress keeps the
-    /// tenant it was admitted with; a tenant that stays keeps its limits.
-    pub(crate) fn reload(&self, path: &FilePath, seen: &mut String) {
-        let (sha256, raw) = match config::read(path) {
-            Ok(read) => read,
-            // An unreadable file has no digest: its reason stands in for one in `seen`.
-            Err(error) => {
-                let reason = format!("{error:#}");
-                if *seen != reason {
-                    tracing::warn!(%reason, "configuration_rejected");
-                    *seen = reason;
-                }
-                return;
-            }
-        };
-        if *seen == sha256 {
-            return;
-        }
-        seen.clone_from(&sha256);
-        let current = self.table();
-        if current.sha256 == sha256 {
-            return;
-        }
-        match validate(&raw, &current) {
-            Ok(tenants) => {
-                let table = Arc::new(Table { sha256, tenants });
-                *self.table.write().unwrap_or_else(PoisonError::into_inner) = table.clone();
-                deliver_pending(&table);
-                tracing::info!(
-                    configuration_sha256 = %table.sha256,
-                    tenants = table.tenants.len(),
-                    "configuration_loaded"
-                );
-            }
-            Err(error) => tracing::warn!(
-                configuration_sha256 = %sha256,
-                reason = %format!("{error:#}"),
-                "configuration_rejected"
-            ),
-        }
-    }
-    /// Judges the candidate configuration at `path` when its digest is new: the same read
-    /// and validation as a reload, whose table is then dropped. A candidate is never
-    /// served and starts no worker. A refusal is logged once per candidate.
-    pub(crate) fn judge(&self, path: &FilePath) {
-        let verdict = match config::read(path) {
-            Err(error)
-                if error
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
-            {
-                Candidate::Absent
-            }
-            Err(error) => Candidate::Unreadable(format!("{error:#}")),
-            Ok((sha256, raw)) => {
-                if matches!(&*self.candidate(), Candidate::Judged { sha256: judged, .. } if *judged == sha256)
-                {
-                    return;
-                }
-                let accepted = match validate(&raw, &self.table()) {
-                    Ok(_) => true,
-                    Err(error) => {
-                        tracing::warn!(
-                            candidate_sha256 = %sha256,
-                            reason = %format!("{error:#}"),
-                            "candidate_rejected"
-                        );
-                        false
-                    }
-                };
-                Candidate::Judged { sha256, accepted }
-            }
-        };
-        let mut candidate = self
-            .candidate
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Candidate::Unreadable(reason) = &verdict
-            && *candidate != verdict
-        {
-            tracing::warn!(%reason, "candidate_rejected");
-        }
-        *candidate = verdict;
-    }
-    pub(crate) fn table(&self) -> Arc<Table> {
-        self.table
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-    fn candidate(&self) -> std::sync::RwLockReadGuard<'_, Candidate> {
-        self.candidate
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
     /// Fixed inference routes; unsupported provider capabilities have no handler.
     pub fn router(self) -> Router {
         Router::new()
@@ -189,49 +48,10 @@ impl Broker {
             .with_state(self)
     }
 }
-/// Starts the workers that deliver each tenant's pending receipts every 5 seconds. They
-/// end once a reload replaced `table`; the next table's workers take its outboxes over.
-fn deliver_pending(table: &Arc<Table>) {
-    for (index, tenant) in table.tenants.iter().enumerate() {
-        if tenant.completions.is_some() {
-            every_five_seconds(table, index, crate::completions::deliver_pending);
-        }
-        if tenant.billing.is_some() {
-            every_five_seconds(table, index, crate::billing::deliver_pending);
-        }
-    }
-}
-fn every_five_seconds<F, Fut>(table: &Arc<Table>, index: usize, work: F)
-where
-    F: Fn(Arc<Tenant>) -> Fut + Send + 'static,
-    Fut: Future<Output = ()> + Send + 'static,
-{
-    let table = Arc::downgrade(table);
-    tokio::spawn(async move {
-        while let Some(tenant) = table.upgrade().map(|table| table.tenants[index].clone()) {
-            work(tenant).await;
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        }
-    });
-}
-/// The one validation of a configuration, at reload and for a candidate: parse it and
-/// build its tenants, carrying the runtime state of `current`'s tenants.
-fn validate(raw: &str, current: &Table) -> anyhow::Result<Vec<Arc<Tenant>>> {
-    Config::parse(raw).and_then(|config| config.build(&current.tenants))
-}
 /// A broker that answers has loaded a configuration, with zero tenants too, so it is
-/// ready. The body names the loaded configuration and the last candidate judged.
+/// ready. The body comes from one state: the loaded configuration and the last candidate.
 async fn ready(State(broker): State<Broker>) -> axum::Json<Value> {
-    let (candidate_sha256, candidate_accepted) = match &*broker.candidate() {
-        Candidate::Absent => (None, None),
-        Candidate::Unreadable(_) => (None, Some(false)),
-        Candidate::Judged { sha256, accepted } => (Some(sha256.clone()), Some(*accepted)),
-    };
-    axum::Json(serde_json::json!({
-        "configuration_sha256": broker.table().sha256,
-        "candidate_sha256": candidate_sha256,
-        "candidate_accepted": candidate_accepted,
-    }))
+    axum::Json(broker.state().readiness())
 }
 async fn openai(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
     execute(broker, "openai.responses", headers, bytes, None).await
@@ -332,13 +152,14 @@ async fn admit(
         .cloned()
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let capacity = tenant
+        .limits
         .capacity
         .clone()
         .try_acquire_owned()
         .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
     {
         let now = tokio::time::Instant::now();
-        let mut rate = tenant.rate.lock().await;
+        let mut rate = tenant.limits.rate.lock().await;
         let recent: Vec<_> = rate
             .iter()
             .copied()

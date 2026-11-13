@@ -9,6 +9,7 @@ mod identity;
 mod outbox;
 mod policy;
 mod proxy;
+mod reload;
 mod stream;
 mod telemetry;
 

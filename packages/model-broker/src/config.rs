@@ -1,3 +1,10 @@
+//! What a configuration says, checked, and the tenants the broker runs from it.
+//!
+//! Validation is pure: it reads the configuration and the authority files it names, and
+//! returns bindings. It creates no directory, starts no task, builds no client and
+//! shares nothing with the running broker. [`Tenant::start`] turns a binding into the
+//! running tenant, taking its limits and outboxes from the broker's [`Runtime`].
+use crate::reload::Runtime;
 use anyhow::ensure;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -41,43 +48,56 @@ pub(crate) struct ConnectionConfig {
     pub google: Option<crate::google::Config>,
     pub models: Vec<String>,
 }
-/// One configuration file as loaded: the SHA-256 of its bytes and the tenants built from
-/// it. A reload replaces the whole table; a call in progress keeps its own tenant.
-pub(crate) struct Table {
-    pub sha256: String,
-    pub tenants: Vec<Arc<Tenant>>,
+
+/// The authority files a configuration names, as read: each file's content, or why it
+/// could not be read.
+pub(crate) type Authorities = BTreeMap<PathBuf, Result<Zeroizing<String>, String>>;
+
+/// The content of the authority file at `path`, from what was read.
+pub(crate) fn authority<'a>(authorities: &'a Authorities, path: &Path) -> anyhow::Result<&'a str> {
+    match authorities.get(path) {
+        Some(Ok(token)) => Ok(token.as_str()),
+        Some(Err(reason)) => anyhow::bail!("authority file: {reason}"),
+        None => anyhow::bail!("authority file not read"),
+    }
 }
-pub(crate) struct Tenant {
-    pub billing: Option<Arc<crate::billing::Billing>>,
-    /// Where completion receipts wait for Studio; `None` when the tenant has no directory.
-    pub completions: Option<Arc<crate::outbox::Outbox>>,
+
+/// What a configuration says about one tenant, checked. Two equal bindings run as one
+/// tenant: a reload keeps the running tenant when its binding is unchanged.
+#[derive(PartialEq)]
+pub(crate) struct Binding {
     pub id: String,
-    pub ingress_hash: String,
-    pub authority: crate::authority::Authority,
-    pub connections: Vec<Connection>,
-    /// Runtime state: a reload hands it to the same tenant's next binding.
-    pub capacity: Arc<tokio::sync::Semaphore>,
-    pub rate: Arc<tokio::sync::Mutex<Vec<tokio::time::Instant>>>,
+    ingress_hash: String,
+    studio: crate::authority::Binding,
+    connections: Vec<ConnectionBinding>,
+    billing: Option<crate::billing::Binding>,
+    completions: Option<PathBuf>,
 }
-#[derive(Clone)]
-pub(crate) struct Connection {
-    pub platform_funded: bool,
-    pub id: Uuid,
-    pub revision: u64,
-    pub route: &'static str,
-    pub models: Vec<String>,
-    pub source: Arc<CredentialSource>,
-    pub endpoint: String,
+#[derive(PartialEq)]
+struct ConnectionBinding {
+    platform_funded: bool,
+    id: Uuid,
+    revision: u64,
+    route: &'static str,
+    models: Vec<String>,
+    endpoint: String,
+    source: SourceBinding,
 }
-/// Reads the non-symlink private configuration file: the SHA-256 of its bytes (lowercase
-/// hex) and the bytes. The digest and the content come from the same single read.
-pub(crate) fn read(path: &Path) -> anyhow::Result<(String, Zeroizing<String>)> {
-    let raw = private_file(path, 1024 * 1024)?;
-    Ok((hex::encode(Sha256::digest(raw.as_bytes())), raw))
+#[derive(PartialEq)]
+enum SourceBinding {
+    /// Exchanges a Google identity; `impersonate` names a customer's own identity.
+    Federated {
+        config: FederationConfig,
+        impersonate: Option<String>,
+    },
+    Google {
+        email: String,
+    },
 }
+
 impl Config {
     /// Parses a configuration. The error names the kind and the place of the fault, never
-    /// a value from the file: the reason is logged when a reload rejects the file.
+    /// a value from the file: the reason is logged when the broker refuses the file.
     pub(crate) fn parse(raw: &str) -> anyhow::Result<Self> {
         serde_json::from_str(raw).map_err(|error| {
             anyhow::anyhow!(
@@ -88,11 +108,23 @@ impl Config {
             )
         })
     }
-    /// Validates the whole file and builds its tenants; one failure refuses the file. A
-    /// tenant in `previous` with the same id keeps its runtime state and its outboxes.
-    pub(crate) fn build(self, previous: &[Arc<Tenant>]) -> anyhow::Result<Vec<Arc<Tenant>>> {
-        let before: BTreeMap<&str, &Tenant> =
-            previous.iter().map(|t| (t.id.as_str(), &**t)).collect();
+    /// Every authority file this configuration names.
+    pub(crate) fn authority_files(&self) -> BTreeSet<&Path> {
+        self.tenants
+            .iter()
+            .flat_map(|tenant| {
+                std::iter::once(tenant.studio_authority_file.as_path()).chain(
+                    tenant
+                        .billing
+                        .as_ref()
+                        .map(|billing| billing.authority_file.as_path()),
+                )
+            })
+            .collect()
+    }
+    /// Checks the whole configuration against the authority files already read; one
+    /// failure refuses it. Pure: nothing is opened, created or started.
+    pub(crate) fn validate(self, authorities: &Authorities) -> anyhow::Result<Vec<Binding>> {
         ensure!(self.tenants.len() <= 1000, "invalid tenant capacity");
         ensure!(
             (15..=30).contains(&self.google_subject.len())
@@ -188,20 +220,14 @@ impl Config {
                                 "https://api.anthropic.com/v1/messages",
                             ),
                         };
-                        let identity =
-                            Arc::new(crate::identity::GoogleIdentity::new(if same_identity {
-                                None
-                            } else {
-                                Some(federation.google_email.clone())
-                            })?);
+                        let impersonate = (!same_identity).then(|| federation.google_email.clone());
                         (
                             route,
                             endpoint.to_owned(),
-                            CredentialSource::Federated(Arc::new(Federation::new(
-                                federation,
-                                &tenant.tenant_id,
-                                identity,
-                            )?)),
+                            SourceBinding::Federated {
+                                config: federation,
+                                impersonate,
+                            },
                         )
                     }
                     (None, Some(google)) => {
@@ -212,24 +238,24 @@ impl Config {
                         (
                             crate::google::ROUTE,
                             endpoint,
-                            CredentialSource::Google(Arc::new(crate::google::Source::new(
-                                self.google_email.clone(),
-                            )?)),
+                            SourceBinding::Google {
+                                email: self.google_email.clone(),
+                            },
                         )
                     }
                     _ => anyhow::bail!("exactly one model credential source is required"),
                 };
-                connections.push(Connection {
+                connections.push(ConnectionBinding {
                     platform_funded,
                     id: connection.id,
                     revision: connection.revision,
                     route,
                     models: connection.models,
-                    source: Arc::new(source),
                     endpoint,
+                    source,
                 });
             }
-            let authority_token = private_file(&tenant.studio_authority_file, 256)?;
+            let authority_token = authority(authorities, &tenant.studio_authority_file)?;
             let authority_hash = hex::encode(Sha256::digest(authority_token.trim().as_bytes()));
             ensure!(
                 !ingress_hashes.contains(&authority_hash),
@@ -239,35 +265,132 @@ impl Config {
                 authority_hashes.insert(authority_hash),
                 "authority credential shared across tenants"
             );
-            let previous = before.get(tenant.tenant_id.as_str()).copied();
-            let completions = crate::completions::open(
-                &tenant.tenant_id,
-                tenant.billing.as_ref().map(|billing| &*billing.outbox_dir),
-                previous.and_then(|p| p.completions.as_ref()),
+            let studio = crate::authority::Binding::new(
+                &tenant.studio_url,
+                &tenant.studio_ca_pem,
+                authority_token,
             )?;
-            let billing = match tenant.billing {
-                Some(billing) => Some(billing.build(previous.and_then(|p| p.billing.as_deref()))?),
-                None => None,
-            };
-            result.push(Arc::new(Tenant {
+            let billing = tenant
+                .billing
+                .map(|billing| billing.validate(authorities))
+                .transpose()?;
+            let completions = crate::completions::directory(
+                &tenant.tenant_id,
+                billing.as_ref().map(|billing| &*billing.outbox_dir),
+            );
+            ensure!(
+                completions.as_deref().is_none_or(Path::is_absolute),
+                "outbox directory must be absolute"
+            );
+            result.push(Binding {
                 id: tenant.tenant_id,
                 ingress_hash: tenant.ingress_token_sha256,
-                authority: crate::authority::Authority::new(
-                    &tenant.studio_url,
-                    &tenant.studio_ca_pem,
-                    authority_token,
-                )?,
+                studio,
+                connections,
                 billing,
                 completions,
-                connections,
-                capacity: previous.map_or_else(
-                    || Arc::new(tokio::sync::Semaphore::new(4)),
-                    |p| p.capacity.clone(),
-                ),
-                rate: previous.map(|p| p.rate.clone()).unwrap_or_default(),
-            }));
+            });
         }
         Ok(result)
+    }
+}
+
+/// One configuration as loaded: what was read, the binding of each tenant by id, and the
+/// running tenants. A reload replaces the whole table; a call in progress keeps its own
+/// tenant.
+#[derive(Default)]
+pub(crate) struct Table {
+    pub inputs: crate::reload::Inputs,
+    pub bindings: BTreeMap<String, Binding>,
+    pub tenants: Vec<Arc<Tenant>>,
+}
+
+/// A tenant's concurrency and rate window. They belong to the tenant id for the life of
+/// the broker, whatever its binding.
+pub(crate) struct Limits {
+    pub capacity: Arc<tokio::sync::Semaphore>,
+    pub rate: tokio::sync::Mutex<Vec<tokio::time::Instant>>,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            capacity: Arc::new(tokio::sync::Semaphore::new(4)),
+            rate: Default::default(),
+        }
+    }
+}
+
+pub(crate) struct Tenant {
+    pub billing: Option<Arc<crate::billing::Billing>>,
+    /// Where completion receipts wait for Studio; `None` when the tenant has no directory.
+    pub completions: Option<Arc<crate::outbox::Outbox>>,
+    pub id: String,
+    pub ingress_hash: String,
+    pub authority: crate::authority::Authority,
+    pub connections: Vec<Connection>,
+    pub limits: Arc<Limits>,
+}
+impl Tenant {
+    /// Runs `binding`: new clients and credential sources, with the limits and outboxes
+    /// the broker already holds for its id and directories.
+    pub(crate) fn start(binding: &Binding, runtime: &Runtime) -> anyhow::Result<Self> {
+        Ok(Self {
+            billing: binding
+                .billing
+                .as_ref()
+                .map(|billing| crate::billing::Billing::start(billing, &runtime.outboxes))
+                .transpose()?,
+            completions: binding
+                .completions
+                .as_deref()
+                .map(|dir| runtime.outboxes.get(dir, crate::outbox::Settled::Remove))
+                .transpose()?,
+            id: binding.id.clone(),
+            ingress_hash: binding.ingress_hash.clone(),
+            authority: crate::authority::Authority::new(&binding.studio)?,
+            connections: binding
+                .connections
+                .iter()
+                .map(|connection| Connection::start(connection, &binding.id))
+                .collect::<anyhow::Result<_>>()?,
+            limits: runtime.limits(&binding.id),
+        })
+    }
+}
+#[derive(Clone)]
+pub(crate) struct Connection {
+    pub platform_funded: bool,
+    pub id: Uuid,
+    pub revision: u64,
+    pub route: &'static str,
+    pub models: Vec<String>,
+    pub source: Arc<CredentialSource>,
+    pub endpoint: String,
+}
+impl Connection {
+    fn start(binding: &ConnectionBinding, tenant_id: &str) -> anyhow::Result<Self> {
+        let source = match &binding.source {
+            SourceBinding::Federated {
+                config,
+                impersonate,
+            } => CredentialSource::Federated(Arc::new(Federation::new(
+                config.clone(),
+                tenant_id,
+                Arc::new(crate::identity::GoogleIdentity::new(impersonate.clone())?),
+            )?)),
+            SourceBinding::Google { email } => {
+                CredentialSource::Google(Arc::new(crate::google::Source::new(email.clone())?))
+            }
+        };
+        Ok(Self {
+            platform_funded: binding.platform_funded,
+            id: binding.id,
+            revision: binding.revision,
+            route: binding.route,
+            models: binding.models.clone(),
+            source: Arc::new(source),
+            endpoint: binding.endpoint.clone(),
+        })
     }
 }
 pub(crate) fn client() -> anyhow::Result<reqwest::Client> {

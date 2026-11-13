@@ -1,8 +1,8 @@
 //! Optional hosted billing authority; terminal receipts survive delivery failures.
 use crate::{
-    authority::Authority,
+    authority::{self, Authority},
     contract::Lease,
-    outbox::{Outbox, Settled},
+    outbox::{Outbox, Outboxes, Settled},
 };
 use anyhow::{Context, ensure};
 use serde::Deserialize;
@@ -22,38 +22,42 @@ pub(crate) struct Billing {
     pub(crate) authority: Authority,
     pub(crate) outbox: Arc<Outbox>,
 }
+/// What a configuration says about a tenant's billing, checked.
+#[derive(PartialEq)]
+pub(crate) struct Binding {
+    authority: authority::Binding,
+    pub outbox_dir: PathBuf,
+}
 impl Config {
-    /// `previous` is the tenant's billing before a reload; its outbox is kept when the
-    /// directory is the same.
-    pub fn build(self, previous: Option<&Billing>) -> anyhow::Result<Arc<Billing>> {
+    /// Checks this billing against the authority files already read; opens nothing.
+    pub fn validate(self, authorities: &crate::config::Authorities) -> anyhow::Result<Binding> {
         ensure!(
             self.outbox_dir.is_absolute(),
             "billing outbox must be absolute"
         );
-        Ok(Arc::new(Billing {
-            authority: Authority::new(
+        Ok(Binding {
+            authority: authority::Binding::new(
                 &self.url,
                 &self.ca_pem,
-                crate::config::private_file(&self.authority_file, 256)?,
+                crate::config::authority(authorities, &self.authority_file)?,
             )?,
-            outbox: Outbox::reopen(
-                previous.map(|billing| &billing.outbox),
-                self.outbox_dir,
-                Settled::Archive,
-            )?,
-        }))
-    }
-}
-
-/// Delivers receipts a billing outage or a broker restart left pending.
-pub(crate) async fn deliver_pending(tenant: Arc<crate::config::Tenant>) {
-    if let Some(billing) = &tenant.billing
-        && billing.flush().await.is_err()
-    {
-        tracing::warn!("Hosted inference receipt delivery requires retry");
+            outbox_dir: self.outbox_dir,
+        })
     }
 }
 impl Billing {
+    pub fn start(binding: &Binding, outboxes: &Outboxes) -> anyhow::Result<Arc<Self>> {
+        Ok(Arc::new(Self {
+            authority: Authority::new(&binding.authority)?,
+            outbox: outboxes.get(&binding.outbox_dir, Settled::Archive)?,
+        }))
+    }
+    /// Delivers receipts a billing outage or a broker restart left pending.
+    pub async fn deliver_pending(&self) {
+        if self.flush().await.is_err() {
+            tracing::warn!("Hosted inference receipt delivery requires retry");
+        }
+    }
     pub async fn reserve(&self, lease: &Lease) -> anyhow::Result<()> {
         let units = lease
             .max_input_bytes
