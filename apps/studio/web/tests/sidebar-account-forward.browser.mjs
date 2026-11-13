@@ -1,13 +1,11 @@
-import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import { chromium } from 'playwright';
-import { createActivityFixture, evidenceDirectory, settle, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
-import { noToast, toastWith } from './toasts.mjs';
-
 // No-form actions of the sidebar, the account menu and a message's Send to thread, through the real
 // app: a failure toasts under its action's id and its next success dismisses it; a forward whose
 // outcome is uncertain says so under the thread's header instead; the Pinned section says an unpin's.
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import { createActivityFixture, evidenceDirectory, evidenceThemes, settle, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
+import { dismissedByAction, liveToastWith, noToast, toastWith } from './toasts.mjs';
+
 const fixture = await createActivityFixture();
 const discussion = { id: 'forward-discussion', ownerId: threadId, parentId: null, title: 'Side discussion', handoff: '', pinned: false, object: null, recordIds: [], messages: [], conversationId: null };
 let version = 0;
@@ -16,11 +14,7 @@ const errors = [];
 let browser;
 
 try {
-  browser = await chromium.launch({
-    ...(process.env.CHROME_EXECUTABLE ? { executablePath: process.env.CHROME_EXECUTABLE }
-      : process.platform === 'darwin' ? { executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' } : {}),
-    headless: true,
-  });
+  browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
   page.setDefaultTimeout(12000);
   page.on('pageerror', error => errors.push(error.message));
@@ -33,36 +27,16 @@ try {
       return setItem.call(this, key, value);
     };
   });
-  const transitionsDone = () => page.evaluate(() => Promise.all(document.getAnimations()
-    .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
-    .map(animation => animation.finished.catch(() => {}))));
-  async function capture(state) {
-    if (!evidenceDirectory) return;
-    await mkdir(evidenceDirectory, { recursive: true });
-    for (const theme of ['light', 'dark']) {
-      await page.evaluate(async theme => (await import('/src/appearance.mjs')).setAppearance(theme, window, document), theme);
-      await settle(page);
-      await transitionsDone();
-      await page.screenshot({ path: resolve(evidenceDirectory, `${state}-${theme}.png`), fullPage: true });
-    }
-    await page.evaluate(async () => (await import('/src/appearance.mjs')).setAppearance('light', window, document));
-    await settle(page);
-    await transitionsDone();
-  }
+  const capture = state => evidenceThemes(page, state);
   const dismissToasts = async () => {
     await page.evaluate(async () => (await import('/src/components/ui/sonner.tsx')).toast.dismiss());
     await page.locator('li[data-sonner-toast]').first().waitFor({ state: 'detached' }).catch(() => {});
   };
   // A failure's error toast; resolves when it was first seen.
   async function failureToast(text) {
-    await toastWith(page, text).and(page.locator('[data-type="error"]:not([data-removed="true"])')).waitFor();
+    const toasts = await liveToastWith(page, text);
+    assert.equal(await toasts.first().getAttribute('data-type'), 'error', `${text}: an error toast`);
     return Date.now();
-  }
-  // The toast is gone well before its own 4 s ran out, so its action's success dismissed it.
-  async function dismissedSince(text, shownAt, message) {
-    await page.waitForFunction(text => ![...document.querySelectorAll('li[data-sonner-toast]:not([data-removed="true"])')]
-      .some(node => node.textContent.includes(text)), text, { timeout: 4000 });
-    assert.ok(Date.now() - shownAt < 3500, `${message}: it was dismissed, not timed out`);
   }
 
   fixture.set(snapshot());
@@ -80,7 +54,7 @@ try {
   await page.evaluate(() => { window.__refuseSidebarWrites = false; });
   await handle.press('Enter');
   await page.locator('.workspace-nav[data-collapsed="false"]').waitFor();
-  await dismissedSince(sidebarSentence, sidebarShown, 'A stored sidebar preference dismisses the failure toast');
+  await dismissedByAction(page, sidebarSentence, { since: sidebarShown, message: 'A stored sidebar preference dismisses the failure toast' });
   assert.equal(await page.evaluate(() => localStorage.getItem('studio-sidebar')), 'expanded', 'The second write was stored');
 
   // A43: a refused forward toasts under `thread:forward` with the popover still open; a good one replaces it.
@@ -109,23 +83,28 @@ try {
   await target.click();
   await toastWith(page, 'Sent to “Side discussion”.').and(page.locator('[data-type="success"]')).waitFor();
   await popover.waitFor({ state: 'detached' });
-  await dismissedSince(refusal, refusalShown, 'A good forward dismisses the refusal toast');
+  await dismissedByAction(page, refusal, { since: refusalShown, message: 'A good forward dismisses the refusal toast' });
   await page.waitForTimeout(100);
   const live = page.locator('li[data-sonner-toast]:not([data-removed="true"])');
   assert.deepEqual(await live.allInnerTexts(), ['Sent to “Side discussion”.'], 'The success toast stays in the refusal’s place');
 
-  // A43: a forward that may have gone through says so under the thread's header, never as a toast.
+  // A43: a forward that may have gone through closes its popover and says so under the thread's header,
+  // never as a toast; no read of the thread clears the line, its Dismiss does.
   await dismissToasts();
   await openForward();
   const uncertain = 'Studio could not confirm the forward. Check the thread before sending again.';
   fixture.command(snapshot(), { status: 503, error: { error: uncertain } });
   await target.click();
-  await page.locator('.detail-pane p.thread-uncertain', { hasText: uncertain }).waitFor();
-  await noToast(page, 'An uncertain forward is not a toast');
-  assert.ok(await popover.isVisible(), 'The popover stays open after an uncertain forward');
-  await capture('forward-uncertain');
-  await page.keyboard.press('Escape');
+  const uncertainLine = page.locator('.detail-pane p.thread-uncertain', { hasText: uncertain });
+  await uncertainLine.waitFor();
   await popover.waitFor({ state: 'detached' });
+  await noToast(page, 'An uncertain forward is not a toast');
+  await capture('forward-uncertain');
+  await page.waitForResponse(response => new URL(response.url()).pathname === `/api/v1/threads/${threadId}`);
+  await settle(page);
+  assert.equal(await uncertainLine.count(), 1, 'A read of the thread does not clear the uncertain forward');
+  await uncertainLine.getByRole('button', { name: 'Dismiss' }).click();
+  await uncertainLine.waitFor({ state: 'detached' });
 
   // A46: a failed sign-out toasts `auth:sign-out` with the menu still open; the next good one dismisses it.
   let signOutStatus = 500;
@@ -147,7 +126,7 @@ try {
   signOutStatus = 204;
   await signOut.click();
   await menu.waitFor({ state: 'detached' });
-  await dismissedSince(signOutFailure, signOutShown, 'A good sign-out dismisses the failure toast');
+  await dismissedByAction(page, signOutFailure, { since: signOutShown, message: 'A good sign-out dismisses the failure toast' });
   await page.unroute('**/auth/session/end');
 
   // The Pinned section says an unpin's uncertain outcome under the pins (`pinsUncertain`).

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
-import { noToast, toastWith } from './toasts.mjs';
+import { dismissedByAction, liveToastWith, noToast } from './toasts.mjs';
 
 const server=await createServer({root:fileURLToPath(new URL('..',import.meta.url)),server:{host:'127.0.0.1',port:0}});
 await server.listen();
@@ -16,13 +16,14 @@ const reply=(route,value)=>route.fulfill({status:200,contentType:'application/js
 const summary=index=>({id:`t${index}`,orgId:'org-1',projectId:'project-1',project:'Studio',version:1,runId:null,threadKind:'work',parentThreadIds:[],title:`Thread ${index}`,brief:'',summary:'',phase:'discovery',revision:0,stage:'Working',state:'Working',pinned:false,viewerId:'owner',teamWork:{attention:{stage:'Working',state:'Working',waitingFor:null}},lastMessage:null,discussions:[],records:{artifacts:[],prototypes:[]}});
 const detail=id=>{const {lastMessage:_,...fields}=summary(Number(id.slice(1)));return {...fields,messages:[{id:'m1',authorId:'owner',author:'Owner',text:`Detail of ${id}`,at:'2026-11-07T10:00:00Z'}],members:[{id:'owner',name:'Owner'}],permissions:{},records:{artifacts:[],prototypes:[],releases:[],approvals:[]},discussions:[],knowledgeProposals:[],acceptedKnowledge:[],conversationId:null};};
 const TOTAL=120, lists=[], details=[];
+// `failPages`: the status a page after the first answers with, or false.
 let listGate=null, failPages=false;
 await page.route('**/api/**',route=>reply(route,[]));
 await page.route('**/auth/session',route=>reply(route,{user:{id:'owner',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture'}],projects:[{id:'project-1',orgId:'org-1',name:'Studio'}]}));
 await page.route(url=>url.pathname==='/api/v1/threads',async route=>{
  const url=new URL(route.request().url());lists.push(url.search);
  if(listGate)await listGate;
- if(failPages&&url.searchParams.has('cursor'))return route.fulfill({status:500,contentType:'application/json',body:JSON.stringify({error:'Fixture page failed.'})}).catch(()=>{});
+ if(failPages&&url.searchParams.has('cursor'))return route.fulfill({status:failPages,contentType:'application/json',body:JSON.stringify({error:failPages===403?'Fixture page refused.':'Fixture page failed.'})}).catch(()=>{});
  const start=Number(url.searchParams.get('cursor')??0), limit=Number(url.searchParams.get('limit'));
  const end=Math.min(start+limit,TOTAL);
  return reply(route,{threads:Array.from({length:end-start},(_,i)=>summary(start+i)),nextCursor:end<TOTAL?String(end):null});
@@ -39,24 +40,34 @@ try {
  // A load the list starts itself (its button nearing the viewport) fails silently; pressing Load more
  // reports its failure as a toast, which the next good load dismisses.
  const loadMore=page.getByRole('button',{name:'Load more threads'});
- const noBanner=async message=>assert.equal(await page.getByRole('button',{name:'Dismiss',exact:true}).count(),0,`${message}: no banner`);
- failPages=true;
+ failPages=500;
  const observerFailed=page.waitForResponse(response=>response.url().includes('cursor=50')&&response.status()===500);
  await loadMore.scrollIntoViewIfNeeded();
  await observerFailed;
  await loadMore.waitFor();
- await noBanner('A failed observer load');
  await noToast(page,'A failed observer load');
  await loadMore.click();
- await toastWith(page,'Fixture page failed.').waitFor();
+ await liveToastWith(page,'Fixture page failed.');
  const shownAt=Date.now();
- await noBanner('A failed Load more');
  failPages=false;
  await loadMore.click();
  await row(55).waitFor();
- await toastWith(page,'Fixture page failed.').and(page.locator('[data-removed="true"]')).waitFor({state:'attached'});
- assert.ok(Date.now()-shownAt<3500,'the next good load dismissed the toast, not its timer');
+ await dismissedByAction(page,'Fixture page failed.',{since:shownAt,message:'The next good load'});
  console.log('Load more: an observer failure said nothing; a pressed Load more failure toasted and the next good load dismissed it.');
+
+ // A refused page replaces the list with its reason, in place and with no toast, even when the person pressed Load more.
+ failPages=403;
+ await loadMore.click();
+ const refusal=page.locator('.thread-list').getByRole('alert').filter({hasText:'Fixture page refused.'});
+ await refusal.waitFor();
+ assert.equal(await row(0).count(),0,'the refusal replaces the listed rows');
+ await page.locator('.thread-list').getByRole('button',{name:'Try again'}).waitFor();
+ await noToast(page,'A refused Load more');
+ failPages=false;
+ await page.locator('.thread-list').getByRole('button',{name:'Try again'}).click();
+ await row(0).waitFor();
+ assert.equal(await refusal.count(),0,'a good poll replaces the reason');
+ console.log('Load more: a refused page replaced the list with its reason and Try again, with no toast; Try again restored it.');
 
  await row(3).click();
  await page.getByText('Detail of t3').first().waitFor();

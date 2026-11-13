@@ -100,15 +100,10 @@
   color: var(--text-muted);
 }
 
-/* An unpin's uncertain outcome under the pins: the rows' inline padding, at the pin description's
-   size, in the colour of the thread's own uncertain line (`.thread-uncertain`, chat.css). */
+/* The pins' uncertain lines (`.uncertain-line`), with the rows' inline padding. */
 .nav-uncertain {
   margin: var(--space-1) 0 0;
   padding: 0 var(--space-2);
-  font-size: var(--text-meta);
-  line-height: var(--text-meta--line-height);
-  color: var(--destructive);
-  overflow-wrap: anywhere;
 }
 
 /* Collapsed icon rail */

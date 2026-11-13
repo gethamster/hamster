@@ -32,7 +32,7 @@ export function ArtifactReviewPill({ draftIdentity, review, name, own, editable,
   const fieldError = useFieldError(error);
   async function decide(status: "approved" | "changes_requested" | "pending", text: string) {
     setError("");
-    if (await runAction(() => onDecision(status,text), { onFormError: setError })) { clearComment(); setOpen(false); }
+    if (await runAction(() => onDecision(status,text), { onFormError: setError }) === 'ok') { clearComment(); setOpen(false); }
   }
   const decision = review.status === "approved" ? "Approved" : review.status === "changes_requested" ? "Changes requested" : "Awaiting review";
   const hasActions = editable && (own || (cancellable && review.status === "pending"));

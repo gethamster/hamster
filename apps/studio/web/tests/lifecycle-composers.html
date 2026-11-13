@@ -8,7 +8,7 @@
   import { createRoot } from 'react-dom/client';
   import { command } from '/src/api.ts';
   import { Toaster, toast } from '/src/components/ui/sonner.tsx';
-  import { ThreadActionOutcomeContext, ThreadUncertainLine } from '/src/thread-action.tsx';
+  import { ThreadScopeContext, UncertainLines, UncertainLinesContext, useUncertainLines } from '/src/thread-action.tsx';
   import { LifecycleQuestions } from '/src/LifecyclePanel.tsx';
   import { PrototypePanel } from '/src/PrototypePanel.tsx';
   import { IntelligenceInbox } from '/src/IntelligenceInbox.tsx';
@@ -55,9 +55,11 @@
     return h(React.Fragment, null, h('div', { ref: setToolbar, 'data-toolbar': '' }), children(toolbar));
   }
   const section = (name, child) => h('div', { 'data-case': name, style: { margin: '24px 0' } }, child);
+  // The panels in one thread's scope with App's uncertain lines; no read here settles them.
+  const scope = { kind: 'thread', threadId: 'fixture' };
   function Outcome({ children }) {
-    const [line, setLine] = useState('');
-    return h(ThreadActionOutcomeContext.Provider, { value: { report: setLine, clear: () => setLine('') } }, h(ThreadUncertainLine, { message: line }), children);
+    return h(UncertainLinesContext.Provider, { value: useUncertainLines() },
+      h(ThreadScopeContext.Provider, { value: scope }, h(UncertainLines, { className: 'thread-uncertain' }), children));
   }
   createRoot(document.getElementById('root')).render(h('main', { style: { maxWidth: '42rem', margin: '0 auto', padding: '32px 16px' } }, h(Outcome, null,
     section('questions', h(LifecycleQuestions, { thread: threads.questions, command: commandFor('thread-questions'), currentUserId: 'ada' })),

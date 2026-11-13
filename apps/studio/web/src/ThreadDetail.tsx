@@ -17,8 +17,7 @@ import { pendingBubbles, reservationName } from "./message-outbox.mjs";
 import { threadMessages } from "./thread-message-send";
 import { runAction } from "./run-action";
 import { useMountEffect } from "./hooks/useMountEffect";
-import { toast } from "./components/ui/sonner";
-import { ThreadUncertainLine, useThreadAction } from "./thread-action";
+import { UncertainLines, useThreadAction } from "./thread-action";
 import { LifecycleQuestions } from "./LifecyclePanel";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PageContent } from "./components/PageContent";
@@ -112,13 +111,10 @@ export function Detail({
   navigationNodes,
   inbox,
   needsYou = false,
-  uncertain = "",
 }: {
   inbox?: ReactNode;
   /** The inbox has items waiting on the reader. */
   needsYou?: boolean;
-  /** The uncertain outcome of the thread's last no-form action, said under its header (`thread-action.tsx`). */
-  uncertain?: string;
   navigationNodes: { id: string; title: string; parentId: string | null }[];
   navigationKey: number;
   selectedRecordId?: string;
@@ -301,6 +297,8 @@ export function Detail({
   const heading = useRef<HTMLHeadingElement>(null);
   const closePage = useRef<HTMLButtonElement>(null);
   const stacked = useStackedPanes();
+  // Stacked panes show one at a time: the work page then covers the chat, its header included.
+  const pageCoversChat = stacked && view !== "conversation";
   usePageScrollReset(view);
   useEffect(() => {
     if (view === "conversation" && pendingCaret.current !== null) {
@@ -310,7 +308,7 @@ export function Detail({
         pendingCaret.current,
       );
       pendingCaret.current = null;
-    } else (stacked && view !== "conversation" ? closePage : heading).current?.focus({ preventScroll: true });
+    } else (pageCoversChat ? closePage : heading).current?.focus({ preventScroll: true });
   }, [view]);
   function navigate(next: View) {
     if (next === "conversation") {
@@ -412,17 +410,16 @@ export function Detail({
     .join("\n\n");
   /** Copies the thread for an assistant; a refused clipboard says so and shows the text to select. */
   async function copy() {
-    const done = await runAction(() => navigator.clipboard.writeText(context), {
+    const outcome = await runAction(() => navigator.clipboard.writeText(context), {
       toastId: "assistant:copy",
       describe: () => "Clipboard unavailable. Select and copy the context below.",
+      success: { id: "assistant:copied", message: () => "Prompt copied." },
     });
-    // Its own id: runAction's dismissal of `assistant:copy` lands a frame later and would take it too.
-    if (done) toast.success("Prompt copied.", { id: "assistant:copied" });
-    else navigate("handoff");
+    if (outcome !== "ok") navigate("handoff");
   }
   async function invite(userId: string) {
     let updated: ThreadDetail | undefined;
-    if (!await runThreadAction(async () => { updated = await command("add_participant", {userId,role:"member"}); }, "thread:add-participant")) return false;
+    if (await runThreadAction(async () => { updated = await command("add_participant", {userId,role:"member"}); }, { toastId: "thread:add-participant" }) !== "ok") return false;
     const added = updated!.members.find((member:{id:string})=>member.id===userId);
     const insertion = pendingMention.current && added ? insertMention(draft,pendingMention.current,added.name) : null;
     if(insertion){setDraft(insertion.text);setCursor(insertion.cursor);pendingCaret.current=insertion.cursor;navigate("conversation");setMentionDismissed(true);}
@@ -448,7 +445,7 @@ export function Detail({
         scope={`thread-panes:${thread.id}`}
         className="workspace-panes"
       >
-        <Panel id="chat" label="Chat" minWidth={320} contentWidth="wide" surface="page" hidden={stacked && view !== "conversation"}>
+        <Panel id="chat" label="Chat" minWidth={320} contentWidth="wide" surface="page" hidden={pageCoversChat}>
           <PageContent width="conversation" className="conversation-header">
           <PageHeader
             title={conversation.title}
@@ -490,7 +487,7 @@ export function Detail({
               </>
             }
           />
-          {!(stacked && view !== "conversation") && <ThreadUncertainLine message={uncertain} />}
+          {!pageCoversChat && <UncertainLines className="thread-uncertain" />}
           </PageContent>
           <section className="conversation" aria-label="Conversation">
             <div ref={scrollRef} className="messages">
@@ -776,7 +773,7 @@ export function Detail({
               </Button>
             </div>
           </div>
-          {stacked && view !== "conversation" && <ThreadUncertainLine message={uncertain} />}
+          {pageCoversChat && <UncertainLines className="thread-uncertain" />}
           {view === "journey" && (
             <PageContent spacing="responsive" align="start">
             <Journey

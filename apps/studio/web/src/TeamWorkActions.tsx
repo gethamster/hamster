@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { ActionMenuContent } from "./components/ActionMenuContent";
 import { ConfirmPopover } from "./components/ConfirmPopover";
 import type { ThreadCommand } from "./api";
-import { isTransientError, userMessage } from "./api-errors.mjs";
+import { userMessage } from "./api-errors.mjs";
 import { useThreadAction } from "./thread-action";
 import type { KnowledgeProposal } from "./thread-shapes";
 
@@ -45,15 +45,13 @@ export function useTeamWorkActions(command: ThreadCommand, offered: StopSurface 
   const stopSurface = open ?? (stoppable ? offered : null);
   /** One action at a time per guard, synchronously, so repeated clicks send one request. A failure
    * toasts under `toastId`; an uncertain outcome shows under the thread's header (`useThreadAction`).
-   * Resolves the failure, if there was one. */
+   * Resolves the outcome, or nothing while another is in flight. */
   async function run(guard: { current: boolean }, setBusy: (busy: boolean) => void, action: () => Promise<unknown>, toastId: string, fallback: string) {
     if (guard.current) return;
     guard.current = true;
     setBusy(true);
-    let failure: unknown;
-    try { await runThreadAction(action, toastId, cause => { failure = cause; return userMessage(cause, fallback); }); }
+    try { return await runThreadAction(action, { toastId, describe: cause => userMessage(cause, fallback) }); }
     finally { guard.current = false; setBusy(false); }
-    return failure;
   }
   return {
     pending,
@@ -63,13 +61,13 @@ export function useTeamWorkActions(command: ThreadCommand, offered: StopSurface 
     requestStop: () => { if (!stopInFlight.current && stopSurface) setConfirmingOn(stopSurface); },
     cancelStop: () => { if (!stopInFlight.current) setConfirmingOn(null); },
     stop: async () => {
-      const failure = await run(stopInFlight, setStopping, async () => {
+      const outcome = await run(stopInFlight, setStopping, async () => {
         await command("stop");
         setConfirmingOn(null);
       }, "work:stop", "The work could not be stopped. Refresh the page.");
       // An outcome not known closes the confirmation: its sentence is in the line under the
       // thread's header, which the header menu's confirmation would cover.
-      if (isTransientError(failure)) setConfirmingOn(null);
+      if (outcome === "uncertain") setConfirmingOn(null);
     },
     decide: async (proposal: KnowledgeProposal, action: "accept" | "reject") => { await run(
       deciding, setPending,

@@ -94,7 +94,7 @@ export function ContextPanel({ thread, command }: Props) {
               const label = `${address.hostname.replace(/^www\./, "")}${address.pathname === "/" ? "" : address.pathname}`.slice(0, 120);
               return command("add_link",{label,url:url.trim()});
             }, { onFormError: setError });
-            if (!added) return;
+            if (added !== "ok") return;
             setUrl("");
             setAdding(false);
           }}
@@ -211,7 +211,7 @@ function ArtifactDocument({
               name={memberName(thread.members, review.reviewerId, "Reviewer")}
               own={review.reviewerId === currentUserId} editable={!historical && canApprove}
               onDecision={(status,comment)=>command(status === "pending"?"withdraw_review":"review",{artifactId:record.id,decision:status,comment,version:historical?.version||record.version||1})}
-              onCancel={() => { void runThreadAction(() => command("withdraw_review",{artifactId:record.id,reviewerId:review.reviewerId}), "jobs:cancel-review"); }}
+              onCancel={() => { void runThreadAction(() => command("withdraw_review",{artifactId:record.id,reviewerId:review.reviewerId}), { toastId: "artifact:cancel-review" }); }}
             />
           ))}
           {!historical && canRequestReview && !record.deleted && <ArtifactApprovalAction
@@ -220,7 +220,7 @@ function ArtifactDocument({
             excludedReviewerIds={reviews.map((review:{reviewerId:string})=>review.reviewerId)}
             onAddReviewer={onAddReviewer}
             onRequest={async reviewerId=>{
-              if (await runThreadAction(() => command("request_review",{artifactId:record.id,reviewerId,version:record.version||1}), "jobs:request-approval")) onOpenRecord?.(record.id);
+              if (await runThreadAction(() => command("request_review",{artifactId:record.id,reviewerId,version:record.version||1}), { toastId: "artifact:request-approval" }) === "ok") onOpenRecord?.(record.id);
             }}
           />
           }

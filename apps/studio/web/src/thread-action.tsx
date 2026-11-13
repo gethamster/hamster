@@ -1,24 +1,92 @@
-import { createContext, useContext } from "react";
-import { runAction } from "./run-action";
+import { createContext, useContext, useRef, useState } from "react";
+import { X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { runAction, type ActionOutcome, type RunActionOptions } from "./run-action";
+import { lastIssued } from "./thread-requests.mjs";
+import "./uncertain-line.css";
 
-/** Where an open thread says the uncertain outcome of a no-form action: one line under its header
- * (`App.tsx` holds it; the next good read of the thread, or the next action, clears it). */
-export type ThreadActionOutcome = { report: (message: string) => void; clear: () => void };
-export const ThreadActionOutcomeContext = createContext<ThreadActionOutcome | null>(null);
+/** Where an uncertain outcome is said: under an open thread's header, or under the sidebar's pins. */
+export type UncertainScope = { kind: "thread"; threadId: string } | { kind: "pins" };
+/** One action's uncertain outcome in one scope. `after` is the scope's counter when it was said (a
+ * thread: the latest thread request ticket, `thread-requests.mjs`; the pins: the thread-list polls
+ * issued), so only a read issued after it settles it; `null` when no read on this screen can. */
+type UncertainLine = { scope: UncertainScope; action: string; message: string; after: number | null };
+/** `runAction`'s options for a no-form action, whose `toastId` also names its line. `settledBy`:
+ * a later read of the scope shows the action's effect (`"read"`), or no read here can (`"nothing"`). */
+export type ScopedActionOptions = RunActionOptions & { toastId: string; settledBy?: "read" | "nothing" };
 
-/** Runs a no-form action of the open thread: its failure toasts under `toastId`, which its next
- * success dismisses; an outcome that may have gone through (`isTransientError`) shows in the line
- * under the thread's header instead, never as a toast. Starting it clears that line. `describe`
- * words a failure, as in `runAction`. Resolves whether it succeeded. */
-export function useThreadAction() {
-  const outcome = useContext(ThreadActionOutcomeContext);
-  return (work: () => Promise<unknown>, toastId: string, describe?: (failure: unknown) => string) => {
-    outcome?.clear();
-    return runAction(work, { toastId, onUncertain: outcome?.report, describe });
+/** The page's uncertain lines (`App.tsx` owns one and provides it). A line stays until the same
+ * action is tried again in its scope, a read issued after it settles it, the person leaves its
+ * thread, or the person dismisses it; clearing one never clears another. */
+export type UncertainLinesStore = {
+  lines: UncertainLine[];
+  dismiss: (scope: UncertainScope, action: string) => void;
+  /** Runs a no-form action from `scope`: its failure toasts under `toastId`, which its next success
+   * dismisses; an outcome that may have gone through shows in `scope`'s line, never as a toast. */
+  run: (scope: UncertainScope, work: () => Promise<unknown>, options: ScopedActionOptions) => Promise<ActionOutcome>;
+  /** A read of thread `threadId`, issued as `ticket`, answered: it settles that thread's lines said before it. */
+  threadRead: (threadId: string, ticket: number) => void;
+  /** A thread-list poll is issued; resolves its number. */
+  listPollIssued: () => number;
+  /** Thread-list poll `poll` answered: it settles the pins' lines said before it. */
+  listPolled: (poll: number) => void;
+  /** The person is on `threadId` (or on no thread): other threads' lines go. */
+  onThread: (threadId: string | null) => void;
+  clear: () => void;
+};
+
+const sameScope = (a: UncertainScope, b: UncertainScope) =>
+  a.kind === "pins" ? b.kind === "pins" : b.kind === "thread" && a.threadId === b.threadId;
+const otherThan = (scope: UncertainScope, action: string) => (line: UncertainLine) => !(sameScope(line.scope, scope) && line.action === action);
+
+export function useUncertainLines(): UncertainLinesStore {
+  const [lines, setLines] = useState<UncertainLine[]>([]);
+  const listPolls = useRef(0);
+  const dismiss = (scope: UncertainScope, action: string) => setLines(current => current.filter(otherThan(scope, action)));
+  return {
+    lines,
+    dismiss,
+    run(scope, work, { settledBy = "read", ...options }) {
+      dismiss(scope, options.toastId);
+      const after = settledBy === "nothing" ? null : scope.kind === "thread" ? lastIssued() : listPolls.current;
+      return runAction(work, { ...options, onUncertain: message =>
+        setLines(current => [...current.filter(otherThan(scope, options.toastId)), { scope, action: options.toastId, message, after }]) });
+    },
+    threadRead(threadId, ticket) {
+      setLines(current => current.filter(line => !(line.scope.kind === "thread" && line.scope.threadId === threadId && line.after !== null && ticket > line.after)));
+    },
+    listPollIssued: () => ++listPolls.current,
+    listPolled(poll) {
+      setLines(current => current.filter(line => !(line.scope.kind === "pins" && line.after !== null && poll > line.after)));
+    },
+    onThread(threadId) {
+      setLines(current => current.filter(line => line.scope.kind === "pins" || line.scope.threadId === threadId));
+    },
+    clear: () => setLines([]),
   };
 }
+export const UncertainLinesContext = createContext<UncertainLinesStore | null>(null);
+/** The scope of the actions below it: the open thread. */
+export const ThreadScopeContext = createContext<UncertainScope | null>(null);
 
-/** The line under a thread's header with an uncertain outcome's sentence. */
-export function ThreadUncertainLine({ message }: { message: string }) {
-  return message ? <p className="thread-uncertain" role="alert">{message}</p> : null;
+/** Runs a no-form action of the open thread (`UncertainLinesStore.run` in the thread's scope);
+ * outside a thread it is `runAction`. Resolves its outcome. */
+export function useThreadAction() {
+  const store = useContext(UncertainLinesContext);
+  const scope = useContext(ThreadScopeContext);
+  return (work: () => Promise<unknown>, options: ScopedActionOptions) => store && scope ? store.run(scope, work, options) : runAction(work, options);
+}
+
+/** The uncertain lines said in `scope` (the open thread's when omitted), each with Dismiss. */
+export function UncertainLines({ scope: given, className }: { scope?: UncertainScope; className: string }) {
+  const store = useContext(UncertainLinesContext);
+  const open = useContext(ThreadScopeContext);
+  const scope = given ?? open;
+  if (!store || !scope) return null;
+  return <>{store.lines.filter(line => sameScope(line.scope, scope)).map(line => <p key={line.action} className={`uncertain-line ${className}`} role="alert">
+    <span>{line.message}</span>
+    <Button type="button" variant="ghost" size="icon-xs" aria-label="Dismiss" title="Dismiss" onClick={() => store.dismiss(scope, line.action)}>
+      <X size={12} aria-hidden="true" />
+    </Button>
+  </p>)}</>;
 }

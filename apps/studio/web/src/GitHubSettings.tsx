@@ -21,7 +21,7 @@ import {
 } from './github';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
-import { runAction } from './run-action';
+import { runAction, type RunActionOptions } from './run-action';
 
 function useAction(initialNotice = '', initialError = '') {
   const [busy, setBusy] = useState(false);
@@ -30,13 +30,13 @@ function useAction(initialNotice = '', initialError = '') {
   const mounted = useRef(true);
   const pending = useRef(false);
   useMountEffect(() => { mounted.current = true; return () => { mounted.current = false; }; });
-  /** `operation` may answer the notice to show. */
-  async function act(operation: () => Promise<string | void>, id?: string) {
+  /** `operation` may answer the notice to show; `success` is a success toast the screen does not show (`runAction`). */
+  async function act(operation: () => Promise<string | void>, id?: string, success?: RunActionOptions['success']) {
     if (pending.current) return;
     pending.current = true;
     setBusy(true); setNotice(''); setFormError('');
     let said: string | void = '';
-    try { if (await runAction(async () => { said = await operation(); }, { toastId: id, onFormError: message => { if (mounted.current) setFormError(message); } }) && mounted.current) setNotice(said || ''); }
+    try { if (await runAction(async () => { said = await operation(); }, { toastId: id, success, onFormError: message => { if (mounted.current) setFormError(message); } }) === 'ok' && mounted.current) setNotice(said || ''); }
     finally { pending.current = false; if (mounted.current) setBusy(false); }
   }
   return { busy, notice, setNotice, formError, setFormError, act, mounted, pending };
@@ -175,7 +175,7 @@ function GitHubAppSection({ data, appUrl, created, returnError, onSwitched }: { 
   const [reauthenticate, setReauthenticate] = useState(false);
   const { busy, notice, setNotice, formError, setFormError, act, mounted } = useAction(created ? switchedNotice : '', returnError);
 
-  const run = (operation: () => Promise<string | void>, id?: string) => act(async () => {
+  const run = (operation: () => Promise<string | void>, id?: string, success?: RunActionOptions['success']) => act(async () => {
     setReauthenticate(false);
     try { return await operation(); }
     catch (failure) {
@@ -183,7 +183,7 @@ function GitHubAppSection({ data, appUrl, created, returnError, onSwitched }: { 
       if (failure instanceof ApiError && failure.code === 'reauthentication_required') { if (mounted.current) setReauthenticate(true); return; }
       throw failure;
     }
-  }, id);
+  }, id, success);
   async function switched(next: GitHubAppData, message: string) {
     if (!mounted.current) return;
     setNotice(message);
@@ -240,13 +240,13 @@ function GitHubAppSection({ data, appUrl, created, returnError, onSwitched }: { 
       {mode === 'disconnect'
         ? <ConfirmInline label="Disconnect GitHub for everyone" message="This disconnects every installation and removes every project’s repository selections. Every member must connect GitHub again."
             confirmLabel="Disconnect GitHub for everyone" busy={busy} onCancel={() => setMode(null)}
-            onConfirm={() => void run(async () => {
+            onConfirm={() => { let disconnected = false; void run(async () => {
               const next = await disconnectGitHubForEveryone();
               if (next.remains) return switched(next, next.remains);
               setMode(null);
               // One toast: this success, or the warning when the reload after it failed.
-              if (await onSwitched(next)) toast.success('GitHub is disconnected for everyone.', { id: 'github-app:disconnected' });
-            }, 'github-app:disconnect')} />
+              disconnected = await onSwitched(next);
+            }, 'github-app:disconnect', { id: 'github-app:disconnected', message: () => disconnected ? 'GitHub is disconnected for everyone.' : null }); }} />
         : <Button size="sm" variant="secondary" className="justify-self-start" disabled={busy} onClick={() => toggle('disconnect')}>Disconnect GitHub for everyone</Button>}
     </div>}
     {data.available && !own && mode === 'create' && <FormSection label="Create your own App" aria-label="Create your own App" aria-describedby={formError ? 'github-app-create-error' : undefined} onSubmit={create}>

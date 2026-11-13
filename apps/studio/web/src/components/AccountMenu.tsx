@@ -6,8 +6,7 @@ import { Button } from "./ui/button";
 import { ActionMenuContent } from "./ActionMenuContent";
 import { initials as initialsOf } from "../initials.mjs";
 import "./account-menu.css";
-import { userMessage } from "../api-errors.mjs";
-import { runAction } from "../run-action";
+import { signOut } from "../auth/sign-out";
 
 export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
   orgId: string;
@@ -20,15 +19,10 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
   const name = session.user.name || session.user.email || "Account";
   const initials = initialsOf(name);
 
-  // A failure toasts under the id the other sign-out buttons use, with the menu left open to try again.
-  // Signing out again is safe, so an outcome that may have gone through is told like any failure.
-  async function signOut() {
+  // A failed sign-out leaves the menu open to try again.
+  async function leave() {
     setPending(true);
-    const signedOut = await runAction(logout, {
-      toastId: "auth:sign-out",
-      describe: failure => userMessage(failure, "Could not sign out. Try again."),
-    });
-    if (!signedOut) setPending(false);
+    if (!await signOut(logout)) setPending(false);
   }
 
   return <div className="account-menu-anchor">
@@ -59,7 +53,7 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
         <Menu.Item className="action-menu-item" disabled={pending} onClick={onSettings}>
           <Settings size={16} aria-hidden="true" />Settings
         </Menu.Item>
-        <Menu.Item className="action-menu-item" disabled={pending} closeOnClick={false} onClick={() => void signOut()}>
+        <Menu.Item className="action-menu-item" disabled={pending} closeOnClick={false} onClick={() => void leave()}>
           <LogOut size={16} aria-hidden="true" />{pending ? "Signing out…" : "Sign out"}
         </Menu.Item>
       </ActionMenuContent>

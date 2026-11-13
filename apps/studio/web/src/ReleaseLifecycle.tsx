@@ -33,13 +33,13 @@ export function ReleaseLifecycle({
   const runThreadAction = useThreadAction();
   async function followUp(signalText: string) {
     setFollowingUp(true);
-    await runThreadAction(() => onFollowUp(signalText), "lifecycle:follow-up");
+    await runThreadAction(() => onFollowUp(signalText), { toastId: "lifecycle:follow-up" });
     setFollowingUp(false);
   }
   const signals = releaseSignalsFor(thread).filter((signal: { revision: number }) => signal.revision === lifecycleFor(thread).versions.find((v: any) => v.id === lifecycleFor(thread).currentVersionId)?.number).slice().sort((a: { at: string }, b: { at: string }) => Date.parse(b.at) - Date.parse(a.at));
   async function save() {
     setError("");
-    if (!await runAction(() => command("finding",{text}), { onFormError: setError })) return;
+    if (await runAction(() => command("finding",{text}), { onFormError: setError }) !== 'ok') return;
     clearText();
     setAdding(false);
   }

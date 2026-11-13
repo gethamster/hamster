@@ -22,10 +22,10 @@ type Action = Parameters<typeof updateLifecycle>[1];
 type Apply = (action: Action, onFormError?: (message: string) => void) => Promise<boolean>;
 /** Runs one lifecycle action. A button or picker toasts its failure under its id, and its uncertain
  * outcome stays on the panel foot (`setFootError`) until the next action or success. */
-function runLifecycleAction(action: Action, work: () => Promise<unknown>, setFootError: (message: string) => void, onFormError?: (message: string) => void) {
-  if (onFormError) return runAction(async () => { await work(); setFootError(""); }, { onFormError });
+async function runLifecycleAction(action: Action, work: () => Promise<unknown>, setFootError: (message: string) => void, onFormError?: (message: string) => void) {
+  if (onFormError) return await runAction(async () => { await work(); setFootError(""); }, { onFormError }) === "ok";
   setFootError("");
-  return runAction(work, { toastId: action.type === "question/reassign" ? "lifecycle:question" : "lifecycle:command", onUncertain: setFootError });
+  return await runAction(work, { toastId: action.type === "question/reassign" ? "lifecycle:question" : "lifecycle:command", onUncertain: setFootError }) === "ok";
 }
 type Props = { thread: ThreadDetail; command?: ThreadCommand; currentUserId: string; context?: "prototype" | "release"; versionId?: string };
 export const releaseStateLabels: Record<string, string> = {

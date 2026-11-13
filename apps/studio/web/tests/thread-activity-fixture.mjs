@@ -14,16 +14,17 @@ export const evidenceDirectory = (() => {
   return directory ? resolve(directory) : null;
 })();
 
-/** A full-page screenshot named `name`, only when evidence was asked for. */
-export async function evidence(page, name) {
+/** A screenshot named `name` (of the whole page, or with `fullPage: false` of the viewport), only when
+ * evidence was asked for. */
+export async function evidence(page, name, { fullPage = true } = {}) {
   if (!evidenceDirectory) return;
   await mkdir(evidenceDirectory, { recursive: true });
-  await page.screenshot({ path: resolve(evidenceDirectory, name), fullPage: true });
+  await page.screenshot({ path: resolve(evidenceDirectory, name), fullPage });
 }
 
 /** `<state>-light.png` and `<state>-dark.png` of `page` once each theme's colour transitions end,
- * then light again; only when evidence was asked for. */
-export async function evidenceThemes(page, state) {
+ * then light again; only when evidence was asked for. `fullPage` is as for `evidence`. */
+export async function evidenceThemes(page, state, { fullPage = true } = {}) {
   if (!evidenceDirectory) return;
   const appearance = async theme => {
     await page.evaluate(async theme => (await import('/src/appearance.mjs')).setAppearance(theme, window, document), theme);
@@ -32,13 +33,20 @@ export async function evidenceThemes(page, state) {
   };
   for (const theme of ['light', 'dark']) {
     await appearance(theme);
-    await evidence(page, `${state}-${theme}.png`);
+    await evidence(page, `${state}-${theme}.png`, { fullPage });
   }
   await appearance('light');
 }
 
 /** Two animation frames: every render a just-dispatched event caused has painted. */
 export const settle = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+/** Waits (polling every 20 ms, up to `timeout`) until `predicate()` holds, then asserts it with `message`. */
+export async function until(predicate, message, timeout = 15000) {
+  const deadline = Date.now() + timeout;
+  while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.ok(predicate(), message);
+}
 
 /**
  * Lets `ms` of browser time pass on the page's installed clock (`page.clock.install()`), without

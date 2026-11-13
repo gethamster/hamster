@@ -3,11 +3,9 @@
 // takes the content's place; a no-form action's failure toasts under its own id, which its next
 // success dismisses; an uncertain one shows one inline line until a good read issued after it.
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
-import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { createActivityFixture, evidenceDirectory, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
-import { noToast, toastWith } from './toasts.mjs';
+import { createActivityFixture, evidenceThemes, settle, threadId, threadSnapshot, title, until } from './thread-activity-fixture.mjs';
+import { dismissedByAction, liveToastWith, noToast } from './toasts.mjs';
 
 const fixture = await createActivityFixture();
 let browser;
@@ -15,43 +13,11 @@ const errors = [];
 let version = 0;
 const snapshot = (fields = {}) => ({ ...threadSnapshot({ version: ++version }), ...fields });
 
-async function until(predicate, message, timeout = 12000) {
-  const deadline = Date.now() + timeout;
-  while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
-  assert.ok(predicate(), message);
-}
-
-/** Light and dark screenshots of `state`, only when evidence was asked for. */
-async function capture(page, state) {
-  if (!evidenceDirectory) return;
-  await mkdir(evidenceDirectory, { recursive: true });
-  const appearance = async theme => {
-    await page.evaluate(async theme => (await import('/src/appearance.mjs')).setAppearance(theme, window, document), theme);
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    await page.waitForFunction(() => !document.getAnimations().some(animation => animation instanceof CSSTransition && animation.playState === 'running'));
-  };
-  for (const theme of ['light', 'dark']) {
-    await appearance(theme);
-    await page.screenshot({ path: resolve(evidenceDirectory, `${state}-${theme}.png`) });
-  }
-  await appearance('light');
-}
-
-const noBanner = async (page, message) =>
-  assert.equal(await page.getByRole('button', { name: 'Dismiss', exact: true }).count(), 0, `${message}: no banner`);
-
-/** Waits until the live toast with `text` is dismissed (`data-removed`), soon enough that its own 4 s timer did not do it. */
-async function dismissedSoon(page, text, shownAt, message) {
-  await toastWith(page, text).and(page.locator('[data-removed="true"]')).waitFor({ state: 'attached' });
-  assert.ok(Date.now() - shownAt < 3500, `${message}: dismissed by the action, not by the toast's timer`);
-}
+/** Light and dark viewport screenshots of `state`, only when evidence was asked for. */
+const capture = (page, state) => evidenceThemes(page, state, { fullPage: false });
 
 try {
-  browser = await chromium.launch({
-    ...(process.env.CHROME_EXECUTABLE ? { executablePath: process.env.CHROME_EXECUTABLE }
-      : process.platform === 'darwin' ? { executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' } : {}),
-    headless: true,
-  });
+  browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
   /** A fresh tab with no list cache. */
   async function newPage() {
     const page = await (await browser.newContext({ viewport: { width: 1440, height: 1000 } })).newPage();
@@ -73,7 +39,6 @@ try {
     const reason = page.locator('.thread-list').getByRole('alert').filter({ hasText: 'List refresh failed (500)' });
     await reason.waitFor();
     assert.equal(await page.getByText('Loading threads…').count(), 0, 'The reason replaces Loading threads…');
-    await noBanner(page, 'First list page failure');
     await noToast(page, 'First list page failure');
     await capture(page, 'list-first-page-failed');
     fixture.setList(null);
@@ -93,7 +58,6 @@ try {
     await reason.waitFor();
     assert.equal(await page.getByText('Loading thread…').count(), 0, 'The reason replaces Loading thread…');
     await detailPane(page).getByRole('button', { name: 'Back to threads' }).waitFor();
-    await noBanner(page, 'First detail read failure');
     await noToast(page, 'First detail read failure');
     await capture(page, 'detail-first-read-failed');
     fixture.set(snapshot());
@@ -106,7 +70,6 @@ try {
     const refusal = detailPane(page).getByRole('alert').filter({ hasText: 'Activity refresh failed (403)' });
     await refusal.waitFor();
     assert.equal(await page.getByRole('combobox', { name: 'Message the thread' }).count(), 0, 'The refusal replaces the thread');
-    await noBanner(page, 'Detail poll refusal');
     await noToast(page, 'Detail poll refusal');
     await capture(page, 'detail-refused');
     await detailPane(page).getByRole('button', { name: 'Back to threads' }).click();
@@ -128,13 +91,12 @@ try {
     // A refused pin toasts; the next good pin dismisses it.
     fixture.command(snapshot(), { status: 403, error: { error: 'Fixture pin refused.' } });
     await pinButton.click();
-    await toastWith(page, 'Fixture pin refused.').waitFor();
+    await liveToastWith(page, 'Fixture pin refused.');
     const shownAt = Date.now();
-    await noBanner(page, 'Refused pin');
     assert.equal(await line.count(), 0, 'A refused pin is not uncertain');
     fixture.command(snapshot({ pinned: true }));
     await pinButton.click();
-    await dismissedSoon(page, 'Fixture pin refused.', shownAt, 'Refused pin');
+    await dismissedByAction(page, 'Fixture pin refused.', { since: shownAt, message: 'Refused pin' });
     await page.waitForFunction(() => document.querySelector('.detail-pane button[aria-label="Pin to menu"]')?.getAttribute('aria-pressed') === 'true');
     console.log('PASS A1d refused: a pin failure toasts threads:pin and the next good pin dismisses it.');
 
@@ -145,7 +107,6 @@ try {
     await pinButton.click();
     await line.filter({ hasText: uncertain }).waitFor();
     await noToast(page, 'Uncertain header unpin');
-    await noBanner(page, 'Uncertain header unpin');
     await capture(page, 'pin-uncertain');
     const beforeRelease = fixture.reads.detail;
     fixture.release();
@@ -163,7 +124,6 @@ try {
     await pinsLine.waitFor();
     assert.equal(await line.count(), 0, 'The sidebar unpin says nothing under the thread header');
     await noToast(page, 'Uncertain sidebar unpin');
-    await noBanner(page, 'Uncertain sidebar unpin');
     await page.mouse.move(800, 600);
     await capture(page, 'pins-uncertain');
     fixture.releaseList();
@@ -183,12 +143,11 @@ try {
     await loaded(page).waitFor();
     await detailPane(page).getByRole('button', { name: 'Open work panel' }).click();
     await detailPane(page).getByRole('button', { name: 'Release', exact: true }).click();
-    await toastWith(page, 'This object is not available.').waitFor();
+    await liveToastWith(page, 'This object is not available.');
     const shownAt = Date.now();
-    await noBanner(page, 'Missing record');
     await page.evaluate(() => { window.location.hash = ''; });
     await page.locator('.thread-list').getByRole('button', { name: new RegExp(`^${title}`) }).click();
-    await dismissedSoon(page, 'This object is not available.', shownAt, 'Missing record');
+    await dismissedByAction(page, 'This object is not available.', { since: shownAt, message: 'Missing record' });
     console.log('PASS A1c: a missing record toasts threads:open; the next open dismisses it.');
     await page.context().close();
   }
@@ -211,10 +170,126 @@ try {
     failing = true;
     const before = presentationReads;
     await until(() => presentationReads > before + 1, 'The intelligence poll fails twice');
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await settle(page);
     assert.equal(await record.count(), 1, 'The records stay after a failed read');
     assert.equal(await page.getByText('Fixture intelligence failed.').count(), 0, 'A failed read over records says nothing');
     console.log('PASS A2a: a failed intelligence read keeps its records and shows no error.');
+    await page.context().close();
+  }
+
+  // A2b: a refused intelligence read is never silent: it replaces the records it showed with its reason, in the list area.
+  {
+    const page = await newPage();
+    fixture.setList(null);
+    let refused = false;
+    await page.route(url => url.pathname === '/api/v1/intelligence/presentation', route => refused
+      ? route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ error: 'Fixture intelligence refused.' }) })
+      : route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ inputs: [], records: [{ id: 'goal-kept', kind: 'goal', title: 'Kept goal', version: 1, data: { state: 'active' } }] }) }));
+    await page.goto(fixture.base);
+    const record = page.locator('.thread-list').getByRole('button', { name: /^Kept goal/ });
+    await record.waitFor();
+    refused = true;
+    await page.locator('.thread-list').getByRole('alert').filter({ hasText: 'Fixture intelligence refused.' }).waitFor();
+    assert.equal(await record.count(), 0, 'The refusal replaces the records');
+    await noToast(page, 'Refused intelligence read');
+    console.log('PASS A2b: a refused intelligence read replaces its records with the reason in the list area.');
+    await page.context().close();
+  }
+
+  // A1g: a refused list poll over the tab's cached rows replaces them with its reason and Try again, in place.
+  {
+    const page = await newPage();
+    fixture.setList(null);
+    await page.goto(fixture.base);
+    const row = page.locator('.thread-list').getByRole('button', { name: new RegExp(`^${title}`) });
+    await row.waitFor();
+    fixture.failList(403);
+    await page.reload();
+    const refusal = page.locator('.thread-list').getByRole('alert').filter({ hasText: 'List refresh failed (403)' });
+    await refusal.waitFor();
+    assert.equal(await row.count(), 0, 'The refusal replaces the cached rows');
+    await noToast(page, 'Refused list poll');
+    await capture(page, 'list-refused');
+    fixture.setList(null);
+    await page.locator('.thread-list').getByRole('button', { name: 'Try again' }).click();
+    await row.waitFor();
+    assert.equal(await refusal.count(), 0, 'A good poll replaces the reason');
+    console.log('PASS A1g: a 403 list poll over cached rows shows its reason and Try again in their place; Try again restores the list.');
+    await page.context().close();
+  }
+
+  // N5: the read made on opening a thread is the person's: over its cached detail a failure toasts once, and the polls after it say nothing.
+  {
+    const page = await newPage();
+    fixture.setList(null);
+    fixture.set(snapshot());
+    await page.goto(`${fixture.base}#thread=${threadId}`);
+    await loaded(page).waitFor();
+    await page.evaluate(() => { window.location.hash = ''; });
+    const row = page.locator('.thread-list').getByRole('button', { name: new RegExp(`^${title}`) });
+    await row.waitFor();
+    fixture.fail(500);
+    await row.click();
+    await loaded(page).waitFor();
+    await liveToastWith(page, 'Activity refresh failed (500)');
+    const seenAt = Date.now(), seenReads = fixture.reads.detail;
+    await until(() => fixture.reads.detail > seenReads + 2 && Date.now() - seenAt > 7000, 'Polls keep failing past the toast’s lifetime', 20000);
+    assert.equal(await page.locator('li[data-sonner-toast]:not([data-removed="true"])').filter({ hasText: 'Activity refresh failed (500)' }).count(), 0, 'The polls after the opening read do not toast again');
+    assert.equal(await detailPane(page).getByRole('alert').filter({ hasText: 'Activity refresh failed' }).count(), 0, 'The failure does not replace the shown thread');
+    await loaded(page).waitFor();
+    fixture.fail(null);
+    console.log('PASS N5: an opening read failing over a cached detail toasted once; the failing polls after it said nothing.');
+    await page.context().close();
+  }
+
+  // Q4: an uncertain sidebar unpin and an uncertain header pin at once, each in its own place, each settled by its own read.
+  {
+    const page = await newPage();
+    fixture.setList(null);
+    fixture.set(snapshot({ pinned: true }));
+    await page.goto(`${fixture.base}#thread=${threadId}`);
+    await loaded(page).waitFor();
+    const pinButton = detailPane(page).getByRole('button', { name: 'Pin to menu' });
+    const line = detailPane(page).locator('p.thread-uncertain');
+    const pinned = page.getByRole('navigation', { name: 'Pinned' });
+    const pinsLine = pinned.locator('p.nav-uncertain');
+    const late = 'Studio didn’t answer in time (504). Refresh to check whether the change went through.';
+    fixture.holdList();
+    fixture.command(snapshot({ pinned: true }), { status: 503, error: { error: 'Studio is temporarily unavailable (503). Try again in a few minutes.' } });
+    await pinned.getByRole('button', { name: title, exact: true }).hover();
+    await pinned.getByRole('button', { name: `Unpin ${title}` }).click();
+    await pinsLine.waitFor();
+    fixture.hold();
+    fixture.command(snapshot({ pinned: true }), { status: 504, error: { error: late } });
+    await pinButton.click();
+    await line.filter({ hasText: late }).waitFor();
+    assert.equal(await pinsLine.count(), 1, 'The header pin leaves the pins line');
+    await page.mouse.move(800, 600);
+    await capture(page, 'two-uncertain-lines');
+
+    // A thread read issued after the header pin settles it, and leaves the pins line.
+    const beforeRead = fixture.reads.detail;
+    fixture.release();
+    await until(() => fixture.reads.detail > beforeRead, 'A detail read is issued after the header pin');
+    await line.waitFor({ state: 'detached' });
+    assert.equal(await pinsLine.count(), 1, 'A thread read leaves the pins line');
+
+    // Leaving the thread drops its line; coming back does not bring it back. The pins line stays throughout.
+    fixture.hold();
+    fixture.command(snapshot({ pinned: true }), { status: 504, error: { error: late } });
+    await pinButton.click();
+    await line.waitFor();
+    await page.evaluate(() => { window.location.hash = ''; });
+    await page.locator('.thread-list').getByRole('button', { name: new RegExp(`^${title}`) }).click();
+    await loaded(page).waitFor();
+    assert.equal(await line.count(), 0, 'Leaving the thread drops its line');
+    assert.equal(await pinsLine.count(), 1, 'Leaving the thread keeps the pins line');
+    fixture.release();
+
+    // A list poll issued after the unpin settles the pins line.
+    fixture.releaseList();
+    await pinsLine.waitFor({ state: 'detached' });
+    console.log('PASS Q4: the pins line and the thread line showed at once, each settled by its own read; leaving the thread dropped only its line.');
     await page.context().close();
   }
 

@@ -39,6 +39,9 @@ test("sidebar saves its preference independently and survives unavailable storag
     ),
     false,
   );
+  const blocked = () => { throw new Error("SecurityError"); };
+  assert.equal(saveSidebarCollapsed(blocked, true), false, "a storage getter that throws is a failed write");
+  assert.equal(readSidebarCollapsed(blocked), false);
 });
 test("sidebar follows either drag direction and clamps at both endpoints", () => {
   assert.equal(sidebarWidth(true), 64);

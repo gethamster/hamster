@@ -4,7 +4,6 @@ import { Network, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { handleListboxKey } from "./listbox-keys";
 import { SearchInput } from "./SearchInput";
-import { toast } from "./ui/sonner";
 import "./thread-navigation.css";
 import { BackButton } from "./BackButton";
 import { overlayPositioning } from "./overlay";
@@ -55,14 +54,16 @@ export function ThreadMessageAction({
   const message = text.trim();
   if (!targets.length || !message) return null;
   // A failure toasts under `thread:forward`, which a good forward dismisses; the menu stays open to try another thread.
-  // The success has its own id: sonner applies that dismissal a frame later, to every toast with the id.
+  // An outcome not known closes it, so it cannot cover the line under the header; no read of this thread can show
+  // whether the message reached the other one, so that line stays until the next forward, leaving, or Dismiss.
   async function send(target: ThreadNode) {
     setSending(target.id);
-    const sent = await runThreadAction(async () => onSend(target.id, message), "thread:forward");
+    const outcome = await runThreadAction(async () => onSend(target.id, message), {
+      toastId: "thread:forward", settledBy: "nothing",
+      success: { id: "thread:forwarded", message: () => `Sent to “${target.title}”.` },
+    });
     setSending(null);
-    if (!sent) return;
-    setOpen(false);
-    toast.success(`Sent to “${target.title}”.`, { id: "thread:forward-sent" });
+    if (outcome !== "failed") setOpen(false);
   }
   return (
     <span className="thread-message-action">

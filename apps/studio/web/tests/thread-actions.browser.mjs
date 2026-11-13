@@ -1,11 +1,11 @@
 // The thread's own no-form actions, through the real app: a failure toasts under the action's own
 // id and only that action's next success dismisses it; an outcome not known (503) shows one line
-// under the thread's header, never a toast, until the next good read of the thread or the next
-// action; the line is never covered, at five widths.
+// under the thread's header, never a toast, until the next good read of the thread or the same
+// action tried again; the line is never covered, at five widths.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-import { createActivityFixture, evidenceThemes, settle, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
-import { noToast, toastWith } from './toasts.mjs';
+import { createActivityFixture, evidenceThemes, settle, threadId, threadSnapshot, until } from './thread-activity-fixture.mjs';
+import { liveToastWith, noToast, toastGone, toastWith } from './toasts.mjs';
 
 const fixture = await createActivityFixture();
 let version = 0;
@@ -13,16 +13,8 @@ const errors = [];
 const proposal = { fileId: 'guide', revision: 2, file: { path: 'docs/guide.md', content: 'Use the shared toast helper.' }, applicability: null, current: true };
 const snapshot = (options = {}, extra = {}) => ({ ...threadSnapshot({ version: ++version, ...options }), knowledgeProposals: [proposal],
   members: [{ id: 'owner', name: 'Owner', role: 'owner' }], ...extra });
-const until = async (predicate, message) => {
-  const deadline = Date.now() + 15000;
-  while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
-  assert.ok(predicate(), message);
-};
 const unavailable = 'Studio is temporarily unavailable (503). Try again in a few minutes.';
-const live = (page, text) => page.waitForFunction(text => [...document.querySelectorAll('li[data-sonner-toast]')]
-  .some(item => item.textContent.includes(text) && item.dataset.removed !== 'true'), text, { timeout: 2000 });
-const gone = (page, text) => page.waitForFunction(text => ![...document.querySelectorAll('li[data-sonner-toast]')]
-  .some(item => item.textContent.includes(text) && item.dataset.removed !== 'true'), text, { timeout: 2000 });
+const gone = (page, text) => toastGone(page, text, { timeout: 2000 });
 
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 try {
@@ -56,7 +48,7 @@ try {
     const decisionFailure = 'This revision was already decided.';
     fixture.command(snapshot(), { status: 409, error: { error: decisionFailure } });
     await decide(page);
-    await live(page, decisionFailure);
+    await liveToastWith(page, decisionFailure);
     assert.equal(await page.getByRole('region', { name: 'Shared team work' }).count(), 1, 'The shared work block stays after a failed decision');
     assert.equal(await page.locator('.detail-pane [role="alert"]').filter({ hasText: decisionFailure }).count(), 0, 'The failure is not also inline');
     await evidenceThemes(page, 'proposal-decision-failed-toast');
@@ -69,7 +61,7 @@ try {
     const addFailure = 'Teammate is not in this organization.';
     fixture.command(snapshot(), { status: 422, error: { error: addFailure } });
     await addTeammate(page);
-    await live(page, addFailure);
+    await liveToastWith(page, addFailure);
     assert.equal(await page.getByRole('dialog', { name: 'Add person to thread' }).count(), 1, 'The picker stays open after a failed add');
     await page.keyboard.press('Escape');
     fixture.command(snapshot());
@@ -77,7 +69,7 @@ try {
     await decide(page);
     await until(() => fixture.commands.at(-1)?.action === 'accept_knowledge', 'A good decision was sent');
     await settle(page);
-    await live(page, addFailure);
+    await liveToastWith(page, addFailure);
     await page.getByRole('button', { name: 'Open work panel' }).click();
     await page.getByRole('button', { name: 'People', exact: true }).click();
     fixture.command(snapshot({}, { members: [{ id: 'owner', name: 'Owner', role: 'owner' }, { id: 'teammate', name: 'Teammate', role: 'member' }] }));
@@ -87,7 +79,7 @@ try {
   }
 
   // An outcome not known (503) of a proposal decision: the line under the header says so, with no
-  // toast; the next good read of the thread clears it, and so does the next action when it starts.
+  // toast; the next good read of the thread clears it, and so does the same decision tried again.
   {
     const page = await open();
     fixture.command(snapshot(), { status: 503, error: { error: unavailable } });
@@ -105,7 +97,7 @@ try {
     fixture.command(snapshot(), { hold: true });
     await decide(page);
     await settle(page);
-    assert.equal(await line(page).count(), 0, 'The next action clears the line when it starts');
+    assert.equal(await line(page).count(), 0, 'The same action tried again clears the line when it starts');
     fixture.releaseCommands();
     await page.close();
   }
@@ -150,11 +142,11 @@ try {
     }, [`studio-thread-view:owner:${threadId}`, JSON.stringify({ view: 'handoff', draft: '', scroll: 0 })]);
     const copy = page.getByRole('button', { name: 'Copy for ChatGPT' });
     await copy.click();
-    await live(page, 'Clipboard unavailable. Select and copy the context below.');
+    await liveToastWith(page, 'Clipboard unavailable. Select and copy the context below.');
     await evidenceThemes(page, 'copy-refused-toast');
     await page.evaluate(() => { navigator.clipboard.writeText = () => Promise.resolve(); });
     await copy.click();
-    await live(page, 'Prompt copied.');
+    await liveToastWith(page, 'Prompt copied.');
     await gone(page, 'Clipboard unavailable.');
     await page.close();
   }

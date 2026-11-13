@@ -3,7 +3,7 @@ import { AccountMenu } from "./AccountMenu";
 import { PinnedNavigationItem } from "./PinnedNavigationItem";
 import { ResizeHandle } from "./ResizeHandle";
 import { ProjectPicker } from "./ProjectPicker";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
   Library,
   Activity,
@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { Dialog } from "@base-ui/react/dialog";
 import { Button } from "@/components/ui/button";
-import { toast } from "./ui/sonner";
+import { preferenceSaved } from "../run-action";
 import type { PinTarget } from "../PinButton";
 import { pinKey } from "../pins.mjs";
 import {
@@ -29,6 +29,7 @@ import {
 } from "../sidebar-state.mjs";
 import "./nav-row.css";
 import "./workspace-navigation.css";
+import { UncertainLines, UncertainLinesContext } from "../thread-action";
 
 export function WorkspaceNavigation({
   creating,
@@ -52,7 +53,6 @@ export function WorkspaceNavigation({
   projects,
   projectId,
   onProjectChange,
-  pinsUncertain = "",
 }: {
   creating: boolean;
   systemActive: boolean;
@@ -80,10 +80,10 @@ export function WorkspaceNavigation({
   onThreads: () => void;
   onOpenPin: (target: PinTarget) => void;
   onUnpin: (target: PinTarget) => void;
-  /** The uncertain outcome of the last unpin here, said under the pins until App clears it. */
-  pinsUncertain?: string;
 }) {
   const mobileMenuId = useId();
+  // An unpin's uncertain outcome (`App.tsx` `pin`) shows under the pins, even when none is left.
+  const pinsUncertain = useContext(UncertainLinesContext)?.lines.some(line => line.scope.kind === "pins") ?? false;
   const mobileTrigger = useRef<HTMLButtonElement>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   useEffect(() => {
@@ -98,13 +98,7 @@ export function WorkspaceNavigation({
     setMobileOpen(false);
     action();
   }
-  const [collapsed, setCollapsed] = useState(() => {
-    try {
-      return readSidebarCollapsed(window.localStorage);
-    } catch {
-      return false;
-    }
-  });
+  const [collapsed, setCollapsed] = useState(() => readSidebarCollapsed(() => window.localStorage));
   const navigation = useRef<HTMLElement>(null);
   const dragStart = useRef<{
     pointer: number;
@@ -136,17 +130,9 @@ export function WorkspaceNavigation({
     dragStart.current = null;
     setDragWidth(null);
   }
-  // The preference lives in this browser: a failed write toasts, and the next good write dismisses it.
   function changeCollapsed(value: boolean) {
     setCollapsed(value);
-    let saved = false;
-    try {
-      saved = saveSidebarCollapsed(window.localStorage, value);
-    } catch {
-      // Reading `localStorage` itself throws where storage is blocked; that is a failed write too.
-    }
-    if (saved) toast.dismiss("prefs:sidebar");
-    else toast.error("Menu preference could not be saved in this browser.", { id: "prefs:sidebar" });
+    preferenceSaved(saveSidebarCollapsed(() => window.localStorage, value), "prefs:sidebar", "Menu preference could not be saved in this browser.");
   }
   const navigationContent = (compact = false) => (
     <div className={`nav-content${compact ? " nav-content-compact" : ""}`}>
@@ -218,7 +204,7 @@ export function WorkspaceNavigation({
             onUnpin={() => onUnpin(target)}
           />
         ))}
-        {pinsUncertain && <p className="nav-uncertain" role="alert">{pinsUncertain}</p>}
+        <UncertainLines scope={{ kind: "pins" }} className="nav-uncertain" />
       </nav>}
     </div>
   );

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { activeLabel, createActivityFixture, elapse, evidence, settle as settleFrames, staleSuffix, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
+import { activeLabel, createActivityFixture, elapse, evidence, settle as settleFrames, staleSuffix, threadId, threadSnapshot, title, until } from './thread-activity-fixture.mjs';
 import { noToast } from './toasts.mjs';
 
 const fixture = await createActivityFixture();
@@ -10,12 +9,6 @@ const errors = [];
 let version = 0;
 let generation = 0;
 const snapshot = options => threadSnapshot({ generation, version: ++version, ...options });
-
-async function until(predicate, message, timeout = 12000) {
-  const deadline = Date.now() + timeout;
-  while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
-  assert.ok(predicate(), message);
-}
 
 try {
   browser = await chromium.launch({
@@ -178,8 +171,7 @@ try {
       await expectActivity(false, activeLabel + staleSuffix);
       console.log(`PASS refresh failure ${status}: retained label gains stale suffix and both marks disappear.`);
     }
-    // A poll the person did not start says nothing more: no banner, no toast.
-    assert.equal(await page.getByRole('button', { name: 'Dismiss', exact: true }).count(), 0, `No banner after the ${status} detail poll`);
+    // A poll the person did not start says nothing more: no toast.
     await noToast(page, `No toast after the ${status} detail poll`);
     await refresh({});
     await expectActivity(true, activeLabel);

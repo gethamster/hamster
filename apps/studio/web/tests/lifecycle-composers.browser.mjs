@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { linkedAlertText, noToast as noLiveToast, toastWith } from './toasts.mjs';
+import { settle } from './thread-activity-fixture.mjs';
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
@@ -244,10 +245,10 @@ try {
   // A18b Cancel request, A18c Request approval and N8 Start follow-up: no-form actions of the thread's
   // panels. A 4xx toasts under the action's own id, dismissed by its next success; one action's
   // success leaves another's toast; an uncertain outcome (503) shows in the thread's line, with no
-  // toast, and the next action clears that line when it starts.
+  // toast; another action leaves that line, the same action tried again clears it when it starts,
+  // and Dismiss removes it.
   {
     const line = page.locator('p.thread-uncertain[role="alert"]');
-    const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const cancelRequest = async () => {
       await panel('artifact').getByRole('button', { name: 'Ada Lovelace: Awaiting review', exact: true }).click();
       await page.getByRole('button', { name: 'Cancel request', exact: true }).click();
@@ -258,8 +259,8 @@ try {
     };
     const followUp = () => panel('followup').getByRole('button', { name: 'Start follow-up', exact: true }).click();
     const actions = [
-      { label: 'A18b Cancel request', toastId: 'jobs:cancel-review', key: 'thread-artifact:withdraw_review', submit: cancelRequest, sentence: 'Only the requester can cancel this review.' },
-      { label: 'A18c Request approval', toastId: 'jobs:request-approval', key: 'thread-artifact:request_review', submit: requestApproval, sentence: 'Grace Hopper cannot review this artifact.' },
+      { label: 'A18b Cancel request', toastId: 'artifact:cancel-review', key: 'thread-artifact:withdraw_review', submit: cancelRequest, sentence: 'Only the requester can cancel this review.' },
+      { label: 'A18c Request approval', toastId: 'artifact:request-approval', key: 'thread-artifact:request_review', submit: requestApproval, sentence: 'Grace Hopper cannot review this artifact.' },
       { label: 'N8 Start follow-up', toastId: 'lifecycle:follow-up', key: 'thread-followup:create_discussion', submit: followUp, sentence: 'This thread cannot start a discussion now.' },
     ];
     for (const action of actions) await checkToastThenDismissed({ ...action, inline: line });
@@ -268,19 +269,25 @@ try {
     await fail(actions[0]);
     await toastWith(page, actions[0].sentence).waitFor({ timeout: 2000 });
     await succeed(actions[1].key, actions[1].submit);
-    await frames();
-    await check('A18c success leaves the A18b toast', async () => assert.ok((await activeToastIds()).includes('jobs:cancel-review'), `active toast ids: ${JSON.stringify(await activeToastIds())}`));
+    await settle(page);
+    await check('A18c success leaves the A18b toast', async () => assert.ok((await activeToastIds()).includes('artifact:cancel-review'), `active toast ids: ${JSON.stringify(await activeToastIds())}`));
 
     for (const [index, action] of actions.entries()) {
       await checkUncertainInline({ ...action, inline: line });
-      const next = actions[(index + 1) % actions.length];
-      const release = hold(next.key);
-      const response = responded(next.key);
-      await next.submit();
-      await check(`${action.label}: the next action clears the line when it starts`, () => line.waitFor({ state: 'detached', timeout: 2000 }));
+      const other = actions[(index + 1) % actions.length];
+      await succeed(other.key, other.submit);
+      await check(`${action.label}: another action leaves the line`, async () => assert.equal(await line.filter({ hasText: action.sentence }).count(), 1, `lines: ${JSON.stringify(await line.allInnerTexts())}`));
+      const release = hold(action.key);
+      const response = responded(action.key);
+      await action.submit();
+      await check(`${action.label}: the same action tried again clears its line when it starts`, () => line.waitFor({ state: 'detached', timeout: 2000 }));
       release();
       await response;
     }
+    await checkUncertainInline({ ...actions[0], inline: line });
+    await line.getByRole('button', { name: 'Dismiss', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await check('Dismiss, from the keyboard, removes the line', () => line.waitFor({ state: 'detached', timeout: 2000 }));
   }
 
   await check('no page errors', () => assert.deepEqual(errors, []));
