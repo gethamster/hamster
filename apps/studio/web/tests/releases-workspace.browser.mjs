@@ -10,6 +10,7 @@ const page=await browser.newPage({viewport:{width:1440,height:1100}});
 page.setDefaultTimeout(10000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 const reply=(route,value,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(value)});
+const toastWith=text=>page.locator('[data-sonner-toast]').filter({hasText:text});
 const initial='a'.repeat(40), advanced='b'.repeat(40), merged='c'.repeat(40);
 const patch='@@ -1,3 +1,3 @@\n-export const title = "Settings";\n+export const title = "Releases";\n export const ready = true;';
 const ready={id:'github:42:8',provider:'github',title:'Bring release review into the workspace',repositoryId:'42',repository:'example/studio',branch:'release-review',baseBranch:'main',headSha:initial,baseSha:'d'.repeat(40),url:'https://github.com/example/studio/pull/8',author:'Casey',state:'pending',blockers:[],canReview:true,canApprove:true,checks:[{name:'Browser checks',state:'passed'},{name:'Source isolation',state:'passed'}],files:[{path:'src/Releases.tsx',status:'modified',additions:1,deletions:1,patch},{path:'src/release-state.ts',status:'added',additions:2,deletions:0,patch:'@@ -0,0 +1,2 @@\n+export const reviewed = true;\n+export const merged = false;'}]};
@@ -49,7 +50,7 @@ await page.route('**/projects/*/releases**',async route=>{
  if(path.endsWith('/changes')) {
   if(url.searchParams.get('recorded')==='true')return reply(route,{changes:holdDiscovery?[recorded]:[]});
   if(holdDiscovery)await initialDiscovery.promise;
-  return changesFailure?reply(route,{error:'Source is temporarily unavailable.'},503):reply(route,{changes});
+  return changesFailure===403?reply(route,{error:'You no longer have access to this project’s releases.'},403):changesFailure?reply(route,{error:'Source is temporarily unavailable.'},503):reply(route,{changes});
  }
  if(path.includes('/changes/')) {
   const id=path.split('/changes/')[1].replace(/\/(approve|review)$/,'');
@@ -165,13 +166,14 @@ try {
  await page.getByRole('heading',{name:ready.title,exact:true}).waitFor();
  assert.equal(await page.getByLabel('Change review').locator(`code[title="${initial}"]`).count(),1,'queue refresh does not replace the open reviewed head');
  await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
- await page.getByText('The pull request head changed. Review the current revision.',{exact:true}).waitFor();
+ await toastWith('The pull request head changed. Review the current revision.').waitFor();
+ assert.equal(await page.getByRole('alert').filter({hasText:'The pull request head changed.'}).count(),0,'a failed action toasts and leaves no inline alert');
  assert.equal(approvals[0].headSha,initial,'approve binds to the viewed revision, not the newer list revision');
  await page.reload();
  await page.getByRole('heading',{name:'Newer queue title',exact:true}).waitFor();
  approveMode='uncertain';
  await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
- await page.getByText('The merge response was interrupted. Retry this operation.',{exact:true}).waitFor();
+ await toastWith('The merge response was interrupted. Retry this operation.').waitFor();
  await page.reload();
  await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
  await page.getByLabel('Change review').getByText('Merged',{exact:true}).waitFor();
@@ -225,10 +227,25 @@ try {
  await page.getByRole('tab',{name:'Changes',exact:true}).click();
  await page.getByRole('button',{name:/Publish signed release artifacts/}).waitFor();
  changesFailure=true;
+ const failedPoll=page.waitForResponse(response=>response.url().endsWith('/releases/changes')&&response.status()===503);
  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
- await page.getByText('Source is temporarily unavailable.',{exact:true}).waitFor();
+ await failedPoll;
+ await page.waitForTimeout(300);
+ assert.equal(await page.getByText('Source is temporarily unavailable.',{exact:true}).count(),0,'a failed poll over a loaded queue shows nothing');
  assert.equal(await page.getByRole('button',{name:/Publish signed release artifacts/}).count(),1,'a failed refresh retains the last good queue');
+ changesFailure=403;
+ await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+ await page.getByRole('alert').filter({hasText:'You no longer have access to this project’s releases.'}).waitFor();
+ assert.equal(await page.getByRole('button',{name:/Publish signed release artifacts/}).count(),0,'an access refusal on a poll replaces the queue');
+ changesFailure=true;
+ await page.reload();
+ const firstLoadFailure=page.getByRole('alert').filter({hasText:'Source is temporarily unavailable.'});
+ await firstLoadFailure.waitFor();
+ assert.equal(await page.getByText('No source changes to review.',{exact:true}).count(),0,'a first-load failure stands in place of the queue');
  changesFailure=false;
+ await firstLoadFailure.getByRole('button',{name:'Try again',exact:true}).click();
+ await page.getByRole('button',{name:/Publish signed release artifacts/}).waitFor();
+ assert.equal(await firstLoadFailure.count(),0,'a good load clears the first-load failure');
  sourceProvider='our_git';
  const available={...ready,id:'thread:available',provider:'our_git',state:'available',title:'Prepare a source revision',canApprove:false,headSha:advanced};
  changes=[available];
@@ -238,7 +255,7 @@ try {
  assert.equal(await page.getByRole('textbox',{name:'Search changes',exact:true}).count(),0);
  await page.getByRole('button',{name:'Review imported revision',exact:true}).click();
  await page.getByRole('button',{name:'Approve imported revision',exact:true}).click();
- await page.getByText('Imported revision approved: '+initial,{exact:true}).waitFor();
+ await toastWith('Imported revision approved: '+initial).waitFor();
  assert.equal(importedApprovals[0].commitSha,initial);
  await page.getByRole('button',{name:'Close imported source review',exact:true}).click();
  await page.getByRole('button',{name:/Prepare a source revision/}).click();

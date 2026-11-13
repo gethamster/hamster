@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Ban, Check, Circle, GitMerge, X } from 'lucide-react';
-import { ApiError, request } from './api';
+import { request } from './api';
 import { useAuth } from './auth/AuthBoundary';
 import type { ProjectSettingsProps } from './components/ProjectSettings';
 import { Button } from './components/ui/button';
@@ -20,7 +20,8 @@ import { changeLabels } from './change-labels.mjs';
 import { changeAction, loadChange, loadChanges, loadRecordedChanges, navigateReleases, releaseLocation, type ReleaseChange } from './release-changes';
 import { releasesRoute } from './managed-releases';
 import './releases.css';
-import { userMessage } from "./api-errors.mjs";
+import { isAccessRefusal, userMessage } from "./api-errors.mjs";
+import { toast } from "./components/ui/sonner";
 
 export function ManagedReleases(props: ProjectSettingsProps & { active?: boolean }) {
   const { session } = useAuth();
@@ -53,7 +54,8 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   const [changes, setChanges] = useState<ReleaseChange[]>([]);
   const [detail, setDetail] = useState<ReleaseChange | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [detailError, setDetailError] = useState('');
   const [warnings, setWarnings] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [rejecting, setRejecting] = useState(false);
@@ -77,7 +79,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
       if (!alive.current || signal?.aborted || current !== generation.current) return;
       receivedChanges.current = true;
       refreshedAt.current = Date.now();
-      setChanges(value.changes); setWarnings(value.errors ?? []); setError('');
+      setChanges(value.changes); setWarnings(value.errors ?? []); setLoadError('');
       // Keep an open review pinned to its exact revision even when the queue changes.
       const saved = frozen.current;
       if (saved && !['pending', 'available', 'draft'].includes(saved.state)) {
@@ -86,15 +88,15 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
       }
     } catch (failure) {
       if (!signal?.aborted && alive.current && current === generation.current) {
-        if (failure instanceof ApiError && [401, 403].includes(failure.status)) {
+        if (isAccessRefusal(failure)) {
           receivedChanges.current = true;
           setChanges([]);
           setWarnings([]);
           frozen.current = null;
           loadedReview.current = "";
           setDetail(null);
-        }
-        setError(userMessage(failure));
+          setLoadError(userMessage(failure));
+        } else if (!receivedChanges.current) setLoadError(userMessage(failure));
       }
     }
     finally { if (alive.current && current === generation.current) setLoading(false); if (current === generation.current) pending.current = false; }
@@ -139,18 +141,19 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
     if (frozen.current?.id === selected && loadedReview.current === reviewKey) return;
     const controller = new AbortController();
     if (frozen.current?.id !== selected) { frozen.current = null; setDetail(null); }
+    setDetailError('');
     if (selected) void loadChange(orgId, projectId, selected, controller.signal).then(value => {
       if (!controller.signal.aborted) { loadedReview.current = reviewKey; frozen.current = value; setDetail(value); }
     }).catch(failure => {
       if (controller.signal.aborted) return;
-      if (failure instanceof ApiError && [401, 403].includes(failure.status)) { frozen.current = null; loadedReview.current = ""; setDetail(null); }
-      setError(userMessage(failure));
+      if (isAccessRefusal(failure)) { frozen.current = null; loadedReview.current = ""; setDetail(null); }
+      setDetailError(userMessage(failure));
     });
     return () => controller.abort();
   }, [orgId, projectId, selected, detailCycle, active]);
   async function act(action: 'review' | 'approve' | 'reject') {
     if (!detail || busy) return;
-    setBusy(true); setError('');
+    setBusy(true);
     try {
       const value = await changeAction(orgId, projectId, detail, action);
       if (!alive.current) return;
@@ -161,14 +164,14 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
       } else {
         refreshedAt.current = 0;
       }
-    } catch (failure) { if (alive.current) setError(userMessage(failure)); }
+    } catch (failure) { if (alive.current) toast.error(userMessage(failure), { id: "releases:review" }); }
     finally { if (alive.current) { setBusy(false); setRejecting(false); } }
   }
   const close = () => { setRejecting(false); navigateReleases(projectId, { change: null, file: null, imported: false }); };
   const updated = detail && changes.find(item => item.id === detail.id);
   const newerRevision = updated && (updated.headSha !== detail?.headSha || updated.baseSha !== detail?.baseSha);
   return <div className="release-workspace" aria-busy={busy}>
-    {error && <div role="alert" className="release-notice"><span>{error}</span>{!selected && <Button variant="outline" size="sm" onClick={() => void refresh()}>Try again</Button>}</div>}
+    {loadError && <div role="alert" className="release-notice"><span>{loadError}</span>{!selected && <Button variant="outline" size="sm" onClick={() => void refresh()}>Try again</Button>}</div>}
     {warnings.map((warning, i) => <p role="status" key={i} className="text-sm text-muted-foreground">{warning}</p>)}
     {imported ? <ImportedSourceReview org={orgId} project={projectId} onClose={close} />
       : selected ? detail ? <section className="release-detail" aria-label="Change review">
@@ -201,11 +204,11 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         </div>}
         {detail.state === 'rejected' ? <p role="status" className="text-sm text-muted-foreground">Rejected. Studio retired {detail.branch}.</p>
           : <ReleaseDiff change={detail} file={file} onFile={path => navigateReleases(projectId, { file: path })} />}
-      </section> : <><div className="flex items-center justify-between"><StatusRegion className="text-sm text-muted-foreground">{error && 'Review unavailable.'}</StatusRegion><Button variant="ghost" size="icon-sm" aria-label="Close review" disabled={busy} onClick={close}><X size={16} /></Button></div>
-        {!error && <LoadingPulse label="Loading review…" />}</>
+      </section> : <><div className="flex items-center justify-between"><StatusRegion className="text-sm text-muted-foreground">{detailError && 'Review unavailable.'}</StatusRegion><Button variant="ghost" size="icon-sm" aria-label="Close review" disabled={busy} onClick={close}><X size={16} /></Button></div>
+        {!detailError && !loadError && <LoadingPulse label="Loading review…" />}</>
       : null}
     <div hidden={!!selected || imported}>
-      <ChangeCollection changes={changes} loading={loading} error={!!error} projectId={projectId} orgId={orgId}
+      <ChangeCollection changes={changes} loading={loading} error={!!loadError} projectId={projectId} orgId={orgId}
         actions={sourceProvider === 'our_git' ? <Button variant="outline" size="sm" onClick={() => navigateReleases(projectId, { imported: true, change: null, file: null })}>Review imported source</Button> : undefined} />
     </div>
   </div>;

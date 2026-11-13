@@ -1,4 +1,3 @@
-import { ApiError } from './api';
 import { navigateReleases } from './release-changes';
 import { Field, formClass } from './admin/AdminControls';
 import { useEffect, useRef, useState } from 'react';
@@ -13,7 +12,8 @@ import { ListToolbar } from './components/ListToolbar';
 import { SearchInput } from './components/SearchInput';
 import { LoadingPulse } from './components/LoadingPulse';
 import { loadReleases, saveReleaseSettings, loadBuildDetails, artifactDownload, type ReleaseOverview, type ReleaseConfiguration, type ReleaseBuild, type BuildSettings, type BuildDetails } from './managed-releases';
-import { userMessage } from "./api-errors.mjs";
+import { isAccessRefusal, userMessage } from "./api-errors.mjs";
+import { toast } from "./components/ui/sonner";
 
 const stateLabel = { queued: 'Queued', running: 'Building', succeeded: 'Build passed', failed: 'Build failed', superseded: 'Superseded' };
 function buildTitle(build: ReleaseBuild) {
@@ -70,8 +70,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
   const [form, setForm] = useState<BuildSettings | null>(null);
   const [checks, setChecks] = useState('');
   const [details, setDetails] = useState<Record<string, BuildDetails>>({});
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -82,6 +81,9 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
   const generation = useRef(0);
   const refreshed = useRef({ key: '', at: 0 });
   const saving = useRef(false);
+  // The polling closure keeps an old render's state; failures check what is on screen now.
+  const shown = useRef({ data, details });
+  shown.current = { data, details };
   function accept(value: ReleaseOverview, replaceForm = true) {
     const next = value.configurationEditable === false ? null : editable(value.available ? value.configuration : null, value.available && !!value.source);
     setData(value); if (replaceForm || value.configurationEditable === false) { setForm(next); setChecks(next?.requiredChecks.join(', ') ?? ''); }
@@ -105,11 +107,11 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
         accept(value, !dirtyState.current);
       }
       refreshed.current = { key: `${repository ?? ''}:${selected ?? ''}`, at: Date.now() };
-      setError('');
+      setLoadError('');
     } catch (failure) {
       if (!signal?.aborted && alive.current && current === generation.current) {
-        if (failure instanceof ApiError && [401, 403].includes(failure.status)) { setData(null); setDetails({}); setForm(null); setChecks(''); }
-        setError(userMessage(failure));
+        if (isAccessRefusal(failure)) { setData(null); setDetails({}); setForm(null); setChecks(''); setLoadError(userMessage(failure)); }
+        else if (!(selected ? shown.current.details[selected] : shown.current.data)) setLoadError(userMessage(failure));
       }
     } finally {
       if (current === generation.current) pending.current = false;
@@ -138,11 +140,11 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
     generation.current++;
     pending.current = false;
     saving.current = true;
-    setBusy(true); setError(''); setNotice('');
+    setBusy(true);
     try {
       const configuration = await saveReleaseSettings(orgId, projectId, { ...form, requiredChecks: checks.split(',').map(value => value.trim()).filter(Boolean) }, repository);
-      if (alive.current) { setData(current => current && { ...current, configuration, variablesChanged: false }); setForm(editable(configuration)); setChecks(configuration.requiredChecks.join(', ')); setNotice('Release settings saved.'); }
-    } catch (failure) { if (alive.current) setError(userMessage(failure)); }
+      if (alive.current) { setData(current => current && { ...current, configuration, variablesChanged: false }); setForm(editable(configuration)); setChecks(configuration.requiredChecks.join(', ')); toast.success('Release settings saved.', { id: 'builds:settings' }); }
+    } catch (failure) { if (alive.current) toast.error(userMessage(failure), { id: 'builds:settings' }); }
     finally { saving.current = false; if (alive.current) setBusy(false); }
   }
   useEffect(() => { remember(projectId, { statuses }); }, [projectId, statuses]);
@@ -153,11 +155,10 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
   }, [projectId, repository, selected, data, active]);
   const builds = (data?.builds ?? []).filter(build => (!statuses.length || statuses.includes(build.state))
     && [build.id, build.source.commit_sha, build.source.branch_ref, stateLabel[build.state], build.change?.title ?? '', build.change?.author ?? '', ...(build.change?.files ?? []), build.configuration?.recipe ?? ''].some(value => value.toLowerCase().includes(query.trim().toLowerCase())));
-  const close = () => { setNotice(''); setSettingsOpen(false); navigateReleases(projectId, { build: null }); };
+  const close = () => { setSettingsOpen(false); navigateReleases(projectId, { build: null }); };
   const detail = selected ? details[selected] : null;
   return <section className="release-workspace" aria-label="Builds" aria-busy={busy}>
-    {error && <div className="release-notice" role="alert"><span>{error}</span><Button variant="outline" size="sm" disabled={busy} onClick={() => void refresh()}>Try again</Button></div>}
-    {notice && <p role="status" className="text-sm">{notice}</p>}
+    {loadError && <div className="release-notice" role="alert"><span>{loadError}</span><Button variant="outline" size="sm" disabled={busy} onClick={() => void refresh()}>Try again</Button></div>}
     {settingsOpen ? <>
       <header className="release-detail-header"><h2 className="text-lg font-semibold">Build settings</h2><Button variant="ghost" size="icon-sm" aria-label="Close build settings" onClick={close}><X size={16} /></Button></header>
     {form && <form aria-label="Build settings" className={formClass} onSubmit={event => { event.preventDefault(); void save(); }}>
@@ -177,7 +178,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
     </form>}
     </> : selected ? <>
       <header className="release-detail-header"><div><h2 className="text-lg font-semibold">{detail ? buildTitle(detail.build) : 'Build details'}</h2><div className="release-metadata">{detail && <Badge variant={detail.build.state === 'failed' ? 'destructive' : 'secondary'}>{stateLabel[detail.build.state]}</Badge>}<code>{selected.slice(0, 12)}</code>{detail && <span>{detail.build.source.branch_ref.replace('refs/heads/', '')}</span>}{detail && buildFacts(detail.build) && <span>{buildFacts(detail.build)}</span>}{detail?.build.change?.author && <span>{detail.build.change.author}</span>}{detail && <BuildTimes build={detail.build} finishedAt={detail.result?.completed_at} />}</div></div><Button variant="ghost" size="icon-sm" aria-label="Close build details" onClick={close}><X size={16} /></Button></header>
-      {detail ? <BuildResult detail={detail} orgId={orgId} projectId={projectId} repository={repository} /> : !error && <LoadingPulse label="Loading build…" />}
+      {detail ? <BuildResult detail={detail} orgId={orgId} projectId={projectId} repository={repository} /> : !loadError && <LoadingPulse label="Loading build…" />}
     </> : <>
       <ListToolbar search={<SearchInput label="Search builds" value={query} onChange={setQuery} />} filters={[
         { ariaLabel: 'Filter build status', singularLabel: 'Status', pluralLabel: 'Statuses', values: statuses, onChange: setStatuses, options: Object.entries(stateLabel).map(([value, label]) => ({ value, label })) },
@@ -190,7 +191,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
         },
         options: [{ value: '', label: 'Select repository' }, ...data!.repositories!.map(item => ({ value: item.repositoryId, label: item.name }))],
       }] : undefined} actions={form && <Button variant="outline" size="sm" onClick={() => setSettingsOpen(true)}>Build settings</Button>} />
-      {!data && !error && <LoadingPulse label="Loading builds…" />}
+      {!data && !loadError && <LoadingPulse label="Loading builds…" />}
       {data && !data.available && (repository || (data.repositories?.length ?? 0) <= 1) && <EmptyList message="Releases aren’t configured for this project." />}
       {data?.available && !data.configuration && !data.source && <EmptyList message="Select a source repository to set up releases." action={{ label: 'Open Source', onClick: () => { window.location.hash = `settings/projects/${encodeURIComponent(projectId)}/source`; } }} />}
       {data?.available && data.source && <p className="text-sm text-muted-foreground">{data.source.name} · {data.source.branch}</p>}

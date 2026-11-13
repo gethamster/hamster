@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Check, Circle, X } from 'lucide-react';
-import { ApiError, request } from './api';
+import { request } from './api';
 import { Button } from './components/ui/button';
 import { Badge } from './components/ui/badge';
 import { EmptyList } from './components/EmptyList';
@@ -9,7 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 import { DividedList } from './components/DividedList';
 import { LoadingPulse } from './components/LoadingPulse';
 import { EvidenceDisclosure } from './components/EvidenceDisclosure';
-import { userMessage } from "./api-errors.mjs";
+import { isAccessRefusal, userMessage } from "./api-errors.mjs";
 type Component = { id: string; version: string; sourceCommit: string; artifacts: { target: string; sha256: string; version?: string; sourceCommit?: string }[] };
 type Track = { id: string; digest: string; releaseId: string; generation: number; components: Component[]; targets: string[]; featureFlags: Record<string, boolean> };
 type Promotion = { id: string; source: string; destination: string; state: string; reason?: string; updatedAt?: string; at?: string };
@@ -23,10 +23,12 @@ export function SystemReleaseTracks({ selected, onSelect, active: visible = true
  const [artifactComponent, setArtifactComponent] = useState<string | null>(null);
  useEffect(() => { setArtifactComponent(null); }, [selected]);
  const pending=useRef(false), generation=useRef(0), refreshedAt=useRef(0);
+ // The polling closure keeps an old render's state; failures check what is on screen now.
+ const shown=useRef(data); shown.current=data;
  async function refresh(signal?:AbortSignal) {
   if(pending.current)return;pending.current=true;setBusy(true);const current=++generation.current;
   try {const value=await request<Overview>('/api/v1/system/releases',{signal});if(current===generation.current&&!signal?.aborted){setData(value);setError('');refreshedAt.current=Date.now()}}
-  catch(failure){if(current===generation.current&&!signal?.aborted){if(failure instanceof ApiError&&[401,403].includes(failure.status))setData(null);setError(userMessage(failure))}}
+  catch(failure){if(current===generation.current&&!signal?.aborted){if(isAccessRefusal(failure)){setData(null);setError(userMessage(failure))}else if(!shown.current)setError(userMessage(failure))}}
   finally{if(current===generation.current){pending.current=false;setBusy(false)}}
  }
  useEffect(() => {
