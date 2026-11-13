@@ -6,6 +6,8 @@ import { createServer } from 'vite';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const server = await createServer({ root, server: { host: '127.0.0.1', port: 0 } });
+const sockets = new Set();
+server.httpServer.on('connection', socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
 await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const page = await browser.newPage();
@@ -14,6 +16,12 @@ let admitted, complete = false, rejection = "", snapshots = 0, observers = 0, st
 let loseAcceptance = false, historyReady = false, retries = 0;
 let startFailure = "";
 const waiting = [];
+let holdAcknowledgement = false;
+const acknowledgements = [];
+const ownActivity = "[data-thread-activity='chief-response']";
+async function assertNoOwnActivity(reason) {
+  assert.equal(await page.locator(ownActivity).count(), 0, reason);
+}
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const json = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -25,7 +33,9 @@ const transcript = () => [
 const conversation = () => ({ id: 'old', orgId: 'org', projectId: 'project', scope: 'personal', title: 'Chief', events: historyReady ? transcript() : [],
   pendingMessages: admitted && !historyReady ? [admitted] : [], ...(complete || startFailure ? { agentSessionId: 'ready' } : {}) });
 try {
-  await page.addInitScript(() => sessionStorage.setItem('studio:recovery-user:org:project:chief', 'old'));
+  await page.addInitScript(origin => {
+    if (location.origin === origin) sessionStorage.setItem('studio:recovery-user:org:project:chief', 'old');
+  }, new URL(server.resolvedUrls.local[0]).origin);
   await page.route('**/api/v1/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/outbound-connections')) return json(route, { requests: [] });
@@ -48,7 +58,9 @@ try {
         admitted = { ...admitted, state: 'complete', deliveryId: `runtime:${admitted.operationId}` };
         return route.abort('failed');
       }
-      return json(route, { conversationId: 'old', operationId: request.operationId, state: 'pending' }, 202);
+      const acknowledge = () => json(route, { conversationId: 'old', operationId: request.operationId, state: 'pending' }, 202);
+      if (holdAcknowledgement) { acknowledgements.push(acknowledge); return; }
+      return acknowledge();
     }
     if (path.startsWith('/api/v1/conversations/old/messages/')) {
       observers++;
@@ -71,6 +83,7 @@ try {
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('#system-message')?.value === '');
   await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).waitFor();
+  await assertNoOwnActivity('Admission waiting is not confirmed Chief work.');
   const before = snapshots;
   await page.waitForTimeout(3200);
   assert.equal(snapshots, before, 'Pending delivery observes its operation without history polling.');
@@ -78,6 +91,7 @@ try {
   assert.equal(observers, 1);
   await page.reload();
   await page.getByRole('log', { name: 'Conversation', exact: true }).getByText(admitted.text, { exact: true }).waitFor();
+  await assertNoOwnActivity('Reloaded durable input is not a running Chief turn.');
   const reloaded = snapshots;
   await page.waitForTimeout(3200);
   assert.equal(snapshots, reloaded, 'Reload resumes only the pending operation.');
@@ -90,6 +104,7 @@ try {
   assert.equal(await composer.inputValue(), '');
   assert.equal(await composer.isEditable(), true);
   assert.equal(await page.getByRole('button', { name: 'Send message', exact: true }).count(), 1);
+  await assertNoOwnActivity('A completed delivered transcript has no own activity.');
   admitted = undefined;
   complete = false;
   waiting.length = 0;
@@ -101,6 +116,7 @@ try {
   rejection = 'You no longer have access to deliver this message.';
   await Promise.all(waiting.map(deliver => deliver()));
   await page.getByRole('alert').filter({ hasText: rejection }).waitFor();
+  await assertNoOwnActivity('Rejected admission preserves its error without a working promise.');
   assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getByText(admitted.text, { exact: true }).count(), 1);
   assert.equal(await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).count(), 0);
   admitted = undefined; complete = false; rejection = "";
@@ -116,6 +132,7 @@ try {
     await Promise.all(waiting.map(deliver => deliver()));
     const savedFailure = `Your message is saved but was not delivered. ${startFailure}`;
     await page.getByRole('alert').filter({ hasText: savedFailure }).waitFor();
+    await assertNoOwnActivity('Saved but undelivered input is not confirmed Chief work.');
     assert.equal(await composer.inputValue(), '');
     assert.equal(await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).count(), 0);
     assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getByText(admitted.text, { exact: true }).count(), 1);
@@ -126,6 +143,7 @@ try {
     if (reloadFailure) {
       await page.reload();
       await page.getByRole('alert').filter({ hasText: savedFailure }).waitFor();
+      await assertNoOwnActivity('Reloaded saved refusal remains separate from runtime activity.');
       assert.equal(await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).count(), 0);
       assert.equal(observers, failedObservers, 'Reload paces observation of the saved failure.');
       assert.equal(streams, failedStreams, 'A failed replacement workspace does not reopen the stale runtime session.');
@@ -152,6 +170,7 @@ try {
   await composer.fill('The acceptance response was lost');
   await page.getByRole('button', { name: 'Send message', exact: true }).click();
   await page.getByRole('button', { name: 'Retry message', exact: true }).waitFor();
+  await assertNoOwnActivity('An unreceived operation awaiting retry never displays Chief work.');
   // The transcript arrives before the person retries the unacknowledged operation.
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await page.getByRole('log', { name: 'Conversation', exact: true }).getByText(admitted.text, { exact: true }).waitFor();
@@ -161,9 +180,38 @@ try {
   assert.equal(retries, 1);
   assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getByText(admitted.text, { exact: true }).count(), 1);
   assert.equal(await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).count(), 0);
+  await assertNoOwnActivity('Retry reconciliation of completed history does not invent work.');
+
+  // Independent document: an outstanding POST is delivery pending, not runtime work.
+  await page.goto('about:blank');
+  admitted = undefined; complete = false; historyReady = false; loseAcceptance = false; rejection = ''; startFailure = ''; waiting.length = 0;
+  holdAcknowledgement = true;
+  await page.goto(`${server.resolvedUrls.local[0]}tests/conversation-recovery.html`);
+  await composer.fill('Awaiting the durable acknowledgement');
+  await page.getByRole('button', { name: 'Send message', exact: true }).click();
+  for (let attempt = 0; !acknowledgements.length && attempt < 400; attempt++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(acknowledgements.length, 1, 'The fixture received the held acknowledgement request.');
+  await page.getByRole('log', { name: 'Conversation', exact: true }).getByText(admitted.text, { exact: true }).waitFor();
+  assert.equal(await composer.isDisabled(), true);
+  await assertNoOwnActivity('A held POST acknowledgement is not evidence of a running turn.');
+  const heldOperationId = admitted.operationId;
+  assert.ok(heldOperationId);
+  await acknowledgements.shift()();
+  await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).waitFor();
+  await assertNoOwnActivity('Durable acknowledgement alone does not promise turn work.');
+  assert.equal(admitted.operationId, heldOperationId);
+  assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getByText(admitted.text, { exact: true }).count(), 1);
+  await page.goto('about:blank');
+  await page.goto(`${server.resolvedUrls.local[0]}tests/conversation-recovery.html`);
+  await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).waitFor();
+  await assertNoOwnActivity('A freshly loaded saved input stays admission-only.');
+  assert.equal(admitted.operationId, heldOperationId);
+  assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getByText(admitted.text, { exact: true }).count(), 1);
   assert.deepEqual(errors, []);
   console.log('PASS accepted Chief input survives reload, observes its operation, then resumes its runtime stream without duplicate bubbles or history polling');
 } finally {
-  await browser.close();
-  await server.close();
+  try { await browser.close(); } finally {
+    for (const socket of sockets) socket.destroy();
+    await server.close();
+  }
 }
