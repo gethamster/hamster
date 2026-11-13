@@ -1,6 +1,7 @@
 import { TeamWorkSummary } from "./TeamWorkSummary";
 import { ThreadActionsMenu, useTeamWorkActions, WorkStopConfirmation, type StopSurface } from "./TeamWorkActions";
-import { canStop } from "./work-summary-text.mjs";
+import { canStop, messagesReachChief } from "./work-summary-text.mjs";
+import { THREAD_WORDS } from "./mcp-apps-cards.mjs";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { FailedTurn } from "./components/FailedTurn";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
@@ -231,6 +232,7 @@ export function Detail({
   const workActions = useTeamWorkActions(command, offeredStop, stoppable);
   // An open confirmation keeps its stop where it was opened (see useTeamWorkActions).
   const stopSurface = workActions.stopSurface;
+  const toChief = messagesReachChief(thread.teamWork);
   const view = normalizeThreadView(storedView, thread.revision) as View;
   useEffect(() => { if (storedView !== view) setView(view); }, [storedView, view, setView]);
   useEffect(() => {
@@ -626,6 +628,7 @@ export function Detail({
               value={draft}
               error={composerError?.message ?? outbox.refusal ?? undefined}
               label="Message the thread"
+              hint={toChief ? THREAD_WORDS.askHelp : undefined}
               textareaRef={composer}
               onSubmit={send}
               disabled={pending}
@@ -637,8 +640,9 @@ export function Detail({
                 "aria-activedescendant": mentionOpen
                   ? `mention-option-${activeMention}`
                   : undefined,
-                placeholder:
-                  thread.phase === "discovery"
+                placeholder: toChief
+                  ? "Message Chief…"
+                  : thread.phase === "discovery"
                     ? "What should we build?"
                     : ["building", "released"].includes(thread.phase)
                       ? "Message the thread…"

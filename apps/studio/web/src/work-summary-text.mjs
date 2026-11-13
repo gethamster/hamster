@@ -24,6 +24,16 @@ export function canStop(work) {
 }
 
 /**
+ * Whether a composer message goes to the thread's Chief because the work is blocked or ended
+ * (`team_work.rs` `takes_composer_message`). An open question also sends it to Chief, but keeps
+ * its own answer text, so it is left out here.
+ */
+export function messagesReachChief(work) {
+  return ['stopped', 'completed', 'failed', 'blocked'].includes(work?.state)
+    && !work.questions?.some(question => question.answer === null);
+}
+
+/**
  * The workspace's state, or null when there is none to show: stopped work's environment is
  * retired, so no workspace line applies to it. The runtime reports suspending when it asks to
  * pause; Studio holds that pause while a member uses the thread's preview (previewHeld), so

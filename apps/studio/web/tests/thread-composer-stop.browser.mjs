@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { activeLabel, createActivityFixture, evidenceDirectory, evidenceThemes, settle as settleFrames, staleSuffix, threadId, threadSnapshot, until } from './thread-activity-fixture.mjs';
 import { toastGone, toastWith } from './toasts.mjs';
+import { THREAD_WORDS } from '../src/mcp-apps-cards.mjs';
 
 const warning = 'Stop this work? Its environment is deleted, unpushed changes are lost, and its agent takes no more messages.';
 const fixture = await createActivityFixture();
@@ -36,6 +37,14 @@ try {
   const send = form.getByRole('button', { name: 'Send message', exact: true });
   const confirmation = page.getByRole('dialog', { name: 'Stop work', exact: true });
   const cancel = confirmation.getByRole('button', { name: 'Cancel', exact: true });
+  // Blocked or ended work takes no message, so the composer names Chief, who gets it; other work keeps its own text.
+  const toChief = { placeholder: 'Message Chief…', description: THREAD_WORDS.askHelp };
+  const toThread = { placeholder: 'Message the thread…', description: '' };
+  const composerGuide = () => input.evaluate(field => ({
+    placeholder: field.placeholder,
+    description: (field.getAttribute('aria-describedby') ?? '').split(' ').filter(Boolean)
+      .map(id => document.getElementById(id)?.textContent.trim()).join(' '),
+  }));
   const settle = () => settleFrames(page);
   async function mount(options = {}) {
     fixture.set(snapshot(options));
@@ -93,6 +102,7 @@ try {
   assert.equal(await stop.count(), 1, 'Composer exposes Stop work on running work');
   assert.equal(await page.getByRole('button', { name: 'Stop work…', exact: true }).count(), 0, 'Summary has no separate Stop work… pill');
   await expectStop();
+  assert.deepEqual(await composerGuide(), toThread, "Running work: the composer keeps the thread's own text");
   assert.equal(await page.locator('.detail-pane [data-thread-activity]').count(), 1, 'The work status line is shown once');
   assert.equal(await page.locator('.detail-pane .conversation-composer > [data-thread-activity="conversation"]').count(), 1, 'The status line sits above the composer');
   assert.equal(await page.locator('[data-thread-activity="summary"]').count(), 0, 'Shared work does not repeat the status line');
@@ -327,6 +337,7 @@ try {
   await send.waitFor();
   await confirmation.waitFor({ state: 'detached' });
   assert.equal(await menuTrigger.count(), 0, 'Stopped work has no header menu');
+  assert.deepEqual(await composerGuide(), toChief, 'Stopped work: the composer says the message goes to Chief');
   assert.deepEqual(await send.evaluate(button => {
     const style = getComputedStyle(button);
     return [style.transitionProperty.split(',')[0].trim(), style.transitionDuration.split(',')[0].trim()];
@@ -357,11 +368,13 @@ try {
     if (state === 'running') {
       await expectStop();
       assert.equal(await menuTrigger.count(), 0, 'Moving work shows no header menu');
+      assert.deepEqual(await composerGuide(), toThread, "Running work again: the composer keeps the thread's own text");
       continue;
     }
     await send.waitFor();
     assert.equal(await stop.count(), 0, `${state || 'empty'} work has no composer stop`);
     assert.equal(await send.isEnabled(), false, 'Empty send draft remains disabled');
+    assert.deepEqual(await composerGuide(), ['failed', 'completed', 'stopped'].includes(state) ? toChief : toThread, `${state || 'empty'} work: the composer names who gets the message`);
     const stoppable = ['queued', 'waiting', 'failed'].includes(state);
     assert.equal(await menuTrigger.count(), stoppable ? 1 : 0, `${state || 'empty'}: header menu only for stoppable work that is not moving`);
     if (state === 'completed') await capture('idle');
@@ -449,6 +462,14 @@ try {
     // After a confirmed stop the trigger is gone, so focus falls back to the page.
     await page.waitForFunction(() => document.activeElement === document.body, null, { timeout: 2000 });
   }
+  // Blocked work sends to Chief too; an open question keeps the composer's own text.
+  await refresh({ generation: 3, state: 'blocked', kind: 'waiting', reason: 'blocked' });
+  assert.deepEqual(await composerGuide(), toChief, 'Blocked work: the composer says the message goes to Chief');
+  const asked = snapshot({ generation: 3, state: 'blocked', kind: 'waiting', reason: 'blocked' });
+  asked.teamWork.questions = [{ id: 'open-question', question: 'Which branch?', respondentId: 'owner', answer: null, answeredBy: null, answeredAt: null }];
+  fixture.set(asked);
+  await page.locator('.detail-pane').getByText(asked.messages.at(-1).text, { exact: true }).waitFor();
+  assert.deepEqual(await composerGuide(), toThread, "An open question keeps the composer's own text");
 
   const indicator = page.locator('.detail-pane [data-thread-activity="conversation"]');
   const wakeWindow = () => page.evaluate(() => {

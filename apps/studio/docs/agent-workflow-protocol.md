@@ -358,7 +358,9 @@ when the message is delivered: a message whose sender lost it is withdrawn, not
 delivered, and the messages after it are delivered as usual. Messages in the thread's
 discussions and documents, and messages forwarded from them, go to Chief, and so do
 messages sent while a question is open or after the delivery is blocked, completed,
-failed or stopped.
+failed or stopped. In those four states, with no question open, the composer's placeholder
+reads "Message Chief…" and its description, read by screen readers, is the card's "Sends
+your request to the thread's Chief."
 
 ## MCP Events
 
