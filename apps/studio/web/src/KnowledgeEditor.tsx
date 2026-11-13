@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Upload } from "lucide-react";
 import { post } from "./api";
 import { durableAction, pendingOperation } from "./agent-intelligence";
@@ -20,6 +20,7 @@ export function KnowledgeEditor({ projectId, onCreated, onClose }: { projectId: 
   const [metadata, setMetadata, clearMetadata] = useLocalDraft([projectId, "knowledge", "new", "metadata"]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const errorId = useId();
   const file = useRef<HTMLInputElement>(null);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -60,13 +61,13 @@ export function KnowledgeEditor({ projectId, onCreated, onClose }: { projectId: 
     finally { if (alive.current) setBusy(false); }
   }
 
-  return <form className="knowledge-editor" onSubmit={event => { event.preventDefault(); void create(); }}>
+  return <form className="knowledge-editor" aria-describedby={error ? errorId : undefined} onSubmit={event => { event.preventDefault(); void create(); }}>
     <DocumentToolbar onDocument={() => {}} onClose={onClose} trailing={[{ label: "Import document", icon: Upload, disabled: locked, onClick: () => file.current?.click() }]} />
     <input ref={file} type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden aria-label="Import knowledge document"
       onChange={event => { const selected = event.target.files?.[0]; if (selected) void importFile(selected); event.target.value = ""; }} />
     <InlineDocumentField title autoFocus value={pending?.value.title ?? title} onChange={setTitle} label="Document title" placeholder="Untitled" readOnly={locked} />
     <InlineDocumentField value={pending ? splitFrontmatter(pending.value.content).body : content} onChange={setContent} label="Document content" placeholder="Start writing" readOnly={locked} renderValue={value => <MarkdownView content={splitFrontmatter(value).body} frontmatter={false} />} />
-    {error && <p role="alert">{error}</p>}
+    {error && <p id={errorId} role="alert">{error}</p>}
     <div><Button type="submit" disabled={busy || !(pending?.value.title ?? title).trim() || !(pending?.value.content ?? content).trim()}>{busy ? "Adding…" : pending ? "Retry" : "Add"}</Button></div>
   </form>;
 }
