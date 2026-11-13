@@ -5,11 +5,11 @@ A brief notification can confirm a completed action; a field error belongs near
 the field the user can correct. A persistent failure may need persistent recovery
 controls. Do not make one feedback channel mandatory for every operation.
 
-The [Studio toast wrapper](../assets/studio/src/components/ui/sonner.tsx), after
-Hamster Studio’s sonner wrapper, is the existing shared implementation: one
-bottom-right toaster, card surface, polite announcements, and sonner’s
-reduced-motion behavior. Call its `toast` and reuse the target’s owner rather
-than creating a second toast system or copying a location without considering the task.
+The [Studio feedback source](../assets/studio/src/components/ActionFeedback.tsx)
+and its [styles](../assets/studio/src/components/action-feedback.css) provide
+an existing shared implementation with a top-center viewport, rounded surface,
+and reduced-motion behavior. Reuse the target’s owner rather than creating a
+second toast system or copying a location without considering the task.
 
 ## Preserve useful states
 
