@@ -8,6 +8,7 @@ import { StatusRegion } from './components/StatusRegion';
 import { deliveryStatus } from './webhook-status.mjs';
 import { removeAgentWebhook, saveAgentWebhook, type AgentWebhook as Webhook, type WebhookEvent } from './agent-connections';
 import { userMessage } from "./api-errors.mjs";
+import { toast } from './components/ui/sonner';
 
 const kinds: { value: WebhookEvent; label: string }[] = [
   { value: 'thread.updated', label: 'Delivery threads: questions, progress, results' },
@@ -28,9 +29,12 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
   const [error, setError] = useState('');
   const [removing, setRemoving] = useState(false);
 
-  async function act(operation: () => Promise<void>) {
+  /** As in AgentConnections: a failure toasts, or goes to `fail` when it is the form's own submission. */
+  async function act(operation: () => Promise<void>, fail?: (message: string) => void) {
     setBusy(true); setError('');
-    try { await operation(); } catch (failure) { setError(userMessage(failure)); } finally { setBusy(false); }
+    try { await operation(); toast.dismiss('agent-webhook:action'); }
+    catch (failure) { if (fail) fail(userMessage(failure)); else toast.error(userMessage(failure), { id: 'agent-webhook:action' }); }
+    finally { setBusy(false); }
   }
   const toggle = (value: WebhookEvent) => setEvents(chosen => chosen.includes(value) ? chosen.filter(item => item !== value) : [...chosen, value]);
   const delivery = current ? deliveryStatus(current) : null;
@@ -38,7 +42,7 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
 
   return <form role="group" aria-label="Event webhook" className={formClass} onSubmit={event => {
     event.preventDefault();
-    void act(async () => { setCurrent((await saveAgentWebhook(connectionId, url.trim(), authorization.trim(), events)).webhook); setUrl(''); setAuthorization(''); });
+    void act(async () => { setCurrent((await saveAgentWebhook(connectionId, url.trim(), authorization.trim(), events)).webhook); setUrl(''); setAuthorization(''); }, setError);
   }}>
     <p className="text-muted-foreground">Studio sends an event here when work needs you or makes progress. Use this for agents that cannot subscribe, such as a Grok routine.</p>
     {current && <p role="status">Sending {current.events.join(', ')} to <code>{current.host}</code>{current.authorization ? ' with an Authorization header' : ''}.</p>}

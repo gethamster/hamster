@@ -39,7 +39,8 @@ await page.route('**/auth/session', route => reply(route, {
 }));
 await page.route('**/api/v1/agent-connections', route => reply(route, list.body, list.status));
 await page.route('**/api/v1/agent-connections/agent-1', route => route.request().method() === 'DELETE' ? reply(route, revokeReply.body, revokeReply.status) : reply(route, {}));
-await page.route('**/api/v1/agent-connections/agent-1/webhook', route => route.request().method() === 'PUT' ? reply(route, webhookSave.body, webhookSave.status) : reply(route, webhookRead.body, webhookRead.status));
+await page.route('**/api/v1/agent-connections/agent-1/webhook', route => route.request().method() === 'PUT' ? reply(route, webhookSave.body, webhookSave.status)
+  : route.request().method() === 'DELETE' ? reply(route, { error: 'Fixture webhook remove failure' }, 409) : reply(route, webhookRead.body, webhookRead.status));
 
 let outbound = { status: 200, body: { requests: [{ id: 'out-1', label: 'Example service', credentialOwnerId: 'owner', state: 'verified', verified: true, challengeUrl: '/api/v1/outbound-connections/out-1/challenge' }] } };
 await page.route('**/api/v1/conversations/conversation-1/outbound-connections', route => reply(route, outbound.body, outbound.status));
@@ -102,6 +103,11 @@ try {
   await settle();
   assert.equal(await alertWith('The receiver refused the test event.').count(), 0, 'A saved webhook clears the earlier rejection.');
   assert.equal(await toastWith(page, 'Test event accepted').count(), 0, 'A saved webhook is said once, by its delivery line.');
+  // Remove submits no field: its failure toasts and leaves no inline alert.
+  await webhook.getByRole('button', { name: 'Remove webhook', exact: true }).click();
+  await webhook.getByRole('region', { name: 'Remove webhook', exact: true }).getByRole('button', { name: 'Remove webhook', exact: true }).click();
+  await toastWith(page, 'Fixture webhook remove failure').waitFor();
+  assert.equal(await alertWith('Fixture webhook remove failure').count(), 0, 'A failed remove toasts and leaves no inline alert.');
   await webhook.getByRole('button', { name: 'Close', exact: true }).click();
 
   // A poll that fails while the list is on screen shows nothing and keeps the list.
