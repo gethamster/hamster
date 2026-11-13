@@ -2383,6 +2383,7 @@ fn instructions_point_to_the_ontology_within_the_clients_budget() {
         "update",
         "message",
         r#"At the start of each new conversation, first call read with path "/""#,
+        "read ontology/<section> before using a section",
         "?key=",
     ] {
         assert!(
