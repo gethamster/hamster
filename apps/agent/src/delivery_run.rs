@@ -54,7 +54,17 @@ const OUTPUT_TAIL: usize = 2000;
 /// What a session that replaces another is told about the one before it.
 const EARLIER: &str = "An earlier coding session worked on this thread and stopped. Any commits \
                        it made are in the checkouts: keep what serves the scope.";
-const SUMMARY_CHARS: usize = 4000;
+/// The longest summary `team.complete` accepts, in bytes: Studio's `team_work/completion.rs`
+/// reads it with `text(args, "summary", 4000)`, and `text` (`team_work.rs`) measures `len()`.
+const SUMMARY_BYTES: usize = 4000;
+const UNATTACHED: &str =
+    "\n\nScreenshots that were not attached to the thread (the files stay in the sandbox):";
+/// Most screenshots a thread shows for one sandbox generation (Studio's indexes 0 to 7).
+const SCREENSHOTS: usize = 8;
+/// The largest screenshot Studio stores.
+const SCREENSHOT_BYTES: u64 = 1024 * 1024;
+/// The directory under `/sandbox/.coding` a session saves screenshots in.
+const SCREENSHOT_DIR: &str = "screenshots";
 
 /// Deliver this thread's accepted scope.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -134,6 +144,10 @@ pub(crate) struct Report {
     repositories: Vec<Delivered>,
     #[serde(default)]
     checks: Vec<Check>,
+    /// Attached to the thread before completion, in this order. Kept as the session wrote it,
+    /// so no screenshot problem rejects the report: `attach` names each one instead.
+    #[serde(default)]
+    screenshots: Value,
 }
 
 impl Report {
@@ -181,6 +195,10 @@ pub(crate) struct Progress {
     unusable: Vec<Harness>,
     /// Commits of pinned dependencies whose checkout the session was given in this round.
     dependencies: Vec<String>,
+    /// The turn whose screenshots were sent, and the lines for those that were not attached.
+    /// A retry of the turn's completion composes the same summary from them, because
+    /// Studio compares the summary when it replays `team.complete`.
+    unattached: Option<(u32, Vec<String>)>,
 }
 
 impl Progress {
@@ -216,10 +234,14 @@ pub(crate) trait Effects: Send + Sync {
     fn report(&self) -> Result<Report, String>;
     /// Removes the report, so the next turn's result is never an earlier turn's.
     fn clear_report(&self);
+    /// The directory a session saves screenshots in; nothing outside it is attached.
+    fn screenshots(&self) -> PathBuf;
     async fn validate(&self, run: Run) -> anyhow::Result<Value>;
     /// Whether the passing runs are of the current revisions and every repository the work
     /// changed is published.
     async fn publishable(&self, runs: &[String]) -> anyhow::Result<()>;
+    /// Sends one screenshot to the thread (`team.delivery_screenshot`).
+    async fn attach(&self, arguments: Value) -> anyhow::Result<Value>;
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value>;
     /// Shows the thread's members where the delivery is. Never fails the delivery.
     async fn say(&self, progress: &str);
@@ -501,8 +523,14 @@ async fn settle<E: Effects>(
     }
 }
 
-/// The completion summary: the session's words, then where the work is.
-fn summary(report: &Report) -> String {
+/// The completion summary: the session's words, then the `unattached` screenshot lines, then
+/// where the work is. Where the work is comes last and is never cut: Studio takes the last pull
+/// request URL in the summary as the thread's. The rest shares what [`SUMMARY_BYTES`] leaves:
+/// the words give way to the unattached block, which shows as many lines as fit and how many
+/// more there are; when the block does not fit, a count alone; when that does not fit either,
+/// nothing. So the unattached screenshots never make a summary too long that fits without them,
+/// and the minion's result lists them all (`unattachedScreenshots`).
+fn summary(report: &Report, unattached: &[String]) -> String {
     let places = report
         .repositories
         .iter()
@@ -510,23 +538,191 @@ fn summary(report: &Report) -> String {
             let commit: String = delivered.commit.chars().take(12).collect();
             match &delivered.pull_request {
                 Some(url) => format!(
-                    "- {}: branch {} at {commit}, pull request {url}",
+                    "\n- {}: branch {} at {commit}, pull request {url}",
                     delivered.path, delivered.branch
                 ),
                 None => format!(
-                    "- {}: branch {} at {commit}",
+                    "\n- {}: branch {} at {commit}",
                     delivered.path, delivered.branch
                 ),
             }
         })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let words: String = report.summary.trim().chars().take(SUMMARY_CHARS).collect();
-    if places.is_empty() {
-        words
+        .collect::<String>();
+    let places = if places.is_empty() {
+        places
     } else {
-        format!("{words}\n\n{places}")
+        format!("\n{places}")
+    };
+    let more = |count: usize| format!("\n- and {count} more");
+    let count = format!(
+        "\n\nScreenshots not attached to the thread: {}.",
+        unattached.len()
+    );
+    let lines = UNATTACHED.len() + more(unattached.len()).len();
+    let room = SUMMARY_BYTES.saturating_sub(places.len());
+    let reserve = match unattached.len() {
+        0 => 0,
+        _ if room >= lines => lines,
+        _ if room >= count.len() => count.len(),
+        _ => 0,
+    };
+    let mut summary = cut(report.summary.trim(), room - reserve).to_owned();
+    if reserve == lines {
+        summary.push_str(UNATTACHED);
+        for (shown, line) in unattached.iter().enumerate() {
+            let after = unattached.len() - shown - 1;
+            let room = SUMMARY_BYTES
+                .saturating_sub(summary.len() + places.len())
+                .saturating_sub(if after > 0 { more(after).len() } else { 0 });
+            if line.len() + 1 > room {
+                summary.push_str(&more(after + 1));
+                break;
+            }
+            summary.push('\n');
+            summary.push_str(line);
+        }
+    } else if reserve > 0 {
+        summary.push_str(&count);
     }
+    summary.push_str(&places);
+    summary
+}
+
+/// `text` cut to at most `bytes`, at a character boundary.
+fn cut(text: &str, bytes: usize) -> &str {
+    let mut end = bytes.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// Sends the report's screenshots to the thread, in order, through the same path for every
+/// repository: Studio's own Git has no pull request to carry them, and on GitHub Studio
+/// adds the thread's screenshots to the pull request after completion. Returns one line
+/// for each screenshot that was not attached, with its file and why. The operation IDs name
+/// the turn, as the checks' do: Studio replays an ID it stored, so a retake in a later turn
+/// of the round needs its own. The caption and side go to Studio as written: its
+/// `team_work/screenshot.rs` `arguments` owns their rules, and its refusal is the reason.
+async fn attach<E: Effects>(
+    effects: &E,
+    input: &Input,
+    progress: &Progress,
+    report: &Report,
+) -> Vec<String> {
+    use base64::Engine;
+    let entries = match &report.screenshots {
+        Value::Null => &[][..],
+        Value::Array(entries) => entries.as_slice(),
+        _ => {
+            return vec![
+                "- The report's screenshots are not a list, so none were attached.".into(),
+            ];
+        }
+    };
+    let mut unattached = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let path = entry["path"].as_str();
+        let sent = async {
+            ensure!(
+                index < SCREENSHOTS,
+                "the thread shows at most {SCREENSHOTS} screenshots"
+            );
+            ensure!(
+                entry.is_object(),
+                "it is not an object with a path and a caption"
+            );
+            let path = path.context("it names no file path")?;
+            let png = png(&effects.screenshots(), Path::new(path))?;
+            let mut arguments = json!({
+                "operationId": format!(
+                    "{}:screenshot:{}:{index}",
+                    input.operation_id, progress.turns
+                ),
+                "index": index, "kind": "image", "caption": entry["caption"],
+                "data": base64::engine::general_purpose::STANDARD.encode(png)});
+            if !entry["side"].is_null() {
+                arguments["side"] = entry["side"].clone();
+            }
+            effects.attach(arguments).await
+        }
+        .await;
+        if let Err(error) = sent {
+            let name = path.map_or_else(|| format!("screenshot {}", index + 1), str::to_owned);
+            unattached.push(single_slashes(&format!(
+                "- {name}: {}",
+                unattached_reason(&error)
+            )));
+        }
+    }
+    unattached
+}
+
+/// `line` with each run of slashes as one. Studio reads the thread's pull request from the
+/// completion summary with `https://github\.com/…/pull/N` (`team_work/completion.rs`
+/// `pull_requests`), which needs `//`; a path the session named means the same file with
+/// single slashes, so no unattached line can pass for a pull request.
+fn single_slashes(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    for c in line.chars() {
+        if !(c == '/' && out.ends_with('/')) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Why a screenshot was not attached, in words for a member: Studio's own reason when Studio
+/// refused it, without the text the client adds for a caller.
+fn unattached_reason(error: &anyhow::Error) -> String {
+    match error.downcast_ref::<crate::client::CapabilityError>() {
+        // Studio refuses an operation it does not permit before it reads the arguments: a
+        // Studio from before `team.delivery_screenshot` answers every screenshot this way.
+        Some(refused) if refused.status == reqwest::StatusCode::FORBIDDEN => {
+            "this Studio version does not take screenshots from delivery yet".into()
+        }
+        Some(refused) => refused.message.clone(),
+        None => format!("{error:#}"),
+    }
+}
+
+/// The PNG a session saved at `path`: a regular file, at most [`SCREENSHOT_BYTES`] long,
+/// whose resolved path is inside `dir`. The final component is opened without following a
+/// link and without waiting for a writer, and the read stops at the limit. The session owns
+/// the sandbox, so this keeps a device or pipe from filling memory or holding the call; it is
+/// not a boundary against the session.
+fn png(dir: &Path, path: &Path) -> anyhow::Result<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let resolved = path
+        .canonicalize()
+        .with_context(|| format!("could not read {}", path.display()))?;
+    ensure!(
+        dir.canonicalize()
+            .is_ok_and(|dir| resolved.starts_with(dir)),
+        "it is not in {}",
+        dir.display()
+    );
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&resolved)
+        .with_context(|| format!("could not read {}", path.display()))?;
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "it is not a regular file");
+    ensure!(
+        metadata.len() <= SCREENSHOT_BYTES,
+        "it is larger than 1 MiB"
+    );
+    let mut png = Vec::with_capacity(metadata.len() as usize);
+    file.take(SCREENSHOT_BYTES + 1)
+        .read_to_end(&mut png)
+        .with_context(|| format!("could not read {}", path.display()))?;
+    ensure!(
+        png.len() as u64 <= SCREENSHOT_BYTES,
+        "it is larger than 1 MiB"
+    );
+    Ok(png)
 }
 
 /// Asks the session to fix `problem`, or gives up after [`FIX_ROUNDS`]. `what` tells the
@@ -860,7 +1056,23 @@ async fn after<E: Effects>(
         let problem = format!("The work cannot be completed yet: {error:#}.");
         return Ok(fix(effects, progress, "The work is not published yet", problem).await);
     }
-    let summary = summary(&report);
+    // Before completion: on GitHub, Studio adds the thread's screenshots to the pull request
+    // once the thread completes. A retry of this turn's completion sends what the first
+    // attempt composed, whatever its uploads would do this time.
+    let unattached = match progress.unattached.take() {
+        Some((turn, unattached)) if turn == progress.turns => unattached,
+        _ => attach(effects, input, progress, &report).await,
+    };
+    progress.unattached = Some((progress.turns, unattached.clone()));
+    effects.save(progress)?;
+    let summary = summary(&report, &unattached);
+    let mut next = "The delivery is complete and published. Suspend with knowledge_files action suspend, then tell the member what was delivered in one or two sentences.".to_owned();
+    if !unattached.is_empty() {
+        next.push_str(
+            " Also tell them which screenshots were not attached, why, and where the files are: \
+             unattachedScreenshots lists each one.",
+        );
+    }
     let completion = effects
         .complete(
             json!({"operationId": format!("{}:complete", input.operation_id),
@@ -868,8 +1080,14 @@ async fn after<E: Effects>(
         )
         .await;
     Ok(Step::Done(match completion {
-        Ok(_) => json!({"state":"completed","summary":summary,"validationRuns":runs,
-            "next":"The delivery is complete and published. Suspend with knowledge_files action suspend, then tell the member what was delivered in one or two sentences."}),
+        Ok(_) => {
+            let mut done =
+                json!({"state":"completed","summary":summary,"validationRuns":runs,"next":next});
+            if !unattached.is_empty() {
+                done["unattachedScreenshots"] = json!(unattached);
+            }
+            done
+        }
         Err(error) => failed(
             format!("The checks passed, but System refused the completion: {error:#}"),
             "Resolve what it names, then call delivery_run again with the same operationId.",
@@ -1089,6 +1307,10 @@ impl Effects for Sandbox {
         let _ = std::fs::remove_file(self.root.join(REPORT_FILE));
     }
 
+    fn screenshots(&self) -> PathBuf {
+        self.root.join(SCREENSHOT_DIR)
+    }
+
     async fn validate(&self, run: Run) -> anyhow::Result<Value> {
         crate::validation::execute(self.client.clone(), run).await
     }
@@ -1097,6 +1319,12 @@ impl Effects for Sandbox {
         let (root, workspace) = crate::coding::sandbox_dirs();
         crate::validation::ensure_current(&root, &workspace, runs)?;
         crate::source_checkout::ensure_changes_published(&workspace).await
+    }
+
+    async fn attach(&self, arguments: Value) -> anyhow::Result<Value> {
+        self.client
+            .execute("team.delivery_screenshot", arguments)
+            .await
     }
 
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value> {

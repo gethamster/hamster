@@ -58,6 +58,19 @@ local Docker uses Linux ARM64 on Apple Silicon, and hosted workers use their
 actual target architecture. Toolchain versions and the immutable standard image
 are part of compatibility, so artifacts never cross incompatible runtimes.
 
+Releases keeps one job for each workspace of a repository and platform (a slot)
+until Studio requests the slot again or retires it. Studio requests it again when
+the source or the installation's thread image changes. Every 30 seconds Studio also
+retires each slot whose result nothing reads any more: the repository is unlinked,
+the workspace is gone, or the project is archived or deleted. A job that has not
+run and names the thread image of an earlier release can never run on this
+installation's worker. Studio retires that slot too, and requests it again when it
+can read the repository. A request Releases did not take is made again, after one
+minute at first and at most one hour later each time; until then the slot keeps a
+job that can still run. While a release replaces Studio, two Studios run: only the
+one that started last requests and retires slots, and the other takes over when
+that one has stopped for five minutes.
+
 Python preparation builds/downloads wheels and package-manager caches. Node
 preparation exports the selected manager's cache/store. Rust exports Cargo
 downloads and bounded compiler-cache results from the development/test profile;

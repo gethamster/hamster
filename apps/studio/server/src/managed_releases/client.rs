@@ -43,9 +43,7 @@ impl Client {
         tenant: &str,
         project: &str,
     ) -> AppResult<Option<Self>> {
-        let Ok(endpoint) = studio_core::env::var("STUDIO_DEPENDENCY_PREPARATION_URL")
-            .or_else(|_| studio_core::env::var("STUDIO_MANAGED_RELEASES_URL"))
-        else {
+        let Some(endpoint) = preparation_base() else {
             return Ok(None);
         };
         let token = match preparation_token() {
@@ -135,13 +133,34 @@ impl Client {
     }
 }
 
+/// Releases did not take a preparation request, with the HTTP status when it answered.
+/// The status does not say whether the same request can succeed later: Releases
+/// answers 502 for a preparation it will never take and 400 when its store is busy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NotTaken(pub(crate) Option<u16>);
+
+impl std::fmt::Display for NotTaken {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(status) => write!(formatter, "Releases did not take the request ({status})"),
+            None => formatter.write_str("Releases did not answer the request"),
+        }
+    }
+}
+
+fn preparation_base() -> Option<String> {
+    studio_core::env::var("STUDIO_DEPENDENCY_PREPARATION_URL")
+        .or_else(|_| studio_core::env::var("STUDIO_MANAGED_RELEASES_URL"))
+        .ok()
+}
+
 impl Client {
     /// Submit a preparation without changing application release settings.
-    pub(crate) async fn prepare(&self, request: &Value) -> AppResult<Value> {
+    pub(crate) async fn prepare(&self, request: &Value) -> Result<Value, NotTaken> {
         let mut endpoint = self.endpoint.clone();
         endpoint
             .path_segments_mut()
-            .map_err(|_| unavailable())?
+            .map_err(|_| NotTaken(None))?
             .push("preparations");
         let response = self
             .http
@@ -150,32 +169,43 @@ impl Client {
             .json(request)
             .send()
             .await
-            .map_err(|_| unavailable())?;
+            .map_err(|_| NotTaken(None))?;
         if !response.status().is_success() {
-            return Err(unavailable());
+            return Err(NotTaken(Some(response.status().as_u16())));
         }
-        response.json().await.map_err(|_| unavailable())
+        response.json().await.map_err(|_| NotTaken(None))
     }
 
+    /// Retire one slot, or every slot of one repository when `slot` is `None`.
     pub(crate) async fn retire_preparation(
         &self,
         repository: &str,
         slot: Option<(&str, &str, &str)>,
     ) -> AppResult<()> {
+        let mut query = vec![("repository_id", repository)];
+        if let Some((workspace, ecosystem, platform)) = slot {
+            query.extend([
+                ("workspace", workspace),
+                ("ecosystem", ecosystem),
+                ("platform", platform),
+            ]);
+        }
+        self.remove_preparations(&query).await
+    }
+
+    /// Retire every slot of this project.
+    pub(crate) async fn retire_preparations(&self) -> AppResult<()> {
+        self.remove_preparations(&[]).await
+    }
+
+    async fn remove_preparations(&self, query: &[(&str, &str)]) -> AppResult<()> {
         let mut endpoint = self.endpoint.clone();
         endpoint
             .path_segments_mut()
             .map_err(|_| unavailable())?
             .push("preparations");
-        endpoint
-            .query_pairs_mut()
-            .append_pair("repository_id", repository);
-        if let Some((workspace, ecosystem, platform)) = slot {
-            endpoint
-                .query_pairs_mut()
-                .append_pair("workspace", workspace)
-                .append_pair("ecosystem", ecosystem)
-                .append_pair("platform", platform);
+        if !query.is_empty() {
+            endpoint.query_pairs_mut().extend_pairs(query);
         }
         let response = self
             .http
@@ -189,6 +219,51 @@ impl Client {
         } else {
             Err(unavailable())
         }
+    }
+
+    /// The installation's preparation service identity for one scope. `None` when this
+    /// installation has no preparation service token: project tokens name their own scope.
+    pub(crate) fn preparation_service(tenant: &str, project: &str) -> AppResult<Option<Self>> {
+        let (Some(base), Some(token)) = (preparation_base(), preparation_token()) else {
+            return Ok(None);
+        };
+        Self::new(&base, tenant, project, &token).map(Some)
+    }
+
+    /// Every scope (tenant, project) that holds a preparation slot in this installation's
+    /// preparation service. `None` when there is no preparation service token.
+    pub(crate) async fn preparation_scopes() -> AppResult<Option<Vec<(String, String)>>> {
+        // The scope only builds a client; the listing is not scoped.
+        let Some(client) = Self::preparation_service("installation", "preparations")? else {
+            return Ok(None);
+        };
+        let mut endpoint = client.endpoint.clone();
+        {
+            let mut segments = endpoint.path_segments_mut().map_err(|_| unavailable())?;
+            segments.pop().pop().push("projects");
+        }
+        let response = client
+            .http
+            .get(endpoint)
+            .bearer_auth(&client.token)
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        if !response.status().is_success() {
+            return Err(unavailable());
+        }
+        let scopes: Vec<Value> = response.json().await.map_err(|_| unavailable())?;
+        scopes
+            .iter()
+            .map(|scope| {
+                Some((
+                    scope["tenant_id"].as_str()?.to_owned(),
+                    scope["project_id"].as_str()?.to_owned(),
+                ))
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(unavailable)
+            .map(Some)
     }
 
     pub(crate) async fn configure(&self, configuration: &Value) -> AppResult<()> {
@@ -333,6 +408,66 @@ mod tests {
         assert_eq!(reported_size, size);
         let first = response.chunk().await.unwrap().unwrap();
         assert!(!first.is_empty() && first.len() <= 65_536);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_preparation_releases_did_not_take_reports_its_status() {
+        use axum::{
+            Json, Router,
+            extract::RawQuery,
+            http::StatusCode,
+            routing::{get, post},
+        };
+        use serde_json::json;
+
+        let app = Router::new()
+            .route(
+                "/v1/managed/tenant/too-large/preparations",
+                post(|| async { StatusCode::BAD_REQUEST }),
+            )
+            .route(
+                "/v1/managed/tenant/tip-moved/preparations",
+                post(|| async { StatusCode::BAD_GATEWAY }),
+            )
+            .route(
+                "/v1/managed/tenant/project/preparations",
+                post(|| async { Json(json!({"id":"build"})) }).delete(
+                    |RawQuery(query): RawQuery| async move {
+                        // The whole project is retired with no selector at all.
+                        if query.is_none() {
+                            StatusCode::NO_CONTENT
+                        } else {
+                            StatusCode::BAD_REQUEST
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/v1/managed/projects",
+                get(|| async { Json(json!([{"tenant_id":"tenant","project_id":"project"}])) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = |project| Client::new(&endpoint, "tenant", project, "fixture").unwrap();
+        let request = json!({});
+        assert_eq!(
+            client("too-large").prepare(&request).await.unwrap_err(),
+            NotTaken(Some(400))
+        );
+        assert_eq!(
+            client("tip-moved").prepare(&request).await.unwrap_err(),
+            NotTaken(Some(502))
+        );
+        // No Releases at this address at all.
+        let nowhere = Client::new("http://127.0.0.1:9", "tenant", "project", "fixture").unwrap();
+        assert_eq!(nowhere.prepare(&request).await.unwrap_err(), NotTaken(None));
+        assert_eq!(
+            client("project").prepare(&request).await.unwrap()["id"],
+            "build"
+        );
+        client("project").retire_preparations().await.unwrap();
         server.abort();
     }
 
