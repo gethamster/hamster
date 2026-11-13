@@ -114,8 +114,8 @@ Before you end a turn, write `/sandbox/.coding/report.json`:
 - `repositories` lists only the repositories you changed. Leave a repository you
   did not change as it is: no branch, no commit, no push.
 - `pullRequest` only for a GitHub repository.
-- `screenshots` only when you captured screenshots, for example because the task
-  asks for them. When you capture a screenshot, save it as a PNG of at most 1 MiB
+- `screenshots` only when the task asks for screenshots; take none it does not
+  ask for. When you capture a screenshot, save it as a PNG of at most 1 MiB
   under `/sandbox/.coding/screenshots` and list it in the report's `screenshots`:
   its absolute `path`, a one-line `caption` of what it shows, and `side` (`before`
   or `after`) when it is half of a pair. At most 8, in the order to show them.

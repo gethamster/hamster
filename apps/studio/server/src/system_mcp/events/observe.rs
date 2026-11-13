@@ -1162,7 +1162,7 @@ fn ready_notice(title: Option<&str>, progress: Option<&str>) -> (String, bool) {
 }
 
 fn completed_notice(title: Option<&str>, data: &Value) -> (String, bool) {
-    let rest = "readWith returns its pull request.";
+    let rest = "readWith returns its pull request and, when it has any, its screenshots.";
     let titles = result_titles(data);
     let published = if titles.is_empty() {
         String::new()
@@ -2009,6 +2009,21 @@ mod tests {
         for field in ["pullRequest", "screenshots", "previews"] {
             assert!(quiet.get(field).is_none(), "{field}");
         }
+    }
+
+    #[test]
+    fn the_completed_notice_names_the_screenshots_the_read_returns() {
+        // A thread on Studio's own Git has screenshots and no pull request.
+        let mut status = thread("completed", json!([]), 0);
+        status["screenshots"] = json!([{"id":"a","index":0,"caption":"Green button"}]);
+        let (notice, _) = completed_notice(
+            Some("Fix the buttons"),
+            &thread_payload("completed", &status),
+        );
+        assert!(
+            notice.ends_with("when it has any, its screenshots."),
+            "{notice}"
+        );
     }
 
     fn decision(standing: &str, decider: bool) -> DecisionKey {

@@ -192,10 +192,11 @@ running a period later Studio asks the lifecycle owner to retire it (`retire_rea
 owner's. A failed thread with none is left running for `team.retry`, with no skip,
 retire or hold.
 Studio serves no preview traffic.
-`team.screenshot` sends one screenshot of the current generation to the thread:
-`delivery_run` sends each one the coding session lists in its report, before
-completion and for every repository, with or without a pull request. A screenshot
-that is not attached is named with its file in the completion summary. Each is
+Delivery has no walkthrough step: it takes no screenshots of its own. When the
+request asks for screenshots, the coding session captures them and lists them in
+its report, and `delivery_run` sends each with `team.screenshot` to the thread
+before completion, for every repository, with or without a pull request. A
+screenshot that is not attached is named with its file in the completion summary. Each is
 a PNG of at most 1 MiB at an index from 0 to 7, with a one-line
 plain-text caption and an optional before or after side. An item sent again at the
 same index replaces it. Studio stores it in object storage
