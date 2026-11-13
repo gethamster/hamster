@@ -52,9 +52,11 @@ and requires all three values:
 All policy fields are required and unknown fields are rejected. Conversation
 limits are 1–100 calls, 1 KiB–64 MiB input, 1 KiB–16 MiB output, 1–65536 requested output
 tokens and 60–3600 seconds. Aggregate limits are 1–10000 calls, 1 KiB–1 GiB input,
-1 KiB–256 MiB output and 60–3600 seconds. Effective grants use the smaller remaining
-aggregate/conversation allowances and broker pilot ceilings: 2 MiB input, 16 MiB
-output, 64000 requested output tokens and 30 minutes. These are bounded call/byte
+1 KiB–256 MiB output and 60–3600 seconds. Output, requested output token and duration
+grants use the smaller remaining aggregate/conversation allowances and broker pilot
+ceilings: 16 MiB output, 64000 requested output tokens and 30 minutes. Input is not
+granted from what is left: each call reserves its own size, as below, and is refused
+when that does not fit or is above 2 MiB. These are bounded call/byte
 limits, with no currency or exact total-token promise.
 
 Each call reserves its own request size as input bytes (`inputBytes`, the agent's
@@ -251,11 +253,17 @@ failed receipt. A brokered call's failed receipt with no output byte counts noth
 no call, no input and no output. The broker sends one only when no provider body byte
 reached it: the send never left the broker, or the provider answered with an error
 status. Counting the second case as nothing assumes that a provider does not bill a
-request it answered with an error status. A native call's failed receipt keeps the
+request it answered with an error status. So the budget does not bound requests the
+provider refused. What bounds them is the broker, per tenant: 60 admitted attempts a
+minute and four concurrent calls (`docs/model-broker-contract.md`, "Hard pilot
+maxima"), held in the broker's memory, so they start again when the broker restarts.
+A native call's failed receipt keeps the
 complete reservation until the call's deadline: on the native path the agent reports
 its own usage, and a report that breaks a limit is settled failed whatever byte count
 it names. A missing receipt, a cancellation or an unknown send also keeps the complete
-reservation until the call's deadline. Completion is idempotent for the exact receipt and may
+reservation until the call's deadline; after it, a brokered call's receipt charges the
+output bytes the broker measured, and a native call counts no output, as before.
+Completion is idempotent for the exact receipt and may
 record usage after revocation. It creates no new resource access. Existing native
 `budget.settle` cannot settle/refund hosted broker calls.
 
