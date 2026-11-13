@@ -17,6 +17,23 @@ import package_smoke
 FIXTURE = "evals/fixtures/synthetic_oauth_provider.py"
 
 
+class HostedVertexLaunchTests(unittest.TestCase):
+    def test_hosted_vertex_is_removed_from_the_serve_arguments(self):
+        filtered, provider = package.launch_arguments(
+            ["--host", "0.0.0.0", "--port", "8080", "--model-provider", "hosted-vertex"])
+        self.assertEqual(filtered, ["--host", "0.0.0.0", "--port", "8080"])
+        self.assertEqual(provider, "hosted-vertex")
+
+    def test_serve_arguments_without_a_provider_stay(self):
+        filtered, provider = package.launch_arguments(["--host", "0.0.0.0", "--port", "8080"])
+        self.assertEqual(filtered, ["--host", "0.0.0.0", "--port", "8080"])
+        self.assertIsNone(provider)
+
+    def test_another_provider_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "hosted-vertex"):
+            package.launch_arguments(["--model-provider", "vertex"])
+
+
 class BuildEnvironmentTests(unittest.TestCase):
     def test_compiler_cache_settings_survive_without_provider_credentials(self):
         with patch.dict(os.environ, {"SCCACHE_DIR": "/private/cache", "SCCACHE_CACHE_SIZE": "4G", "HTTPS_PROXY": "http://build-proxy:3128", "OPENAI_API_KEY": "not-a-build-input"}):

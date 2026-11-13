@@ -318,44 +318,73 @@ fn install_provider() -> ModelResult<()> {
     Ok(())
 }
 
+/// How Chief obtains Vertex. An attached OpenShell provider wins over the broker,
+/// the same choice the delivery owner makes when it boots a sandbox.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum InstallChoice {
+    Openshell,
+    Broker,
+    Metadata,
+}
+
+pub(crate) fn install_choice(
+    openshell_provider: bool,
+    token: bool,
+    local: bool,
+    broker: bool,
+) -> InstallChoice {
+    if openshell_provider || token || local {
+        InstallChoice::Openshell
+    } else if broker {
+        InstallChoice::Broker
+    } else {
+        InstallChoice::Metadata
+    }
+}
+
 /// Install a descriptor-bound provider without credential files or a metadata request at startup.
 #[expect(
     clippy::result_large_err,
     reason = "Preserve Adam's public structured model error at this adapter boundary."
 )]
 pub(crate) fn install() -> ModelResult<()> {
-    if std::env::var_os("GOOGLE_VERTEX_AI_TOKEN").is_some() {
+    let openshell = std::env::var_os("SYSTEM_AGENT_OPENSHELL_VERTEX_PROVIDER").is_some();
+    let token = std::env::var_os("GOOGLE_VERTEX_AI_TOKEN").is_some();
+    // The provider and its injected token are known before the profile is parsed.
+    if install_choice(openshell, token, false, false) == InstallChoice::Openshell {
         return install_provider();
     }
-    if crate::execution::ExecutionConfig::from_env()
+    let local = crate::execution::ExecutionConfig::from_env()
         .map_err(|_| ModelError::config("Invalid model configuration."))?
         .profile
-        == crate::execution::ExecutionProfile::Local
-    {
-        return install_provider();
-    }
-    if crate::model_broker::enabled() {
-        adam::model::resolve::install_host_model_factory(Some(Arc::new(|instance| {
-            if instance.provider != "google.vertex.chat" {
-                return crate::model_selection::attached_model(instance);
-            }
-            validate_instance(instance)?;
-            crate::model_broker::google_model(&instance.model_id)
-        })));
-        return Ok(());
-    }
-    validate_environment(|name| std::env::var(name).ok())?;
-    let target = Target::from_env()?;
-    let base_url = target.base_url();
-    let source: Arc<dyn ModelCredentialSource> = Arc::new(Source::new(target)?);
-    adam::model::resolve::install_host_model_factory(Some(Arc::new(move |instance| {
-        if instance.provider != "google.vertex.chat" {
-            return crate::model_selection::attached_model(instance);
+        == crate::execution::ExecutionProfile::Local;
+    match install_choice(false, false, local, crate::model_broker::enabled()) {
+        InstallChoice::Openshell => install_provider(),
+        InstallChoice::Broker => {
+            adam::model::resolve::install_host_model_factory(Some(Arc::new(|instance| {
+                if instance.provider != "google.vertex.chat" {
+                    return crate::model_selection::attached_model(instance);
+                }
+                validate_instance(instance)?;
+                crate::model_broker::google_model(&instance.model_id)
+            })));
+            Ok(())
         }
-        validate_instance(instance)?;
-        Ok(Arc::new(native_model(&base_url, source.clone())?) as SharedModel)
-    })));
-    Ok(())
+        InstallChoice::Metadata => {
+            validate_environment(|name| std::env::var(name).ok())?;
+            let target = Target::from_env()?;
+            let base_url = target.base_url();
+            let source: Arc<dyn ModelCredentialSource> = Arc::new(Source::new(target)?);
+            adam::model::resolve::install_host_model_factory(Some(Arc::new(move |instance| {
+                if instance.provider != "google.vertex.chat" {
+                    return crate::model_selection::attached_model(instance);
+                }
+                validate_instance(instance)?;
+                Ok(Arc::new(native_model(&base_url, source.clone())?) as SharedModel)
+            })));
+            Ok(())
+        }
+    }
 }
 #[cfg(test)]
 #[path = "vertex_tests.rs"]

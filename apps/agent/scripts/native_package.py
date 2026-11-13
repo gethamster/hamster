@@ -42,6 +42,27 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def launch_arguments(tail):
+    """Take Chief's hosted-vertex selector out of the arguments serve receives."""
+    filtered = []
+    provider = None
+    index = 0
+    while index < len(tail):
+        if tail[index] == "--model-provider" and index + 1 < len(tail):
+            require(provider is None, "The model provider is already selected.")
+            provider = tail[index + 1]
+            index += 2
+            continue
+        filtered.append(tail[index])
+        index += 1
+    if provider is not None:
+        require(
+            provider == "hosted-vertex",
+            "Hosted Chief accepts only the hosted-vertex OpenShell provider.",
+        )
+    return filtered, provider
+
+
 _DIGESTS = {}
 
 
@@ -764,6 +785,14 @@ def launch(args):
     spool = pathlib.Path(env.get("SYSTEM_OBSERVATION_SPOOL", ""))
     validate_private_path(spool, root)
     tail = args.arguments[1:] if args.arguments[:1] == ["--"] else args.arguments
+    tail, provider = launch_arguments(tail)
+    if provider is not None:
+        current = env.get("SYSTEM_AGENT_OPENSHELL_VERTEX_PROVIDER")
+        require(
+            current in (None, provider),
+            "The OpenShell Vertex provider disagrees with the launch argument.",
+        )
+        env["SYSTEM_AGENT_OPENSHELL_VERTEX_PROVIDER"] = provider
     require(not any(arg in ("--app-root", "--cwd", "--dev", "--development") or arg.startswith(("--app-root=", "--cwd=")) for arg in tail),
             "Launcher owns frozen application root and production deployment identity")
     stop.exit_if_requested()

@@ -24,6 +24,30 @@ fn descriptor() -> adam::ModelInstance {
     }
 }
 #[test]
+fn hosted_chief_uses_the_openshell_provider_ahead_of_the_broker() {
+    assert_eq!(
+        install_choice(true, false, false, true),
+        InstallChoice::Openshell
+    );
+    assert_eq!(
+        install_choice(false, true, false, true),
+        InstallChoice::Openshell
+    );
+    assert_eq!(
+        install_choice(false, false, true, true),
+        InstallChoice::Openshell
+    );
+    assert_eq!(
+        install_choice(false, false, false, true),
+        InstallChoice::Broker
+    );
+    assert_eq!(
+        install_choice(false, false, false, false),
+        InstallChoice::Metadata
+    );
+}
+
+#[test]
 fn native_vertex_target_is_operator_bound_and_cannot_be_changed_by_the_model_descriptor() {
     assert!(validate_instance(&descriptor()).is_ok());
     assert_eq!(
