@@ -806,7 +806,7 @@ export function withStructuredContent(result) {
 /** The card model for a result of the given kind. `input` is the tool's arguments, when known. */
 export function cardModel(kind, result, input) {
   if (!result) return kind === "capture" ? captureCard({}, input) : { kind: "loading" };
-  if (result.isError && object(object(result.structuredContent).error).code === CANCELLED) return cancelledCard(result);
+  if (result.isError && object(object(result.structuredContent).error).code === CANCELLED) return cancelledCard(result, kind, input);
   if (result.isError) return refusal(result, kind);
   const data = result.structuredContent;
   switch (kind) {
@@ -865,8 +865,22 @@ export function toolCancelled(studioUrl = "") {
   return { isError: true, structuredContent: { error: { code: CANCELLED }, studioUrl } };
 }
 
-function cancelledCard(result) {
+/** Cards whose tool starts a Chief ask (`capture` creates `discovery`). The host stops waiting, but the ask keeps
+ * running in Studio, and a cancelled call returns nothing that names it, so the card can't tell what it did. Every
+ * other card's tool only reads (or, for `get_guidance`, searches without a model), so nothing was saved. */
+const STARTS_AN_ASK = new Set(["capture"]);
+
+function cancelledCard(result, kind, input) {
+  if (STARTS_AN_ASK.has(kind)) {
+    // The cancelled result holds only Studio's origin, no project or document to review, so the card links nothing.
+    return { kind: "cancelled", message: "You stopped waiting for this capture. Chief may still finish it, so check in Studio whether it saved a proposal before capturing again.", studioUrl: "", title: text(object(input).title) };
+  }
   return { kind: "cancelled", message: "Cancelled. Nothing was saved.", studioUrl: text(object(result.structuredContent).studioUrl) };
+}
+
+/** The model's view of a cancelled capture: unknown, so it must not be taken for one that saved nothing. */
+export function cancelledCaptureContext(card) {
+  return `Studio capture ${fence(card.title)}: the person stopped waiting before Studio answered, so whether Chief saved a proposal is unknown; Chief may still finish it. Do not assume it was not captured; check in Studio before capturing again.`;
 }
 
 /** A decision's result. Studio words a decide refusal itself (`recovery`, the sentence the card shows; the card links

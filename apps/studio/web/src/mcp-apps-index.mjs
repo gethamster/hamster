@@ -68,6 +68,7 @@ export const SURFACES = [
       { id: "nothing-proposed", label: "Nothing proposed", result: "capture-completed-nothing.shaped", input: { title: "Hold EU-Frankfurt at the 25% step through Resolve week" } },
       { id: "failed", label: "Failed", result: "capture-failed.shaped" },
       { id: "failed-proposed", label: "Failed after proposing", result: "capture-failed-proposed.shaped", input: { title: "Hold EU-Frankfurt at the 25% step through Resolve week" } },
+      { id: "cancelled", label: "Cancelled", input: { title: "Hold EU-Frankfurt at the 25% step through Resolve week" }, cancel: true },
     ],
   },
   {

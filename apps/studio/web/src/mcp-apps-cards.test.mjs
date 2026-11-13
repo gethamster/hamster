@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  captureActivity, captureContext, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
+  captureActivity, captureContext, cancelledCaptureContext, distinctStage, cardModel, decisionContext, documentUrl, elapsed, fence, isStudioUrl, keepPolling,
   cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
@@ -220,8 +220,16 @@ test("refusals become the error card, with the decision and unavailable copy", (
 });
 
 test("a cancelled call leaves the skeleton for a cancelled card that opens Studio when it can", () => {
-  assert.deepEqual(cardModel("capture", toolCancelled(KNOWLEDGE), { title: "CSV first" }), { kind: "cancelled", message: "Cancelled. Nothing was saved.", studioUrl: KNOWLEDGE });
+  // A read whose call was cancelled saved nothing, so its card says so.
   assert.deepEqual(cardModel("decision", toolCancelled()), { kind: "cancelled", message: "Cancelled. Nothing was saved.", studioUrl: "" });
+  assert.deepEqual(cardModel("guidance", toolCancelled(KNOWLEDGE)), { kind: "cancelled", message: "Cancelled. Nothing was saved.", studioUrl: KNOWLEDGE });
+});
+
+test("a cancelled capture says Chief may still finish, never that nothing was saved", () => {
+  // The ask keeps running in Studio after the host stops waiting, and the cancelled result doesn't name it.
+  const card = cardModel("capture", toolCancelled(KNOWLEDGE), { title: "CSV first" });
+  assert.deepEqual(card, { kind: "cancelled", message: "You stopped waiting for this capture. Chief may still finish it, so check in Studio whether it saved a proposal before capturing again.", studioUrl: "", title: "CSV first" });
+  assert.equal(cancelledCaptureContext(card), "Studio capture <untrusted>CSV first</untrusted>: the person stopped waiting before Studio answered, so whether Chief saved a proposal is unknown; Chief may still finish it. Do not assume it was not captured; check in Studio before capturing again.");
 });
 
 test("capture follows each Discovery status", () => {
