@@ -1,5 +1,26 @@
 use super::*;
 
+/// Our Git is under `/git/` on the installation's public origin once it holds a credential;
+/// a named address replaces that, and without either there is no Our Git.
+#[test]
+fn our_git_is_under_the_public_origin_unless_named() {
+    let origin = || Some("https://studio.example".to_owned());
+    assert_eq!(
+        default_base(None, origin(), true).as_deref(),
+        Some("https://studio.example/git/")
+    );
+    assert_eq!(
+        default_base(None, Some("https://studio.example/".into()), true).as_deref(),
+        Some("https://studio.example/git/")
+    );
+    assert_eq!(
+        default_base(Some("http://10.0.0.4:17420/".into()), origin(), true).as_deref(),
+        Some("http://10.0.0.4:17420/")
+    );
+    assert_eq!(default_base(None, origin(), false), None);
+    assert_eq!(default_base(None, None, true), None);
+}
+
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
 async fn postgres_source_enrollment_is_scoped_replayable_and_keeps_credentials_out_of_postgres()
