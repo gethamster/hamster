@@ -11,21 +11,20 @@ import { Field, FormSection } from './AdminControls';
 import { useIdentitySettings } from './useIdentitySettings';
 
 export function SignInSettings({ orgId }: { orgId: string }) {
-  const { base, data, error, notice, busy, reauthenticate, act, refresh, setNotice, alive } = useIdentitySettings(orgId);
+  const { base, data, error, refused, busy, reauthenticate, act, retry, alive } = useIdentitySettings(orgId);
   function addProvider(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
     void act(async () => {
       await request(`${base}/providers`, { method: 'POST', body: JSON.stringify(Object.fromEntries(['name', 'issuer', 'clientId', 'clientSecret'].map(key => [key, values.get(key)]))) });
-      if (alive.current) { form.reset(); setNotice('Single sign-on provider added.'); }
+      if (alive.current) form.reset();
     });
   }
   return <section className="grid w-full min-w-0 gap-6">
     <PanelContentHeader title="Sign-in" />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {notice && <p role="status" className="text-sm">{notice}</p>}
     {reauthenticate && <Reauthenticate />}
     {!data && !error && <LoadingPulse label="Loading sign-in settings…" />}
-    {!data && error && <Button variant="secondary" className="justify-self-start" onClick={() => void act(refresh)}>Try again</Button>}
+    {!data && error && !refused && <Button variant="secondary" className="justify-self-start" onClick={retry}>Try again</Button>}
     {data && <>
       <p className="break-all text-sm text-muted-foreground">Identity provider: {data.issuer}</p>
       <section className="grid gap-3" aria-labelledby="identity-providers-heading"><h3 id="identity-providers-heading" className="text-sm font-medium">Single sign-on providers</h3>

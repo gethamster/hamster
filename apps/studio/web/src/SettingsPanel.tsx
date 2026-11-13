@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { Package, Radio, BadgeCheck, Building2, CloudDownload, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { toast } from "@/components/ui/sonner";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PageTabs } from "./components/PageTabs";
@@ -100,7 +101,6 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const [settingsProjectId, setSettingsProjectId] = useState(initialProjectId ?? projectId);
   useEffect(() => { setSettingsProjectId(initialProjectId ?? projectId); }, [orgId, projectId, initialProjectId]);
   const mode = useAppearanceMode();
-  const [error, setError] = useState("");
   useEffect(() => { if (open && initialPage) setPage(canonicalSettingsPage(initialPage)); }, [open, initialPage]);
   // Settings always sits on its own history entry, so Back closes it and the page beneath keeps its hash.
   const backOnClose = useRef(false);
@@ -203,7 +203,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "models" && <Models onOpenProviders={()=>setPage("providers")} />}
             {open && page === "agents" && <AgentConnections orgId={orgId} />}
             {open && page === "github" && <GitHubAccount />}
-            {open && page === "integrations" && orgId && <section className="grid gap-5"><PanelContentHeader title="Integrations" /><GitHubOrganization orgId={orgId} hideHeader manageApp={session.canManageInstance} /></section>}
+            {open && page === "integrations" && orgId && <section className="grid gap-5"><PanelContentHeader title="Integrations" /><GitHubOrganization orgId={orgId} manageApp={session.canManageInstance} /></section>}
             {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}
             {open && page === "dependencies" && orgId && <DependencyPreparations key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
             {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={activeProjectId} />}
@@ -213,10 +213,9 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
               <SettingsSection>
                 <DividedList as="div" card>
                   <SettingsRow label="Mode" control={<PageTabs ariaLabel="Appearance mode" value={mode} onChange={value => {
-                    try {
-                      const saved = setAppearance(value, window, document);
-                      setError(saved ? "" : "Appearance changed, but could not be saved.");
-                    } catch { setError("Appearance changed, but could not be saved."); }
+                    let saved = false;
+                    try { saved = setAppearance(value, window, document); } catch { /* reported below as not saved */ }
+                    if (saved) toast.dismiss("settings:appearance"); else toast.error("Appearance changed, but could not be saved.", { id: "settings:appearance" });
                   }} items={[
                     { value: "system", label: <><Monitor size={16} />System</> },
                     { value: "light", label: <><Sun size={16} />Light</> },
@@ -224,7 +223,6 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
                   ]} />} />
                 </DividedList>
               </SettingsSection>
-              {error && <p role="alert">{error}</p>}
             </>}
           </PageContent>
         </div>

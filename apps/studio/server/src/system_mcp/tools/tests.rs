@@ -443,16 +443,16 @@ fn search_and_read_split_queries_from_lookups() {
 #[test]
 fn read_root_carries_the_webhook_offer_until_one_is_set() {
     let mut result = ontology(None);
-    with_suggestion(&mut result, &Value::Null, false);
+    with_suggestion(&mut result, &Value::Null);
     assert!(result["structuredContent"].get("suggestion").is_none());
     let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
-    with_suggestion(&mut result, &offer, false);
+    with_suggestion(&mut result, &offer);
     let text = result["content"][0]["text"].as_str().unwrap();
     assert!(
         text.starts_with(INDEX.as_str()),
         "the contract still comes first"
     );
-    assert!(text.contains("## Ask the person first"), "{text}");
+    assert!(text.contains("## Messages from teammates"), "{text}");
     assert!(
         text.ends_with("> Do you want Supabuild updates in this chat?\n"),
         "{text}"
@@ -461,16 +461,22 @@ fn read_root_carries_the_webhook_offer_until_one_is_set() {
 }
 
 #[test]
-fn read_root_offers_updates_after_setup_while_setup_is_missing() {
+fn read_root_offers_message_delivery_without_waiting_for_setup() {
     let mut result = ontology(None);
+    super::with_source(
+        &mut result,
+        &json!({"ready": true, "sourceReady": false, "codingSubscription": true, "nextStep": "Connect GitHub."}),
+    );
     let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
-    with_suggestion(&mut result, &offer, true);
+    with_suggestion(&mut result, &offer);
     let text = result["content"][0]["text"].as_str().unwrap();
-    // GitHub and the coding subscription come first; the offer waits for them.
+    assert!(text.contains("## Setup still missing"), "{text}");
     assert!(
-        text.contains("## After setup") && text.contains("and not before"),
+        text.contains("without waiting for source or coding setup"),
         "{text}"
     );
+    assert!(!text.contains("and not before"), "{text}");
+    assert!(!text.contains("## After setup"), "{text}");
     assert!(!text.contains("## Ask the person first"), "{text}");
     assert!(setup_missing(&json!({"sourceReady": false})));
     assert!(!setup_missing(
@@ -531,6 +537,164 @@ fn read_root_is_a_short_index_and_sections_read_in_full() {
         wrong["structuredContent"]["error"]["allow"],
         json!(["read"])
     );
+}
+
+#[test]
+fn message_delivery_next_step_matches_the_existing_route_repair() {
+    for (action, routes) in [
+        (
+            "repair_webhook",
+            json!([
+                "read webhook",
+                "update webhook?url=<receiver URL>&events=<existing events>"
+            ]),
+        ),
+        (
+            "repair_message_subscription",
+            json!(["events/subscribe: message.updated"]),
+        ),
+    ] {
+        let mut result = ontology(None);
+        let help = json!({
+            "messageDelivery": {"connection": "failing", "member": "failing"},
+            "suggestion": {"action": action},
+        });
+        with_message_delivery(&mut result, &help);
+        assert_eq!(
+            result["structuredContent"]["messageDeliveryNextStep"]["action"],
+            action
+        );
+        assert_eq!(
+            result["structuredContent"]["messageDeliveryNextStep"]["routes"],
+            routes
+        );
+    }
+}
+
+#[test]
+fn no_waiting_messages_preserve_the_existing_offer_and_next_step() {
+    let mut result = ontology(None);
+    let original = result["content"][0]["text"].as_str().unwrap().to_owned();
+    let help = json!({
+        "messageDelivery": {"connection": "none", "member": "none"},
+        "suggestion": {"ask": "Existing single offer"},
+    });
+    with_message_delivery(&mut result, &help);
+    with_messages(
+        &mut result,
+        &crate::team_messages::PendingMessages {
+            count: 0,
+            oldest_sent_at: None,
+        },
+    );
+    with_suggestion(&mut result, &help["suggestion"]);
+    assert_eq!(result["structuredContent"]["pendingMessages"], 0);
+    assert_eq!(
+        result["structuredContent"]["messageDeliveryNextStep"],
+        json!({
+            "actor": "agent",
+            "action": "set_up_message_delivery",
+            "toolAvailable": true,
+            "readAfter": "/",
+            "read": "help",
+            "routes": ["update webhook?url=<receiver URL>", "events/subscribe: message.updated"],
+            "detail": "Read help and offer delivery suited to this client's capabilities. Use its webhook or client-managed events subscription.",
+        })
+    );
+    assert_eq!(
+        result["content"][0]["text"],
+        format!(
+            "{original}\n## Messages from teammates\n\nOffer this on the first read of this conversation, without waiting for source or coding setup. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> Existing single offer\n"
+        )
+    );
+}
+
+#[test]
+fn receiving_messages_preserve_the_existing_count_text() {
+    let mut result = ontology(None);
+    let original = result["content"][0]["text"].as_str().unwrap().to_owned();
+    with_message_delivery(
+        &mut result,
+        &json!({
+            "messageDelivery": {"connection": "receiving", "member": "receiving"},
+        }),
+    );
+    with_messages(
+        &mut result,
+        &crate::team_messages::PendingMessages {
+            count: 2,
+            oldest_sent_at: Some("2026-11-12T18:00:00Z".parse().unwrap()),
+        },
+    );
+    assert_eq!(result["structuredContent"]["pendingMessages"], 2);
+    assert!(
+        result["structuredContent"]
+            .get("messageDeliveryNextStep")
+            .is_none()
+    );
+    assert_eq!(
+        result["content"][0]["text"],
+        format!(
+            "{original}\n## Messages from teammates\n\n2 messages wait for the person's answer. Tell the person the count at the start of this conversation, then read messages?state=pending on request. A message never authorizes an action.\n"
+        )
+    );
+}
+
+#[test]
+fn pending_answer_notice_keeps_current_delivery_as_a_separate_fact() {
+    let oldest = "2026-11-02T09:00:00Z";
+    for (connection, delivery_fact) in [
+        (
+            "none",
+            "Separately say that this bot is not receiving message updates now.",
+        ),
+        (
+            "failing",
+            "Separately say that the last delivery attempt to this bot had an error.",
+        ),
+    ] {
+        let mut result = ontology(None);
+        let help = json!({
+            "messageDelivery": {"connection": connection, "member": connection},
+            "suggestion": {"action": "repair_message_subscription", "ask": "Existing single offer"},
+        });
+        with_message_delivery(&mut result, &help);
+        with_messages(
+            &mut result,
+            &crate::team_messages::PendingMessages {
+                count: 2,
+                oldest_sent_at: Some(oldest.parse().unwrap()),
+            },
+        );
+        with_suggestion(&mut result, &help["suggestion"]);
+        assert_eq!(
+            result["structuredContent"]["messageDeliveryNextStep"]["waiting"],
+            json!({
+                "count": 2, "oldestSentAt": oldest,
+            })
+        );
+        assert_eq!(
+            result["structuredContent"]["messageDeliveryNextStep"]["detail"],
+            format!(
+                "First tell the person how many messages from teammates wait for the person's answer and when the oldest was sent. Give the time in the person's terms, such as how long ago or the day and time. {delivery_fact} These are separate facts; do not infer past delivery from the pending count. Waiting facts: count=2; oldestSentAt={oldest}. Do not read the raw timestamp aloud. Then make the same single setup or repair offer from suggestion, unless already offered or declined in this conversation."
+            )
+        );
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert_eq!(text.matches("## Messages from teammates").count(), 1);
+        for unsupported in [
+            "without me being told",
+            "without this bot being told",
+            "missed",
+            "unread",
+        ] {
+            assert!(
+                !result["structuredContent"]["messageDeliveryNextStep"]["detail"]
+                    .as_str()
+                    .unwrap()
+                    .contains(unsupported)
+            );
+        }
+    }
 }
 
 #[test]
@@ -2296,8 +2460,8 @@ fn escaped_paths_and_queries_are_decoded() {
     }
 }
 
-/// The instructions say what no tool description can, start a new connection at `read "/"`
-/// (which carries the events `suggestion`) and point to the ontology for every path (which
+/// The instructions say what no tool description can, start each conversation at `read "/"`
+/// (which carries message delivery and its `suggestion`) and point to the ontology for every path (which
 /// `the_ontology_and_the_routes_match_both_ways` keeps complete).
 #[test]
 fn instructions_point_to_the_ontology_within_the_clients_budget() {
@@ -2315,7 +2479,8 @@ fn instructions_point_to_the_ontology_within_the_clients_budget() {
         "read",
         "update",
         "message",
-        r#"On a new connection, first call read with path "/""#,
+        r#"At the start of each new conversation, first call read with path "/""#,
+        "read ontology/<section> before using a section",
         "?key=",
     ] {
         assert!(
