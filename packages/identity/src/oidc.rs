@@ -165,7 +165,10 @@ impl Authority {
             }
             body.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&body).map_err(|_| Error::Failed)
+        serde_json::from_slice(&body).map_err(|error| {
+            tracing::warn!(%error, bytes = body.len(), "identity service reply is not the expected JSON");
+            Error::Failed
+        })
     }
 
     fn endpoint(&self, value: &str) -> Result<Url, Error> {

@@ -16,6 +16,22 @@ use tonic_prost::ProstCodec;
 use uuid::Uuid;
 mod providers;
 
+/// One identity client for each identity file in this process, so calls share its
+/// cached token. A client made for each call asked the identity service for a new token
+/// each time: about 1.5 s for each sandbox access call on a small instance, and 12 s
+/// for the eight calls of one provider save.
+fn service_identity(path: &std::path::Path) -> Result<system_identity::ServiceClient, Error> {
+    static CLIENTS: std::sync::Mutex<Vec<(PathBuf, system_identity::ServiceClient)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut clients = CLIENTS.lock().map_err(|_| Error::NotConfigured)?;
+    if let Some((_, client)) = clients.iter().find(|(known, _)| known == path) {
+        return Ok(client.clone());
+    }
+    let client = system_identity::ServiceClient::load(path).map_err(|_| Error::NotConfigured)?;
+    clients.push((path.to_owned(), client.clone()));
+    Ok(client)
+}
+
 #[derive(Clone, PartialEq, Message)]
 struct WorkspaceSelector {
     #[prost(string, tag = "1")]
@@ -251,8 +267,7 @@ impl SandboxAccess {
         path: &str,
         body: Option<&Req>,
     ) -> Result<Res, Error> {
-        let identity = system_identity::ServiceClient::load(&self.identity_file)
-            .map_err(|_| Error::NotConfigured)?;
+        let identity = service_identity(&self.identity_file)?;
         let bearer = identity.bearer().await.map_err(|_| Error::Unavailable)?;
         let mut client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
@@ -369,8 +384,7 @@ impl SandboxAccess {
         member: Uuid,
         organization: Uuid,
     ) -> Result<(), Error> {
-        let identity = system_identity::ServiceClient::load(&self.identity_file)
-            .map_err(|_| Error::NotConfigured)?;
+        let identity = service_identity(&self.identity_file)?;
         let mut request = Request::new(body);
         // A member credential is scoped to the member within their organization.
         for (name, value) in [
