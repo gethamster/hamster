@@ -119,7 +119,12 @@ pub(crate) async fn ensure(
                 profile_workspace: binding.workspace_id.clone(),
                 credentials: [(
                     "GOOGLE_VERTEX_AI_TOKEN".into(),
-                    "pending-credential-refresh".into(),
+                    if app.config.selected_runtime == crate::runtime::Runtime::Standard {
+                        "openshell:shared-credential"
+                    } else {
+                        "pending-credential-refresh"
+                    }
+                    .into(),
                 )]
                 .into(),
                 ..Default::default()
@@ -132,6 +137,10 @@ pub(crate) async fn ensure(
         Ok(_) => {}
         Err(error) if error.code() == tonic::Code::AlreadyExists => {}
         Err(error) => return Err(failure(error)),
+    }
+    // The standard gateway resolves the primary gateway's refreshed credential.
+    if app.config.selected_runtime == crate::runtime::Runtime::Standard {
+        return Ok(());
     }
     gateway
         .configure_provider_refresh(ConfigureProviderRefreshRequest {
@@ -158,6 +167,54 @@ pub(crate) async fn ensure(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn standard_provider_references_the_primary_refresh_authority() {
+        let fixture = crate::test_fixture::fixture().await;
+        let binding = fixture.app.store.prepare("tenant-a").unwrap();
+        let mut app = fixture.app.clone();
+        let mut config = (*app.config).clone();
+        config.standard_runtime = Some(crate::runtime::StandardRuntime {
+            gateway_endpoint: fixture.standard_endpoint.clone(),
+            sandbox_image: config.sandbox_image.clone(),
+            sandbox_resource_profile: config.sandbox_resource_profile,
+            owner_placements: config.owner_placements.clone(),
+            owner_policies: config.owner_policies.clone(),
+        });
+        app.config = std::sync::Arc::new(config);
+        let secret = "a".repeat(64);
+        super::ensure(&app, &binding, "tenant-a", &secret)
+            .await
+            .unwrap();
+        let standard = app.for_runtime(crate::runtime::Runtime::Standard).unwrap();
+        super::ensure(&standard, &binding, "tenant-a", &secret)
+            .await
+            .unwrap();
+        let providers = fixture.state.providers.lock().await;
+        let primary = &providers[&format!("docker/{}/hosted-vertex", binding.workspace_id)];
+        let secondary = &providers[&format!("standard/{}/hosted-vertex", binding.workspace_id)];
+        assert_eq!(
+            primary.credentials["GOOGLE_VERTEX_AI_TOKEN"],
+            "pending-credential-refresh"
+        );
+        assert_eq!(
+            secondary.credentials["GOOGLE_VERTEX_AI_TOKEN"],
+            "openshell:shared-credential"
+        );
+        let writes = fixture.state.provider_writes.lock().unwrap();
+        assert_eq!(
+            writes
+                .iter()
+                .map(|write| write.0.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "CreateProvider",
+                "ConfigureProviderRefresh",
+                "CreateProvider"
+            ]
+        );
+        assert_eq!(writes[1].2["client_secret"], secret);
+    }
+
     #[test]
     fn profile_uses_gateway_refresh_and_only_vertex() {
         let profile = crate::fixed_profiles::parse(
