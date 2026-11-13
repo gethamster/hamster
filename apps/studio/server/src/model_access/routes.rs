@@ -110,6 +110,13 @@ async fn create(
         return Err(AppError::Forbidden);
     }
     route(provider)?;
+    // A client names a new connection with a random (version 4) UUID. Studio derives the
+    // platform connection's id as a version 5 UUID, so a client can never take it.
+    if id(&args, "operationId")?.get_version_num() != 4 {
+        return Err(AppError::Invalid(
+            "The operation ID must be a random (version 4) UUID. Generate a new one and send the request again.".into(),
+        ));
+    }
     if native.as_ref().is_some_and(|cfg| cfg.brokered) && provider != vertex::PROVIDER {
         return Err(AppError::Forbidden);
     }
@@ -311,6 +318,7 @@ async fn telemetry(
 async fn enroll(
     State(state): State<AppState>,
     Extension(config): Extension<Option<config::Config>>,
+    Extension(native): Extension<Option<vertex::Config>>,
     headers: HeaderMap,
     Json(args): Json<Value>,
 ) -> AppResult<Response> {
@@ -331,5 +339,12 @@ async fn enroll(
             "inference_verified_at",
         ],
     )?;
+    // In the brokered Vertex mode this route answers with the Vertex broker authority. Where
+    // the broker lists only the derived connection, an enrolled Vertex row is never served.
+    if native.is_some_and(|native| native.derived_connection_only)
+        && text(&args, "provider", 128)? == vertex::PROVIDER
+    {
+        return Err(vertex::platform_provided("enrolled"));
+    }
     Ok(private(connections::enroll(&state, &cfg, &args).await?))
 }

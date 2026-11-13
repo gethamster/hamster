@@ -110,6 +110,15 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     let create = json!({"operationId":connection,"provider":PROVIDER,"label":"Studio Vertex"});
     let initial_policy = execute(&state, &cfg, "budget.policy", &json!({"scope":scope})).await?;
     assert!(initial_policy["connectionId"].as_str().is_some());
+    let recorded: Option<Uuid> =
+        sqlx::query_scalar("SELECT authorized_by FROM model_connections WHERE id=$1")
+            .bind(id(&initial_policy, "connectionId")?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        recorded, None,
+        "the operator's configuration, not a person, authorizes the added connection"
+    );
     assert_eq!(
         post(&app, &endpoint, create.clone(), None, "", "")
             .await
@@ -279,4 +288,1026 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         true
     );
     Ok(())
+}
+
+/// The hosted transport: the same configured binding, with the broker claiming calls.
+fn brokered() -> Config {
+    let mut cfg = config();
+    cfg.brokered = true;
+    cfg
+}
+fn brokered_reserve(scope: &Value) -> Value {
+    let mut args = reserve(scope);
+    args["hostedBroker"] = json!(true);
+    args
+}
+/// An unclaimed permit holds the window's remaining output until it lapses; let it lapse
+/// so the next reservation in the same window is admitted.
+async fn lapse_unclaimed_permits(pool: &PgPool) -> anyhow::Result<()> {
+    sqlx::query("UPDATE model_call_permits SET permit_expires_at=now() WHERE claimed_at IS NULL")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The operator's configuration authorizes the platform connection, so no administrator's
+/// standing decides whether members can use it: not on the added row, and not on a row
+/// that records a person (an administrator's choice, or a row added before Studio
+/// stopped recording the first administrator).
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_platform_connection_outlives_every_administrator() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_no_administrator", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = brokered();
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        let first = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+        lapse_unclaimed_permits(&pool).await?;
+        sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND r.name='Organization administrator'")
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        assert!(
+            state
+                .authz
+                .check(actor, org, org, "manage_org")
+                .await
+                .is_err(),
+            "nobody administers the organization"
+        );
+        for recorded in [None, Some(actor)] {
+            sqlx::query("UPDATE model_connections SET authorized_by=$2 WHERE id=$1")
+                .bind(id(&first, "connectionId")?)
+                .bind(recorded)
+                .execute(&pool)
+                .await?;
+            let next = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+            assert_eq!(next["connectionId"], first["connectionId"]);
+            lapse_unclaimed_permits(&pool).await?;
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+async fn connection_rows(
+    pool: &PgPool,
+    org: Uuid,
+) -> anyhow::Result<Vec<(Uuid, String, bool, i64, Option<Uuid>)>> {
+    Ok(sqlx::query_as(
+        "SELECT id,state,is_default,revision,authorized_by FROM model_connections WHERE org_id=$1 ORDER BY id",
+    )
+    .bind(org)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// A fresh hosted installation adds the derived connection on its first reserve, active and
+/// selected, and reuses it afterwards. A database that lost the row adds the same id again,
+/// which is the id the broker's entry already names.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_brokered_first_reserve_adds_the_derived_connection() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_derived_connection", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = brokered();
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        for _ in 0..2 {
+            let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+            assert_eq!(permit["connectionId"], json!(derived));
+            assert_eq!(permit["connectionRevision"], 1);
+            lapse_unclaimed_permits(&pool).await?;
+            assert_eq!(
+                connection_rows(&pool, org).await?,
+                vec![(derived, "active".to_owned(), true, 1, None)]
+            );
+        }
+        // The database loses the connection and every call that named it.
+        for table in ["model_call_permits", "model_connections"] {
+            sqlx::query(&format!("DELETE FROM {table} WHERE org_id=$1"))
+                .bind(org)
+                .execute(&pool)
+                .await?;
+        }
+        let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+        assert_eq!(permit["connectionId"], json!(derived));
+        assert_eq!(
+            connection_rows(&pool, org).await?,
+            vec![(derived, "active".to_owned(), true, 1, None)]
+        );
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// An administrator's revocation of the derived connection is the organization's lasting
+/// choice: the next reserve neither replaces nor reactivates it.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_brokered_revoked_connection_stays_revoked() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_revoked_connection", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, cookie, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = brokered();
+        let app = Router::new()
+            .merge(crate::auth::router())
+            .merge(super::super::routes::router_with_configs(
+                Some(cfg.admission.clone()),
+                Some(cfg.clone()),
+            ))
+            .with_state(state.clone());
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let csrf = text(&session, "csrfToken", 128)?;
+        let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+        lapse_unclaimed_permits(&pool).await?;
+        let revoked = post(
+            &app,
+            &format!("/api/v1/organizations/{org}/model-connections/{derived}"),
+            json!({"action":"revoke","revision":1}),
+            None,
+            &cookie,
+            csrf,
+        )
+        .await;
+        assert_eq!(revoked.status(), StatusCode::OK);
+        let refused = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope))
+            .await
+            .unwrap_err();
+        assert!(matches!(refused, AppError::Conflict(_)), "{refused:?}");
+        assert_eq!(
+            connection_rows(&pool, org).await?,
+            vec![(derived, "revoked".to_owned(), false, 2, None)]
+        );
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// The SQL blocks of "Replace an organization's Vertex connection" in
+/// docs/native-vertex-models.md, read from the document itself: the read, the deletes and
+/// the confirmation, with `<org>` and `<tenant>` filled in.
+fn replacement_procedure(org: Uuid, tenant: &str) -> anyhow::Result<Vec<String>> {
+    let doc = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../docs/native-vertex-models.md"
+    ))?;
+    let section = doc
+        .split("\n## Replace an organization's Vertex connection\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## ").next())
+        .ok_or_else(|| anyhow::anyhow!("the replacement section is missing"))?;
+    Ok(section
+        .split("```sql\n")
+        .skip(1)
+        .filter_map(|block| block.split("```").next())
+        .map(|block| {
+            block
+                .replace("'<org>'", &format!("'{org}'"))
+                .replace("'<tenant>'", &format!("'{tenant}'"))
+        })
+        .collect())
+}
+/// Each statement of one documented block, in order.
+fn statements(block: &str) -> impl Iterator<Item = &str> {
+    block.split(';').map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// The operator replacement in docs/native-vertex-models.md, run as written, on an
+/// organization whose selected Vertex row has a random id and a permit (a connection
+/// enrolled by hand). Beside it: another organization in the same tenant with its own
+/// Vertex row and permit, and a non-Vertex row in the same organization. The read shows
+/// exactly the hand-made row and its permit; a permit written for it after the read waits
+/// on the lock and is refused; the deletes remove exactly what the read showed and nothing
+/// beside it; the next call adds the derived connection, which the confirmation shows.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_operator_replacement_yields_the_derived_connection() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_replacement", 8).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = brokered();
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let tenant = cfg.admission.tenant.clone();
+        let derived = connections::platform_connection_id(&tenant, org, PROVIDER);
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        let insert = "INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,is_default) VALUES($1,$2,$3,$4,'platform','Studio Vertex','active',$5,true)";
+        // An earlier installation's row: the same binding under a random id, selected.
+        let hand = Uuid::new_v4();
+        sqlx::query(insert)
+            .bind(hand).bind(org).bind(&tenant).bind(PROVIDER).bind(cfg.binding.value()?)
+            .execute(&pool).await?;
+        let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+        assert_eq!(permit["connectionId"], json!(hand));
+        lapse_unclaimed_permits(&pool).await?;
+        let call = id(&permit, "callId")?;
+        // A copy of that permit, for another organization and connection.
+        let copy = "INSERT INTO model_call_permits SELECT (jsonb_populate_record(NULL::model_call_permits, to_jsonb(p) || jsonb_build_object('org_id', $2::uuid, 'connection_id', $3::uuid, 'call_id', gen_random_uuid(), 'permit_hash', md5(random()::text) || md5(random()::text)))).* FROM model_call_permits p WHERE p.call_id = $1";
+
+        // Beside it: a neighbouring organization's Vertex row with a permit, and a
+        // non-Vertex row of this organization.
+        let neighbour = Uuid::new_v4();
+        sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Neighbour',$2)")
+            .bind(neighbour)
+            .bind(format!("neighbour-{}", neighbour.simple()))
+            .execute(&pool)
+            .await?;
+        let neighbours_row = Uuid::new_v4();
+        sqlx::query(insert)
+            .bind(neighbours_row).bind(neighbour).bind(&tenant).bind(PROVIDER).bind(cfg.binding.value()?)
+            .execute(&pool).await?;
+        sqlx::query(copy).bind(call).bind(neighbour).bind(neighbours_row).execute(&pool).await?;
+        let bystander = Uuid::new_v4();
+        sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state) VALUES($1,$2,$3,'openai.responses','platform','OpenAI','pending')")
+            .bind(bystander).bind(org).bind(&tenant)
+            .execute(&pool).await?;
+        let permits = "SELECT count(*) FROM model_call_permits WHERE org_id=$1";
+        let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
+        assert_eq!(held, 1);
+
+        let [read, delete, confirm] = <[String; 3]>::try_from(replacement_procedure(org, &tenant)?)
+            .map_err(|blocks| anyhow::anyhow!("expected three SQL blocks, found {}", blocks.len()))?;
+        let (name, slug): (String, String) =
+            sqlx::query_as("SELECT name, slug FROM organizations WHERE id=$1")
+                .bind(org)
+                .fetch_one(&pool)
+                .await?;
+
+        // Left idle inside the transaction: the session ends by itself and releases the
+        // lock, a waiting model call proceeds, and nothing is deleted. The document's
+        // statements run unchanged except the idle timeout, shortened from 60 to 3 seconds.
+        let documented = "SET LOCAL idle_in_transaction_session_timeout = '60s'";
+        assert_eq!(read.matches(documented).count(), 1, "{read}");
+        let shortened = read.replace(
+            documented,
+            "SET LOCAL idle_in_transaction_session_timeout = '3s'",
+        );
+        let mut idle = pool.acquire().await?.detach();
+        for statement in statements(&shortened) {
+            sqlx::raw_sql(statement).fetch_all(&mut idle).await?;
+        }
+        let waiting_call = tokio::spawn({
+            let (state, cfg, args) = (state.clone(), cfg.clone(), json!({"scope": scope}));
+            async move { execute(&state, &cfg, "budget.policy", &args).await }
+        });
+        let mut waiting = 0;
+        for _ in 0..40 {
+            waiting = sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3%'",
+            )
+            .fetch_one(&pool)
+            .await?;
+            if waiting == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(waiting, 1, "the organization's model call waits on the locked row");
+        let policy = tokio::time::timeout(std::time::Duration::from_secs(15), waiting_call)
+            .await??
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        assert_eq!(policy["connectionId"], json!(hand), "the call proceeds");
+        assert!(
+            sqlx::raw_sql("SELECT 1").execute(&mut idle).await.is_err(),
+            "the idle session was ended"
+        );
+        drop(idle);
+        let still: i64 = sqlx::query_scalar("SELECT count(*) FROM model_connections WHERE id=$1")
+            .bind(hand)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(still, 1, "nothing was deleted");
+        let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
+        assert_eq!(held, 1, "nothing was deleted");
+
+        let mut conn = pool.acquire().await?;
+        let mut shown = Vec::new();
+        for statement in statements(&read) {
+            shown = sqlx::raw_sql(statement).fetch_all(&mut *conn).await?;
+        }
+        for (setting, value) in [
+            ("idle_in_transaction_session_timeout", "1min"),
+            ("lock_timeout", "5s"),
+        ] {
+            let show = format!("SHOW {setting}");
+            let row = sqlx::raw_sql(&show).fetch_one(&mut *conn).await?;
+            assert_eq!(
+                row.get::<String, _>(0),
+                value,
+                "{setting} is in force inside the transaction"
+            );
+        }
+        let shown: Vec<_> = shown
+            .iter()
+            .map(|row| {
+                (
+                    row.get::<String, _>("name"),
+                    row.get::<String, _>("slug"),
+                    row.get::<String, _>("tenant_id"),
+                    row.get::<Uuid, _>("id"),
+                    row.get::<String, _>("provider"),
+                    row.get::<String, _>("ownership"),
+                    row.get::<String, _>("state"),
+                    row.get::<bool, _>("is_default"),
+                    row.get::<i64, _>("permits"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            vec![(
+                name,
+                slug,
+                tenant.clone(),
+                hand,
+                PROVIDER.to_owned(),
+                "platform".to_owned(),
+                "active".to_owned(),
+                true,
+                1
+            )],
+            "the read shows exactly the hand-made row and its permit"
+        );
+
+        // A permit for the hand-made row, written after the read: it waits on the lock.
+        let late = tokio::spawn({
+            let pool = pool.clone();
+            async move {
+                sqlx::query(copy)
+                    .bind(call)
+                    .bind(org)
+                    .bind(hand)
+                    .execute(&pool)
+                    .await
+            }
+        });
+        let mut waiting = 0;
+        for _ in 0..200 {
+            waiting = sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'INSERT INTO model_call_permits%'",
+            )
+            .fetch_one(&pool)
+            .await?;
+            if waiting == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(waiting, 1, "the late permit waits on the locked connection");
+
+        for statement in statements(&delete) {
+            sqlx::raw_sql(statement).execute(&mut *conn).await?;
+        }
+        drop(conn);
+        match late.await? {
+            Err(sqlx::Error::Database(error)) => {
+                assert_eq!(error.code().as_deref(), Some("23503"), "{error}")
+            }
+            other => panic!("the late permit is refused: {other:?}"),
+        }
+        let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
+        assert_eq!(held, 0, "exactly what the read showed is gone");
+        let kept: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM model_connections WHERE id = ANY($1) ORDER BY id",
+        )
+        .bind(vec![neighbours_row, bystander])
+        .fetch_all(&pool)
+        .await?;
+        let mut expected = vec![neighbours_row, bystander];
+        expected.sort();
+        assert_eq!(kept, expected, "nothing beside the read is deleted");
+        let neighbours_permits: i64 =
+            sqlx::query_scalar(permits).bind(neighbour).fetch_one(&pool).await?;
+        assert_eq!(neighbours_permits, 1);
+
+        let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+        assert_eq!(permit["connectionId"], json!(derived));
+        assert_eq!(permit["connectionRevision"], 1);
+        let confirmed = sqlx::raw_sql(confirm.trim().trim_end_matches(';'))
+            .fetch_all(&pool)
+            .await?;
+        let confirmed: Vec<(Uuid, i64, String, String, bool, Option<Uuid>)> = confirmed
+            .iter()
+            .map(|row| {
+                (
+                    row.get("id"),
+                    row.get("revision"),
+                    row.get("ownership"),
+                    row.get("state"),
+                    row.get("is_default"),
+                    row.get("authorized_by"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            confirmed,
+            vec![(derived, 1, "platform".into(), "active".into(), true, None)]
+        );
+        let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
+        assert_eq!(held, 1, "only the new call's permit");
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// Two first calls of one organization at once. Through Studio's callbacks they serialize on
+/// the organization's authorization row, which `check_in_tx` locks before the connection is
+/// chosen. `ensure_platform` does not rely on that lock: when both transactions pass the
+/// existence check before either inserts, one inserts the derived connection and the other's
+/// insert adds nothing and finds that row. One row, two successes, no unique violation.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_concurrent_first_calls_share_the_derived_connection() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_first_call_race", 8).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = brokered();
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        // Hold back inserts (not reads) so both transactions pass the existence check before
+        // either inserts.
+        let mut gate = pool.begin().await?;
+        sqlx::query("LOCK TABLE model_connections IN SHARE ROW EXCLUSIVE MODE")
+            .execute(&mut *gate)
+            .await?;
+        let calls: Vec<_> = (0..2)
+            .map(|_| {
+                let (pool, tenant, binding) = (
+                    pool.clone(),
+                    cfg.admission.tenant.clone(),
+                    cfg.binding.value(),
+                );
+                tokio::spawn(async move {
+                    let mut tx = pool.begin().await?;
+                    let added =
+                        connections::ensure_platform(&mut tx, &tenant, PROVIDER, Some(binding?), org)
+                            .await?;
+                    tx.commit().await?;
+                    Ok::<bool, AppError>(added)
+                })
+            })
+            .collect();
+        let mut waiting = 0;
+        for _ in 0..200 {
+            waiting = sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'INSERT INTO model_connections%'",
+            )
+            .fetch_one(&pool)
+            .await?;
+            if waiting == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(waiting, 2, "both transactions reach the insert");
+        gate.commit().await?;
+        let mut added = Vec::new();
+        for call in calls {
+            added.push(call.await?.map_err(|error| anyhow::anyhow!("{error:?}"))?);
+        }
+        added.sort();
+        assert_eq!(added, [false, true], "one adds the row, the other finds it");
+        assert_eq!(
+            connection_rows(&pool, org).await?,
+            vec![(derived, "active".to_owned(), true, 1, None)]
+        );
+        // Both callers then use that connection.
+        let calls: Vec<_> = (0..2)
+            .map(|_| {
+                let (state, cfg, args) = (state.clone(), cfg.clone(), json!({"scope": scope}));
+                tokio::spawn(async move { execute(&state, &cfg, "budget.policy", &args).await })
+            })
+            .collect();
+        for call in calls {
+            let policy = call.await?.map_err(|error| anyhow::anyhow!("{error:?}"))?;
+            assert_eq!(policy["connectionId"], json!(derived));
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// Chief (system), the discovery specialists and the delivery steward reserve through the
+/// same derived connection; their role changes only which Settings choice applies.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_brokered_reserve_serves_every_model_role() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_model_roles", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = brokered();
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
+        let system = super::super::smoke::conversation(&state, actor, org).await?;
+        let specialist = |name: &str| {
+            let mut scope = system.clone();
+            scope["sessionId"] = json!(Uuid::new_v4().to_string());
+            scope["parentSessionId"] = system["rootSessionId"].clone();
+            scope["parentCallId"] = json!(format!("call-{name}"));
+            scope["specialist"] = json!(name);
+            scope
+        };
+        for scope in [
+            system.clone(),
+            specialist("researcher"),
+            specialist("delivery-steward"),
+        ] {
+            let (scoped, context) = crate::intelligence::budgets::scoped(&state, &scope).await?;
+            let choice =
+                crate::provider_models::selected(&scoped, &context, scope["specialist"].as_str())
+                    .await?;
+            assert!(choice.is_none(), "no Settings choice applies to {scope}");
+            let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+            assert_eq!(permit["connectionId"], json!(derived), "{scope}");
+            lapse_unclaimed_permits(&pool).await?;
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// A client names a connection with a random (version 4) UUID. A derived (version 5) id,
+/// this organization's or another's, is refused, so nobody can take an organization's
+/// platform connection id before its first call.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_admin_route_refuses_a_derived_connection_id() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_derived_id_refused", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, cookie, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = brokered();
+        let app = Router::new()
+            .merge(crate::auth::router())
+            .merge(super::super::routes::router_with_configs(
+                Some(cfg.admission.clone()),
+                Some(cfg.clone()),
+            ))
+            .with_state(state.clone());
+        let org = id(&session["organizations"][0], "id")?;
+        let csrf = text(&session, "csrfToken", 128)?;
+        let endpoint = format!("/api/v1/organizations/{org}/model-connections");
+        let other = Uuid::new_v4();
+        for (owner, provider) in [
+            (org, PROVIDER),
+            (other, PROVIDER),
+            (other, "openai.responses"),
+        ] {
+            let derived = connections::platform_connection_id(&cfg.admission.tenant, owner, provider);
+            let response = post(
+                &app,
+                &endpoint,
+                json!({"operationId":derived,"provider":PROVIDER,"label":"Taken"}),
+                None,
+                &cookie,
+                csrf,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                body(response).await["error"],
+                "The operation ID must be a random (version 4) UUID. Generate a new one and send the request again."
+            );
+        }
+        // The broker-authenticated enroll route names new connections the same way.
+        let mut enrollment = super::super::smoke::enrollment(
+            org,
+            connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER),
+            "platform",
+        );
+        enrollment["provider"] = json!(PROVIDER);
+        assert!(matches!(
+            connections::enroll(&state, &cfg.admission, &enrollment).await,
+            Err(AppError::Forbidden)
+        ));
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM model_connections")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(rows, 0);
+        let created = post(
+            &app,
+            &endpoint,
+            json!({"operationId":Uuid::new_v4(),"provider":PROVIDER,"label":"Studio Vertex"}),
+            None,
+            &cookie,
+            csrf,
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::OK);
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// When a row Studio did not make holds the organization's derived id, the first call
+/// says so instead of adding nothing and failing as if no model were configured.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_occupied_derived_id_is_a_clear_refusal() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_occupied_id", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = brokered();
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
+        // Written outside Studio's paths: the derived id under another placement.
+        sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label) VALUES($1,$2,'other-placement',$3,'platform','Foreign row')")
+            .bind(derived)
+            .bind(org)
+            .bind(PROVIDER)
+            .execute(&pool)
+            .await?;
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        let refused = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&refused, AppError::Conflict(message) if message == "Studio can’t add this organization’s AI model connection. Ask your instance operator."),
+            "{refused:?}"
+        );
+        let ours: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM model_connections WHERE org_id=$1 AND tenant_id=$2",
+        )
+        .bind(org)
+        .bind(&cfg.admission.tenant)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(ours, 0);
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// The hosted binding (`platform_connection: "derived"`): the broker lists only the derived
+/// platform connection.
+fn hosted() -> Config {
+    let mut cfg = brokered();
+    cfg.derived_connection_only = true;
+    cfg
+}
+#[derive(Clone, Default)]
+struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl Logs {
+    fn take(&self) -> String {
+        String::from_utf8(std::mem::take(&mut *self.0.lock().unwrap())).unwrap()
+    }
+}
+
+/// With the hosted binding, a selected Vertex row other than the derived one gets no permit
+/// (the broker would refuse it). The refusal names who can act: an administrator when the
+/// derived connection is there to select again, otherwise the operator. Each refusal logs
+/// the organization, the selected id and the derived id.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_hosted_binding_refuses_a_selection_the_broker_cannot_serve() -> anyhow::Result<()>
+{
+    let scratch = studio_db::test_util::TestSchema::create("vertex_hosted_selection", 4).await?;
+    let pool = scratch.pool();
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let outcome = async {
+        let (state, _, cookie, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = hosted();
+        let app = Router::new()
+            .merge(crate::auth::router())
+            .merge(super::super::routes::router_with_configs(
+                Some(cfg.admission.clone()),
+                Some(cfg.clone()),
+            ))
+            .with_state(state.clone());
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let csrf = text(&session, "csrfToken", 128)?;
+        let tenant = cfg.admission.tenant.clone();
+        let derived = connections::platform_connection_id(&tenant, org, PROVIDER);
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        let insert = "INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,is_default) VALUES($1,$2,$3,$4,'platform','Studio Vertex','active',$5,$6)";
+        let refused = |logs: &Logs, selected: Uuid| {
+            let line = logs.take();
+            assert!(
+                line.contains("ERROR")
+                    && line.contains("selected Vertex connection is not the derived platform connection")
+                    && line.contains(&format!("org={org}"))
+                    && line.contains(&format!("selected={selected}"))
+                    && line.contains(&format!("derived={derived}")),
+                "{line}"
+            );
+        };
+        let permits = "SELECT count(*) FROM model_call_permits WHERE org_id=$1";
+
+        // A hand-enrolled row, and no derived row: only the operator can act.
+        let hand = Uuid::new_v4();
+        sqlx::query(insert)
+            .bind(hand).bind(org).bind(&tenant).bind(PROVIDER).bind(cfg.binding.value()?).bind(true)
+            .execute(&pool).await?;
+        logs.take();
+        let error = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope))
+            .await
+            .unwrap_err();
+        let AppError::Conflict(message) = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(
+            message,
+            "Studio can’t add this organization’s AI model connection. Ask your instance operator."
+        );
+        refused(&logs, hand);
+        let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
+        assert_eq!(held, 0, "no permit for a connection the broker refuses");
+
+        // The derived connection exists but another is selected: an administrator can act.
+        sqlx::query(insert)
+            .bind(derived).bind(org).bind(&tenant).bind(PROVIDER).bind(cfg.binding.value()?).bind(false)
+            .execute(&pool).await?;
+        let error = execute(&state, &cfg, "budget.policy", &json!({"scope": scope}))
+            .await
+            .unwrap_err();
+        let AppError::Conflict(message) = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(
+            message,
+            "This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again."
+        );
+        refused(&logs, hand);
+        let held: i64 = sqlx::query_scalar(permits).bind(org).fetch_one(&pool).await?;
+        assert_eq!(held, 0);
+
+        // The administrator selects it again through the admin API; calls work.
+        let selected = post(
+            &app,
+            &format!("/api/v1/organizations/{org}/model-connections/{derived}"),
+            json!({"action":"select","revision":1}),
+            None,
+            &cookie,
+            csrf,
+        )
+        .await;
+        assert_eq!(selected.status(), StatusCode::OK);
+        let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+        assert_eq!(permit["connectionId"], json!(derived));
+        assert!(!logs.take().contains("not the derived platform connection"));
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// With the hosted binding the platform provides the organization's Vertex connection: the
+/// admin create route and the broker-authenticated enroll route add none, and the first
+/// model call adds the derived one. Without the field, and for other providers, both routes
+/// answer as before.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_hosted_binding_refuses_creating_or_enrolling_vertex() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_hosted_routes", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, cookie, session) = super::super::smoke::seed(pool.clone()).await?;
+        let app = |cfg: Config| {
+            Router::new()
+                .merge(crate::auth::router())
+                .merge(super::super::routes::router_with_configs(
+                    Some(cfg.admission.clone()),
+                    Some(cfg),
+                ))
+                .with_state(state.clone())
+        };
+        let (hosted_app, standalone_app) = (app(hosted()), app(brokered()));
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let csrf = text(&session, "csrfToken", 128)?;
+        let endpoint = format!("/api/v1/organizations/{org}/model-connections");
+        let create = |provider: &str| {
+            json!({"operationId":Uuid::new_v4(),"provider":provider,"label":"Studio Vertex"})
+        };
+        let enroll = |provider: &str| {
+            let mut args = super::super::smoke::enrollment(org, Uuid::new_v4(), "platform");
+            args["provider"] = json!(provider);
+            args
+        };
+        let enroll_path = "/internal/models/connections/enroll";
+
+        let response = post(&hosted_app, &endpoint, create(PROVIDER), None, &cookie, csrf).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body(response).await["error"],
+            "The platform provides this organization’s AI model connection. Nothing needs to be created."
+        );
+        let response = post(&hosted_app, enroll_path, enroll(PROVIDER), Some(AUTH), &cookie, csrf).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body(response).await["error"],
+            "The platform provides this organization’s AI model connection. Nothing needs to be enrolled."
+        );
+        assert!(connection_rows(&pool, org).await?.is_empty());
+
+        // Other providers answer the same with or without the field.
+        for provider in ["openai.responses", "anthropic.messages"] {
+            let with = post(&hosted_app, &endpoint, create(provider), None, &cookie, csrf).await;
+            let without = post(&standalone_app, &endpoint, create(provider), None, &cookie, csrf).await;
+            assert_eq!(with.status(), without.status(), "{provider} create");
+            // The same enrollment twice: if the first is accepted, the second is its exact
+            // replay, so both routes answer alike unless the field changed the answer.
+            let args = enroll(provider);
+            let with = post(&hosted_app, enroll_path, args.clone(), Some(AUTH), &cookie, csrf).await;
+            let without = post(&standalone_app, enroll_path, args, Some(AUTH), &cookie, csrf).await;
+            assert_eq!(with.status(), without.status(), "{provider} enroll");
+        }
+        let vertex: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM model_connections WHERE org_id=$1 AND provider=$2",
+        )
+        .bind(org)
+        .bind(PROVIDER)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(vertex, 0);
+
+        // The first model call adds the derived connection and gets a permit for it.
+        let cfg = hosted();
+        let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
+        assert_eq!(permit["connectionId"], json!(derived));
+        lapse_unclaimed_permits(&pool).await?;
+
+        // Without the field the same Vertex create succeeds, as before.
+        let response = post(&standalone_app, &endpoint, create(PROVIDER), None, &cookie, csrf).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// A Vertex row an operator enrolled by hand through the enroll route has no binding. With
+/// the hosted binding it gets the operator sentence and the log line naming both ids, not
+/// the generic binding refusal; without the field it is refused as before.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_hosted_binding_names_the_operator_for_a_hand_enrolled_row() -> anyhow::Result<()>
+{
+    let scratch = studio_db::test_util::TestSchema::create("vertex_hand_enrolled", 4).await?;
+    let pool = scratch.pool();
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let outcome = async {
+        let (state, _, cookie, session) = super::super::smoke::seed(pool.clone()).await?;
+        let standalone = brokered();
+        let app = Router::new()
+            .merge(crate::auth::router())
+            .merge(super::super::routes::router_with_configs(
+                Some(standalone.admission.clone()),
+                Some(standalone.clone()),
+            ))
+            .with_state(state.clone());
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let csrf = text(&session, "csrfToken", 128)?;
+        let derived =
+            connections::platform_connection_id(&standalone.admission.tenant, org, PROVIDER);
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        // Enrolled by hand, then selected, as on an instance from before this change.
+        let hand = Uuid::new_v4();
+        let mut enrollment = super::super::smoke::enrollment(org, hand, "platform");
+        enrollment["provider"] = json!(PROVIDER);
+        let enrolled = post(
+            &app,
+            "/internal/models/connections/enroll",
+            enrollment,
+            Some(AUTH),
+            &cookie,
+            csrf,
+        )
+        .await;
+        assert_eq!(enrolled.status(), StatusCode::OK);
+        let selected = post(
+            &app,
+            &format!("/api/v1/organizations/{org}/model-connections/{hand}"),
+            json!({"action":"select","revision":1}),
+            None,
+            &cookie,
+            csrf,
+        )
+        .await;
+        assert_eq!(selected.status(), StatusCode::OK);
+        let binding: Option<Value> =
+            sqlx::query_scalar("SELECT provider_binding FROM model_connections WHERE id=$1")
+                .bind(hand)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(binding, None, "the enroll route records no binding");
+        let permits = "SELECT count(*) FROM model_call_permits WHERE org_id=$1";
+
+        // Without the field: the binding refusal, as before.
+        let error = execute(
+            &state,
+            &standalone,
+            "budget.reserve",
+            &brokered_reserve(&scope),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, AppError::Forbidden), "{error:?}");
+
+        // With the field: the operator sentence and the log line naming both ids.
+        logs.take();
+        let error = execute(
+            &state,
+            &hosted(),
+            "budget.reserve",
+            &brokered_reserve(&scope),
+        )
+        .await
+        .unwrap_err();
+        let AppError::Conflict(message) = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(
+            message,
+            "Studio can’t add this organization’s AI model connection. Ask your instance operator."
+        );
+        let line = logs.take();
+        assert!(
+            line.contains("selected Vertex connection is not the derived platform connection")
+                && line.contains(&format!("org={org}"))
+                && line.contains(&format!("selected={hand}"))
+                && line.contains(&format!("derived={derived}")),
+            "{line}"
+        );
+        assert!(!line.contains("connection binding differs"), "{line}");
+        let held: i64 = sqlx::query_scalar(permits)
+            .bind(org)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(held, 0, "no permit");
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
 }

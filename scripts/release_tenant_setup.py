@@ -80,8 +80,12 @@ def validate(config, context, protected, expires):
     require(knowledge or vertex is not None, 'Empty tenant setup configuration')
 
 
-def model_connection_id(context):
-    return str(uuid.UUID(context['identity']['operation_id'], version=4))
+def model_connection_id(tenant, organization):
+    """The platform connection id Studio derives on the organization's first model call.
+
+    Same formula as Studio's `connections::platform_connection_id`
+    (apps/studio/server/src/model_access/connections.rs); both must name the same id."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f'model-connection/google.vertex.chat/{tenant}/{uuid.UUID(organization)}'))
 
 
 def object_get(cluster, kind, name):
@@ -196,13 +200,22 @@ def prepare(context, config, enrollment, protected, expires, directory, *, sre_r
         data = {**data, **{env: base64.b64encode(selected[key].encode()).decode() for key, env in KNOWLEDGE.items()}}
         # EnvFrom values require a rollout, without exposing their contents in the receipt.
         studio_values = {env: {'valueFrom': {'secretKeyRef': {'name': 'studio-env', 'key': env}}} for env in KNOWLEDGE.values()}
+    organization = None
     if config.get('vertex'):
+        # The broker entry names the connection Studio derives for this organization.
+        configured = data.get('STUDIO_BOOTSTRAP_ORGANIZATION_ID', '')
+        require(re.fullmatch(r'[A-Za-z0-9+/]+=*', configured), 'Tenant Studio has no configured organization')
+        organization = base64.b64decode(configured).decode()
+        require(re.fullmatch(r'[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', organization), 'Tenant Studio has no configured organization')
+        organization = str(uuid.UUID(organization))
         ca = cluster.object('configmap', 'platform-ca').get('data', {}).get('ca.crt', '')
         require(config['broker']['ca_pem'].strip() in ca, 'Tenant trust does not include the isolated broker CA')
         authority = cluster.object('secret', 'model-broker-authority')
         require(authority.get('data', {}).get('authority'), 'Tenant model broker authority is absent')
         studio_values.update({
-            'STUDIO_VERTEX_BINDING_JSON': {'value': json.dumps({'tenant_id': tenant, 'binding': config['vertex']['binding']}, sort_keys=True)},
+            # Release-test tenants run the hosted mode: the cohort broker entry names only the
+            # derived connection, so the binding says so, as the hosted blueprint's does.
+            'STUDIO_VERTEX_BINDING_JSON': {'value': json.dumps({'tenant_id': tenant, 'binding': config['vertex']['binding'], 'platform_connection': 'derived'}, sort_keys=True)},
             'STUDIO_VERTEX_POLICY_JSON': {'value': json.dumps(config['vertex']['policy'], sort_keys=True)},
             'STUDIO_VERTEX_TRANSPORT': {'value': 'broker'},
             'STUDIO_VERTEX_BROKER_AUTHORITY': {'valueFrom': {'secretKeyRef': {'name': 'model-broker-authority', 'key': 'authority'}}}})
@@ -250,7 +263,7 @@ def prepare(context, config, enrollment, protected, expires, directory, *, sre_r
     while any(pod.get('metadata', {}).get('deletionTimestamp') for pod in cluster.get('pods').get('items', [])):
         require(time.time() < deadline, 'Old tenant pods did not terminate before setup deadline')
         time.sleep(2)
-    broker_receipt = enroll_broker(context, config, cluster, directory, deadline, sre_root) if config.get('vertex') else None
+    broker_receipt = enroll_broker(context, config, cluster, directory, deadline, sre_root, organization) if config.get('vertex') else None
     installed, _ = cluster.verify_release()
     require(original == installed, 'Tenant release changed during setup')
     return {'tenant_id': tenant, 'namespace_uid': context['identity']['installation_id'], 'release_id': context['release_id'],
@@ -260,8 +273,9 @@ def prepare(context, config, enrollment, protected, expires, directory, *, sre_r
             'network_policies': network_policies}
 
 
-def enroll_broker(context, config, cluster, directory, deadline, sre_root):
-    """Reuse the pinned SRE materializer, then activate only this owned connection."""
+def enroll_broker(context, config, cluster, directory, deadline, sre_root, organization):
+    """Reuse the pinned SRE materializer, then name the connection Studio derives for the
+    installation's configured organization, as a production tenant's entry does."""
     materializer = load_materializer(sre_root)
     descriptor = context.get('release_cohort')
     require(isinstance(descriptor, dict) and descriptor['release_id'] == context['release_id']
@@ -299,7 +313,7 @@ def enroll_broker(context, config, cluster, directory, deadline, sre_root):
     parsed = json.loads(values['config.json'])
     binding = config['vertex']['binding']
     require(parsed['google_email'] == binding['service_account'], 'Broker Google identity differs from the existing Vertex binding')
-    connection = dict(id=model_connection_id(context), revision=1, verified=True, federation=None,
+    connection = dict(id=model_connection_id(context['identity']['tenant_id'], organization), revision=1, verified=True, federation=None,
                       google={k: binding[k] for k in ('project_id', 'location')}, models=[binding['model_id']])
     entry = next(item for item in parsed['tenants'] if item['tenant_id'] == tenant)
     require(entry['connections'] in ([], [connection]), 'Existing broker connection differs from enrolled operation')
@@ -354,7 +368,7 @@ def enroll_broker(context, config, cluster, directory, deadline, sre_root):
     require(ready.get('configuration_sha256') == digest, f"Model broker loaded configuration {ready.get('configuration_sha256')} instead of the one written ({digest})")
     require(ready.get('tenants_skipped') == 0, f"Model broker skipped {ready.get('tenants_skipped')} tenant entries of the configuration written; their tenant_skipped lines are in the broker log")
     return dict(namespace_uid=row['uid'], deployment_uid=deployment['metadata']['uid'],
-                config_sha256=digest, connection_id=connection['id'], revision=1)
+                config_sha256=digest, organization_id=organization, connection_id=connection['id'], revision=1)
 
 
 def load_materializer(sre_root):
