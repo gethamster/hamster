@@ -209,7 +209,7 @@ async fn change(
                 })
             {
                 return Err(AppError::Conflict(
-                    "This AI model connection belongs to the platform, so an administrator can’t revoke it. To have it removed, ask your instance operator."
+                    "This AI model connection belongs to the platform, so an administrator can’t revoke it."
                         .into(),
                 ));
             }

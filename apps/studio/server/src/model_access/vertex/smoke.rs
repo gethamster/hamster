@@ -1258,7 +1258,7 @@ async fn postgres_hosted_binding_refuses_revoking_the_platform_connection() -> a
         assert_eq!(response.status(), StatusCode::CONFLICT);
         assert_eq!(
             body(response).await["error"],
-            "This AI model connection belongs to the platform, so an administrator can’t revoke it. To have it removed, ask your instance operator."
+            "This AI model connection belongs to the platform, so an administrator can’t revoke it."
         );
         assert_eq!(row(derived).await?, ("active".to_owned(), true, 1));
         let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;

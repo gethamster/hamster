@@ -186,10 +186,12 @@ the provider keeps it, and a database that lost the row adds the same id again o
 the next call. A connection an administrator revoked stays revoked. With
 `platform_connection: "derived"` an administrator cannot revoke the derived
 platform connection: the revoke operation answers 409 with "This AI model
-connection belongs to the platform, so an administrator can’t revoke it. To have
-it removed, ask your instance operator." The row stays active and selected. A row
-revoked before this refusal existed stays revoked: the broker's entry names only
-the derived id, and Studio never re-adds it while the revoked row exists. An
+connection belongs to the platform, so an administrator can’t revoke it." The row
+is not changed. No procedure removes an active derived connection: while the
+organization has no Vertex connection row, Studio adds it again at the
+organization's next model call. A row revoked before this refusal existed stays
+revoked: the broker's entry names only the derived id, and Studio never re-adds
+it while the revoked row exists. An
 operator restores it with the procedure in
 [Replace an organization's Vertex connection](#replace-an-organizations-vertex-connection).
 Without the field, an administrator can revoke a Vertex connection as before, and
