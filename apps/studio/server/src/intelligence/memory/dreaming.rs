@@ -278,7 +278,11 @@ async fn send(
                 .await?;
             Ok(())
         }
-        Err(error @ (AppError::Unavailable(_) | AppError::AgentSessionStarting)) => {
+        Err(
+            error @ (AppError::Unavailable(_)
+            | AppError::AgentSessionStarting
+            | AppError::AgentUnreachable),
+        ) => {
             sqlx::query("UPDATE memory_dream_runs SET error=$2,updated_at=now() WHERE id=$1 AND state='proposing'")
                 .bind(run).bind(format!("Dispatch pending: {error}")).execute(&state.pool).await?;
             tracing::info!(%error, %run, "Dreaming dispatch will be retried");

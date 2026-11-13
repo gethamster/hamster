@@ -16,6 +16,9 @@ pub const VERSION: i64 = 1;
 const SEAL_CONTEXT: &[u8] = b"studio team-messages seal v1";
 const DIGEST_CONTEXT: &[u8] = b"studio team-messages digest v1";
 /// The digest scheme new messages store in `digest_version`: the keyed digest alone.
+/// Version 0 marks receipts stored before versioning, keyed or unkeyed SHA256; replay never
+/// rewrites them, so a row's version always names the scheme that wrote its digest. A new
+/// scheme (another context or key) takes the next version.
 pub const DIGEST_VERSION: i64 = 1;
 
 /// The Studio service secret every deployment already holds (`STUDIO_HARNESS_SERVICE_SECRET`).
@@ -82,9 +85,9 @@ fn digest_with(secret: &str, content: &[u8]) -> String {
 fn matches_with(secret: &str, stored: &str, version: i64, content: &[u8]) -> AppResult<bool> {
     match version {
         // v0 SHA256 receipts exist only on rows that still hold a plain body. The release that
-        // removes plain bodies (migration 0139's contract step) deletes those rows or rewrites
-        // their digest to the keyed one at DIGEST_VERSION; then this fallback and
-        // `legacy_digest` go.
+        // removes plain bodies (migration 0139's contract step) deletes those rows, or rewrites
+        // their digest to the keyed one at DIGEST_VERSION in the server (SQL has no secret);
+        // then this fallback and `legacy_digest` go.
         0 => Ok(stored == digest_with(secret, content) || stored == legacy_digest(content)),
         DIGEST_VERSION => Ok(stored == digest_with(secret, content)),
         _ => Err(anyhow!("message digest version {version} is unknown").into()),

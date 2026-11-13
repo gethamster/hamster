@@ -9,7 +9,7 @@ use rmcp::{
 
 pub const SETUP: &str = "setup";
 
-const SETUP_TEXT: &str = "Set up this Supabuild instance for me, one step at a time. Call read with path / and follow its rules; while it ends with ## Setup still missing, do what its nextStep says, then read again after each step I finish. Stop when read source says setup is finished, then help me with what I asked for.";
+const SETUP_TEXT: &str = "Set up this Supabuild instance for me, one step at a time. Call read with path / and follow its rules; while it starts with ## Setup still missing, do what its nextStep says, then read again after each step I finish. Stop when read source says setup is finished, then help me with what I asked for.";
 
 /// `prompts/list`.
 pub fn list() -> Vec<Prompt> {
