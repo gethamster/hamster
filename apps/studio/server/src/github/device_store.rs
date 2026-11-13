@@ -97,9 +97,15 @@ pub(super) async fn claim_due_for(
     handles: Option<&[String]>,
     lease: std::time::Duration,
 ) -> AppResult<Vec<Due>> {
-    sqlx::query("DELETE FROM github_device_codes WHERE expires_at < now() - interval '1 day'")
-        .execute(pool)
-        .await?;
+    // Day-old codes go once a minute, not on each of the poller's ticks a second.
+    static SWEPT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let now = Utc::now().timestamp();
+    if now - SWEPT.load(std::sync::atomic::Ordering::Relaxed) >= 60 {
+        SWEPT.store(now, std::sync::atomic::Ordering::Relaxed);
+        sqlx::query("DELETE FROM github_device_codes WHERE expires_at < now() - interval '1 day'")
+            .execute(pool)
+            .await?;
+    }
     Ok(sqlx::query_as::<_, Due>(
         "UPDATE github_device_codes c SET next_poll_at=clock_timestamp()+make_interval(secs=>$2)
          WHERE (c.org_id,c.user_id) IN (

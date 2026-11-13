@@ -146,10 +146,13 @@ def _saved_regrade(output_dir: Path, path: Path, original_bytes: bytes) -> tuple
         raise ValueError("The re-grade must be a file in this run's offline-regrade directory")
     raw = path.read_bytes()
     saved = json.loads(raw)
-    if not (all(isinstance(saved.get(key), str) and saved[key].strip()
-                for key in ("originalReportSha256", "graderRevision"))
-            and saved.get("status") in ("PASS", "FAIL") and isinstance(saved.get("checks"), list)):
-        raise ValueError("The re-grade must name originalReportSha256, graderRevision, a PASS or FAIL status and its checks")
+    if not (isinstance(saved, dict) and all(isinstance(saved.get(key), str) and saved[key].strip()
+                                            for key in ("originalReportSha256", "graderRevision"))
+            and saved.get("status") in ("PASS", "FAIL") and isinstance(saved.get("checks"), list)
+            and all(isinstance(check, dict) and isinstance(check.get("name"), str) and isinstance(check.get("ok"), bool)
+                    for check in saved["checks"])):
+        raise ValueError("The re-grade must name originalReportSha256, graderRevision, a PASS or FAIL status and its "
+                         "checks, each with a name and an ok")
     if saved["originalReportSha256"] != _sha256(original_bytes):
         raise ValueError("The re-grade names a different report.json than the one on disk")
     revision = saved["graderRevision"]
