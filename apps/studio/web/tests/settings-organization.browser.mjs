@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { toastWith } from './toasts.mjs';
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
@@ -53,7 +54,6 @@ const open = async destination => {
   await page.goto(`${server.resolvedUrls.local[0]}#settings/${destination}`);
   await page.reload();
 };
-const toastWith = (page, text) => page.locator('li[data-sonner-toast]').filter({ hasText: text });
 const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 const accountCreated = 'Account created. The user can sign in with their initial password.';
 const screenshots = process.env.SETTINGS_ORGANIZATION_SCREENSHOTS;
