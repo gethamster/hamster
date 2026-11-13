@@ -1,13 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { activeLabel, createActivityFixture, staleSuffix, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
+import { activeLabel, createActivityFixture, evidenceDirectory, staleSuffix, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
 
-const evidenceArgument = process.argv.find(argument => argument.startsWith('--evidence-dir='));
-const evidenceDirectory = resolve(evidenceArgument?.slice('--evidence-dir='.length)
-  || fileURLToPath(new URL('../../../../scratch/composer-stop', import.meta.url)));
 const warning = 'Stop this work? Its environment is deleted, unpushed changes are lost, and its agent takes no more messages.';
 const fixture = await createActivityFixture();
 let browser;
@@ -27,6 +23,17 @@ try {
     headless: true,
   });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
+  // Counts thread commands the page sends, in the page, so a test can assert none left without waiting.
+  await page.addInitScript(() => {
+    window.__threadCommands = 0;
+    const send = window.fetch;
+    window.fetch = function (input, init) {
+      const url = typeof input === 'string' ? input : input.url;
+      if (/\/api\/v1\/threads\/[^/]+\/commands$/.test(new URL(url, location.href).pathname) && (init?.method || 'GET').toUpperCase() === 'POST') window.__threadCommands += 1;
+      return send.apply(this, arguments);
+    };
+  });
+  const sentCommands = () => page.evaluate(() => window.__threadCommands);
   page.setDefaultTimeout(12000);
   page.on('pageerror', error => errors.push(error.message));
   const form = page.locator('.detail-pane form.chat-composer');
@@ -49,24 +56,28 @@ try {
     await page.locator('.detail-pane').getByText(next.messages.at(-1).text, { exact: true }).waitFor();
     return next;
   }
+  // A theme change runs finite colour transitions; wait for them (not the endless activity pulse) to end.
+  const transitionsDone = () => page.evaluate(() => Promise.all(document.getAnimations()
+    .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
+    .map(animation => animation.finished.catch(() => {}))));
   async function capture(state) {
+    if (!evidenceDirectory) return;
     await mkdir(evidenceDirectory, { recursive: true });
     for (const theme of ['light', 'dark']) {
       await page.evaluate(async theme => (await import('/src/appearance.mjs')).setAppearance(theme, window, document), theme);
-      await page.waitForTimeout(350);
       await settle();
+      await transitionsDone();
       await page.screenshot({ path: resolve(evidenceDirectory, `${state}-${theme}.png`), fullPage: true });
     }
     await page.evaluate(async () => (await import('/src/appearance.mjs')).setAppearance('light', window, document));
-    await page.waitForTimeout(350);
+    await settle();
+    await transitionsDone();
   }
   async function noCommandsDuring(action) {
-    const before = fixture.commands.length;
+    const before = await sentCommands();
     await action();
     await settle();
-    // Give a mistakenly dispatched HTTP request time to reach the fixture.
-    await page.waitForTimeout(150);
-    assert.equal(fixture.commands.length, before, 'Editing/cancelling dispatches neither message nor stop');
+    assert.equal(await sentCommands(), before, 'Editing/cancelling dispatches neither message nor stop');
   }
   async function expectStop() {
     await stop.waitFor();
@@ -117,7 +128,7 @@ try {
   await capture('running');
   const originalButton = await stop.elementHandle();
   const originalGeometry = await stop.boundingBox();
-  assert.equal(originalGeometry.width, 32, 'Existing submit geometry remains 32px');
+  assert.equal(originalGeometry.width, 32, 'The submit button is 32px');
   assert.equal(originalGeometry.height, 32);
   assert.equal(await stop.locator('svg').count(), 1, 'Immediate single-icon swap, not a layered crossfade');
   assert.deepEqual(await stop.locator('svg').evaluate(icon => {
@@ -147,7 +158,7 @@ try {
     await page.waitForFunction(() => document.querySelector('.detail-pane form.chat-composer textarea')?.value === '');
   };
 
-  // Moving with a typed draft: the same button is Send, and the message steers the agent as on main.
+  // Moving with a typed draft: the same button is Send, and the message is sent as a thread message command.
   const barHeight = () => form.locator('.chat-composer-bar').evaluate(bar => bar.getBoundingClientRect().height);
   const emptyHeight = await barHeight();
   await input.fill('Steer the agent');
@@ -200,6 +211,40 @@ try {
     await expectConfirmationClosed('An outside click closes the confirmation');
   });
   assert.equal(await input.inputValue(), '', 'Escape and outside click preserve draft');
+
+  // Stop keeps showing while its confirmation is open, even after the person moves back into the draft and types:
+  // no key there sends the message or stops the work, and the confirmation stays open.
+  await stop.click();
+  await expectConfirmationAboveComposer();
+  for (let presses = 0; presses < 6 && !await input.evaluate(field => field === document.activeElement); presses += 1) await page.keyboard.press('Shift+Tab');
+  assert.equal(await input.evaluate(field => field === document.activeElement), true, 'Shift+Tab from the confirmation reaches the draft');
+  await page.keyboard.type('Keep this draft');
+  assert.equal(await confirmation.count(), 1, 'Typing in the draft keeps the confirmation open');
+  assert.equal(await stop.count(), 1, 'Stop keeps showing while its confirmation is open, even with a typed draft');
+  await capture('confirmation-typed-draft');
+  for (const key of ['Enter', 'Shift+Enter', 'Meta+Enter', 'Control+Enter']) {
+    await noCommandsDuring(() => page.keyboard.press(key));
+    assert.equal(await confirmation.count(), 1, `${key} in the draft keeps the confirmation open`);
+    if (key === 'Shift+Enter') {
+      assert.equal(await input.inputValue(), 'Keep this draft\n', 'Shift+Enter adds a line to the draft');
+      await page.keyboard.press('Backspace');
+    }
+    assert.equal(await input.inputValue(), 'Keep this draft', `${key} leaves the draft as typed`);
+  }
+  await noCommandsDuring(() => cancel.click());
+  // Closing the confirmation lets the typed draft turn the same button back into Send.
+  await confirmation.waitFor({ state: 'detached' });
+  await send.waitFor();
+  assert.equal(await stop.count(), 0, 'With its confirmation closed, a typed draft shows Send, not Stop');
+  assert.equal(await input.inputValue(), 'Keep this draft', 'Cancel keeps the typed draft, and Send shows');
+  fixture.command(snapshot());
+  const beforeTypedSend = fixture.commands.length;
+  await input.press('Enter');
+  await until(() => fixture.commands.length === beforeTypedSend + 1, 'Enter then sends the typed draft');
+  assert.equal(fixture.commands.at(-1).action, 'message');
+  assert.deepEqual(fixture.commands.at(-1).payload, { text: 'Keep this draft' });
+  await page.waitForFunction(() => document.querySelector('.detail-pane form.chat-composer textarea')?.value === '');
+  await expectStop();
 
   // Stale activity is not moving: Send returns, and the still-stoppable work keeps its stop in the header menu.
   fixture.fail(503);
@@ -261,9 +306,9 @@ try {
     return [style.transitionProperty.split(',')[0].trim(), style.transitionDuration.split(',')[0].trim()];
   }), ['transform', '0.1s'], 'Send shares the stop state pointer feedback, as in Studio');
   await page.mouse.move(0, 0);
-  // Let the 100ms pointer scale settle before measuring.
-  await page.waitForTimeout(200);
+  // Let the 100ms pointer scale end before measuring.
   await settle();
+  await send.evaluate(button => Promise.all(button.getAnimations().map(animation => animation.finished.catch(() => {}))));
   const sendGeometry = await send.boundingBox();
   assert.equal(sendGeometry.width, originalGeometry.width, 'Send retains the same 32px width');
   assert.equal(sendGeometry.height, originalGeometry.height, 'Send retains the same 32px height');
@@ -275,7 +320,7 @@ try {
   await capture('stopped');
   await sendPath('Message after stop', 'Stopped work');
 
-  // Only moving work offers the composer stop; failed, waiting and queued work send (a retry, an answer) as on main
+  // Only moving work offers the composer stop; failed, waiting and queued work send (a retry, an answer)
   // and keep their stop in the header menu. A new execution: the stopped one stays terminal whatever a later response says.
   const cases = [
     ['running', 'active'], ['queued', 'queued'], ['waiting', 'waiting'], ['failed', 'terminal'],
@@ -338,12 +383,14 @@ try {
     assert.match(failedCommand.operationId, /^[0-9a-f-]{36}$/i);
     fixture.command(snapshot({ generation: 2, kind: 'terminal', reason: 'stopped', state: 'stopped', stage: 'Execution stopped', progress: '' }), { hold: true });
     const beforeStop = fixture.commands.length;
+    const sentBeforeStop = await sentCommands();
     // Same-task clicks exercise the synchronous guard, before rerender.
     await confirmation.getByRole('button', { name: 'Stop work', exact: true }).evaluate(button => { button.click(); button.click(); button.click(); });
     await until(() => fixture.commands.length > beforeStop, 'The confirmed retry reaches the actual API');
-    await page.waitForTimeout(150);
+    await settle();
+    assert.equal(await sentCommands(), sentBeforeStop + 1, 'Repeated confirmation cannot duplicate the stop request');
     assert.equal(fixture.commands.length, beforeStop + 1, 'Repeated confirmation cannot duplicate the stop request');
-    assert.deepEqual(fixture.commands.at(-1), failedCommand, 'Retry preserves durable operation identity and original payload/version');
+    assert.deepEqual(fixture.commands.at(-1), failedCommand, 'The retry reuses the first attempt\'s operation id, payload and version');
     fixture.releaseCommands();
     await confirmation.waitFor({ state: 'detached' });
     await menuTrigger.waitFor({ state: 'detached' });
@@ -378,7 +425,7 @@ try {
   const beforeFocus = fixture.reads.detail;
   await wakeWindow();
   await until(() => fixture.reads.detail === beforeFocus + 1, 'A wake starts one detail read');
-  await page.waitForTimeout(300);
+  await settle();
   assert.deepEqual(await controls(), settled, 'A wake changes neither the status line, its mark, the composer button nor the header menu');
   assert.equal(fixture.reads.detail, beforeFocus + 1, 'One read for one wake');
   fixture.release();
@@ -388,7 +435,7 @@ try {
   await stop.click();
   await expectConfirmationAboveComposer();
   await wakeWindow();
-  await page.waitForTimeout(300);
+  await settle();
   assert.equal(await confirmation.count(), 1, 'A wake keeps the confirmation open');
   fixture.fail(503);
   await indicator.getByText(activeLabel + staleSuffix, { exact: true }).waitFor();
@@ -421,7 +468,7 @@ try {
     assert.equal(await stop.count(), 0, `${message}: no composer stop`);
     assert.equal(await menuTrigger.count(), 0, `${message}: no header menu`);
     await input.fill('A message');
-    assert.equal(await send.isEnabled(), true, `${message}: Send behaves as on main`);
+    assert.equal(await send.isEnabled(), true, `${message}: Send sends`);
     await input.fill('');
   };
 
@@ -495,7 +542,7 @@ try {
     assert.equal(await row.locator('[role="status"], [aria-live]').count(), 0, 'List rows are not live regions');
   }
   assert.deepEqual(errors, [], 'No App page errors');
-  console.log(`PASS composer stop App flow; captures: ${evidenceDirectory}`);
+  console.log(`PASS composer stop App flow${evidenceDirectory ? `; captures: ${evidenceDirectory}` : ''}`);
 } finally {
   try { await browser?.close(); } finally { await fixture.close(); }
 }
