@@ -25,8 +25,8 @@ export function canStop(work) {
 
 /**
  * Whether a composer message goes to the thread's Chief because the work is blocked or ended
- * (`team_work.rs` `takes_composer_message`). An open question also sends it to Chief, but keeps
- * its own answer text, so it is left out here.
+ * (`team_work.rs` `takes_composer_message`). An open question also sends it to Chief, but the
+ * composer keeps its own placeholder, so it is left out here.
  */
 export function messagesReachChief(work) {
   return ['stopped', 'completed', 'failed', 'blocked'].includes(work?.state)

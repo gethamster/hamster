@@ -18,7 +18,9 @@ mod smoke;
 #[path = "vertex/tests.rs"]
 mod tests;
 
-pub use studio_core::model_access_vertex_config::{Binding, Config, MODEL, PROVIDER, from_env};
+pub use studio_core::model_access_vertex_config::{
+    Binding, Config, MODEL, PROVIDER, from_env, supports_model,
+};
 
 /// Authorize the configured VM model through the same organization-admin operation as other connections.
 /// Active denotes an authorized binding, not an assertion of successful credential lookup or inference.
@@ -74,7 +76,7 @@ async fn selected(
         org,
     )
     .await?;
-    let row=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR SHARE")
+    let row=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR UPDATE")
         .bind(org).bind(&cfg.admission.tenant).bind(PROVIDER).fetch_optional(&mut *conn).await?;
     let Some(row) = row else {
         return Err(nothing_selected(conn, cfg, org).await?);
@@ -84,11 +86,33 @@ async fn selected(
     if cfg.derived_connection_only {
         derived_selected(cfg, org, row.get("id"))?;
     }
-    if row.get::<Option<Value>, _>("provider_binding") != Some(cfg.binding.value()?) {
+    let stored: Binding = serde_json::from_value(
+        row.get::<Option<Value>, _>("provider_binding")
+            .ok_or_else(|| super::denied("vertex: connection has no binding"))?,
+    )
+    .map_err(|_| super::denied("vertex: connection binding is invalid"))?;
+    stored.validate()?;
+    let expected = Binding {
+        model_id: cfg.binding.model_id.clone(),
+        ..stored.clone()
+    };
+    if expected != cfg.binding {
         return Err(super::denied(
-            "vertex: connection binding differs from configured model",
+            "vertex: connection binding differs from configured identity",
         ));
     }
+    let row = if stored.model_id != cfg.binding.model_id {
+        // The installation owns this default. Keep its existing connection identity
+        // when an updated configuration selects another supported Gemini model.
+        sqlx::query("UPDATE model_connections SET provider_binding=$2,updated_at=now() WHERE id=$1 AND ownership='platform' RETURNING *")
+            .bind(row.get::<Uuid, _>("id"))
+            .bind(cfg.binding.value()?)
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(AppError::Forbidden)?
+    } else {
+        row
+    };
     connections::authorized(state, conn, &row).await?;
     Ok(row)
 }

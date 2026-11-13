@@ -72,7 +72,8 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   `sourceReady` and `codingSubscription` both true; until then `read /` starts with
   `## Setup still missing` and its `nextStep`, which you follow. `ready` is true even before
   setup: a thread can start, but it waits at its coding session until the person who started
-  it connects their coding subscription, so connect that before any delivery. A thread checks
+  it connects their coding subscription, so connect that before any delivery, in the setup
+  order below. A thread checks
   out project repositories only when its work needs them: work that needs a repository waits
   until they are chosen, and work that needs none can start without them. When the person
   asks for work that has to wait, save it with `create memory` as
@@ -91,7 +92,8 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   can configure it there. Missing controls do not prove support; ask the operator to check
   App configuration and sandbox access capability, and update older sandbox access when needed.
   Organization-admin permission alone does not grant App administration, and there is no
-  own-App administration tool. Finish the coding subscription while that is resolved.
+  own-App administration tool. While GitHub waits on an operator or administrator, do the
+  coding subscription.
   If `githubUnavailable` is true, GitHub cannot be checked now; this does not prove setup is missing.
 - **Guide setup one step at a time.** Do every step these tools can do here, and send a link
   only for what the person must do in a browser (installing the GitHub App, a sign-in): one
@@ -99,7 +101,8 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   these tools can do. That includes the coding subscription: start its sign-in in this chat
   (see `providers`), and send the Settings → Providers link in `nextStep` only when that
   sign-in cannot start here. Do setup in this order, one step per message: GitHub (or the
-  project's source), then the repositories, then the coding subscription. Message delivery
+  project's source), then the repositories, then the coding subscription. If a step waits on
+  someone else, do the next one while it waits. Message delivery
   is optional and independent of delivery setup: follow its returned offer once per
   conversation, without delaying the person's request. When setup is finished and the
   person asked for nothing yet, tell them they can deliver and ask what to build;
@@ -750,7 +753,7 @@ A member connects their own coding subscription in this chat first: ask which on
 (Claude, Codex or Cursor), start the sign-in with these paths and send `authorizationUrl`.
 What comes next depends on the returned fields, not on the provider. When `userCode` is
 returned, send it in the same message and tell the person to enter it on that page. When
-`codeEntry` is true, the page shows a short code that the person pastes back: ask for it with
+`codeEntry` is true, the page shows a code that the person pastes back: ask for it with
 an ordinary text input box in the same message as the link, or in plain text if your client
 cannot show input boxes. Do not use a masked, password or secret input: you must read the
 code to submit it. When `codeEntry` is false, do not ask for a code and do not call

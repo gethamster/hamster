@@ -20,20 +20,25 @@ const errors = [];
 const decisions = [];
 let mode = 'active';
 let rejectApproval = true;
+// A pending promise holds the connection request's load until the test releases it.
+let held = null;
 let workspaceSessionReads = 0;
 page.on('pageerror', error => errors.push(error.message));
 page.on('request', value => { if (new URL(value.url()).pathname === '/auth/session') workspaceSessionReads++; });
 await page.route('**/callback?**', route => route.fulfill({ contentType: 'text/html', body: '<h1>Fixture callback</h1>' }));
 await page.route('**/oauth/authorize?**', async route => {
   assert.equal(route.request().headers().accept, 'application/json');
+  if (held) await held;
   const body = mode === 'signed-out' ? { error: 'Sign in to continue.' }
     : mode === 'no-project' ? { client: { name: 'Example agent', verified: true, redirectHost: 'client.example' },
         userName: 'Fixture admin', projects: [], createProjectIn: [{ id: 'org-a', name: 'Acme' }, { id: 'org-b', name: 'Beta' }], request, csrfToken: 'fixture-csrf' }
+    : mode === 'one-project' ? { client: { name: 'Example agent', verified: true, redirectHost: 'client.example' },
+        userName: 'Fixture member', projects: [{ id: 'project-a', name: 'Project A', orgId: 'org-a' }], request, csrfToken: 'fixture-csrf' }
     : mode === 'forbidden' ? { error: "You aren't in a project yet. An organization admin has to add you to one before you can connect an agent." }
       : { client: { name: 'Example <b>agent</b>', verified: false, redirectHost: 'client.example' },
           userName: 'Fixture member', projects: [{ id: 'project-a', name: 'Project A', orgId: 'org-a' }, { id: 'project-b', name: 'Project B', orgId: 'org-a' }, { id: 'project-c', name: 'Project C', orgId: 'org-b' }],
           request, csrfToken: 'fixture-csrf' };
-  await route.fulfill({ status: mode === 'active' || mode === 'no-project' ? 200 : mode === 'signed-out' ? 401 : 403, contentType: 'application/json', body: JSON.stringify(body) });
+  await route.fulfill({ status: ['active', 'no-project', 'one-project'].includes(mode) ? 200 : mode === 'signed-out' ? 401 : 403, contentType: 'application/json', body: JSON.stringify(body) });
 });
 await page.route('**/oauth/authorize', async route => {
   assert.equal(route.request().headers()['x-studio-csrf'], 'fixture-csrf');
@@ -104,8 +109,24 @@ try {
   assert.deepEqual(created, [{ name: 'Storefront' }]);
   assert.equal(decisions.at(-1).projectId, 'project-new');
 
+  // While the request loads, no heading stands in for the agent's name; a single project is already chosen.
+  mode = 'one-project';
+  let release;
+  held = new Promise(resolve => { release = resolve; });
+  await page.goto(url);
+  await page.getByText('Loading connection request…', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'Connect your agent', exact: true }).count(), 0, 'No placeholder heading while loading');
+  release();
+  held = null;
+  await page.getByRole('heading', { name: 'Connect Example agent', exact: true }).waitFor();
+  assert.equal(await page.getByRole('combobox', { name: 'Project', exact: true }).innerText(), 'Project A');
+  assert.equal(await page.getByRole('button', { name: 'Connect agent', exact: true }).isEnabled(), true);
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.waitForURL('**/callback?result=denied');
+
   mode = 'signed-out';
   await page.goto(url);
+  await page.getByRole('heading', { name: 'Connect your agent', exact: true }).waitFor();
   const signIn = page.locator('a').filter({ hasText: /^Sign in$/ });
   await signIn.waitFor();
   assert.equal(await signIn.getAttribute('href'), `/oauth/authorize?${query}`);

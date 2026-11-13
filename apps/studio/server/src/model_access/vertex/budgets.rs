@@ -51,7 +51,7 @@ pub(super) async fn policy(state: &AppState, cfg: &Config, scope: &Value) -> App
 
 pub(super) async fn reserve(state: &AppState, cfg: &Config, args: &Value) -> AppResult<Value> {
     if args["provider"] != PROVIDER
-        || args["modelId"] != MODEL
+        || args["modelId"] != cfg.binding.model_id
         || if cfg.brokered {
             args["hostedBroker"] != true
         } else {
@@ -77,7 +77,7 @@ pub(super) async fn reserve(state: &AppState, cfg: &Config, args: &Value) -> App
     // The native sender is already authenticated. Bind its exact serialized
     // request now; neither an opaque permit nor a provider token leaves Studio.
     let claim = json!({"tenant_id":cfg.admission.tenant,"permit":permit["callPermit"],"route":PROVIDER,
-        "model_id":MODEL,"wire_sha256":args["requestHash"],"input_bytes":args["inputBytes"],
+        "model_id":cfg.binding.model_id,"wire_sha256":args["requestHash"],"input_bytes":args["inputBytes"],
         "max_output_tokens":permit["outputTokens"]});
     permits::claim(state, &cfg.admission, &claim).await?;
     Ok(
@@ -91,7 +91,7 @@ fn call_scope(row: &PgRow, cfg: &Config, args: &Value) -> AppResult<()> {
     if !row.get::<bool, _>("native_call")
         || row.get::<String, _>("tenant_id") != cfg.admission.tenant
         || row.get::<String, _>("provider") != PROVIDER
-        || row.get::<String, _>("model_id") != MODEL
+        || !supports_model(&row.get::<String, _>("model_id"))
         || row.get::<Uuid, _>("org_id") != id(scope, "organizationId")?
         || row.get::<Uuid, _>("actor_id") != id(scope, "actorId")?
         || row.get::<Uuid, _>("conversation_id") != id(scope, "conversationId")?

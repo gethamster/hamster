@@ -7,7 +7,7 @@ which stores credential and refresh material in OpenShell. Adding a GCP provider
 does not by itself configure or attest this separate VM model binding.
 
 When the installation default is selected, Studio's native Agent uses the VM metadata credential source for the operator's
-configured attached service account. It calls `gemini-4-argon` through Vertex AI
+configured attached service account. By default it calls `gemini-4-hydrogen` through Vertex AI
 in the configured project, location `global`.
 Settings → Models displays this model with the source **Installation configuration**.
 An eligible personal Chief conversation uses its owner's explicit personal model
@@ -24,7 +24,7 @@ ledger. Configure it with these nonsecret installation inputs, replacing the
 example tenant, project, and account with the installation's values:
 
 ```text
-STUDIO_VERTEX_BINDING_JSON={"tenant_id":"example-project","binding":{"project_id":"example-project","location":"global","model_id":"gemini-4-argon","service_account":"example-vertex@example-project.iam.gserviceaccount.com"}}
+STUDIO_VERTEX_BINDING_JSON={"tenant_id":"example-project","binding":{"project_id":"example-project","location":"global","model_id":"gemini-4-hydrogen","service_account":"example-vertex@example-project.iam.gserviceaccount.com"}}
 ```
 
 `STUDIO_VERTEX_POLICY_JSON` contains a finite policy, for example:
@@ -176,12 +176,17 @@ The Agent uses these public target settings alongside the normal Studio profile:
 SYSTEM_AGENT_PROFILE=studio
 SYSTEM_AGENT_SANDBOX_BACKEND=openshell
 SYSTEM_AGENT_MODEL_PROVIDER=vertex
-SYSTEM_AGENT_MODEL_ID=gemini-4-argon
+SYSTEM_AGENT_MODEL_ID=gemini-4-hydrogen
 SYSTEM_AGENT_NATIVE_BUDGETS=1
 SYSTEM_AGENT_VERTEX_PROJECT=example-project
 SYSTEM_AGENT_VERTEX_LOCATION=global
 SYSTEM_AGENT_VERTEX_SERVICE_ACCOUNT=example-vertex@example-project.iam.gserviceaccount.com
 ```
+
+The platform defaults to `gemini-4-hydrogen`. It also accepts
+`gemini-4-carbon` and `gemini-4-argon` as the configured Vertex model.
+An installation update applies its configured default to existing platform
+connections while preserving their connection and workload identities.
 
 ## Authorize the configured model
 
