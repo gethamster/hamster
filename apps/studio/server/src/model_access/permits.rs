@@ -144,7 +144,9 @@ async fn reserve_owned(
         }
         // A request above the conversation's whole window can never be admitted in it.
         if input_bytes > row.get::<i64, _>("max_input_bytes") {
-            return Err(too_large("reserve: request above the conversation's input window"));
+            return Err(too_large(
+                "reserve: request above the conversation's input window",
+            ));
         }
         let totals = budget_usage(&mut tx, budget, false).await?;
         let input = row
@@ -175,7 +177,9 @@ async fn reserve_owned(
     };
     let aggregate = aggregate(&mut tx, cfg, context.organization_id).await?;
     if input_bytes > aggregate.get::<i64, _>("max_input_bytes") {
-        return Err(too_large("reserve: request above the instance's input window"));
+        return Err(too_large(
+            "reserve: request above the instance's input window",
+        ));
     }
     let totals = budget_usage(&mut tx, aggregate.get("id"), true).await?;
     if totals.get::<i64, _>("calls") >= aggregate.get::<i64, _>("max_calls") {
@@ -201,7 +205,9 @@ async fn reserve_owned(
     }
     // A native call is also bounded by the current policy, whose window may predate it.
     if native_deadline.is_some() && input_bytes > cfg.policy.max_input_bytes {
-        return Err(too_large("reserve: native request above the policy's input limit"));
+        return Err(too_large(
+            "reserve: native request above the policy's input limit",
+        ));
     }
     let input = input_bytes;
     let output = output.min(16_777_216).min(if native_deadline.is_some() {

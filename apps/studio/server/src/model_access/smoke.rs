@@ -1354,6 +1354,48 @@ fn request(scope: &Value, hash: &str, input_bytes: i64) -> Value {
     args["inputBytes"] = json!(input_bytes);
     args
 }
+
+/// A request no call or window can admit answers the too-large refusal, whichever limit it
+/// is above. An empty request stays a generic 403: the agent never sends one, so it is
+/// nothing a person can act on.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_request_too_large_for_one_call_names_what_helps() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("request_too_large", 2).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, scope) = hosted_conversation(&pool).await?;
+        // Above the instance's whole input window (16 KiB), inside the conversation's.
+        let small_instance = policy(65_536, 16_384);
+        let error = permits::reserve(&state, &small_instance, &request(&scope, "a", 20_000))
+            .await
+            .unwrap_err();
+        assert_refused(error, "model_request_too_large").await;
+        // Above the conversation's whole input window (the 64 KiB window opened above).
+        let error = permits::reserve(&state, &small_instance, &request(&scope, "b", 100_000))
+            .await
+            .unwrap_err();
+        assert_refused(error, "model_request_too_large").await;
+        // Above the per-call ceiling with the documented 4 MiB conversation window: the
+        // request no longer reads as the conversation's used allowance.
+        let error = permits::reserve(&state, &blueprint(), &request(&scope, "c", 3_145_728))
+            .await
+            .unwrap_err();
+        assert_refused(error, "model_request_too_large").await;
+        let error = permits::reserve(&state, &blueprint(), &request(&scope, "d", 0))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AppError::Forbidden), "{error:?}");
+        let held: i64 = sqlx::query_scalar("SELECT count(*) FROM model_call_permits")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(held, 0, "no refused request holds a reservation");
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
 /// The broker's claim of a permit for a wire body of `wire` bytes.
 async fn claimed(
     state: &AppState,
@@ -1463,14 +1505,17 @@ async fn postgres_a_reservation_takes_its_own_input_bytes() -> anyhow::Result<()
             assert_eq!(permit["policy"]["maxInputBytes"], 3000);
         }
         let third = permits::reserve(&state, &cfg, &request(&scope, "d", 3000)).await;
-        assert!(matches!(third, Err(AppError::Conflict(_))), "{third:?}");
-        for size in [0, 2_097_153] {
-            let refused = permits::reserve(&state, &cfg, &request(&scope, "e", size)).await;
-            assert!(
-                matches!(refused, Err(AppError::Forbidden)),
-                "{size}: {refused:?}"
-            );
-        }
+        assert!(
+            matches!(third, Err(AppError::ConversationModelBudgetUsed)),
+            "{third:?}"
+        );
+        let empty = permits::reserve(&state, &cfg, &request(&scope, "e", 0)).await;
+        assert!(matches!(empty, Err(AppError::Forbidden)), "{empty:?}");
+        let large = permits::reserve(&state, &cfg, &request(&scope, "e", 2_097_153)).await;
+        assert!(
+            matches!(large, Err(AppError::ModelRequestTooLarge)),
+            "{large:?}"
+        );
         anyhow::Ok(())
     }
     .await;
@@ -1792,7 +1837,7 @@ async fn postgres_a_top_up_and_a_reservation_never_both_take_the_last_room() -> 
             });
             let (claim, reserve) = (claim.await?, reserve.await?);
             match (&claim, &reserve) {
-                (Ok(lease), Err(AppError::Conflict(_))) => {
+                (Ok(lease), Err(AppError::ConversationModelBudgetUsed)) => {
                     assert_eq!(lease["max_input_bytes"], 4000)
                 }
                 (Err(AppError::Forbidden), Ok(_)) => {}

@@ -1484,7 +1484,10 @@ async fn postgres_native_receipts_and_limits_charge_as_before() -> anyhow::Resul
         let mut large = reserve(&opened);
         large["inputBytes"] = json!(9000);
         let refused = execute(&state, &cfg, "budget.reserve", &large).await;
-        assert!(matches!(refused, Err(AppError::Forbidden)), "{refused:?}");
+        assert!(
+            matches!(refused, Err(AppError::ModelRequestTooLarge)),
+            "{refused:?}"
+        );
         anyhow::Ok(())
     }
     .await;
