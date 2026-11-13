@@ -941,17 +941,23 @@ impl Owner {
         let refused = self.refused.get(key).cloned().unwrap_or_default();
         let probe = tokio::spawn(async move {
             tokio::time::sleep(delay).await;
-            boot::healthy(&http, port, boot::READY_WITHIN)
-                .await
-                .map_err(|error| {
-                    if refused.get() {
-                        error.context(crate::openshell::rpc::CallerRefused)
-                    } else {
-                        error.context(tonic::Status::deadline_exceeded(
-                            "agent readiness wait elapsed",
-                        ))
-                    }
-                })?;
+            // An agent that stopped never serves: end the wait with its cause (13 Nov
+            // 2026: an agent that exited 16 s into its start was waited on for 148 s).
+            let answered = tokio::select! {
+                answered = boot::healthy(&http, port, boot::READY_WITHIN) => answered,
+                report = publication.stopped() => {
+                    return Err(boot::AgentStopped::from_report(&report).into());
+                }
+            };
+            answered.map_err(|error| {
+                if refused.get() {
+                    error.context(crate::openshell::rpc::CallerRefused)
+                } else {
+                    error.context(tonic::Status::deadline_exceeded(
+                        "agent readiness wait elapsed",
+                    ))
+                }
+            })?;
             Ok(publication.run().await)
         });
         self.booting.insert(
@@ -989,8 +995,11 @@ impl Owner {
                     // A refused boot never arms a wait, so it never reaches this count.
                     match self.store.get(&key).cloned() {
                         Ok(record) => {
-                            let reason = "the agent did not answer within the readiness wait";
-                            self.lose(&key, &record, ready.generation(), reason, Loss::Counted)
+                            let reason = error.downcast_ref::<boot::AgentStopped>().map_or_else(
+                                || "the agent did not answer within the readiness wait".to_owned(),
+                                ToString::to_string,
+                            );
+                            self.lose(&key, &record, ready.generation(), &reason, Loss::Counted)
                                 .await;
                         }
                         Err(missing) => self.store.record(json!({"event": "loss_unrecorded",

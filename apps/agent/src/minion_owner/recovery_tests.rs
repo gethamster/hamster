@@ -88,6 +88,8 @@ struct Scripted {
     start_image: Mutex<Option<Value>>,
     /// The `binding.json` the entry moved into `current/` and the agent serves.
     serving: Mutex<Option<Value>>,
+    /// What the entry recorded in `current/stopped` when the agent stopped.
+    stopped: Mutex<Option<String>>,
     stop_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     stop_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     stop_refused: Mutex<bool>,
@@ -213,6 +215,10 @@ impl Placement for Scripted {
         if command.get(1).map(String::as_str) == Some(SERVED_BINDING) {
             let serving = self.serving.lock().unwrap().clone();
             return Ok(serde_json::to_vec(&serving.context("no current boot")?)?);
+        }
+        if command.get(2).map(String::as_str) == Some(boot::STOPPED_SCRIPT) {
+            let stopped = self.stopped.lock().unwrap().clone();
+            return Ok(stopped.unwrap_or_default().into_bytes());
         }
         if command
             .get(2)
@@ -3547,6 +3553,46 @@ async fn an_agent_that_never_answers_does_not_delay_other_environments() {
     assert_eq!(h.sent("lost").await.len(), 1);
     assert!(started.elapsed() < Duration::from_secs(5));
     h.owner.booting.clear();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_agent_that_stopped_is_reported_lost_with_its_cause_at_once() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+    h.owner
+        .store
+        .update(THREAD, |r| Record {
+            generation: Some(4),
+            binding_id: Some(BINDING_4.into()),
+            ..r
+        })
+        .unwrap();
+    // What entry.sh records when the agent exits at its start (13 Nov 2026).
+    *h.placement.stopped.lock().unwrap() = Some(
+        "exit status 2\nSystem startup configuration failed: Vertex requires the OpenShell \
+         sandbox backend\n"
+            .into(),
+    );
+    let started = tokio::time::Instant::now();
+    h.owner.await_ready(THREAD, free_port(), booted(THREAD));
+    tokio::time::timeout(boot::READY_WITHIN / 5, async {
+        while !h.owner.booting[THREAD].probe.is_finished() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the wait ends before the readiness wait runs out");
+    assert!(started.elapsed() <= boot::STOP_CHECK + Duration::from_secs(1));
+    // The loss report is a real HTTP call: paused time would expire its timeout.
+    tokio::time::resume();
+    h.owner.settle_boots().await;
+    let lost = h.sent("lost").await;
+    assert_eq!(lost.len(), 1);
+    assert_eq!(
+        lost[0]["reason"],
+        "the agent stopped before it served: exit status 2: System startup configuration \
+         failed: Vertex requires the OpenShell sandbox backend"
+    );
+    assert_eq!(h.owner.losses(THREAD), 1);
 }
 
 #[tokio::test]
