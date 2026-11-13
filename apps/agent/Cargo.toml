@@ -73,6 +73,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring"]
 wiremock = "0.6"
 axum = "0.8"
 tempfile = "3"
+regex = "1"
 
 [profile.dev]
 debug = 0

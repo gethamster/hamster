@@ -145,6 +145,34 @@ settings. Bundled SDK sandbox cache writes therefore stay in the private runtime
 application even when the operator starts the launcher from the install directory. It rejects command
 arguments that replace the root or select development deployment ownership.
 
+A sealed package is the one case in which the launcher does not read every package
+file again. The release image build writes the SHA-256 of `manifest.json` to
+`<package>.seal` beside the package directory (`/opt/system-native.seal`) and fails
+if the launcher would not accept it. The launcher accepts the seal when all of this
+is true: the seal names the package's manifest; root owns the seal, the package
+directory, the manifest and every listed file and directory; no group or other user
+may write them; the launcher does not run as root; and the package is on a file
+system mounted read-only, as in a container with a read-only root. The agent then
+cannot have changed the package, and the launcher takes the file hashes from the
+manifest. Every other check runs unchanged, a file the manifest does not list is
+still read and refused, and the private application snapshot under `STATE_DIR` is
+read in full at every launch. Reason: reading the 150 MB package took most of the
+start on an instance with a tenth of a CPU, and the agent does not serve while it
+starts.
+
+What a sealed launch no longer finds: a change that root, or a damaged disk, made to
+the executable, the sandbox archive or the manifest schema after the image was built.
+A package without an accepted seal is read in full as before: an archive unpacked on
+a host, a container whose root file system is writable, and the images built from
+`discovery/`.
+
+The launcher is the first process of a container, which gets no default action for
+SIGTERM. From the first lines of a launch it records a stop request and exits with
+status 143 at its next step, never while it installs the application snapshot. A
+request that arrives while the Python interpreter itself starts is still lost, and so
+is one that arrives after the launcher has handed over to the executable and before
+the server handles signals.
+
 `ADAM_DB` defaults to `STATE_DIR/native-adam.db`, keeping the workflow database
 separate from the immutable package and stable across deployments. An explicit
 absolute external database path is supported. Each deployment gets a separate

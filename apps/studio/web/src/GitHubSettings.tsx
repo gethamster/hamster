@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { FolderGit2, GitBranch, RefreshCw } from 'lucide-react';
+import { FolderGit2, GitBranch } from 'lucide-react';
 import { ApiError } from './api';
 import { Reauthenticate } from './auth/Reauthenticate';
 import { Button, buttonVariants } from './components/ui/button';
@@ -19,25 +19,26 @@ import {
   selectProjectRepositories, takeGitHubCallbackResult, unlinkGitHubAccount,
   type GitHubAccountData, type GitHubAppData, type GitHubOrganizationData, type GitHubWaitingAuthorization, type GitHubNextStep,
 } from './github';
-import { userMessage } from "./api-errors.mjs";
+import { failedReadOutcome, userMessage } from "./api-errors.mjs";
+import { toast } from './components/ui/sonner';
 
-function useAction(initial: { error?: string; notice?: string } = {}) {
+function useAction(initialNotice = '', initialError = '') {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(initial.error ?? '');
-  const [notice, setNotice] = useState(initial.notice ?? '');
+  const [notice, setNotice] = useState(initialNotice);
+  const [formError, setFormError] = useState(initialError);
   const mounted = useRef(true);
   const pending = useRef(false);
   useMountEffect(() => { mounted.current = true; return () => { mounted.current = false; }; });
-  /** `operation` may answer the notice to show; without one, `done` is shown. */
-  async function act(operation: () => Promise<string | void>, done = '') {
+  /** `operation` may answer the notice to show. A button's action has its own `id`: its failure is toasted under it and dismissed when it next succeeds. Without one, the failure is said at the form. */
+  async function act(operation: () => Promise<string | void>, id?: string) {
     if (pending.current) return;
     pending.current = true;
-    setBusy(true); setError(''); setNotice('');
-    try { const said = await operation(); if (mounted.current) setNotice(said || done); }
-    catch (failure) { if (mounted.current) setError(userMessage(failure)); }
+    setBusy(true); setNotice(''); setFormError('');
+    try { const said = await operation(); if (id) toast.dismiss(id); if (mounted.current) setNotice(said || ''); }
+    catch (failure) { if (id) toast.error(userMessage(failure), { id }); else if (mounted.current) setFormError(userMessage(failure)); }
     finally { pending.current = false; if (mounted.current) setBusy(false); }
   }
-  return { busy, error, notice, setError, setNotice, act, mounted, pending };
+  return { busy, notice, setNotice, formError, setFormError, act, mounted, pending };
 }
 
 function isWaitingForGitHub(step: GitHubNextStep | null | undefined, now: number) {
@@ -65,29 +66,50 @@ function GitHubWaitingApprovals({ authorizations, now }: { authorizations?: GitH
   </div>);
 }
 
+type ReadError = { message: string; refused: boolean } | null;
+
+/** Settles one read into its own data. `loaded`: that data is on screen. `report`: how a read the person caused says it failed over that data; without it the read is automatic and says nothing then. Resolves false when the read failed; an aborted read was replaced by a newer one. */
+async function settleRead<T>({ load, signal, mounted, loaded, apply, setError, report }: {
+  load: Promise<T>; signal: AbortSignal; mounted: { current: boolean }; loaded: { current: boolean };
+  apply: (next: T | null) => void; setError: (change: ReadError | ((current: ReadError) => ReadError)) => void; report?: (failure: unknown) => void;
+}) {
+  try {
+    const next = await load;
+    if (mounted.current && !signal.aborted) { loaded.current = true; apply(next); setError(null); }
+    return true;
+  } catch (failure) {
+    if (signal.aborted || !mounted.current) return true;
+    switch (failedReadOutcome(failure, { shown: loaded.current, started: !!report })) {
+      case 'refused': loaded.current = false; apply(null); setError({ message: userMessage(failure), refused: true }); break;
+      // A refusal on screen stays until a good load, whatever fails after it.
+      case 'in-place': setError(current => current?.refused ? current : { message: userMessage(failure), refused: false }); break;
+      case 'toast': report?.(failure); break;
+    }
+    return false;
+  }
+}
+
+/** The reload after a change that took effect failed. */
+const reloadWarning = (id: string) => () => toast.warning('Changes saved, but the latest GitHub settings could not be loaded. Refresh the page.', { id });
+
 /** Personal: link the member's GitHub account so their threads push as them. */
 export function GitHubAccount() {
   const [data, setData] = useState<GitHubAccountData | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
-  const { busy, error, notice, setError, setNotice, act, mounted, pending } = useAction();
+  const [loadError, setLoadError] = useState<ReadError>(null);
+  const { busy, act, mounted, pending } = useAction();
   const loading = useRef<AbortController | null>(null);
-  const refresh = async () => {
+  const loaded = useRef(false);
+  const refresh = (report?: (failure: unknown) => void) => {
     loading.current?.abort();
     const controller = new AbortController();
     loading.current = controller;
-    try {
-      const next = await loadGitHubAccount(controller.signal);
-      if (mounted.current && !controller.signal.aborted) setData(next);
-    } catch (failure) {
-      if (!controller.signal.aborted) throw failure;
-    }
+    return settleRead({ load: loadGitHubAccount(controller.signal), signal: controller.signal, mounted, loaded, apply: setData, setError: setLoadError, report });
   };
   useMountEffect(() => {
-    const result = takeGitHubCallbackResult();
-    if (result?.connected) setNotice('GitHub connected.');
-    const load = () => {
-      if (document.visibilityState === 'visible' && !pending.current) void refresh().catch(failure => { if (mounted.current) setError(userMessage(failure)); });
-    };
+    // Read once to remove the callback from the address bar; the account row shows the result.
+    takeGitHubCallbackResult();
+    const load = () => { if (document.visibilityState === 'visible' && !pending.current) void refresh(); };
     load();
     window.addEventListener('focus', load);
     document.addEventListener('visibilitychange', load);
@@ -102,9 +124,8 @@ export function GitHubAccount() {
   return <section aria-label="GitHub account" className="grid gap-5" aria-busy={busy}>
     <GitHubCodeExpiry key={expiresAt ?? 'none'} expiresAt={expiresAt} onExpire={() => setData(current => current && { ...current })} />
     <PanelContentHeader title="Source" />
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {notice && <p role="status" className="text-sm">{notice}</p>}
-    {!data && !error && <LoadingPulse label="Loading…" />}
+    {loadError && <p role="alert" className="text-sm text-destructive">{loadError.message}</p>}
+    {!data && !loadError && <LoadingPulse label="Loading…" />}
     {data && !data.configured && <SettingsStatus label="GitHub" description={data.unusable ?? "Not configured"} />}
     {data?.configured && <>
       <p className="text-sm text-muted-foreground">Branches and pull requests from threads you start use your GitHub account.</p>
@@ -115,28 +136,31 @@ export function GitHubAccount() {
         <DetailRow icon={<GitBranch size={16} />} title="GitHub account"
           meta={data.account ? `Connected as ${data.account.login} · ${new Date(data.account.linkedAt).toLocaleString()}` : 'Not connected'}
           actions={!disconnecting && <>
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => void act(async () => { window.location.assign((await linkGitHubAccount()).redirectUrl); })}>{data.account ? 'Reconnect' : 'Connect'}</Button>
+            <Button variant="ghost" size="sm" disabled={busy} onClick={() => void act(async () => { window.location.assign((await linkGitHubAccount()).redirectUrl); }, 'github:connect')}>{data.account ? 'Reconnect' : 'Connect'}</Button>
             {data.account && <Button variant="ghost" size="sm" disabled={busy} onClick={() => setDisconnecting(true)}>Disconnect</Button>}
           </>}
           panel={disconnecting && <ConfirmInline label="Disconnect GitHub account" message="Your threads lose access through your GitHub account. Connect again to restore access."
             confirmLabel="Disconnect" busy={busy} onCancel={() => setDisconnecting(false)}
-            onConfirm={() => void act(async () => { await unlinkGitHubAccount(); await refresh(); setDisconnecting(false); }, 'GitHub disconnected.')} />} />
+            onConfirm={() => void act(async () => {
+              await unlinkGitHubAccount();
+              // The account is unlinked even when the reload fails, so the row says so.
+              if (!await refresh(reloadWarning('github:reload')) && mounted.current) setData(current => current && { ...current, account: null });
+              setDisconnecting(false);
+            }, 'github:disconnect')} />} />
       </DividedList>
     </>}
   </section>;
 }
 
 /** Organization: connect the GitHub App installations available to its projects. `manageApp`: the member is an installation administrator, who may also change the App. */
-export function GitHubOrganization({ orgId, hideHeader = false, manageApp = false }: { orgId: string; hideHeader?: boolean; manageApp?: boolean }) {
-  return <GitHubSettings key={orgId} orgId={orgId} hideHeader={hideHeader} manageApp={manageApp} />;
+export function GitHubOrganization({ orgId, manageApp = false }: { orgId: string; manageApp?: boolean }) {
+  return <GitHubSettings key={orgId} orgId={orgId} manageApp={manageApp} />;
 }
 
-/** Project: select repositories from the organization's connected installations. */
-export function GitHubProject({ orgId, projectId, onSaved }: { orgId: string; projectId: string; onSaved?: () => Promise<unknown> }) {
-  return <GitHubSettings key={`${orgId}:${projectId}`} orgId={orgId} projectId={projectId} hideHeader onSaved={onSaved} />;
+/** Project: select repositories from the organization's connected installations. `onSaved` gets whether the GitHub reload after a save loaded. */
+export function GitHubProject({ orgId, projectId, onSaved }: { orgId: string; projectId: string; onSaved?: (github: Promise<boolean>) => Promise<unknown> }) {
+  return <GitHubSettings key={`${orgId}:${projectId}`} orgId={orgId} projectId={projectId} onSaved={onSaved} />;
 }
-
-type GitHubAppCallback = { created: boolean; error: string | null };
 
 const switchedNotice = 'Every member must connect GitHub again.';
 const savedNotice = 'Your own App is saved. Installations and member connections stay. If you changed the client secret, every member must reconnect GitHub once.';
@@ -146,24 +170,22 @@ const stillConnected = ({ installations, members }: GitHubAppData['connected']) 
   return `${[...count(members, 'member'), ...count(installations, 'installation')].join(' and ')} ${members + installations === 1 ? 'is' : 'are'} still connected.`;
 };
 
-/** Installation administrators choose the GitHub App for the whole installation: the Hamster App, or one the team owns. The App changes only while nothing is connected, so the section also disconnects GitHub for everyone. The caller shows it to no one else. */
-function GitHubAppSection({ data, appUrl, callback, onSwitched }: { data: GitHubAppData | null; appUrl?: string; callback: GitHubAppCallback | null; onSwitched: (next: GitHubAppData) => Promise<void> }) {
+/** Installation administrators choose the GitHub App for the whole installation: the Hamster App, or one the team owns. The App changes only while nothing is connected, so the section also disconnects GitHub for everyone. The caller shows it to no one else. `returnError`: why the App setup GitHub returned from failed; it shows until the person acts. */
+function GitHubAppSection({ data, appUrl, created, returnError, onSwitched }: { data: GitHubAppData; appUrl?: string; created: boolean; returnError: string; onSwitched: (next: GitHubAppData) => Promise<boolean> }) {
   const [mode, setMode] = useState<'create' | 'existing' | 'return' | 'disconnect' | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [reauthenticate, setReauthenticate] = useState(false);
-  const { busy, error, notice, setError, setNotice, act, mounted } = useAction({
-    error: callback?.error ? gitHubAppErrorMessage(callback.error) : '',
-    notice: callback?.created ? switchedNotice : '',
-  });
+  const { busy, notice, setNotice, formError, setFormError, act, mounted } = useAction(created ? switchedNotice : '', returnError);
 
-  const run = (operation: () => Promise<string | void>, done = '') => act(async () => {
+  const run = (operation: () => Promise<string | void>, id?: string) => act(async () => {
     setReauthenticate(false);
     try { return await operation(); }
     catch (failure) {
-      if (failure instanceof ApiError && failure.code === 'reauthentication_required' && mounted.current) setReauthenticate(true);
+      // The section asks to sign in again in its own words, not the server's.
+      if (failure instanceof ApiError && failure.code === 'reauthentication_required') { if (mounted.current) setReauthenticate(true); return; }
       throw failure;
     }
-  }, done);
+  }, id);
   async function switched(next: GitHubAppData, message: string) {
     if (!mounted.current) return;
     setNotice(message);
@@ -171,7 +193,7 @@ function GitHubAppSection({ data, appUrl, callback, onSwitched }: { data: GitHub
     await onSwitched(next);
     return message;
   }
-  const toggle = (next: NonNullable<typeof mode>) => { setError(''); setMode(mode === next ? null : next); };
+  const toggle = (next: NonNullable<typeof mode>) => { setFormError(''); setMode(mode === next ? null : next); };
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const organization = formValue(new FormData(event.currentTarget), 'organization');
@@ -180,7 +202,7 @@ function GitHubAppSection({ data, appUrl, callback, onSwitched }: { data: GitHub
   function saveExisting(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
-    const kept = data?.app?.own ? data.app.slug : null;
+    const kept = data.app?.own ? data.app.slug : null;
     void run(async () => {
       const next = await saveOwnGitHubApp({
         appId: Number(formValue(values, 'appId')), clientId: formValue(values, 'clientId'), slug: formValue(values, 'slug'),
@@ -190,17 +212,17 @@ function GitHubAppSection({ data, appUrl, callback, onSwitched }: { data: GitHub
     });
   }
 
-  if ((data && !data.app && !data.available) || (!data && !error)) return null;
+  if (!data.app && !data.available) return null;
   // `own` is unknown where this Studio cannot take its own App: the App is shown by its slug alone.
-  const own = data?.app?.own === true;
-  const label = !data?.app ? 'No GitHub App' : own ? 'Your own App' : data.app.own === false ? 'Hamster App' : data.app.slug;
-  const blocked = !!data && data.connected.installations + data.connected.members > 0;
+  const own = data.app?.own === true;
+  const label = !data.app ? 'No GitHub App' : own ? 'Your own App' : data.app.own === false ? 'Hamster App' : data.app.slug;
+  const blocked = data.connected.installations + data.connected.members > 0;
   return <section aria-label="GitHub App" className="grid gap-2" aria-busy={busy}>
     <h3 className="text-sm font-medium">GitHub App</h3>
-    {error && !reauthenticate && mode !== 'create' && mode !== 'existing' && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {formError && !reauthenticate && mode !== 'create' && mode !== 'existing' && <p role="alert" className="text-sm text-destructive">{formError}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {reauthenticate && <Reauthenticate message="Sign in again to change the GitHub App." />}
-    {data && <DividedList card>
+    <DividedList card>
       <DetailRow icon={<GitBranch size={16} />} title={label} meta={own ? appUrl ? <a href={appUrl} target="_blank" rel="noreferrer" className="underline underline-offset-4">{data.app?.slug}</a> : data.app?.slug : undefined}
         actions={data.available && mode !== 'create' && mode !== 'existing' && <Button variant="ghost" size="sm" disabled={busy} autoFocus={expanded} aria-expanded={expanded} onClick={() => { setExpanded(!expanded); setMode(null); }}>Manage App</Button>}
         panel={data.available && expanded && mode !== 'create' && mode !== 'existing' && <div className="grid gap-2">
@@ -212,19 +234,25 @@ function GitHubAppSection({ data, appUrl, callback, onSwitched }: { data: GitHub
           {blocked && <p id="github-app-change-reason" className="text-sm text-muted-foreground">App changes are unavailable. {stillConnected(data.connected)}</p>}
         {data.available && own && mode === 'return' && <ConfirmInline label="Return to the Hamster App" message="Studio stops using your own App."
           confirmLabel="Return to the Hamster App" busy={busy} onCancel={() => setMode(null)}
-          onConfirm={() => void run(async () => switched(await returnToHamsterGitHubApp(), switchedNotice))} />}
+          onConfirm={() => void run(async () => switched(await returnToHamsterGitHubApp(), switchedNotice), 'github-app:return')} />}
         </div>} />
-    </DividedList>}
-    {data?.available && !expanded && blocked && <p className="text-sm text-muted-foreground">{stillConnected(data.connected)}</p>}
-    {data?.available && expanded && blocked && <div className="grid gap-2">
+    </DividedList>
+    {data.available && !expanded && blocked && <p className="text-sm text-muted-foreground">{stillConnected(data.connected)}</p>}
+    {data.available && expanded && blocked && <div className="grid gap-2">
       {mode === 'disconnect'
         ? <ConfirmInline label="Disconnect GitHub for everyone" message="This disconnects every installation and removes every project’s repository selections. Every member must connect GitHub again."
             confirmLabel="Disconnect GitHub for everyone" busy={busy} onCancel={() => setMode(null)}
-            onConfirm={() => void run(async () => { const next = await disconnectGitHubForEveryone(); return switched(next, next.remains ?? 'GitHub is disconnected for everyone.'); })} />
+            onConfirm={() => void run(async () => {
+              const next = await disconnectGitHubForEveryone();
+              if (next.remains) return switched(next, next.remains);
+              setMode(null);
+              // One toast: this success, or the warning when the reload after it failed.
+              if (await onSwitched(next)) toast.success('GitHub is disconnected for everyone.', { id: 'github-app:disconnected' });
+            }, 'github-app:disconnect')} />
         : <Button size="sm" variant="secondary" className="justify-self-start" disabled={busy} onClick={() => toggle('disconnect')}>Disconnect GitHub for everyone</Button>}
     </div>}
-    {data?.available && !own && mode === 'create' && <FormSection label="Create your own App" aria-label="Create your own App" aria-describedby={error && !reauthenticate ? 'github-app-create-error' : undefined} onSubmit={create}>
-      {error && !reauthenticate && <p id="github-app-create-error" role="alert" tabIndex={-1} ref={element => element?.focus()} className="text-sm text-destructive">{error}</p>}
+    {data.available && !own && mode === 'create' && <FormSection label="Create your own App" aria-label="Create your own App" aria-describedby={formError ? 'github-app-create-error' : undefined} onSubmit={create}>
+      {formError && <p id="github-app-create-error" role="alert" tabIndex={-1} ref={element => element?.focus()} className="text-sm text-destructive">{formError}</p>}
       <fieldset disabled={busy} className="grid min-w-0 gap-3">
         <Field label="GitHub organization (optional)"><Input name="organization" autoFocus autoComplete="off" spellCheck={false} placeholder="e.g. acme" aria-describedby="github-app-organization-help" /></Field>
         <p id="github-app-organization-help" className="text-sm text-muted-foreground">Leave empty to create the App on your personal GitHub account.</p>
@@ -235,8 +263,8 @@ function GitHubAppSection({ data, appUrl, callback, onSwitched }: { data: GitHub
         </div>
       </fieldset>
     </FormSection>}
-    {data?.available && mode === 'existing' && <FormSection label="Use an existing App" aria-label="Use an existing App" aria-describedby={error && !reauthenticate ? 'github-app-existing-error' : undefined} onSubmit={saveExisting}>
-      {error && !reauthenticate && <p id="github-app-existing-error" role="alert" tabIndex={-1} ref={element => element?.focus()} className="text-sm text-destructive">{error}</p>}
+    {data.available && mode === 'existing' && <FormSection label="Use an existing App" aria-label="Use an existing App" aria-describedby={formError ? 'github-app-existing-error' : undefined} onSubmit={saveExisting}>
+      {formError && <p id="github-app-existing-error" role="alert" tabIndex={-1} ref={element => element?.focus()} className="text-sm text-destructive">{formError}</p>}
       <fieldset disabled={busy} className="grid min-w-0 gap-3">
         <p className="text-sm text-muted-foreground">Set the App’s callback URL to <code className="break-all">{data.callbackUrl}</code>. Give it these repository permissions: Contents and Pull requests, read and write. Metadata, Checks, and Commit statuses, read.</p>
         <Field label="App ID"><Input name="appId" autoFocus type="number" min={1} step={1} inputMode="numeric" autoComplete="off" required /></Field>
@@ -254,37 +282,38 @@ function GitHubAppSection({ data, appUrl, callback, onSwitched }: { data: GitHub
   </section>;
 }
 
-function GitHubSettings({ orgId, projectId, hideHeader, manageApp = false, onSaved }: { orgId: string; projectId?: string; hideHeader: boolean; manageApp?: boolean; onSaved?: () => Promise<unknown> }) {
+function GitHubSettings({ orgId, projectId, manageApp = false, onSaved }: { orgId: string; projectId?: string; manageApp?: boolean; onSaved?: (github: Promise<boolean>) => Promise<unknown> }) {
   const [data, setData] = useState<GitHubOrganizationData | null>(null);
   const [appData, setAppData] = useState<GitHubAppData | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState<number | null>(null);
-  const [appCallback, setAppCallback] = useState<GitHubAppCallback | null>(null);
-  const { busy, error, notice, setError, setNotice, act, mounted, pending } = useAction();
+  const [appCreated, setAppCreated] = useState(false);
+  const [appReturnError, setAppReturnError] = useState('');
+  const [loadError, setLoadError] = useState<ReadError>(null);
+  const [appError, setAppError] = useState<ReadError>(null);
+  const { busy, notice, setNotice, formError, setFormError, act, mounted, pending } = useAction();
   const loading = useRef<AbortController | null>(null);
-  const refresh = async () => {
+  const loaded = useRef(false);
+  const appLoaded = useRef(false);
+  /** Reads the organization and, for an installation administrator, the App; each failure applies to its own data. Resolves whether every read loaded. */
+  const refresh = async (report?: (failure: unknown) => void) => {
     loading.current?.abort();
     const controller = new AbortController();
     loading.current = controller;
     const signal = controller.signal;
-    try {
-      await Promise.all([
-        loadGitHubOrganization(orgId, signal).then(next => { if (mounted.current && !signal.aborted) setData(next); }),
-        !projectId && manageApp
-          ? loadGitHubApp(signal).then(next => { if (mounted.current && !signal.aborted) setAppData(next); })
-          : Promise.resolve(),
-      ]);
-    } catch (failure) {
-      if (!signal.aborted) throw failure;
-    }
+    const [organization, app] = await Promise.all([
+      settleRead({ load: loadGitHubOrganization(orgId, signal), signal, mounted, loaded, apply: setData, setError: setLoadError, report }),
+      !projectId && manageApp ? settleRead({ load: loadGitHubApp(signal), signal, mounted, loaded: appLoaded, apply: setAppData, setError: setAppError, report }) : true,
+    ]);
+    return organization && app;
   };
   useMountEffect(() => {
     const result = takeGitHubCallbackResult();
-    if (result?.connected) setNotice(result.organization ? 'GitHub installations connected. Return to the chat where you started setup and say connected.' : 'Your GitHub account is connected.');
-    if (result?.appCreated || result?.appError) setAppCallback({ created: result.appCreated, error: result.appError });
-    const load = () => {
-      if (document.visibilityState === 'visible' && !pending.current) void refresh().catch(failure => { if (mounted.current) setError(userMessage(failure)); });
-    };
+    if (result?.connected && result.organization) setNotice('GitHub installations connected. Return to the chat where you started setup and say connected.');
+    else if (result?.connected) toast.success('Your GitHub account is connected.', { id: 'github:connected' });
+    if (result?.appCreated) setAppCreated(true);
+    if (result?.appError) setAppReturnError(gitHubAppErrorMessage(result.appError));
+    const load = () => { if (document.visibilityState === 'visible' && !pending.current) void refresh(); };
     load();
     window.addEventListener('focus', load);
     document.addEventListener('visibilitychange', load);
@@ -304,10 +333,6 @@ function GitHubSettings({ orgId, projectId, hideHeader, manageApp = false, onSav
       .map(r => ({ installationId: r.installationId, id: r.id, fullName: r.fullName, defaultBranch: r.baseBranch ?? r.defaultBranch, locked: `chosen by ${r.binder ?? 'a former member'}` })),
   ];
   const owner = (project: string, key: string) => choices(project).find(r => String(r.id) === key)?.installationId;
-  function edit(project: string) {
-    setError('');
-    setEditing(project);
-  }
   async function save(project: string, chosen: PickedRepository[]) {
     const installationId = chosen.length ? owner(project, chosen[0].key) : undefined;
     const repositories=chosen.map(({key,branch})=>{
@@ -317,7 +342,8 @@ function GitHubSettings({ orgId, projectId, hideHeader, manageApp = false, onSav
     });
     await selectProjectRepositories(orgId, project, repositories);
     // The picker stays open until the saved selection is loaded, so nothing shows the one before it.
-    await Promise.all([refresh(), onSaved?.()]);
+    const github = refresh(reloadWarning('github-installations:reload'));
+    await Promise.all([github, onSaved?.(github)]);
     setEditing(null);
   }
   const appUrl = data?.installUrl?.endsWith('/installations/new') ? data.installUrl.slice(0, -'/installations/new'.length) : undefined;
@@ -328,14 +354,14 @@ function GitHubSettings({ orgId, projectId, hideHeader, manageApp = false, onSav
   const pendingRepositories = data?.projectRepositories.filter(r => r.projectId === projectId && !isWaitingForGitHub(r.nextStep, now)) ?? [];
   const installActions = data && <div className="flex flex-wrap gap-2">
     {data.installUrl && <a className={buttonVariants({ size: 'sm', variant: 'outline' })} href={data.installUrl} target="_blank" rel="noreferrer">Install on GitHub</a>}
-    {!waiting && <Button size="sm" disabled={busy} onClick={() => void act(async () => { window.location.assign((await connectGitHubInstallations(orgId)).redirectUrl); })}>Connect installations</Button>}
+    {!waiting && <Button size="sm" disabled={busy} onClick={() => void act(async () => { window.location.assign((await connectGitHubInstallations(orgId)).redirectUrl); }, 'github-installations:connect')}>Connect installations</Button>}
   </div>;
   return <section aria-label={projectId ? "Project repositories" : "GitHub connections"} className="grid gap-5" aria-busy={busy}>
     <GitHubCodeExpiry key={expiresAt ?? 'none'} expiresAt={expiresAt} onExpire={() => setData(current => current && { ...current })} />
-    {!hideHeader && <PanelContentHeader title="GitHub" actions={<Button variant="ghost" size="icon-sm" aria-label="Refresh GitHub" disabled={busy} onClick={() => void act(() => refresh())}><RefreshCw size={16} /></Button>} />}
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {loadError && <p role="alert" className="text-sm text-destructive">{loadError.message}</p>}
+    {formError && <p role="alert" className="text-sm text-destructive">{formError}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
-    {!data && !error && <LoadingPulse label="Loading…" />}
+    {!data && !loadError && <LoadingPulse label="Loading…" />}
     {data && !data.configured && <SettingsStatus label="GitHub" description={data.unusable ?? "Not configured"} />}
     {data?.configured && <>
       <GitHubWaitingApprovals authorizations={data.githubWaitingAuthorizations} now={now} />
@@ -349,7 +375,12 @@ function GitHubSettings({ orgId, projectId, hideHeader, manageApp = false, onSav
           actions={disconnecting !== item.id && <Button variant="ghost" size="sm" disabled={busy} onClick={() => setDisconnecting(item.id)}>Disconnect</Button>}
           panel={disconnecting === item.id && <ConfirmInline label={`Disconnect ${item.account}`} message={`This disconnects ${item.account} and removes its projects’ repository selections.`}
             confirmLabel="Disconnect" busy={busy} onCancel={() => setDisconnecting(null)}
-            onConfirm={() => void act(async () => { await disconnectGitHubInstallation(orgId, item.id); await refresh(); setDisconnecting(null); }, `${item.account} disconnected.`)} />} />)}</DividedList>}
+            onConfirm={() => void act(async () => {
+              await disconnectGitHubInstallation(orgId, item.id);
+              // The installation is disconnected even when the reload fails, so the list drops it.
+              if (!await refresh(reloadWarning('github-installations:reload')) && mounted.current) setData(current => current && { ...current, installations: current.installations.filter(installation => installation.id !== item.id) });
+              setDisconnecting(null);
+            }, 'github-installations:disconnect')} />} />)}</DividedList>}
         {installActions}
         {data.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Some installations' repositories couldn't be loaded from GitHub.</p>}
       </div>
@@ -362,7 +393,7 @@ function GitHubSettings({ orgId, projectId, hideHeader, manageApp = false, onSav
       </div>}
       {data.repositoriesUnavailable && <p role="alert" className="text-sm text-destructive">Some installations' repositories couldn't be loaded from GitHub.</p>}
       {data.linkToListRepositories && <p role="alert" className="text-sm text-destructive">Connect your own GitHub account (or reconnect it once) to list the repositories you can push to.</p>}
-      {!data.linkToListRepositories && data.installations.length > 0 && <p className="text-xs text-muted-foreground">Don’t see a repository? <Button variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={() => void act(async () => { window.location.assign((await linkGitHubAccount()).redirectUrl); })}>Reconnect GitHub</Button> to refresh what you can choose.</p>}
+      {!data.linkToListRepositories && data.installations.length > 0 && <p className="text-xs text-muted-foreground">Don’t see a repository? <Button variant="link" size="sm" className="h-auto p-0 text-xs" disabled={busy} onClick={() => void act(async () => { window.location.assign((await linkGitHubAccount()).redirectUrl); }, 'github-installations:reconnect')}>Reconnect GitHub</Button> to refresh what you can choose.</p>}
       {data.projectRepositories.some(r => r.projectId === projectId && r.waiting === 'installation_gone') && <p role="alert" className="text-sm text-destructive">GitHub no longer has the App installed for some of these repositories. Install it again, or disconnect that installation. Until then, they get no GitHub access.</p>}
       {data.projectRepositories.some(r => r.projectId === projectId && r.waiting === 'binder_gone') && <p role="alert" className="text-sm text-destructive">The member who added {data.projectRepositories.filter(r => r.projectId === projectId && r.waiting === 'binder_gone').map(r => r.fullName).join(', ')} is no longer in Studio, so these repositories get no GitHub access. To bind a repository to yourself, select Choose, keep it selected, then Save; you need write access to it on GitHub.</p>}
       {pendingRepositories.some(r => r.waiting === 'binder_not_linked') && <p role="alert" className="text-sm text-destructive">The member who added {pendingRepositories.filter(r => r.waiting === 'binder_not_linked').map(r => r.fullName).join(', ')} must connect their GitHub account. Until then, these repositories get no GitHub access. To bind one to yourself instead, remove it, save, then choose it again; you need write access to it on GitHub.</p>}
@@ -373,19 +404,20 @@ function GitHubSettings({ orgId, projectId, hideHeader, manageApp = false, onSav
           const current = selected(project.id);
           return <DetailRow key={project.id} icon={<FolderGit2 size={16} />} title="Repositories"
             meta={current.length ? current.map(r => `${r.fullName}: ${r.baseBranch ?? r.defaultBranch}`).join(', ') : data.repositoriesUnavailable ? 'Repositories unavailable' : data.repositories.length ? 'No repositories selected' : 'No repositories available'}
-            actions={editing !== project.id && !data.repositoriesUnavailable && choices(project.id).length > 0 && <Button variant="ghost" size="sm" disabled={busy || data.repositoriesUnavailable} onClick={() => edit(project.id)}>Choose</Button>}>
+            actions={editing !== project.id && !data.repositoriesUnavailable && choices(project.id).length > 0 && <Button variant="ghost" size="sm" disabled={busy || data.repositoriesUnavailable} onClick={() => { setFormError(''); setEditing(project.id); }}>Choose</Button>}>
             {editing === project.id && <RepositoryPicker legend={`Repositories for ${project.name}`} busy={busy}
               repositories={choices(project.id).map(r => ({ key: String(r.id), fullName: r.fullName, defaultBranch: r.defaultBranch, locked: r.locked }))}
               initial={current.map(r => ({ key: String(r.id), branch: r.baseBranch ?? r.defaultBranch }))}
               compatible={(chosen, next) => owner(project.id, chosen) === owner(project.id, next)}
               notes={<p className="text-xs text-muted-foreground">Repositories for one project come from one GitHub account.</p>}
-              onSave={chosen => void act(() => save(project.id, chosen), 'Repositories saved.')}
-              onCancel={() => { setEditing(null); setError(''); }} />}
+              onSave={chosen => void act(() => save(project.id, chosen))}
+              onCancel={() => { setEditing(null); setFormError(''); }} />}
           </DetailRow>;
         })}</DividedList>
       </div>
       </>}
     </>}
-    {!projectId && manageApp && appData && <GitHubAppSection data={appData} appUrl={appUrl} callback={appCallback} onSwitched={async next => { if (mounted.current) setAppData(next); await refresh(); }} />}
+    {!projectId && manageApp && !appData && (appError || appReturnError) && <p role="alert" className="text-sm text-destructive">{appError?.message || appReturnError}</p>}
+    {!projectId && manageApp && appData && <GitHubAppSection data={appData} appUrl={appUrl} created={appCreated} returnError={appReturnError} onSwitched={async next => { if (mounted.current) { appLoaded.current = true; setAppData(next); } return refresh(reloadWarning('github-app:reload')); }} />}
   </section>;
 }
