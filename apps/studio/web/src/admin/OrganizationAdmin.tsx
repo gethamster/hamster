@@ -61,7 +61,7 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     catch (failure) {
       if (!mounted.current) return false;
       if (isAccessRefusal(failure)) { setData(null); setError(userMessage(failure)); setRetryable(false); }
-      else reloadWarning('organization settings', ADMIN_RELOAD_TOAST);
+      else reloadWarning('organization settings', ADMIN_RELOAD_TOAST, failure);
       return false;
     }
   }

@@ -91,7 +91,7 @@ export function AccountSecurity() {
       if (!alive.current) return false;
       const sentence = 'Passkeys are unavailable. Try reopening Security.';
       const outcome = failedReadOutcome(e, { shown: passkeys !== null, started: afterAction });
-      if (outcome === 'toast') { reloadWarning('passkeys', 'security:reload'); return true; }
+      if (outcome === 'toast') { reloadWarning('passkeys', 'security:reload', e); return true; }
       setPasskeys(null); setPasskeysError(outcome === 'refused' ? userMessage(e, sentence) : sentence);
       return false;
     });

@@ -4,7 +4,8 @@ import { Button } from "./components/ui/button";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
-import { toast } from "./components/ui/sonner";
+import { runAction } from "./run-action";
+import "./uncertain-line.css";
 
 type Preparation = {
   repositoryId: string;
@@ -20,6 +21,9 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
   const [listing, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState("");
   const [retrying, setRetrying] = useState(false);
+  // A retry whose outcome is not known, said until a read issued after it (`after`, a count of reads issued) answers.
+  const [uncertain, setUncertain] = useState<{ message: string; after: number } | null>(null);
+  const reads = useRef(0);
   const base = `/api/v1/organizations/${orgId}/projects/${projectId}/dependency-preparations`;
   // A ref, because the poll closure outlives this render.
   const shown = useRef(listing); shown.current = listing;
@@ -28,8 +32,9 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
       try {
+        const issued = ++reads.current;
         const next = await request<Listing>(base, { signal: controller.signal });
-        if (!controller.signal.aborted) { setListing(next); setError(""); }
+        if (!controller.signal.aborted) { setListing(next); setError(""); setUncertain(current => current && issued > current.after ? null : current); }
       } catch (failure) {
         if (controller.signal.aborted) return;
         const outcome = failedReadOutcome(failure, { shown: !!shown.current, started: false });
@@ -44,9 +49,14 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
   }, [base]);
   async function retry() {
     setRetrying(true);
-    try { await post(`${base}/retry`, {}); toast.success("Preparation requested.", { id: "preparation:retry" }); }
-    catch (failure) { toast.error(userMessage(failure, "Couldn’t retry preparation. Refresh the page."), { id: "preparation:retry" }); }
-    finally { setRetrying(false); }
+    setUncertain(null);
+    try {
+      await runAction(() => post(`${base}/retry`, {}), {
+        toastId: "preparation:retry", describe: failure => userMessage(failure, "Couldn’t retry preparation. Refresh the page."),
+        onUncertain: message => setUncertain({ message, after: reads.current }),
+        success: { id: "preparation:requested", message: () => "Preparation requested." },
+      });
+    } finally { setRetrying(false); }
   }
   return <section className="grid gap-5" aria-label="Dependencies">
     <PanelContentHeader title="Dependencies" />
@@ -67,5 +77,6 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
       </div>;
     })}
     {listing?.permissions.retry && listing.preparations.length > 0 && <Button disabled={retrying} onClick={retry}>{retrying ? "Requesting…" : "Retry preparation"}</Button>}
+    {uncertain && <p className="uncertain-line" role="alert">{uncertain.message}</p>}
   </section>;
 }

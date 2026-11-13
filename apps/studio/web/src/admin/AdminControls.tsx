@@ -5,6 +5,7 @@ import { PillPicker, type PillPickerProps } from '@/components/PillPicker';
 import type { Named } from './admin-types';
 import { SettingsSection } from '@/components/SettingsSection';
 import { toast } from '@/components/ui/sonner';
+import { userMessage } from '../api-errors.mjs';
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {
   return <label className="settings-field">
@@ -33,5 +34,7 @@ export const formValue = (form: FormData, key: string) => String(form.get(key) |
 
 /** People, Access and the organization pages reload together after one change, so their warnings share this id and show once. */
 export const ADMIN_RELOAD_TOAST = 'admin:reload';
-/** A saved change's reload failed, so the screen may be out of date. `subject` names what was not loaded. */
-export const reloadWarning = (subject: string, id: string) => toast.warning(`Changes saved, but the latest ${subject} could not be loaded. Refresh the page.`, { id });
+/** A saved change's reload failed, so the screen may be out of date. `subject` names what was not loaded; `failure`'s
+ * server sentence is the description (`apps/studio/AGENTS.md`). */
+export const reloadWarning = (subject: string, id: string, failure?: unknown) =>
+  toast.warning(`Changes saved, but the latest ${subject} could not be loaded. Refresh the page.`, { id, description: failure === undefined ? undefined : userMessage(failure) });

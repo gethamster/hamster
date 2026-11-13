@@ -142,7 +142,7 @@ export function GitHubAccount() {
             onConfirm={() => void act(async () => {
               await unlinkGitHubAccount();
               // The account is unlinked even when the reload fails, so the row says so.
-              if (!await refresh(() => reloadWarning('GitHub settings', 'github:reload')) && mounted.current) setData(current => current && { ...current, account: null });
+              if (!await refresh(failure => reloadWarning('GitHub settings', 'github:reload', failure)) && mounted.current) setData(current => current && { ...current, account: null });
               setDisconnecting(false);
             }, 'github:disconnect')} />} />
       </DividedList>
@@ -340,7 +340,7 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved }: { orgI
     });
     await selectProjectRepositories(orgId, project, repositories);
     // The picker stays open until the saved selection is loaded, so nothing shows the one before it.
-    const github = refresh(() => reloadWarning('GitHub settings', 'github-installations:reload'));
+    const github = refresh(failure => reloadWarning('GitHub settings', 'github-installations:reload', failure));
     await Promise.all([github, onSaved?.(github)]);
     setEditing(null);
   }
@@ -376,7 +376,7 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved }: { orgI
             onConfirm={() => void act(async () => {
               await disconnectGitHubInstallation(orgId, item.id);
               // The installation is disconnected even when the reload fails, so the list drops it.
-              if (!await refresh(() => reloadWarning('GitHub settings', 'github-installations:reload')) && mounted.current) setData(current => current && { ...current, installations: current.installations.filter(installation => installation.id !== item.id) });
+              if (!await refresh(failure => reloadWarning('GitHub settings', 'github-installations:reload', failure)) && mounted.current) setData(current => current && { ...current, installations: current.installations.filter(installation => installation.id !== item.id) });
               setDisconnecting(null);
             }, 'github-installations:disconnect')} />} />)}</DividedList>}
         {installActions}
@@ -416,6 +416,6 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved }: { orgI
       </>}
     </>}
     {!projectId && manageApp && !appData && (appError || appReturnError) && <p role="alert" className="text-sm text-destructive">{appError?.message || appReturnError}</p>}
-    {!projectId && manageApp && appData && <GitHubAppSection data={appData} appUrl={appUrl} created={appCreated} returnError={appReturnError} onSwitched={async next => { if (mounted.current) { appLoaded.current = true; setAppData(next); } return refresh(() => reloadWarning('GitHub settings', 'github-app:reload')); }} />}
+    {!projectId && manageApp && appData && <GitHubAppSection data={appData} appUrl={appUrl} created={appCreated} returnError={appReturnError} onSwitched={async next => { if (mounted.current) { appLoaded.current = true; setAppData(next); } return refresh(failure => reloadWarning('GitHub settings', 'github-app:reload', failure)); }} />}
   </section>;
 }

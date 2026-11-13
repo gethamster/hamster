@@ -5,8 +5,9 @@ import { Field, formClass } from './admin/AdminControls';
 import { Input } from './components/ui/input';
 import { Button } from './components/ui/button';
 import { ReleaseDiff } from './ReleaseDiff';
-import { isTransientError, userMessage } from "./api-errors.mjs";
-import { toast } from './components/ui/sonner';
+import { userMessage } from "./api-errors.mjs";
+import { runAction } from './run-action';
+import './uncertain-line.css';
 
 const path = (org: string, project: string) => `/api/v1/admin/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/source/our-git/imports`;
 type ImportedRevision = { repositoryId: string; baseSha: string; commitSha: string; treeSha: string; diff: string };
@@ -29,11 +30,9 @@ export function ImportedSourceReview({ org, project, onClose }: { org: string; p
     if (!review || busy) return;
     setBusy(true); setUncertain('');
     try {
-      await request(path(org, project), { method: 'POST', body: JSON.stringify({ operationId: operation, repositoryId: review.repositoryId, baseSha: review.baseSha, commitSha: review.commitSha, treeSha: review.treeSha }) });
-      toast.success('Imported revision approved: ' + review.commitSha, { id: 'imported:approve' }); setReview(null);
-    } catch (failure) {
-      if (isTransientError(failure)) setUncertain(userMessage(failure));
-      else toast.error(userMessage(failure), { id: 'imported:approve' });
+      const approved = review.commitSha;
+      if (await runAction(() => request(path(org, project), { method: 'POST', body: JSON.stringify({ operationId: operation, repositoryId: review.repositoryId, baseSha: review.baseSha, commitSha: review.commitSha, treeSha: review.treeSha }) }),
+        { toastId: 'imported:approve', onUncertain: setUncertain, success: { id: 'imported:approved', message: () => `Imported revision approved: ${approved}` } }) === 'ok') setReview(null);
     }
     finally { setBusy(false); }
   }
@@ -46,7 +45,7 @@ export function ImportedSourceReview({ org, project, onClose }: { org: string; p
       </div>
     </header>
     <p className="text-sm text-muted-foreground">Approve an existing commit for release builds without merging or moving the source branch.</p>
-    {uncertain && <p role="alert" className="text-sm text-destructive">{uncertain}</p>}
+    {uncertain && <p role="alert" className="uncertain-line">{uncertain}</p>}
     {review ? <ReleaseDiff change={{ diff: review.diff }} file={null} onFile={() => {}} />
       : <form className={formClass} aria-describedby={inspectError ? inspectErrorId : undefined} onSubmit={event => { event.preventDefault(); void inspect(); }}>
         <Field label="Imported commit"><Input placeholder="Current branch revision" value={commit} onChange={event => setCommit(event.target.value)} disabled={busy} /></Field>

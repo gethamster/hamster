@@ -1,8 +1,8 @@
-// A typed form shows the server's rejection at the form: inline, role="alert", linked to its field
-// by aria-describedby, never as a toast, with the typed text kept; the next submit clears it.
-// A button or picker toasts a 4xx under its own id, which its next success dismisses, and shows an
-// uncertain outcome inline with no toast.
-// Each check is reported on its own line so a run against older code names every one that fails.
+// The thread panels' composers and buttons, through the real panels and `command`. A typed form shows
+// the server's rejection at the form: inline, role="alert", linked to its field by aria-describedby,
+// never as a toast, with the typed text kept; the next submit clears it. A button or picker toasts a
+// 4xx under its own id, which its next success dismisses, and shows an uncertain outcome inline with
+// no toast. Every check prints its own line, and the run fails if any did.
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
@@ -130,106 +130,106 @@ try {
   await page.goto(`${server.resolvedUrls.local[0]}tests/lifecycle-composers.html`);
   await panel('questions').getByText('Which region ships first?').waitFor();
 
-  // C28: the LifecycleQuestions Answer composer and the reassign picker.
+  // The questions panel: the Answer composer and the reassign picker.
   {
     const scope = panel('questions');
     const field = scope.getByRole('textbox', { name: 'Answer', exact: true });
     const submit = () => scope.getByRole('button', { name: 'Answer', exact: true }).click();
     const key = 'thread-questions:answer_question';
-    await checkRefusal({ label: 'C28 Answer', field, text: 'Frankfurt first.', key, submit, sentence: 'This question was reassigned. Refresh the page.' });
-    await check('C28 Answer: the panel foot does not repeat the sentence', async () =>
+    await checkRefusal({ label: 'Question answer', field, text: 'Frankfurt first.', key, submit, sentence: 'This question was reassigned. Refresh the page.' });
+    await check('Question answer: the panel foot does not repeat the sentence', async () =>
       assert.equal(await scope.locator('section.lifecycle-panel > p[role="alert"]').count(), 0));
-    await checkClearedAtNextSubmit('C28 Answer', field, key, submit);
+    await checkClearedAtNextSubmit('Question answer', field, key, submit);
 
     const foot = scope.locator('section.lifecycle-panel > p[role="alert"]');
     const reassign = async () => {
       await scope.getByRole('combobox', { name: 'Assign question' }).click();
       await page.getByRole('option', { name: 'Grace Hopper', exact: true }).click();
     };
-    await checkToastThenDismissed({ label: 'C28 reassign', toastId: 'lifecycle:question', key: 'thread-questions:assign_question', submit: reassign,
+    await checkToastThenDismissed({ label: 'Question reassign', toastId: 'lifecycle:question', key: 'thread-questions:assign_question', submit: reassign,
       sentence: 'Grace Hopper cannot answer this question.', inline: foot });
-    await checkUncertainInline({ label: 'C28 reassign', key: 'thread-questions:assign_question', submit: reassign, inline: foot });
+    await checkUncertainInline({ label: 'Question reassign', key: 'thread-questions:assign_question', submit: reassign, inline: foot });
   }
 
-  // C31 Revise (already in its slot), C32 Accept preview, C27 Save resolution and the panel's buttons.
+  // The prototype panel: Revise (already in its slot), Accept preview, Save resolution and Fix in scope.
   {
     const scope = panel('prototype');
     await scope.getByRole('button', { name: 'Revise', exact: true }).click();
     const field = scope.getByRole('textbox', { name: 'Describe the revision', exact: true });
     const reviseSentence = 'This preview changed. Pick the current version.';
-    await checkRefusal({ label: 'C31 Revise', field, text: 'Make the button larger.', key: 'thread-prototype:feedback', sentence: reviseSentence,
+    await checkRefusal({ label: 'Prototype revise', field, text: 'Make the button larger.', key: 'thread-prototype:feedback', sentence: reviseSentence,
       submit: () => scope.getByRole('button', { name: 'Revise prototype', exact: true }).click() });
 
     const accept = () => scope.getByRole('button', { name: 'Accept preview', exact: true }).click();
     const acceptInline = scope.locator('p[role="alert"]');
-    await checkToastThenDismissed({ label: 'C32 Accept preview', toastId: 'prototype:accept', key: 'thread-prototype:accept', submit: accept,
+    await checkToastThenDismissed({ label: 'Accept preview', toastId: 'prototype:accept', key: 'thread-prototype:accept', submit: accept,
       sentence: 'Studio already accepted another preview.', inline: acceptInline });
-    await check('C32 Accept preview: the revise slot keeps its own sentence', async () => assert.equal(await linkedAlertText(field), reviseSentence));
-    await checkUncertainInline({ label: 'C32 Accept preview', key: 'thread-prototype:accept', submit: accept, inline: scope.locator('p[role="alert"]:not(.chat-composer-error)') });
-    await check('C32 Accept preview: the uncertain line shows while Revise is open, apart from the revise slot', async () =>
+    await check('Accept preview: the revise slot keeps its own sentence', async () => assert.equal(await linkedAlertText(field), reviseSentence));
+    await checkUncertainInline({ label: 'Accept preview', key: 'thread-prototype:accept', submit: accept, inline: scope.locator('p[role="alert"]:not(.chat-composer-error)') });
+    await check('Accept preview: the uncertain line shows while Revise is open, apart from the revise slot', async () =>
       assert.equal(await linkedAlertText(field), reviseSentence));
-    await checkClearedAtNextSubmit('C31 Revise', field, 'thread-prototype:feedback', () => scope.getByRole('button', { name: 'Revise prototype', exact: true }).click());
+    await checkClearedAtNextSubmit('Prototype revise', field, 'thread-prototype:feedback', () => scope.getByRole('button', { name: 'Revise prototype', exact: true }).click());
 
     await scope.getByRole('button', { name: 'Record resolution' }).click();
     const resolution = scope.getByRole('textbox', { name: 'Resolution evidence', exact: true });
     const save = () => scope.getByRole('button', { name: 'Save resolution', exact: true }).click();
     const sentence = 'Describe how the fix was checked.';
-    await checkRefusal({ label: 'C27 Save resolution', field: resolution, text: 'Cached the totals; p95 is 900 ms.', key: 'thread-prototype:resolve_finding', submit: save, sentence });
-    await check('C27 Save resolution: the panel foot does not repeat the sentence', async () =>
+    await checkRefusal({ label: 'Save resolution', field: resolution, text: 'Cached the totals; p95 is 900 ms.', key: 'thread-prototype:resolve_finding', submit: save, sentence });
+    await check('Save resolution: the panel foot does not repeat the sentence', async () =>
       assert.equal(await scope.locator('.lifecycle-panel > p[role="alert"]').filter({ hasText: sentence }).count(), 0));
-    await checkClearedAtNextSubmit('C27 Save resolution', resolution, 'thread-prototype:resolve_finding', save);
+    await checkClearedAtNextSubmit('Save resolution', resolution, 'thread-prototype:resolve_finding', save);
 
     const foot = scope.locator('.lifecycle-panel > p[role="alert"]');
     const fix = () => scope.getByRole('button', { name: 'Fix in scope', exact: true }).click();
-    await checkToastThenDismissed({ label: 'C27 Fix in scope', toastId: 'lifecycle:command', key: 'thread-prototype:feedback', submit: fix,
+    await checkToastThenDismissed({ label: 'Fix in scope', toastId: 'lifecycle:command', key: 'thread-prototype:feedback', submit: fix,
       sentence: 'This finding is outside the agreed scope.', inline: foot });
-    await checkUncertainInline({ label: 'C27 Fix in scope', key: 'thread-prototype:feedback', submit: fix, inline: foot });
+    await checkUncertainInline({ label: 'Fix in scope', key: 'thread-prototype:feedback', submit: fix, inline: foot });
   }
 
-  // C44: the Answer Chief composer (a refusal and a kept operation) and the option buttons.
+  // The Chief inbox: the Answer Chief composer (a refusal and a kept operation) and the option buttons.
   {
     const scope = panel('inbox');
     const field = scope.getByRole('textbox', { name: 'Answer Chief', exact: true });
     const answerChief = () => scope.getByRole('button', { name: 'Answer', exact: true }).click();
-    await checkRefusal({ label: 'C44 Answer Chief (4xx)', field, text: 'Use Postgres 16.', key: 'inputs', submit: answerChief, sentence: 'Chief stopped waiting for this answer.' });
-    await checkRefusal({ label: 'C44 Answer Chief (503)', field, text: 'Use Postgres 16.', key: 'inputs', status: 503, submit: answerChief, shown: unavailable });
-    await check('C44 Answer Chief (503): Retry answer is offered', () => scope.getByRole('button', { name: 'Retry answer', exact: true }).waitFor({ timeout: 2000 }));
-    await check('C44 Answer Chief (503): the row end does not repeat the sentence', async () =>
+    await checkRefusal({ label: 'Answer Chief (4xx)', field, text: 'Use Postgres 16.', key: 'inputs', submit: answerChief, sentence: 'Chief stopped waiting for this answer.' });
+    await checkRefusal({ label: 'Answer Chief (503)', field, text: 'Use Postgres 16.', key: 'inputs', status: 503, submit: answerChief, shown: unavailable });
+    await check('Answer Chief (503): Retry answer is offered', () => scope.getByRole('button', { name: 'Retry answer', exact: true }).waitFor({ timeout: 2000 }));
+    await check('Answer Chief (503): the row end does not repeat the sentence', async () =>
       assert.equal(await scope.locator('p[role="alert"]:not(.chat-composer-error)').count(), 0));
-    await checkClearedAtNextSubmit('C44 Answer Chief', field, 'inputs', () => scope.getByRole('button', { name: 'Retry answer', exact: true }).click());
+    await checkClearedAtNextSubmit('Answer Chief', field, 'inputs', () => scope.getByRole('button', { name: 'Retry answer', exact: true }).click());
 
     const row = scope.locator('p[role="alert"]:not(.chat-composer-error)');
     const option = () => scope.getByRole('button', { name: 'Postgres', exact: true }).click();
     const kept = 'Another answer is being saved. Retry in a moment.';
-    await checkUncertainInline({ label: 'C44 option', key: 'inputs', submit: option, inline: row, status: 409, sentence: kept });
-    await check('C44 option (409): the kept failure is not in the composer slot', async () => assert.equal(await linkedAlertText(field), ''));
+    await checkUncertainInline({ label: 'Chief option', key: 'inputs', submit: option, inline: row, status: 409, sentence: kept });
+    await check('Chief option (409): the kept failure is not in the composer slot', async () => assert.equal(await linkedAlertText(field), ''));
     await succeed('inputs', option);
-    await checkToastThenDismissed({ label: 'C44 option', toastId: 'intelligence:answer', key: 'inputs', submit: option,
+    await checkToastThenDismissed({ label: 'Chief option', toastId: 'intelligence:answer', key: 'inputs', submit: option,
       sentence: 'This option is no longer available.', inline: row });
   }
 
-  // CT1: Save observation.
+  // The observation panel: Save observation.
   {
     const scope = panel('observation');
     const field = scope.getByRole('textbox', { name: 'Observation', exact: true });
     const submit = () => scope.getByRole('button', { name: 'Save observation', exact: true }).click();
-    await checkRefusal({ label: 'CT1 Save observation', field, text: 'Checkout errors doubled.', key: 'thread-observation:finding', submit,
+    await checkRefusal({ label: 'Save observation', field, text: 'Checkout errors doubled.', key: 'thread-observation:finding', submit,
       sentence: 'Release this version before recording an observation.' });
-    await checkClearedAtNextSubmit('CT1 Save observation', field, 'thread-observation:finding', submit);
+    await checkClearedAtNextSubmit('Save observation', field, 'thread-observation:finding', submit);
   }
 
-  // A17: Add link.
+  // The links panel: Add link.
   {
     const scope = panel('links');
     await scope.getByRole('button', { name: 'Add link' }).first().click();
     const field = scope.getByRole('textbox', { name: 'Link URL', exact: true });
     const submit = () => field.press('Enter');
-    await checkRefusal({ label: 'A17 Add link', field, text: 'https://example.com/spec', key: 'thread-links:add_link', submit, sentence: 'This link is already on the thread.' });
-    await checkClearedAtNextSubmit('A17 Add link', field, 'thread-links:add_link', submit);
+    await checkRefusal({ label: 'Add link', field, text: 'https://example.com/spec', key: 'thread-links:add_link', submit, sentence: 'This link is already on the thread.' });
+    await checkClearedAtNextSubmit('Add link', field, 'thread-links:add_link', submit);
   }
 
-  // A18d and A18a: the release approval pill and the artifact review pill.
-  for (const [label, name, key] of [['A18d release approval', 'release', 'thread-release:review'], ['A18a artifact review', 'artifact', 'thread-artifact:review']]) {
+  // The release approval pill and the artifact review pill.
+  for (const [label, name, key] of [['Release approval', 'release', 'thread-release:review'], ['Artifact review', 'artifact', 'thread-artifact:review']]) {
     await panel(name).getByRole('button', { name: 'Ada Lovelace: Awaiting review', exact: true }).click();
     const field = page.getByRole('textbox', { name: 'Review comment', exact: true });
     await checkRefusal({ label, field, text: 'Needs a rollback plan.', key, sentence: 'Only an approver can review this version.',
@@ -242,7 +242,7 @@ try {
     await field.waitFor({ state: 'detached' });
   }
 
-  // A18b Cancel request, A18c Request approval and N8 Start follow-up: no-form actions of the thread's
+  // Cancel request, Request approval and Start follow-up: no-form actions of the thread's
   // panels. A 4xx toasts under the action's own id, dismissed by its next success; one action's
   // success leaves another's toast; an uncertain outcome (503) shows in the thread's line, with no
   // toast; another action leaves that line, the same action tried again clears it when it starts,
@@ -259,9 +259,9 @@ try {
     };
     const followUp = () => panel('followup').getByRole('button', { name: 'Start follow-up', exact: true }).click();
     const actions = [
-      { label: 'A18b Cancel request', toastId: 'artifact:cancel-review', key: 'thread-artifact:withdraw_review', submit: cancelRequest, sentence: 'Only the requester can cancel this review.' },
-      { label: 'A18c Request approval', toastId: 'artifact:request-approval', key: 'thread-artifact:request_review', submit: requestApproval, sentence: 'Grace Hopper cannot review this artifact.' },
-      { label: 'N8 Start follow-up', toastId: 'lifecycle:follow-up', key: 'thread-followup:create_discussion', submit: followUp, sentence: 'This thread cannot start a discussion now.' },
+      { label: 'Cancel request', toastId: 'artifact:cancel-review', key: 'thread-artifact:withdraw_review', submit: cancelRequest, sentence: 'Only the requester can cancel this review.' },
+      { label: 'Request approval', toastId: 'artifact:request-approval', key: 'thread-artifact:request_review', submit: requestApproval, sentence: 'Grace Hopper cannot review this artifact.' },
+      { label: 'Start follow-up', toastId: 'lifecycle:follow-up', key: 'thread-followup:create_discussion', submit: followUp, sentence: 'This thread cannot start a discussion now.' },
     ];
     for (const action of actions) await checkToastThenDismissed({ ...action, inline: line });
 
@@ -270,7 +270,7 @@ try {
     await toastWith(page, actions[0].sentence).waitFor({ timeout: 2000 });
     await succeed(actions[1].key, actions[1].submit);
     await settle(page);
-    await check('A18c success leaves the A18b toast', async () => assert.ok((await activeToastIds()).includes('artifact:cancel-review'), `active toast ids: ${JSON.stringify(await activeToastIds())}`));
+    await check('Request approval success leaves the Cancel request toast', async () => assert.ok((await activeToastIds()).includes('artifact:cancel-review'), `active toast ids: ${JSON.stringify(await activeToastIds())}`));
 
     for (const [index, action] of actions.entries()) {
       await checkUncertainInline({ ...action, inline: line });

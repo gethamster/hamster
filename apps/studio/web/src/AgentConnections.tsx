@@ -121,7 +121,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     const outcome = failedReadOutcome(failure, { shown: listLoaded.current, started });
     if (outcome === 'refused') { listLoaded.current = false; setData(null); setRefusal(userMessage(failure)); }
     else if (outcome === 'in-place') setLoadError(userMessage(failure));
-    else if (outcome === 'toast') reloadWarning('agent connections', 'agents:reload');
+    else if (outcome === 'toast') reloadWarning('agent connections', 'agents:reload', failure);
   }
   /** Shows one connection as the server just confirmed it, before the reload. */
   function show(changed: AgentConnection) {
