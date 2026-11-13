@@ -11,7 +11,7 @@ import { ConfirmInline } from './components/ConfirmInline';
 import { SettingsStatus } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
 import { RepositoryPicker, type PickedRepository } from './components/RepositoryPicker';
-import { Field, FormSection, formValue } from './admin/AdminControls';
+import { Field, FormSection, formValue, reloadWarning } from './admin/AdminControls';
 import { useMountEffect } from './hooks/useMountEffect';
 import {
   connectGitHubInstallations, createGitHubApp, disconnectGitHubForEveryone, disconnectGitHubInstallation, gitHubAppErrorMessage,
@@ -21,7 +21,7 @@ import {
 } from './github';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
-import { reloadWarning, runAction, type RunActionOptions } from './run-action';
+import { runAction, type RunActionOptions } from './run-action';
 
 function useAction(initialNotice = '', initialError = '') {
   const [busy, setBusy] = useState(false);

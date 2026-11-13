@@ -2,7 +2,6 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { request } from "./api";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { toast } from "./components/ui/sonner";
-import { reloadWarning } from "./run-action";
 
 export const SignalActivity = createContext(true);
 
@@ -30,7 +29,7 @@ export function useSignalRead<T>(url: string | null, pollMs = 0) {
         if (controller.signal.aborted) return;
         const outcome = failedReadOutcome(cause, { shown: !!shown.current, started: !!started });
         if (outcome === "toast") {
-          if (typeof started === "string") reloadWarning(started, "signals:reload", cause);
+          if (typeof started === "string") toast.warning(started, { id: "signals:reload", description: userMessage(cause) });
           else toast.error(userMessage(cause), { id: "signals:refresh" });
         } else if (outcome !== "silent") setResult({ url: path, data: null, error: userMessage(cause), refused: outcome === "refused" });
       } finally {
@@ -44,8 +43,7 @@ export function useSignalRead<T>(url: string | null, pollMs = 0) {
   const error = result?.url === url ? result.error : "";
   const refused = result?.url === url && result.refused;
   const refresh = () => { asked.current = true; setAttempt(value => value + 1); };
-  /** Reloads after the person's own change: a failure over data warns that the change stands and the latest `subject` did not load. */
-  const refreshAfter = (subject: string) => { asked.current = subject; setAttempt(value => value + 1); };
+  const refreshAfter = (sentence: string) => { asked.current = sentence; setAttempt(value => value + 1); };
   return { data, error, refused, loading: !!url && !data && !error, refresh, refreshAfter };
 }
 

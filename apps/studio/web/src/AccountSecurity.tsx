@@ -3,7 +3,7 @@ import { KeyRound, Shield, ShieldCheck } from 'lucide-react';
 import { ApiError, request } from './api';
 import { Reauthenticate } from './auth/Reauthenticate';
 import { useAuth } from './auth/AuthBoundary';
-import { Field, formClass } from './admin/AdminControls';
+import { Field, formClass, reloadWarning } from './admin/AdminControls';
 import { SettingsStatus } from './components/SettingsSection';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -16,7 +16,7 @@ import { LoadingPulse } from './components/LoadingPulse';
 import { creationOptions, credentialJson, expiry, passwordRequirements, pendingProviderConnectionKey, type PasswordPolicy } from './auth/identity-client';
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
-import { reloadWarning, runAction } from './run-action';
+import { runAction } from './run-action';
 
 type Enrollment = { flowId: string; secret: string; expiresAt: number };
 type Passkey = { id: string; name: string };

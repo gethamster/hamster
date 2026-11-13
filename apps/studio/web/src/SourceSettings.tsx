@@ -1,4 +1,4 @@
-import { Field, formClass } from './admin/AdminControls';
+import { Field, formClass, reloadWarning } from './admin/AdminControls';
 import {useEffect,useRef,useState} from 'react';
 import {request} from './api';
 import {GitHubProject} from './GitHubSettings';
@@ -13,7 +13,7 @@ import {LoadingPulse} from './components/LoadingPulse';
 import {FolderGit2,GitBranch} from 'lucide-react';
 import {RepositoryPicker,type PickedRepository} from './components/RepositoryPicker';
 import { isAccessRefusal, userMessage } from "./api-errors.mjs";
-import { reloadWarning, runAction } from './run-action';
+import { runAction } from './run-action';
 
 type Provider = 'github'|'our_git';
 type Creation = {operationId:string;name:string;baseBranch:string};

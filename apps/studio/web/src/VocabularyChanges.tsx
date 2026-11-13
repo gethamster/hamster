@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { request, post } from "./api";
-import { reloadWarning, runAction } from "./run-action";
+import { toast } from "./components/ui/sonner";
+import { runAction } from "./run-action";
 import "./uncertain-line.css";
 import { Button } from "./components/ui/button";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -42,7 +43,7 @@ export function VocabularyChanges({ projectId, onClose, onOpenTerm, active = tru
         const outcome = failedReadOutcome(failure, { shown: !!shown.current, started });
         if (outcome === "refused") { setChanges(null); setStatus(null); setCanEdit(false); setError(userMessage(failure, "The vocabulary feed is unavailable. Refresh the page.")); }
         else if (outcome === "in-place") setError(userMessage(failure, "The vocabulary feed is unavailable. Refresh the page."));
-        else if (outcome === "toast") reloadWarning("vocabulary changes", "vocabulary:reload", failure);
+        else if (outcome === "toast") toast.warning("Change saved, but the latest vocabulary changes could not be loaded. Refresh to see them.", { id: "vocabulary:reload", description: userMessage(failure, "The vocabulary feed is unavailable. Refresh the page.") });
       });
     return () => controller.abort();
   }, [projectId, reload, active]);

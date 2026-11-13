@@ -334,9 +334,9 @@ try {
   ].map(matches => page.waitForResponse(response => matches(response) && response.status() === 500));
   await detailPanel.getByRole("button", { name: "Close incident", exact: true }).click();
   await Promise.all(failedReloads);
-  const closedReload = toastWith(page, "Changes saved, but the latest incident could not be loaded. Refresh the page.");
+  const closedReload = toastWith(page, "Incident closed, but the latest incident could not be loaded. Refresh to see it.");
   await closedReload.waitFor();
-  assert.equal(await toastWith(page, "the latest incident could not be loaded").count(), 1, "the failed reloads after a close make one toast");
+  assert.equal(await toastWith(page, "Incident closed, but").count(), 1, "the failed reloads after a close make one toast");
   assert.equal(await closedReload.getAttribute("data-type"), "warning", "a failed reload after a close warns rather than errors");
   assert.match(await closedReload.locator("[data-description]").innerText(), /Incidents could not reload\./, "the reload warning keeps the server's reason");
   await painted();
@@ -347,7 +347,7 @@ try {
   const failedPersonRetry = page.waitForResponse(response => response.url().endsWith(`${base}/incidents/incident-1/work`) && response.status() === 500);
   await detailPanel.getByRole("button", { name: "Retry", exact: true }).click();
   await failedPersonRetry;
-  const retryFailure = toastWith(page, "Incidents could not reload.").filter({ hasNotText: "the latest incident could not be loaded" });
+  const retryFailure = toastWith(page, "Incidents could not reload.").filter({ hasNotText: "Incident closed, but" });
   await retryFailure.waitFor();
   await painted();
   assert.equal(await retryFailure.getAttribute("data-type"), "error", "a failed Retry after a close errors");

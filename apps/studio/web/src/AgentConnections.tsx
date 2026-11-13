@@ -11,7 +11,7 @@ import { ConfirmInline } from './components/ConfirmInline';
 import { SettingsRow, SettingsStatus } from './components/SettingsSection';
 import { ClaudeGlyph, GrokGlyph, OpenAIGlyph } from './components/brand-glyphs';
 import { LoadingPulse } from './components/LoadingPulse';
-import { Choice, Field, formClass } from './admin/AdminControls';
+import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
 import { AgentWebhook } from './AgentWebhook';
 import { ProjectChecks } from './components/ProjectChecks';
 import {
@@ -21,7 +21,7 @@ import {
 import { singleFlight } from './single-flight.mjs';
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
-import { reloadWarning, runAction } from './run-action';
+import { runAction } from './run-action';
 
 const providers: { value: AgentProvider; label: string; glyph: ReactNode }[] = [
   { value: 'claude', label: 'Claude', glyph: <ClaudeGlyph size={16} /> }, { value: 'openai', label: 'OpenAI', glyph: <OpenAIGlyph size={16} /> },

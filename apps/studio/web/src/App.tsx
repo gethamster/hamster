@@ -235,9 +235,7 @@ function WorkspaceApp() {
       // Inactive summaries still populate the list once, even from a hidden tab.
       begin:refresh=>{if(!summariesActive||!document.hidden)void refresh();},
     });
-    // `listAttempt` is the list's Try again: the body does not read it, a change restarts the poll. A section change that keeps
-    // `summariesActive` polls the same list, so it does not restart it.
-  },[orgId,summariesActive,listAttempt]);
+  },[orgId,threadsActive,chiefActive,summariesActive,listAttempt]);
   /** A failed read of the list, by the house rule: a refusal replaces the rows (and the tab's cached copy) with its reason; with
    * nothing listed, the reason shows in their place; otherwise a read the person did not start says nothing (its activity reads
    * as out of date) and one they started toasts. Resolves whether it toasted. */

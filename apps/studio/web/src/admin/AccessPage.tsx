@@ -10,8 +10,7 @@ import { DetailRow } from '@/components/DetailRow';
 import { ConfirmInline } from '@/components/ConfirmInline';
 import { SettingsRow, SettingsStatus } from '@/components/SettingsSection';
 import { LoadingPulse } from '@/components/LoadingPulse';
-import { Choice, Field, FormActions, formClass, formValue, ADMIN_RELOAD_TOAST } from './AdminControls';
-import { reloadWarning } from '../run-action';
+import { Choice, Field, FormActions, formClass, formValue, ADMIN_RELOAD_TOAST, reloadWarning } from './AdminControls';
 import { kindLabels, personLabel, permissions, type Access, type AccessPageProps, type Resource } from './admin-types';
 import { failedReadOutcome, userMessage } from "../api-errors.mjs";
 

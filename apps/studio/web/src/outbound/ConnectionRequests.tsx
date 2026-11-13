@@ -6,7 +6,8 @@ import { ConfirmInline } from "../components/ConfirmInline";
 import { DividedList } from "../components/DividedList";
 import { Button } from "../components/ui/button";
 import { failedReadOutcome, userMessage } from "../api-errors.mjs";
-import { reloadWarning, runAction } from "../run-action";
+import { reloadWarning } from "../admin/AdminControls";
+import { runAction } from "../run-action";
 import "../uncertain-line.css";
 
 type Connection = { id: string; label: string; credentialOwnerId: string; state: string; verified: boolean; challengeUrl: string };

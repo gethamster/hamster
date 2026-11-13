@@ -43,9 +43,3 @@ export function preferenceSaved(saved: boolean, toastId: string, message: string
   if (saved) toast.dismiss(toastId);
   else toast.error(message, { id: toastId });
 }
-
-/** The reload after a person's saved change failed, so the screen may be out of date. One sentence on every surface, with
- * the server's sentence as its description (`apps/studio/AGENTS.md`). `subject` names what was not loaded. */
-export function reloadWarning(subject: string, toastId: string, failure: unknown) {
-  toast.warning(`Changes saved, but the latest ${subject} could not be loaded. Refresh the page.`, { id: toastId, description: userMessage(failure) });
-}

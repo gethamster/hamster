@@ -164,7 +164,7 @@ try{
   listStatus=503;
   await page.getByRole('button',{name:'Use as guidance',exact:true}).click();
   await page.getByRole('button',{name:'Guidance',exact:true}).waitFor();
-  const knowledgeReload=toastWith(page, 'Changes saved, but the latest knowledge could not be loaded. Refresh the page.');
+  const knowledgeReload=toastWith(page, 'Changes saved, but the latest knowledge could not be loaded. Refresh to see it.');
   await knowledgeReload.waitFor();
   assert.equal(await knowledgeReload.locator('[data-description]').innerText(),'Studio is temporarily unavailable (503). Try again in a few minutes.');
   assert.equal(await decisionAlert.count(),0,'a recorded decision clears the earlier failure');
@@ -180,7 +180,7 @@ try{
   await knowledgeReload.waitFor();
   await painted();
   assert.equal(await page.locator('[data-sonner-toast][data-removed="false"]').count(),1,'a decision whose reloads fail shows one toast');
-  assert.equal(await liveToastWith('Changes saved, but the latest knowledge could not be loaded. Refresh the page.').count(),1,'the one toast is the reload warning');
+  assert.equal(await liveToastWith('Changes saved, but the latest knowledge could not be loaded. Refresh to see it.').count(),1,'the one toast is the reload warning');
   assert.equal(await knowledgeReload.locator('[data-description]').innerText(),'Documents are being reindexed. Try again in a minute.');
   listStatus=200;docStatus=200;
   await page.getByRole('button',{name:'Knowledge',exact:true}).click();
@@ -278,7 +278,7 @@ try{
   const failedReload=page.waitForResponse(response=>response.url().includes('/vocabulary/changes')&&response.status()===503);
   await notATerm.click();
   await failedReload;
-  const vocabularyReload=toastWith(page, 'Changes saved, but the latest vocabulary changes could not be loaded. Refresh the page.');
+  const vocabularyReload=toastWith(page, 'Change saved, but the latest vocabulary changes could not be loaded. Refresh to see them.');
   await vocabularyReload.waitFor();
   assert.equal(await vocabularyReload.locator('[data-description]').innerText(),'Studio is temporarily unavailable (503). Try again in a few minutes.');
   assert.equal(await feed.getByRole('listitem').count(),entriesBefore,'a failed reload adds no entry the server did not return');
