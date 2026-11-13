@@ -1815,6 +1815,17 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
         .contains("read threads/<threadId>")
     );
     assert!(recovery(&ask, AppError::AgentSessionEnded).contains("create discovery?key=<new key>"));
+    // A refusal's own next step replaces the route's "read, then retry".
+    assert_eq!(
+        recovery(
+            &steer,
+            AppError::ConflictWithRecovery {
+                message: "This thread has finished, so it takes no new messages.".into(),
+                recovery: "Start new work.".into(),
+            }
+        ),
+        "Start new work."
+    );
     let correct = call(
         Verb::Update,
         &format!("memory/{D}?key=c-1&version=2"),

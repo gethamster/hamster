@@ -345,27 +345,27 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         (
             "completed",
             "This thread has finished, so it takes no new messages.",
-            "Start new work with a Discovery ask.",
+            "Start new work: create discovery?key=<key> with the request in body.",
         ),
         (
             "stopped",
             "This thread has finished, so it takes no new messages.",
-            "Start new work with a Discovery ask.",
+            "Start new work: create discovery?key=<key> with the request in body.",
         ),
         (
             "failed",
             "This thread has failed, so it takes no new messages.",
-            "Call team.retry with the threadId and the latest deliveryId to restart it, or start new work with a Discovery ask.",
+            "Read threads/<threadId> for the latest delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>. Or start new work: create discovery?key=<key> with the request in body.",
         ),
         (
             "blocked",
             "This thread is blocked, so it takes no new messages.",
-            "Call team.retry with the threadId and the blocked deliveryId to resume it.",
+            "Read threads/<threadId> for the blocked delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>.",
         ),
         (
             "completed",
             "This thread has finished, so it takes no new messages.",
-            "Start new work with a Discovery ask.",
+            "Start new work: create discovery?key=<key> with the request in body.",
         ),
     ] {
         sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")

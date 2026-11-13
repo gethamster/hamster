@@ -871,15 +871,15 @@ async fn wake_for_follow_up(
         let (message, recovery) = match lifecycle.as_deref() {
             Some("blocked") => (
                 "This thread is blocked, so it takes no new messages.",
-                "Call team.retry with the threadId and the blocked deliveryId to resume it.",
+                "Read threads/<threadId> for the blocked delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>.",
             ),
             Some("failed") => (
                 "This thread has failed, so it takes no new messages.",
-                "Call team.retry with the threadId and the latest deliveryId to restart it, or start new work with a Discovery ask.",
+                "Read threads/<threadId> for the latest delivery, then retry it: create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>. Or start new work: create discovery?key=<key> with the request in body.",
             ),
             _ => (
                 "This thread has finished, so it takes no new messages.",
-                "Start new work with a Discovery ask.",
+                "Start new work: create discovery?key=<key> with the request in body.",
             ),
         };
         return Ok(Some(AppError::ConflictWithRecovery {
