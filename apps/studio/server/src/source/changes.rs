@@ -587,6 +587,13 @@ fn stale() -> AppError {
 /// The changed files a thread's change lists; `fileCount` counts them all.
 const LISTED_FILES: usize = 50;
 
+/// A thread's change as its status shows it, and the address of its pull request when it
+/// is one on GitHub.
+pub(crate) struct ThreadChange {
+    pub(crate) summary: Value,
+    pub(crate) pull_request: Option<String>,
+}
+
 /// The changes made by this thread, on the member's current Source permissions: none for an
 /// Our Git repository while the thread still works with nothing submitted there, which never
 /// reads Git.
@@ -597,7 +604,7 @@ pub(crate) async fn thread_changes(
     project: Uuid,
     thread: Uuid,
     pull_requests: &[String],
-) -> AppResult<Vec<Value>> {
+) -> AppResult<Vec<ThreadChange>> {
     use futures::{StreamExt, stream};
 
     let member = crate::member_state(state).await?;
@@ -662,7 +669,10 @@ pub(crate) async fn thread_changes(
     let mut visible = Vec::new();
     for change in changes {
         match visible_change(&member, actor, org, project, &change, permissions).await {
-            Ok(access) => visible.push(summary(access.apply(change), access, &name)),
+            Ok(access) => visible.push(ThreadChange {
+                pull_request: change.url.clone().filter(|_| change.provider == "github"),
+                summary: summary(access.apply(change), access, &name),
+            }),
             Err(AppError::Forbidden | AppError::NotFound) => {}
             Err(error) => return Err(error),
         }
@@ -683,7 +693,8 @@ pub(crate) async fn thread_change(
     Ok(
         thread_changes(state, actor, org, project, thread, &pull_requests)
             .await?
-            .pop(),
+            .pop()
+            .map(|change| change.summary),
     )
 }
 
