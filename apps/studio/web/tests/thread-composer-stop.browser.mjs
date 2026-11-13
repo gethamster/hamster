@@ -1,13 +1,9 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { activeLabel, createActivityFixture, staleSuffix, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
+import { activeLabel, createActivityFixture, evidenceDirectory, staleSuffix, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
 
-const evidenceArgument = process.argv.find(argument => argument.startsWith('--evidence-dir='));
-const evidenceDirectory = resolve(evidenceArgument?.slice('--evidence-dir='.length)
-  || fileURLToPath(new URL('../../../../scratch/composer-stop', import.meta.url)));
 const warning = 'Stop this work? Its environment is deleted, unpushed changes are lost, and its agent takes no more messages.';
 const fixture = await createActivityFixture();
 let browser;
@@ -50,6 +46,7 @@ try {
     return next;
   }
   async function capture(state) {
+    if (!evidenceDirectory) return;
     await mkdir(evidenceDirectory, { recursive: true });
     for (const theme of ['light', 'dark']) {
       await page.evaluate(async theme => (await import('/src/appearance.mjs')).setAppearance(theme, window, document), theme);
@@ -495,7 +492,7 @@ try {
     assert.equal(await row.locator('[role="status"], [aria-live]').count(), 0, 'List rows are not live regions');
   }
   assert.deepEqual(errors, [], 'No App page errors');
-  console.log(`PASS composer stop App flow; captures: ${evidenceDirectory}`);
+  console.log(`PASS composer stop App flow${evidenceDirectory ? `; captures: ${evidenceDirectory}` : ''}`);
 } finally {
   try { await browser?.close(); } finally { await fixture.close(); }
 }

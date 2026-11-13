@@ -1,6 +1,25 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
+
+/**
+ * Where a person asked for screenshots: `--evidence-dir=<dir>` or `THREAD_ACTIVITY_EVIDENCE_DIR`.
+ * Without either, the suites take none, so a run writes nothing into the checkout.
+ */
+export const evidenceDirectory = (() => {
+  const flag = process.argv.find(argument => argument.startsWith('--evidence-dir='))?.slice('--evidence-dir='.length);
+  const directory = flag || process.env.THREAD_ACTIVITY_EVIDENCE_DIR;
+  return directory ? resolve(directory) : null;
+})();
+
+/** A full-page screenshot named `name`, only when evidence was asked for. */
+export async function evidence(page, name) {
+  if (!evidenceDirectory) return;
+  await mkdir(evidenceDirectory, { recursive: true });
+  await page.screenshot({ path: resolve(evidenceDirectory, name), fullPage: true });
+}
 
 const at = '2026-11-12T12:00:00.000Z';
 export const threadId = 'activity-thread';

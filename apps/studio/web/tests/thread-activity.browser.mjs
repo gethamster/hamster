@@ -1,15 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { activeLabel, createActivityFixture, staleSuffix, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
+import { activeLabel, createActivityFixture, evidence, staleSuffix, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
 
 const detailOnly = process.argv.includes('--detail-only');
-const evidenceArgument = process.argv.find(argument => argument.startsWith('--evidence-dir='));
-const evidenceDirectory = resolve(evidenceArgument?.slice('--evidence-dir='.length)
-  || process.env.THREAD_ACTIVITY_EVIDENCE_DIR
-  || fileURLToPath(new URL('../../../../scratch/thread-activity', import.meta.url)));
 const fixture = await createActivityFixture();
 let browser;
 const errors = [];
@@ -103,12 +97,11 @@ try {
   await settle();
   await expectRunningMarks();
   console.log('PASS reduced motion: both active marks are static and retain their labels.');
-  await mkdir(evidenceDirectory, { recursive: true });
-  await page.screenshot({ path: resolve(evidenceDirectory, 'active.png'), fullPage: true });
+  await evidence(page, 'active.png');
 
   await refresh({ kind: 'terminal', reason: 'completed', state: 'completed', stage: 'Execution complete', progress: '' });
   await expectActivity(false, 'Execution complete');
-  await page.screenshot({ path: resolve(evidenceDirectory, 'completed.png'), fullPage: true });
+  await evidence(page, 'completed.png');
   console.log('PASS active -> completed: both surfaces remove their marks and say Execution complete.');
 
   if (!detailOnly) {
@@ -249,7 +242,7 @@ try {
   }
 
   assert.deepEqual(errors, [], 'No App page errors');
-  console.log(`PASS thread activity ${detailOnly ? 'detail baseline mode' : 'D1 scenarios'}; evidence: ${evidenceDirectory}`);
+  console.log(`PASS thread activity ${detailOnly ? 'detail baseline mode' : 'D1 scenarios'}`);
 } finally {
   try { await browser?.close(); } finally { await fixture.close(); }
 }

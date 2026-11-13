@@ -1,14 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { createActivityFixture, staleSuffix, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
+import { createActivityFixture, evidence, staleSuffix, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
 
-const evidenceArgument = process.argv.find(argument => argument.startsWith('--evidence-dir='));
-const evidenceDirectory = resolve(evidenceArgument?.slice('--evidence-dir='.length)
-  || process.env.THREAD_ACTIVITY_EVIDENCE_DIR
-  || fileURLToPath(new URL('../../../../scratch/thread-activity', import.meta.url)));
 const fixture = await createActivityFixture();
 let browser;
 let version = 0;
@@ -108,11 +102,10 @@ try {
 
   await mount();
   assert.equal(fixture.reads.detail, 0, 'The unopened list uses no per-row detail reads');
-  await mkdir(evidenceDirectory, { recursive: true });
-  await page.screenshot({ path: resolve(evidenceDirectory, 'list-active.png'), fullPage: true });
+  await evidence(page, 'list-active.png');
   await refresh(snapshot({ kind: 'terminal', reason: 'completed', state: 'completed', stage: 'Execution complete', progress: '' }));
   await expectActivity(false, 'Execution complete');
-  await page.screenshot({ path: resolve(evidenceDirectory, 'list-completed.png'), fullPage: true });
+  await evidence(page, 'list-completed.png');
   console.log('PASS list active -> completed; real App list poll and screenshot evidence.');
 
   await refresh(snapshot());
@@ -433,7 +426,7 @@ try {
     assert.equal(await surface.locator('[role="status"], [aria-live]').count(), 0, 'List rows are not live regions');
   }
   assert.deepEqual(errors, [], 'No App page errors');
-  console.log(`PASS list activity D2 scenarios; evidence: ${evidenceDirectory}`);
+  console.log(`PASS list activity D2 scenarios`);
 } finally {
   try { await browser?.close(); } finally { await fixture.close(); }
 }

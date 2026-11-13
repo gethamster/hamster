@@ -1,10 +1,10 @@
 // Real HTTP response bodies stay open after a reply, as the live agent stream does.
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium, webkit } from 'playwright';
 import { createServer } from 'vite';
+import { evidence } from './thread-activity-fixture.mjs';
 
 const requests = [];
 const streams = [];
@@ -21,7 +21,6 @@ const sockets = new Set();
 let ownScenario;
 const ownActivity = "[data-thread-activity='chief-response']";
 const ownMark = `${ownActivity} [data-thread-activity-mark]`;
-const screenshotDirectory = process.env.THREAD_ACTIVITY_SCREENSHOT_DIR || fileURLToPath(new URL('../../../../scratch/thread-activity/', import.meta.url));
 const root = fileURLToPath(new URL('..', import.meta.url));
 const json = (response, body) => { response.setHeader('Content-Type', 'application/json'); response.end(JSON.stringify(body)); };
 const server = await createServer({ root, server: { host: '127.0.0.1', port: 0 }, plugins: [{
@@ -256,7 +255,6 @@ try {
   async function assertOwnMark(present, message) {
     assert.equal(await page.locator(ownMark).count(), present ? 1 : 0, message);
   }
-  await mkdir(screenshotDirectory, { recursive: true });
   for (const terminal of ['turn.completed', 'turn.failed', 'turn.cancelled', 'session.completed', 'session.failed', 'session.cancelled']) {
     const fixture = await freshOwnScenario();
     await consumed(fixture, event('session.started', undefined, { sessionId: 'active-session' }));
@@ -273,11 +271,11 @@ try {
     }));
     assert.equal(await page.locator(ownActivity).getByRole('status').filter({ hasText: 'Working on it…' }).count(), 1, 'The generic working label remains exposed to assistive technology.');
     assert.ok(genericLabels.length > 0 && genericLabels.every(box => box.width > 0 && box.width <= 1 && box.height > 0 && box.height <= 1), 'Working on it is visually hidden, not removed from layout.');
-    if (terminal === 'turn.completed') await page.screenshot({ path: resolve(screenshotDirectory, 'chief-own-turn-active.png') });
+    if (terminal === 'turn.completed') await evidence(page, 'chief-own-turn-active.png');
     await consumed(fixture, event(terminal, terminal.startsWith('session.') ? undefined : 'own-turn'));
     await assertOwnMark(false, `${terminal} ends only Chief's own activity.`);
     assert.equal(fixture.streams.at(-1).writableEnded, false, 'Terminal work is consumed before HTTP EOF.');
-    if (terminal === 'turn.completed') await page.screenshot({ path: resolve(screenshotDirectory, 'chief-own-turn-ended.png') });
+    if (terminal === 'turn.completed') await evidence(page, 'chief-own-turn-ended.png');
     if (terminal.startsWith('session.')) await consumed(fixture, event('session.started', undefined, { sessionId: `replacement-${terminal}` }));
     await consumed(fixture, event('turn.started', 'new-valid-turn'));
     await assertOwnMark(true, 'A genuinely new turn may work after a terminal turn.');
