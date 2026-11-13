@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { createActivityFixture, evidence, staleSuffix, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
+import { createActivityFixture, elapse, evidence, settle, staleSuffix, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
 
 const fixture = await createActivityFixture({ chief: true });
 let browser;
@@ -39,6 +39,8 @@ try {
     headless: true,
   });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
+  // Browser time is the page's own clock, so the 15-second freshness limit passes without waiting for it.
+  await page.clock.install();
   page.setDefaultTimeout(10000);
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(origin => {
@@ -161,7 +163,7 @@ try {
     window.dispatchEvent(new Event('focus'));
   });
   await until(() => fixture.reads.list > beforeFocus, 'Wake requests a fresh organization summary');
-  await page.waitForTimeout(150);
+  await settle(page);
   await expectActivity(true, activeLabel);
   fixture.releaseList();
   await expectActivity(true, activeLabel);
@@ -172,7 +174,7 @@ try {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
     document.dispatchEvent(new Event('visibilitychange'));
   });
-  await page.waitForTimeout(15500);
+  await elapse(page, 15_500);
   const beforeWake = fixture.reads.list;
   await page.evaluate(() => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
@@ -186,7 +188,7 @@ try {
   await expectActivity(true, activeLabel);
   await page.evaluate(() => { delete document.visibilityState; delete document.hidden; });
   fixture.holdList();
-  await page.waitForTimeout(15500);
+  await elapse(page, 15_500);
   await expectActivity(false, activeLabel + staleSuffix);
   fixture.releaseList();
   await expectActivity(true, activeLabel);

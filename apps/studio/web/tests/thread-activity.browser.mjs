@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { activeLabel, createActivityFixture, evidence, staleSuffix, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
+import { activeLabel, createActivityFixture, elapse, evidence, settle as settleFrames, staleSuffix, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
 
 const fixture = await createActivityFixture();
 let browser;
@@ -23,10 +23,12 @@ try {
     headless: true,
   });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
+  // Browser time is the page's own clock, so the 15-second freshness limit passes without waiting for it.
+  await page.clock.install();
   page.setDefaultTimeout(10000);
   page.on('pageerror', error => errors.push(error.message));
   const surface = name => page.locator(`[data-thread-activity="${name}"]`);
-  const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const settle = () => settleFrames(page);
 
   async function expectActivity(animate, label) {
     // The status line is shown once, above the composer; Shared work does not repeat it.
@@ -183,7 +185,7 @@ try {
   await until(() => fixture.reads.detail > beforeReopen, 'Reopening the detail starts a fresh read');
   await page.getByText('Thread detail loaded', { exact: true }).first().waitFor();
   await expectActivity(true, activeLabel);
-  await page.waitForTimeout(150);
+  await settle();
   await expectActivity(true, activeLabel);
   fixture.release();
   await expectActivity(true, activeLabel);
@@ -202,7 +204,7 @@ try {
     window.dispatchEvent(new Event('focus'));
   });
   await until(() => fixture.reads.detail > beforeFocus, 'A wake starts a real App detail read at once');
-  await page.waitForTimeout(150);
+  await settle();
   await expectActivity(true, activeLabel);
   fixture.release();
   await expectActivity(true, activeLabel);
@@ -213,7 +215,7 @@ try {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
     document.dispatchEvent(new Event('visibilitychange'));
   });
-  await page.waitForTimeout(15500);
+  await elapse(page, 15_500);
   const beforeWake = fixture.reads.detail;
   await page.evaluate(() => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
@@ -232,7 +234,7 @@ try {
   console.log('PASS wake: a fresh observation keeps its mark across a wake; a long absence is out of date until the read answers.');
 
   fixture.hold();
-  await page.waitForTimeout(15500);
+  await elapse(page, 15_500);
   await expectActivity(false, activeLabel + staleSuffix);
   fixture.release();
   await expectActivity(true, activeLabel);

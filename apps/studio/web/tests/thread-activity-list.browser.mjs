@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { createActivityFixture, evidence, staleSuffix, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
+import { createActivityFixture, elapse, evidence, settle, staleSuffix, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
 
 const fixture = await createActivityFixture();
 let browser;
@@ -27,6 +27,8 @@ try {
     headless: true,
   });
   const page = await browser.newPage({ viewport: { width: 1440, height: 1100 } });
+  // Browser time is the page's own clock, so the 15-second freshness limit passes without waiting for it.
+  await page.clock.install();
   page.setDefaultTimeout(10000);
   page.on('pageerror', error => errors.push(error.message));
   const row = (name = title) => page.locator('.thread-list').getByRole('button', { name: new RegExp(`^${name}\\b`) });
@@ -217,7 +219,7 @@ try {
   fixture.holdList();
   await page.reload();
   await expectActivity(false, activeLabel + staleSuffix);
-  await page.waitForTimeout(150);
+  await settle(page);
   await expectActivity(false, activeLabel + staleSuffix);
   fixture.releaseList();
   await expectActivity(true, activeLabel);
@@ -236,7 +238,7 @@ try {
     window.dispatchEvent(new Event('focus'));
   });
   await until(() => fixture.reads.list > beforeFocus, 'A wake causes a real list request at once');
-  await page.waitForTimeout(150);
+  await settle(page);
   await expectActivity(true, activeLabel);
   fixture.releaseList();
   await expectActivity(true, activeLabel);
@@ -247,7 +249,7 @@ try {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
     document.dispatchEvent(new Event('visibilitychange'));
   });
-  await page.waitForTimeout(15500);
+  await elapse(page, 15_500);
   const beforeWake = fixture.reads.list;
   await page.evaluate(() => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
@@ -263,7 +265,7 @@ try {
   console.log('PASS wake: list rows keep fresh observations across a wake; a long absence is out of date until the poll answers.');
 
   fixture.holdList();
-  await page.waitForTimeout(15500);
+  await elapse(page, 15_500);
   await expectActivity(false, activeLabel + staleSuffix);
   fixture.releaseList();
   await expectActivity(true, activeLabel);
@@ -277,7 +279,7 @@ try {
   await expectActivity(true, activeLabel);
   const rejected = { ...accepted, version: accepted.version - 1 };
   fixture.setList([rejected]);
-  await page.waitForTimeout(15500);
+  await elapse(page, 15_500, '/api/v1/threads');
   await expectActivity(false, activeLabel + staleSuffix);
   await refresh(snapshot());
   await expectActivity(true, activeLabel);
@@ -414,7 +416,7 @@ try {
   await expectActivity(true, activeLabel, tailTitle);
   const beforeTailPoll = fixture.reads.list;
   await until(() => fixture.reads.list > beforeTailPoll, 'A successful unrelated poll returns only the first 500 summaries');
-  await page.waitForTimeout(15500);
+  await elapse(page, 15_500, '/api/v1/threads');
   await expectActivity(false, activeLabel + staleSuffix, tailTitle);
   await expectActivity(true, activeLabel, 'Paged thread 0');
   console.log('PASS retained, nonreturned tail expires despite repeated successful polls for unrelated rows.');
