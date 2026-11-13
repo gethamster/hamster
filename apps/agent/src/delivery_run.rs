@@ -45,9 +45,9 @@ const FIX_ROUNDS: u32 = 2;
 const PROCESS_RETRIES: u32 = 1;
 /// Times a session that left no usable report is asked to write it.
 const REPORT_RETRIES: u32 = 1;
-/// Times a steer the session took but System did not record is reported again.
-const RECORD_RETRIES: u32 = 2;
-const RECORD_RETRY_DELAY: Duration = Duration::from_secs(10);
+/// Times a steer the session took is replayed when what followed it failed.
+const REPLAY_RETRIES: u32 = 2;
+const REPLAY_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// A project with at most this many repositories has them all checked out unasked.
 const AUTO_CHECKOUT: usize = 3;
 const OUTPUT_TAIL: usize = 2000;
@@ -405,8 +405,9 @@ async fn places<E: Effects>(
 /// Gives the session a turn: a steer of the thread's session, or a new session when there
 /// is none or it cannot be steered (its process never established a native session).
 ///
-/// A steer the session took is never replaced: System not recording it is reported again
-/// under the same operation ID, because a new session would do the turn's work again.
+/// A steer the session took is never replaced, because a new session would do the turn's
+/// work again: any failure after the session took it is replayed under the same operation
+/// ID. A replacing start the new session took saves the new attempt before it returns.
 async fn turn<E: Effects>(
     effects: &E,
     input: &Input,
@@ -432,15 +433,15 @@ async fn turn<E: Effects>(
                     Ok(result) => break Some(result),
                     // After one `Applied`, the session has the turn whatever a replay says.
                     Err(error) if retries > 0 || error.is::<crate::coding::Applied>() => {
-                        if retries == RECORD_RETRIES || !error.is::<crate::coding::Applied>() {
+                        if retries == REPLAY_RETRIES || !error.is::<crate::coding::Applied>() {
                             // The session has the turn: the same call again waits on it.
                             progress.turns = number;
                             effects.save(progress)?;
                             return Err(error);
                         }
                         retries += 1;
-                        tracing::warn!(failure = %format!("{error:#}"), "The steered turn was not recorded; reporting it again");
-                        tokio::time::sleep(RECORD_RETRY_DELAY).await;
+                        tracing::warn!(failure = %format!("{error:#}"), "The session took the steered turn but what followed failed; replaying it");
+                        tokio::time::sleep(REPLAY_RETRY_DELAY).await;
                     }
                     Err(error) => {
                         tracing::warn!(failure = %format!("{error:#}"), "The coding session could not be steered; starting a new one");

@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import conversation
 import run
+import studio
 from account import AuditorCase
 
 
@@ -582,6 +583,63 @@ class MultiActorRunnerTests(unittest.TestCase):
                 self.assertIsNone(report["semanticReview"])
                 final = run.finalize(out, "approved", "Read the retained paired conversation", "unit reviewer")
                 self.assertEqual(final["status"], "FAIL" if bad_completion else "PENDING")
+
+
+class VocabularyReads:
+    """A founder connection whose successive `read vocabulary` results are the given term names."""
+
+    def __init__(self, *reads):
+        self.reads, self.paths = list(reads), []
+
+    def rpc(self, method, params):
+        self.paths.append(params["arguments"]["path"])
+        names = self.reads.pop(0) if len(self.reads) > 1 else self.reads[0]
+        return {"structuredContent": {"revision": "r", "terms": [{"preferred": name} for name in names]}}
+
+
+class SeedVocabularyWaitTests(unittest.TestCase):
+    def wait(self, remote, timeout=120):
+        now, sleeps = [0.0], []
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+        result = studio.wait_for_seed_vocabulary(remote, timeout=timeout, interval=2, clock=lambda: now[0], sleep=sleep)
+        return result, sleeps
+
+    def test_seed_terms_already_present_need_one_read_and_no_wait(self):
+        remote = VocabularyReads([*studio.SEED_TERMS, "Checkout"])
+        result, sleeps = self.wait(remote)
+        self.assertEqual({term["preferred"] for term in result["terms"]}, {*studio.SEED_TERMS, "Checkout"})
+        self.assertEqual((remote.paths, sleeps), (["vocabulary?limit=500"], []))
+
+    def test_seed_terms_that_appear_later_are_polled_until_all_five_exist(self):
+        remote = VocabularyReads([], ["Brief", "Spec"], sorted(studio.SEED_TERMS))
+        result, sleeps = self.wait(remote)
+        self.assertTrue(studio.SEED_TERMS <= {term["preferred"] for term in result["terms"]})
+        self.assertEqual((len(remote.paths), sleeps), (3, [2, 2]))
+
+    def test_bound_reached_stops_with_an_eval_error_after_the_last_read(self):
+        remote = VocabularyReads(["Brief", "Spec", "Plan", "Task"])
+        with self.assertRaisesRegex(studio.EvalError, "did not seed the project's vocabulary within 10 seconds"):
+            self.wait(remote, timeout=10)
+        self.assertEqual(len(remote.paths), 6)
+
+    def test_unseeded_project_is_an_infrastructure_attempt_without_a_report_or_client(self):
+        def prepare(origin, state_dir, output_dir):
+            studio.wait_for_seed_vocabulary(VocabularyReads([]), timeout=0, sleep=lambda seconds: None)
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory) / "PERM-01"
+            with patch.object(run.sys, "argv", ["run.py", "PERM-01", "--origin", "https://unit.test",
+                                                   "--state-dir", directory, "--output-dir", str(output_dir),
+                                                   "--serving-revision", "unit-serving-revision"]), \
+                    patch.object(run.subprocess, "check_output", return_value="unit-checkout-revision\n"), \
+                    patch.object(run.importlib, "import_module", return_value=SimpleNamespace(prepare=prepare)), \
+                    patch.object(run, "converse", side_effect=AssertionError("No client calls")), \
+                    patch.dict(run.os.environ):
+                with self.assertRaises(studio.EvalError):
+                    run.main()
+            self.assertEqual(list(output_dir.iterdir()), [])
+
 
 
 if __name__ == "__main__":

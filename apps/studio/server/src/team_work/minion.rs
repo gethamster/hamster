@@ -355,8 +355,8 @@ pub(crate) async fn record_coding(
     // Delayed observations cannot renew an older turn or resurrect a finished one.
     // Still record their operation identity below, even when this update is ignored.
     // `updated_at` moves with every report; `progressed_at` only when the turn, state,
-    // generation or output size changed. A report without a size, from an agent that
-    // predates it, counts as progress, as every report did then.
+    // generation or output size changed. A report without a size counts as progress;
+    // today that is every Cursor report and any report from an older agent.
     sqlx::query(&format!("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id,output_bytes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(thread_id,attempt_id) DO UPDATE SET native_session_id=COALESCE(team_coding_attempts.native_session_id,excluded.native_session_id),turn=excluded.turn,state=excluded.state,generation=excluded.generation,exit_code=excluded.exit_code,cancelled=excluded.cancelled,output_bytes=excluded.output_bytes,updated_at=now(),progressed_at=CASE WHEN excluded.output_bytes IS NULL OR (excluded.turn,excluded.state,excluded.generation,excluded.output_bytes) IS DISTINCT FROM (team_coding_attempts.turn,team_coding_attempts.state,team_coding_attempts.generation,team_coding_attempts.output_bytes) THEN now() ELSE team_coding_attempts.progressed_at END WHERE excluded.turn>=team_coding_attempts.turn AND NOT (excluded.turn=team_coding_attempts.turn AND team_coding_attempts.state IN ('idle','failed','cancelled','interrupted') AND excluded.state IN {})", super::recovery::WRITING))
         .bind(binding.thread).bind(attempt).bind(harness).bind(session).bind(turn).bind(state)
         .bind(binding.generation).bind(exit).bind(cancelled).bind(binding.actor).bind(output).execute(&mut **tx).await?;

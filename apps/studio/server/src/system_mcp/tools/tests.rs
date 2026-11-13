@@ -2018,6 +2018,97 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
     );
 }
 
+fn refusal_recovery(call: &Call, error: AppError) -> String {
+    outcome(call, Err(error))["structuredContent"]["error"]["recovery"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// A refused knowledge publication names who can edit, since asking Chief cannot help (Chief
+/// publishes as the person); forbidden calls elsewhere keep their own recoveries. An archived
+/// project refuses edit to everyone with the same `Forbidden`, so the recovery limits who can
+/// to an active project and says nobody changes an archived one.
+#[test]
+fn a_forbidden_knowledge_publication_names_who_can_edit() {
+    let publish = call(
+        Verb::Create,
+        "knowledge/rules/guest-checkout.md?key=k-1",
+        Some("---\ntype: note\n---\nGuests may check out."),
+    );
+    let knowledge = refusal_recovery(&publish, AppError::Forbidden);
+    assert!(
+        knowledge.contains("Editor")
+            && knowledge.contains("Content steward")
+            && knowledge.contains("active project")
+            && knowledge.contains("archived"),
+        "{knowledge}"
+    );
+    let general = refusal_recovery(
+        &call(Verb::Create, "discovery?key=ask-1", Some("Hi")),
+        AppError::Forbidden,
+    );
+    assert_ne!(knowledge, general);
+    for other in [
+        call(Verb::Read, &format!("knowledge/{D}"), None),
+        call(Verb::Message, &format!("threads/{T}?key=s-1"), Some("Go")),
+    ] {
+        assert_eq!(refusal_recovery(&other, AppError::Forbidden), general);
+    }
+    let decide = call(
+        Verb::Update,
+        &format!("knowledge/{D}/decision?key=d-1&revision={Q}"),
+        Some("accept"),
+    );
+    let approval = refusal_recovery(&decide, AppError::Forbidden);
+    assert!(
+        approval.contains("approve") && approval != knowledge,
+        "{approval}"
+    );
+}
+
+/// An ask refused because Chief's workspace has never started did not reach it, unlike an ask
+/// whose delivery is uncertain; both keep the key, so a later retry is delivered at most once.
+#[test]
+fn an_ask_to_a_never_started_workspace_is_told_apart_from_an_uncertain_send() {
+    let never_started = || AppError::Unavailable(crate::team_work::workspace::REQUESTED.into());
+    let uncertain = || {
+        AppError::Unavailable(
+            "The agent session could not be restored; retry with the same operation ID.".into(),
+        )
+    };
+    for (ask, label) in [
+        (
+            call(Verb::Create, "discovery?key=ask-1", Some("Hi")),
+            "create discovery",
+        ),
+        (
+            call(
+                Verb::Message,
+                &format!("discovery/{I}?key=f-1"),
+                Some("More"),
+            ),
+            "message discovery/<invocationId>",
+        ),
+    ] {
+        let not_sent = refusal_recovery(&ask, never_started());
+        let maybe_sent = refusal_recovery(&ask, uncertain());
+        assert_ne!(not_sent, maybe_sent);
+        for recovery in [&not_sent, &maybe_sent] {
+            assert!(
+                recovery.contains(&format!("{label} again with the same key and body")),
+                "{recovery}"
+            );
+        }
+    }
+    // The never-started text is for asks alone: another keyed change keeps its own.
+    let steer = call(Verb::Message, &format!("threads/{T}?key=s-1"), Some("Go"));
+    assert_eq!(
+        refusal_recovery(&steer, never_started()),
+        refusal_recovery(&steer, uncertain())
+    );
+}
+
 /// A member's agent moves a Source change by path alone: each step names the change, a key
 /// and the exact head, and a refusal says what the member's own Git permissions need.
 #[test]

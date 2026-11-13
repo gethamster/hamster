@@ -1902,20 +1902,20 @@ async fn a_steered_turn_system_did_not_record_is_reported_again_not_replaced() {
 
 #[tokio::test(start_paused = true)]
 async fn a_steered_turn_that_stays_unrecorded_is_waited_on_and_never_given_again() {
-    let fake = steered(RECORD_RETRIES + 1);
+    let fake = steered(REPLAY_RETRIES + 1);
     let follow_up = input("round-2", Some("Also cover the back button."));
     let error = run(&fake, &follow_up, LONG).await.unwrap_err();
     assert!(error.is::<crate::coding::Applied>(), "{error:#}");
     assert_eq!(fake.count("start:"), 0, "{:?}", fake.calls());
     assert_eq!(
         fake.count("steer:round-2:turn:1:"),
-        RECORD_RETRIES as usize + 1
+        REPLAY_RETRIES as usize + 1
     );
     assert_eq!(fake.load().turns, 1, "the turn the session took is saved");
     // The same call again waits on that turn instead of giving it again.
     let result = run(&fake, &follow_up, LONG).await.unwrap();
     assert_eq!(result["state"], "completed", "{result}");
-    assert_eq!(fake.count("steer:"), RECORD_RETRIES as usize + 1);
+    assert_eq!(fake.count("steer:"), REPLAY_RETRIES as usize + 1);
     assert_eq!(fake.count("inspect"), 1);
     assert_eq!(fake.count("start:"), 0);
 }
