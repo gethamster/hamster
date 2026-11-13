@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
 """Build, verify and launch System's credential-free native release package."""
+import signal
+import sys
+
+# A launch records a stop request (SIGTERM) from here on, before the other imports:
+# see StopRequest. Only the interpreter's own start is earlier, and a request that
+# arrives then is still lost.
+_EARLY_STOP = []
+if __name__ == "__main__" and sys.argv[1:2] == ["launch"]:
+    signal.signal(signal.SIGTERM, lambda _number, _frame: _EARLY_STOP.append(True))
+
 import argparse
 import contextlib
 import fcntl
@@ -13,7 +23,6 @@ import shutil
 import stat
 import struct
 import subprocess
-import sys
 import tarfile
 import tempfile
 
@@ -25,6 +34,7 @@ SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "LICENSE")
 QUALIFICATION_SOURCE_FILES = frozenset({"evals/fixtures/synthetic_oauth_provider.py"})
 HASH = re.compile(r"^[0-9a-f]{64}$")
 IDENTITY_PREFIX = "shared/identity/"
+SEAL_SUFFIX = ".seal"
 
 
 def require(condition, message):
@@ -50,6 +60,72 @@ def digest(path):
                 hasher.update(chunk)
         _DIGESTS[key] = hasher.hexdigest()
     return _DIGESTS[key]
+
+
+def unwritable(status):
+    """A file or directory this process can never have changed: root owns it, this
+    process is not root, and neither its group nor others may write it."""
+    return status.st_uid == 0 and os.geteuid() != 0 and not status.st_mode & 0o022
+
+
+def read_only(path):
+    return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
+
+
+def adopt_seal(root, mounted_read_only=True):
+    """Takes the hashes of a sealed package from its manifest instead of reading it again.
+
+    An image build seals the package it installs: it writes the SHA-256 of
+    `manifest.json` to `<package>.seal` beside the package directory. The launcher
+    accepts the seal when it names this manifest, root owns the seal, the package
+    directory, the manifest and every listed file and directory, no group or other
+    user may write them, the launcher is not root, and the package is on a file
+    system mounted read-only (a container with a read-only root). The agent then
+    cannot have changed the package, and the image is pulled by its digest, so the
+    launcher does not read the files again. Reading the 150 MB took most of the start
+    on an instance with a tenth of a CPU, while the service was away.
+
+    This does not find a file that root or a damaged disk changed after the build;
+    the full read did. Every other check runs unchanged, files the manifest does not
+    list are still read and refused, and the private application snapshot in the
+    state directory is always read. A package with no seal, with a seal for another
+    manifest, on a writable file system, or with any part this process could have
+    written is read in full, as before. `mounted_read_only=False` is for the image
+    build, which checks its own seal before the image is ever mounted read-only.
+    """
+    try:
+        seal = root.with_name(root.name + SEAL_SUFFIX)
+        manifest = root / "manifest.json"
+        for path in (seal, manifest):
+            status = path.lstat()
+            if not stat.S_ISREG(status.st_mode) or not unwritable(status):
+                return False
+        if seal.lstat().st_size > 128 or not unwritable(root.lstat()):
+            return False
+        if mounted_read_only and not read_only(root):
+            return False
+        if seal.read_text().strip() != digest(manifest):
+            return False
+        files = read_json(manifest)["files"]
+        require(isinstance(files, dict) and 1 <= len(files) <= 4096, "Invalid package inventory")
+        require("manifest.json" not in files, "A manifest cannot list itself")
+        trusted = {}
+        directories = set()
+        for name, sha in files.items():
+            require(isinstance(sha, str) and HASH.fullmatch(sha), "Invalid package hash")
+            path = safe_path(root, name)
+            status = path.lstat()
+            if not stat.S_ISREG(status.st_mode) or not unwritable(status):
+                return False
+            directories.update(parent for parent in path.parents if root in parent.parents)
+            trusted[(str(path), status.st_ino, status.st_size, status.st_mtime_ns)] = sha
+        if not all(unwritable(directory.lstat()) for directory in directories):
+            return False
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return False
+    for key, sha in trusted.items():
+        _DIGESTS.setdefault(key, sha)
+    return True
 
 
 def json_object(pairs):
@@ -630,9 +706,34 @@ def validate_owner_routes(manifest, env):
             "Owning application revision disagrees with package")
 
 
+class StopRequest:
+    """A stop request (SIGTERM) that arrives while the launcher works.
+
+    The launcher is the first process of its container, and Linux gives that process
+    no default action for SIGTERM: without a handler the request is lost and the
+    platform waits its whole stop timeout before it kills the container. The launcher
+    records the request and exits at the next step boundary, never inside the
+    installation of the application snapshot, which must not be left half written.
+    """
+
+    def __init__(self):
+        self.requested = bool(_EARLY_STOP)
+        signal.signal(signal.SIGTERM, self._record)
+
+    def _record(self, _number, _frame):
+        self.requested = True
+
+    def exit_if_requested(self):
+        if self.requested:
+            sys.exit(128 + signal.SIGTERM)
+
+
 def launch(args):
+    stop = StopRequest()
     root = pathlib.Path(args.package).absolute()
+    adopt_seal(root)
     manifest = verify(root, args.manifest_sha256, sandbox_executable=False)
+    stop.exit_if_requested()
     require(manifest["platform"]["os"] == platform.system()
             and manifest["platform"]["architecture"] == platform.machine(), "Package platform does not match this host")
     env = os.environ.copy()
@@ -653,6 +754,7 @@ def launch(args):
     state = pathlib.Path(env.get("SYSTEM_AGENT_STATE_DIR", ""))
     validate_private_path(state, root)
     app = runtime_snapshot(root, state, manifest)
+    stop.exit_if_requested()
     for key, value in {"ADAM_FROZEN_ARTIFACTS": "1", "ADAM_APP_ROOT": str(app)}.items():
         require(key not in env or env[key] == value, "Frozen runtime configuration disagrees: " + key)
         env[key] = value
@@ -664,6 +766,7 @@ def launch(args):
     tail = args.arguments[1:] if args.arguments[:1] == ["--"] else args.arguments
     require(not any(arg in ("--app-root", "--cwd", "--dev", "--development") or arg.startswith(("--app-root=", "--cwd=")) for arg in tail),
             "Launcher owns frozen application root and production deployment identity")
+    stop.exit_if_requested()
     exec_native(root, app, tail, env)
 
 
