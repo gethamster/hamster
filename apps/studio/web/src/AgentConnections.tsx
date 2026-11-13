@@ -19,8 +19,8 @@ import {
   type AgentAccess, type AgentConnection, type AgentWebhook as AgentWebhookData, type AgentConnectionsData, type AgentProvider,
 } from './agent-connections';
 import { singleFlight } from './single-flight.mjs';
-import { isAccessRefusal, userMessage } from "./api-errors.mjs";
-import { toast } from "./components/ui/sonner";
+import { failedReadOutcome, userMessage } from "./api-errors.mjs";
+import { toast } from './components/ui/sonner';
 
 const providers: { value: AgentProvider; label: string; glyph: ReactNode }[] = [
   { value: 'claude', label: 'Claude', glyph: <ClaudeGlyph size={16} /> }, { value: 'openai', label: 'OpenAI', glyph: <OpenAIGlyph size={16} /> },
@@ -44,13 +44,16 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   // The further projects chosen for a new token, and for the row whose projects are open.
   const [alsoNew, setAlsoNew] = useState<string[]>([]);
   const [alsoRow, setAlsoRow] = useState<string[]>([]);
-  const [access, setAccess] = useState<AgentAccess | null>(null);
+  // The new token, with the server address it goes with: a refused reload drops the list, never a token shown once.
+  const [access, setAccess] = useState<(AgentAccess & { mcpUrl: string }) | null>(null);
   // One expanded row task at a time, across all rows.
   const [open, setOpen] = useState<{ id: string; mode: RowMode; webhook?: AgentWebhookData | null } | null>(null);
   const [busy, setBusy] = useState(false);
-  // Why no list is loaded: the first load failed (Try again), or a poll was refused and the list was dropped (no retry can pass).
+  // Why no list is loaded: the first load failed (Try again), or a read was refused and the list was dropped (no retry can pass; kept until a good load).
   const [loadError, setLoadError] = useState('');
   const [refusal, setRefusal] = useState('');
+  // Why a form's own submission failed (Create token, rename, Save projects), shown where main showed it.
+  const [formError, setFormError] = useState('');
   const listLoaded = useRef(false);
   const [copied, setCopied] = useState(false);
   const [tokenShown, setTokenShown] = useState(false);
@@ -76,10 +79,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       try {
         await refresh(controller.signal);
       } catch (failure) {
-        if (controller.signal.aborted) return;
-        // Any other poll failure leaves the last good list on screen; loadError shows only while no list is loaded.
-        if (isAccessRefusal(failure) && listLoaded.current) { listLoaded.current = false; setData(null); setRefusal(userMessage(failure)); }
-        else setLoadError(userMessage(failure));
+        if (!controller.signal.aborted) listFailed(failure, false);
       }
     });
     void load();
@@ -87,12 +87,13 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     return () => { mounted.current = false; controller.abort(); window.clearInterval(timer); };
   }, []);
 
-  async function act(operation: () => Promise<void>) {
+  /** Runs one change at a time. Its failure toasts, or goes to `fail` when the change is a form's own submission. */
+  async function act(operation: () => Promise<void>, fail?: (message: string) => void) {
     if (mutating.current) return;
     mutating.current = true; ++loadGeneration.current;
-    setBusy(true);
+    setBusy(true); setFormError('');
     try { await operation(); }
-    catch (failure) { if (mounted.current) toast.error(userMessage(failure), { id: 'agents:action' }); }
+    catch (failure) { if (!fail) toast.error(userMessage(failure), { id: 'agents:action' }); else if (mounted.current) fail(userMessage(failure)); }
     finally { mutating.current = false; if (mounted.current) setBusy(false); }
   }
   async function refresh(signal?: AbortSignal) {
@@ -108,28 +109,48 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     setAccess(null); setCopied(false); setTokenShown(false);
     const next = await operation();
     if (!mounted.current) return;
-    setAccess(next); setOpen(null); setAdding(true);
-    await refresh();
+    setAccess({ ...next, mcpUrl: data?.mcpUrl ?? '' }); setOpen(null); setAdding(true);
+    await reload();
+  }
+  // A read the person started: Try again, or the reload after their own change. After a change the list is on screen and
+  // already shows the change, so a failure only warns that the list may be out of date.
+  async function reload() {
+    try { await refresh(); } catch (failure) { listFailed(failure, true); }
+  }
+  function listFailed(failure: unknown, started: boolean) {
+    if (!mounted.current) return;
+    const message = userMessage(failure);
+    const outcome = failedReadOutcome(failure, { shown: listLoaded.current, started });
+    if (outcome === 'refused') { listLoaded.current = false; setData(null); setRefusal(message); }
+    else if (outcome === 'in-place') setLoadError(message);
+    else if (outcome === 'toast') toast.warning(message, { id: 'agents:reload' });
+  }
+  function show(changed: AgentConnection) {
+    setData(current => current && { ...current, connections: current.connections.map(item => item.id === changed.id ? changed : item) });
   }
 
   function closeSetup() {
-    setAdding(false); setAccess(null); setCopied(false); setTokenShown(false); setOpen(null); setProvider('other'); setLabel(''); setAlsoNew([]);
+    setAdding(false); setAccess(null); setCopied(false); setTokenShown(false); setOpen(null); setFormError(''); setProvider('other'); setLabel(''); setAlsoNew([]);
   }
   function saveRename(connection: AgentConnection) {
     if (!renaming || mutating.current) return;
     const next = renaming.label.trim();
     if (!next || next === connection.label) { setRenaming(null); return; }
-    void act(async () => { await renameAgentConnection(connection.id, next); if (mounted.current) setRenaming(null); await refresh(); });
+    void act(async () => { await renameAgentConnection(connection.id, next); if (mounted.current) { setRenaming(null); show({ ...connection, label: next }); } await reload(); }, setFormError);
   }
   function toggle(connection: AgentConnection, mode: RowMode) {
-    setAccess(null); setRenaming(null);
+    setAccess(null); setRenaming(null); setFormError('');
     if (open?.id === connection.id && open.mode === mode) { webhooks.current.delete(connection.id); setOpen(null); return; }
     if (mode === 'projects') setAlsoRow(connection.alsoProjects.map(item => item.id));
     if (mode !== 'webhook') { setOpen({ id: connection.id, mode }); return; }
     // Open at full height with the saved webhook: no loading line and no growth after opening.
     const id = connection.id;
     prefetchWebhook(id).then(webhook => { if (mounted.current) setOpen(current => current?.id === id && current.mode === 'webhook' ? current : { id, mode, webhook }); })
-      .catch(failure => { webhooks.current.delete(id); if (mounted.current) toast.error(userMessage(failure), { id: 'agents:action' }); });
+      .catch(failure => {
+        webhooks.current.delete(id);
+        // The panel never opened, so even a refusal leaves the list and only toasts.
+        if (mounted.current) toast.error(userMessage(failure), { id: 'agents:action' });
+      });
   }
   function prefetchWebhook(id: string) {
     let pending = webhooks.current.get(id);
@@ -163,8 +184,9 @@ export function AgentConnections({ orgId }: { orgId: string }) {
           <Button size="sm" disabled={busy} onClick={() => void act(async () => {
             try { await setAgentConnectionProjects(connection.id, chosen); }
             catch (failure) { throw new Error(`Couldn't change the projects of ${connection.label}: ${userMessage(failure)}`); }
-            if (mounted.current) close(); await refresh();
-          })}>Save projects</Button>
+            if (mounted.current) { close(); show({ ...connection, alsoProjects: others.filter(item => chosen.includes(item.id)).map(({ id, name }) => ({ id, name })) }); }
+            await reload();
+          }, setFormError)}>Save projects</Button>
           <Button size="sm" variant="ghost" disabled={busy} onClick={close}>Cancel</Button>
         </div>
       </section>;
@@ -174,7 +196,8 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       confirmLabel="Revoke access" busy={busy} onCancel={close} onConfirm={() => void act(async () => {
         try { await revokeAgentAccess(connection.id); }
         catch (failure) { throw new Error(`Couldn't revoke ${connection.label}: ${userMessage(failure)}`); }
-        if (mounted.current) close(); await refresh();
+        if (mounted.current) { close(); show({ ...connection, status: 'revoked' }); }
+        await reload();
       })} />;
     return <section aria-label="Replace token" className="grid gap-3 text-sm" onKeyDown={onKeyDown}>
       <h3 className="font-medium">Replace token</h3>
@@ -197,20 +220,37 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       <Pencil size={13} aria-hidden="true" className="shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:opacity-100" />
     </button>;
   }
+  const tokenBlock = access && <div role="group" aria-label="New access token" className="grid grid-cols-1 gap-3">
+    <SettingsRow label="Token" control={
+      <Button variant="outline" size="sm" className="max-w-full gap-2 font-mono" disabled={busy} aria-label={copied ? 'Token copied' : 'Copy token'} title={copied ? 'Copied' : 'Copy token'} onClick={() => void act(async () => {
+        try { await navigator.clipboard.writeText(access.token); if (mounted.current) setCopied(true); }
+        catch { if (mounted.current) setTokenShown(true); toast.error('Studio cannot copy the token. Select the token and copy it.', { id: 'agents:copy' }); }
+      })}><code className="min-w-0 truncate select-all">{tokenShown ? access.token : '•'.repeat(32)}</code>{copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</Button>} />
+    <p className="text-muted-foreground">Copy the token now. Studio shows the token only one time.</p>
+    <div className="grid gap-2">
+      <p>In your agent, add a remote MCP server. Use these values:</p>
+      <ul className="list-disc pl-5 text-muted-foreground">
+        <li>Address: <code className="font-mono">{access.mcpUrl}</code></li>
+        <li>Header: <code className="font-mono">Authorization: Bearer &lt;token&gt;</code></li>
+      </ul>
+      <p className="text-muted-foreground">The status is "Waiting for agent handshake" until the agent calls the server. An agent in the cloud cannot connect to a <code className="font-mono">localhost</code> address. Give the agent a public address for this instance.</p>
+    </div>
+    <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={closeSetup}>Done</Button>
+  </div>;
 
   return <section aria-label="Agent connections" className="grid grid-cols-1 gap-5" aria-busy={busy}>
-    <PanelContentHeader title={adding ? 'Connect agent' : 'Agents'} actions={<PanelAddAction label="Connect agent" open={adding} disabled={busy || !data?.mcpUrl || !projects.length} onToggle={() => { if (adding) closeSetup(); else { setAdding(true); setOpen(null); } }} />} />
+    <PanelContentHeader title={adding ? 'Connect agent' : 'Agents'} actions={<PanelAddAction label="Connect agent" open={adding} disabled={busy || !data?.mcpUrl || !projects.length} onToggle={() => { if (adding) closeSetup(); else { setAdding(true); setOpen(null); setFormError(''); } }} />} />
+    {formError && <p role="alert" className="text-sm text-destructive">{formError}</p>}
     {!data && (refusal || loadError) && <p role="alert" className="text-sm text-destructive">{refusal || loadError}</p>}
     {!data && !refusal && !loadError && <LoadingPulse label="Loading connections…" />}
-    {!data && !refusal && loadError && <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void act(async () => {
-      try { await refresh(); } catch (failure) { if (mounted.current) setLoadError(userMessage(failure)); }
-    })}>Try again</Button>}
+    {!data && !refusal && loadError && <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void act(reload)}>Try again</Button>}
+    {!data && tokenBlock}
     {data && <>
       {!data.mcpUrl ? <SettingsStatus label="Agent connections" description="Not configured" /> : <div className="grid grid-cols-1 gap-4 text-sm">
         <DividedList as="div" card><SettingsRow label="MCP server" control={
           <Button variant="outline" size="sm" className="max-w-full gap-2 font-mono" aria-label={copiedUrl ? 'MCP server copied' : 'Copy MCP server'} title={copiedUrl ? 'Copied' : 'Copy MCP server'} onClick={async () => {
             try { await navigator.clipboard.writeText(data.mcpUrl!); if (mounted.current) setCopiedUrl(true); }
-            catch { if (mounted.current) toast.error('Studio cannot copy the MCP server address. Select the address and copy it.', { id: 'agents:copy' }); }
+            catch { toast.error('Studio cannot copy the MCP server address. Select the address and copy it.', { id: 'agents:copy' }); }
           }}><code className="min-w-0 truncate">{data.mcpUrl}</code>{copiedUrl ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</Button>
         } /></DividedList>
         {adding && <div role="group" aria-label="Connect agent" className={formClass}>
@@ -221,25 +261,9 @@ export function AgentConnections({ orgId }: { orgId: string }) {
             <Choice label="Project" items={projects} value={project?.id ?? ''} disabled={busy || !projects.length} empty={!projects.length ? 'No authorized projects' : undefined} onValueChange={setProjectId} />
             {project && projects.length > 1 && <ProjectChecks projects={projects.filter(item => item.id !== project.id)} value={alsoNew.filter(id => id !== project.id)} disabled={busy} onChange={setAlsoNew} />}
             <p className="text-muted-foreground">The agent uses your permissions in each project you select. It works in the first project unless it names another.</p>
-            <Button className="justify-self-start" disabled={busy || !project || !label.trim()} onClick={() => { if (project) void act(() => saveAccess(() => createAgentAccess(project.id, alsoNew.filter(id => id !== project.id), provider, label.trim()))); }}>Create token</Button>
+            <Button className="justify-self-start" disabled={busy || !project || !label.trim()} onClick={() => { if (project) void act(() => saveAccess(() => createAgentAccess(project.id, alsoNew.filter(id => id !== project.id), provider, label.trim())), setFormError); }}>Create token</Button>
           </>)}
-          {access && <div role="group" aria-label="New access token" className="grid grid-cols-1 gap-3">
-            <SettingsRow label="Token" control={
-              <Button variant="outline" size="sm" className="max-w-full gap-2 font-mono" disabled={busy} aria-label={copied ? 'Token copied' : 'Copy token'} title={copied ? 'Copied' : 'Copy token'} onClick={() => void act(async () => {
-                try { await navigator.clipboard.writeText(access.token); if (mounted.current) setCopied(true); }
-                catch { if (mounted.current) { setTokenShown(true); toast.error('Studio cannot copy the token. Select the token and copy it.', { id: 'agents:copy' }); } }
-              })}><code className="min-w-0 truncate select-all">{tokenShown ? access.token : '•'.repeat(32)}</code>{copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</Button>} />
-            <p className="text-muted-foreground">Copy the token now. Studio shows the token only one time.</p>
-            <div className="grid gap-2">
-              <p>In your agent, add a remote MCP server. Use these values:</p>
-              <ul className="list-disc pl-5 text-muted-foreground">
-                <li>Address: <code className="font-mono">{data.mcpUrl}</code></li>
-                <li>Header: <code className="font-mono">Authorization: Bearer &lt;token&gt;</code></li>
-              </ul>
-              <p className="text-muted-foreground">The status is "Waiting for agent handshake" until the agent calls the server. An agent in the cloud cannot connect to a <code className="font-mono">localhost</code> address. Give the agent a public address for this instance.</p>
-            </div>
-            <Button variant="secondary" className="justify-self-start" disabled={busy} onClick={closeSetup}>Done</Button>
-          </div>}
+          {tokenBlock}
         </div>}
       </div>}
       {!adding && data.mcpUrl && !projects.length && <SettingsStatus label="No projects available" />}

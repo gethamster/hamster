@@ -1,11 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Plug } from "lucide-react";
 import { isTransientError, post, request } from "../api";
 import { DetailRow } from "../components/DetailRow";
 import { ConfirmInline } from "../components/ConfirmInline";
 import { DividedList } from "../components/DividedList";
 import { Button } from "../components/ui/button";
-import { isAccessRefusal, userMessage } from "../api-errors.mjs";
+import { failedReadOutcome, userMessage } from "../api-errors.mjs";
 import { toast } from "../components/ui/sonner";
 
 type Connection = { id: string; label: string; credentialOwnerId: string; state: string; verified: boolean; challengeUrl: string };
@@ -18,8 +18,13 @@ function owningChallenge(value: Connection): string | undefined {
 }
 export function ConnectionRequests({ conversationId, active, revision, onRevoked }: { conversationId?: string; active: boolean; revision: number; onRevoked: () => void }) {
   const [connections, setConnections] = useState<Connection[]>([]);
-  // Shown only while no connection is listed: a refused read drops the list, any other failure keeps it.
+  // Shown only while no connection is listed: a refused read drops the list, any other failure keeps it. A refusal stays until a good read.
   const [loadError, setLoadError] = useState("");
+  const [refusal, setRefusal] = useState("");
+  // The next read follows the person's revoke (onRevoked bumps the revision), so the person started it.
+  const revoked = useRef(false);
+  const shown = useRef(false);
+  useEffect(() => { shown.current = connections.length > 0; }, [connections]);
   const [busy, setBusy] = useState<string>();
   const [revoking, setRevoking] = useState<string | null>(null);
   useEffect(() => {
@@ -27,13 +32,17 @@ export function ConnectionRequests({ conversationId, active, revision, onRevoked
     const abort = new AbortController();
     const path = `/api/v1/conversations/${encodeURIComponent(conversationId)}/outbound-connections`;
     async function load() {
+      const followsRevoke = revoked.current;
       try {
         const value = await request<{ requests: Connection[] }>(path, { signal: abort.signal });
-        if (!abort.signal.aborted) { setConnections(value.requests.filter(item => owningChallenge(item))); setLoadError(""); }
+        if (!abort.signal.aborted) { revoked.current = false; setConnections(value.requests.filter(item => owningChallenge(item))); setLoadError(""); setRefusal(""); }
       } catch (cause) {
         if (abort.signal.aborted) return;
-        if (isAccessRefusal(cause)) { setConnections([]); setLoadError(userMessage(cause)); }
-        else if (!isTransientError(cause)) setLoadError(userMessage(cause));
+        revoked.current = false;
+        const outcome = failedReadOutcome(cause, { shown: shown.current, started: followsRevoke });
+        if (outcome === "refused") { setConnections([]); setRefusal(userMessage(cause)); }
+        else if (outcome === "toast") toast.warning(userMessage(cause), { id: "outbound:reload" });
+        else if (outcome === "in-place" && !isTransientError(cause)) setLoadError(userMessage(cause));
       }
     }
     void load();
@@ -49,16 +58,17 @@ export function ConnectionRequests({ conversationId, active, revision, onRevoked
       await post(`/api/v1/outbound-connections/${encodeURIComponent(connection.id)}/challenge`, { operationId, decision: "revoke" });
       setConnections(values => values.filter(value => value.id !== connection.id)); setRevoking(null);
       sessionStorage.removeItem(key);
+      revoked.current = true;
       onRevoked();
     } catch (cause) { toast.error(userMessage(cause), { id: "outbound:revoke" }); }
     finally { setBusy(undefined); }
   };
-  if (!connections.length && !loadError) return null;
+  if (!connections.length && !refusal && !loadError) return null;
   return <DividedList aria-label="Connection requests">
     {connections.map(connection => <DetailRow key={connection.id} icon={<Plug size={17} />} title={connection.label}
       actions={connection.verified ? <Button size="sm" disabled={!!busy} aria-expanded={revoking === connection.id} onClick={() => setRevoking(revoking === connection.id ? null : connection.id)}>Revoke</Button> : <Button size="sm" nativeButton={false} render={<a href={owningChallenge(connection)} target="_blank" rel="noopener noreferrer" />}>Connect {connection.label}</Button>}
       panel={connection.verified && revoking === connection.id && <ConfirmInline label={`Revoke ${connection.label}`} message={`Revoke ${connection.label}? You cannot undo this.`} confirmLabel="Revoke" busy={busy === connection.id}
         onConfirm={() => void revoke(connection)} onCancel={() => setRevoking(null)} />} />)}
-    {!connections.length && loadError && <li><p role="alert">{loadError}</p></li>}
+    {!connections.length && (refusal || loadError) && <li><p role="alert">{refusal || loadError}</p></li>}
   </DividedList>;
 }

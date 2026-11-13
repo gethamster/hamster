@@ -17,6 +17,7 @@ const request = {
 const query = new URLSearchParams(request).toString();
 const url = `${origin}/agent-consent#${new URLSearchParams({ request: query })}`;
 const errors = [];
+const toastWith = (page, text) => page.locator('li[data-sonner-toast]').filter({ hasText: text });
 const decisions = [];
 let mode = 'active';
 let rejectApproval = true;
@@ -80,7 +81,7 @@ try {
   await also.getByRole('checkbox', { name: 'Project A', exact: true }).check();
   if (process.env.AGENT_CONSENT_SCREENSHOT) await page.screenshot({ path: process.env.AGENT_CONSENT_SCREENSHOT });
   await page.getByRole('button', { name: 'Connect agent', exact: true }).click();
-  await page.locator('[data-sonner-toaster] [data-sonner-toast]').filter({ hasText: 'Your access changed. Reload this request.' }).waitFor();
+  await toastWith(page, 'Your access changed. Reload this request.').waitFor();
   assert.equal(await page.getByRole('alert').filter({ hasText: 'Your access changed. Reload this request.' }).count(), 0, 'A failed connect toasts and leaves no inline alert.');
   assert.equal(await picker.isEnabled(), true);
   await page.getByRole('button', { name: 'Connect agent', exact: true }).click();

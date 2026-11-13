@@ -5,6 +5,7 @@ const base = process.env.CONFIRMATION_PREVIEW || 'http://127.0.0.1:18764';
 assert.equal(new URL(base).hostname, '127.0.0.1');
 const browser = await chromium.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+const toastWith = (page, text) => page.locator('li[data-sonner-toast]').filter({ hasText: text });
 let actor = 'actor-a';
 let pending = true;
 let fail = false;
@@ -34,7 +35,7 @@ try {
   await page.screenshot({path: process.env.CONFIRMATION_SCREENSHOT || '/tmp/email-confirmation-desktop.png',fullPage:true});
   fail=true;
   await page.getByRole('button',{name:'Send to my agent'}).click();
-  await page.locator('[data-sonner-toaster] [data-sonner-toast]').filter({hasText:'Temporary fixture failure'}).waitFor();
+  await toastWith(page,'Temporary fixture failure').waitFor();
   assert.equal(await page.getByRole('alert').filter({hasText:'Temporary fixture failure'}).count(),0,'a failed send toasts and leaves no inline alert');
   await page.getByText(mail.subject,{exact:true}).waitFor();
   assert.equal(posts[0].csrf,'fixture-csrf');
@@ -54,7 +55,7 @@ try {
   await page.getByRole('button',{name:'Refresh',exact:true}).first().click();
   const loadFailure=page.getByRole('alert').filter({hasText:'Fixture list failure'});
   await loadFailure.waitFor();
-  assert.equal(await page.locator('[data-sonner-toaster] [data-sonner-toast]').filter({hasText:'Fixture list failure'}).count(),0,'a failed load stays in place, not in a toast');
+  assert.equal(await toastWith(page,'Fixture list failure').count(),0,'a failed load stays in place, not in a toast');
   failLoad=false;
   await loadFailure.getByRole('button',{name:'Refresh',exact:true}).click();
   await page.getByText('No email requests need confirmation.').waitFor();

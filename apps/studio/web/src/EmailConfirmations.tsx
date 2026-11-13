@@ -11,7 +11,7 @@ import { DividedList } from './components/DividedList';
 import { EmptyList } from './components/EmptyList';
 import { LoadingPulse } from './components/LoadingPulse';
 import { userMessage } from "./api-errors.mjs";
-import { toast } from "./components/ui/sonner";
+import { toast } from './components/ui/sonner';
 
 type Email = { id: string; digest: string; subject: string; targetTitle: string; sender: string; text: string; expiresAt: string };
 
@@ -40,7 +40,7 @@ export function EmailConfirmations() {
     try {
       await post(`/api/v1/email-confirmations/${encodeURIComponent(email.id)}`, { digest: email.digest, decision });
       if (current === generation.current) setEmails(items => items.filter(item => item.id !== email.id));
-    } catch (cause) { if (current === generation.current) toast.error(userMessage(cause), { id: 'email-confirmations:respond' }); }
+    } catch (cause) { toast.error(userMessage(cause), { id: 'email-confirmations:respond' }); }
     finally { if (current === generation.current) setBusy(null); }
   }
   return <div className="app-shell"><PageShell screenKey="email-confirmations"><PageContent spacing="responsive">

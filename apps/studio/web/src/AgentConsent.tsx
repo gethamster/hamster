@@ -9,7 +9,7 @@ import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { LoadingPulse } from './components/LoadingPulse';
 import { userMessage } from "./api-errors.mjs";
-import { toast } from "./components/ui/sonner";
+import { toast } from './components/ui/sonner';
 
 export type ConsentView = {
   client: {
@@ -56,8 +56,7 @@ export function AgentConsent() {
 
   async function decide(approve: boolean, projectId: string, alsoProjectIds: string[]) {
     if (busy || !view) return;
-    if (approve && !projectId) { setError('Choose a project.'); return; }
-    setBusy(true); setError('');
+    setBusy(true);
     try {
       const response = await fetch('/oauth/authorize', {
         method: 'POST', credentials: 'same-origin',
@@ -86,7 +85,7 @@ export function AgentConsent() {
       setView({ ...view, projects: [{ id: result.id, name }] });
       return result.id as string;
     } catch (failure) {
-      toast.error(userMessage(failure, 'Studio couldn’t create the project. Try again.'), { id: 'agent-consent:create-project' });
+      setError(userMessage(failure, 'Studio couldn’t create the project. Try again.'));
       return '';
     } finally { setBusy(false); }
   }
@@ -108,7 +107,7 @@ export function AgentConsent() {
 
 /** A loaded connection request: who is connecting, what it may do, the project it works in, and any further projects
  * of the same organization it may also work in. The loader sends the person's choice; the form holds only what they pick. `onCreateProject` resolves to the new project's id, or "" when
- * it failed. */
+ * it failed; `error` is why creating the project failed. */
 export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject }: {
   view: ConsentView; busy: boolean; error: string;
   onDecide: (approve: boolean, projectId: string, alsoProjectIds: string[]) => void;
