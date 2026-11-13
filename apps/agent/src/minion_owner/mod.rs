@@ -701,6 +701,12 @@ impl Owner {
                             || self.deletions.contains_key(key)
                             || (env["kind"] == "workspace"
                                 && self.workspace_steps.contains_key(key));
+                        // Studio reports the time of the person's last retry or message
+                        // while the environment is lost; an older Studio reports none.
+                        self.backoff.observe(
+                            &subject,
+                            env["resumeRequestedAt"].as_str().unwrap_or_default(),
+                        );
                         self.backoff.resume_if_changed(&subject, &state);
                         if !pending
                             && (self.backoff.parked(&subject, &state)
@@ -2809,7 +2815,7 @@ impl Owner {
             let (streak, delay) = self.backoff.lost(subject, Instant::now());
             if streak >= backoff::MAX_LOSSES {
                 self.backoff
-                    .park(subject, &format!("{}:{generation}", json!("lost")));
+                    .park_after_loss(subject, &format!("{}:{generation}", json!("lost")));
                 parked = true;
                 reason =
                     format!("restarts stopped after {streak} failed tries; last cause: {reason}")

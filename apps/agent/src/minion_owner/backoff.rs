@@ -22,7 +22,10 @@ pub(super) const MAX_LOSSES: u32 = 8;
 pub(super) struct Backoff {
     subjects: HashMap<String, (u32, Instant)>,
     /// Subjects whose failure retrying cannot fix, with the desired state they failed in.
-    parked: HashMap<String, String>,
+    /// The signal in force when the person last asked for a retry is in the key's value.
+    parked: HashMap<String, (String, String)>,
+    /// The latest `resumeRequestedAt` Studio reported per subject (see `observe`).
+    asked: HashMap<String, String>,
     /// Consecutive counted losses per subject. A successful attempt does not clear
     /// them, because a boot that is reported lost minutes later is a success of the
     /// attempt that started it; only a healthy answer from the agent does.
@@ -140,6 +143,7 @@ impl Backoff {
         Self {
             subjects: HashMap::new(),
             parked: HashMap::new(),
+            asked: HashMap::new(),
             losses: HashMap::new(),
             cap,
         }
@@ -166,22 +170,43 @@ impl Backoff {
     pub(super) fn parked(&self, subject: &str, state: &str) -> bool {
         self.parked
             .get(subject)
-            .is_some_and(|parked| parked == state)
+            .is_some_and(|(parked, _)| parked == state)
     }
 
-    /// Stops retrying the subject until its desired state changes.
+    /// Notes the retry request Studio reports for the subject: the time of the
+    /// person's last retry or message, or empty. An older Studio reports none.
+    pub(super) fn observe(&mut self, subject: &str, asked: &str) {
+        if self.asked.get(subject).is_none_or(|seen| seen != asked) {
+            self.asked.insert(subject.to_owned(), asked.to_owned());
+        }
+    }
+
+    /// Stops retrying the subject until its desired state changes or the person asks
+    /// again: a retry request newer than the one seen now resumes it.
     pub(super) fn park(&mut self, subject: &str, state: &str) {
-        self.subjects.remove(subject);
-        self.parked.insert(subject.to_owned(), state.to_owned());
+        let asked = self.asked.get(subject).cloned().unwrap_or_default();
+        self.park_asked(subject, state, asked);
     }
 
-    /// A desired state other than the one the subject was parked in starts it over:
-    /// it gets a full set of attempts again.
+    /// Parks after a loss, which clears Studio's retry request: the next one is new.
+    pub(super) fn park_after_loss(&mut self, subject: &str, state: &str) {
+        self.park_asked(subject, state, String::new());
+    }
+
+    fn park_asked(&mut self, subject: &str, state: &str, asked: String) {
+        self.subjects.remove(subject);
+        self.parked
+            .insert(subject.to_owned(), (state.to_owned(), asked));
+    }
+
+    /// A desired state other than the one the subject was parked in, or a new retry
+    /// request from the person, starts it over with a full set of attempts.
     pub(super) fn resume_if_changed(&mut self, subject: &str, state: &str) {
+        let asked = self.asked.get(subject).map_or("", String::as_str);
         if self
             .parked
             .get(subject)
-            .is_some_and(|parked| parked != state)
+            .is_some_and(|(parked, then)| parked != state || then != asked)
         {
             self.parked.remove(subject);
             self.losses.remove(subject);
@@ -427,6 +452,43 @@ mod tests {
         // A healthy answer ends the streak.
         backoff.recovered("t");
         assert_eq!(backoff.lost_with("t", now, 1.0).0, 1);
+    }
+
+    /// A person's retry or message reaches the owner as a new `resumeRequestedAt`.
+    #[test]
+    fn a_parked_subject_resumes_when_the_person_asks_again() {
+        let mut backoff = Backoff::default();
+        let now = Instant::now();
+        for _ in 0..MAX_LOSSES {
+            backoff.lost_with("t", now, 1.0);
+        }
+        // Studio cleared its request when it recorded the loss, so none is reported.
+        backoff.observe("t", "");
+        backoff.park_after_loss("t", "lost:4");
+        backoff.resume_if_changed("t", "lost:4");
+        assert!(backoff.parked("t", "lost:4"), "still parked, no request");
+        backoff.observe("t", "2026-11-14T01:00:00Z");
+        backoff.resume_if_changed("t", "lost:4");
+        assert!(!backoff.parked("t", "lost:4"), "the request resumes it");
+        assert_eq!(
+            backoff.lost_with("t", now, 1.0).0,
+            1,
+            "with a full set of tries"
+        );
+        // A park after failed attempts keeps the request that led to it: the same one
+        // does not resume it, a newer one does.
+        backoff.park("t", "requested:4");
+        backoff.observe("t", "2026-11-14T01:00:00Z");
+        backoff.resume_if_changed("t", "requested:4");
+        assert!(backoff.parked("t", "requested:4"));
+        backoff.observe("t", "2026-11-14T02:00:00Z");
+        backoff.resume_if_changed("t", "requested:4");
+        assert!(!backoff.parked("t", "requested:4"));
+        // An older Studio reports nothing, so only a state change resumes.
+        backoff.observe("old", "");
+        backoff.park("old", "lost:1");
+        backoff.resume_if_changed("old", "lost:1");
+        assert!(backoff.parked("old", "lost:1"));
     }
 
     #[test]

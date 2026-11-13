@@ -1341,9 +1341,11 @@ async fn repeated_counted_losses_delay_the_next_boot_and_then_park_the_thread() 
     assert!(h.owner.backoff.parked(THREAD, "\"lost\":3"));
     let reasons: Vec<_> = h.sent("lost").await;
     let last = reasons.last().unwrap()["reason"].as_str().unwrap();
-    assert!(
-        last.starts_with("restarts stopped after 8 failed tries"),
-        "{last}"
+    // Studio parses this exact wording (`stopped_restarting` in
+    // `apps/studio/server/src/team_work/minion.rs`, pinned there too).
+    assert_eq!(
+        last,
+        "restarts stopped after 8 failed tries; last cause: agent did not answer"
     );
     // An explicit change of state, such as a person's retry, starts it over.
     h.owner.backoff.resume_if_changed(THREAD, "\"requested\":3");
