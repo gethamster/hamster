@@ -525,8 +525,11 @@ async fn postgres_operator_replacement_yields_the_derived_connection() -> anyhow
     outcome
 }
 
-/// Two first calls of one organization at once: both see no row, one inserts the derived
-/// connection, the other's insert adds nothing and finds that row. One row, two successes.
+/// Two first calls of one organization at once. Through Studio's callbacks they serialize on
+/// the organization's authorization row, which `check_in_tx` locks before the connection is
+/// chosen. `ensure_platform` does not rely on that lock: when both transactions pass the
+/// existence check before either inserts, one inserts the derived connection and the other's
+/// insert adds nothing and finds that row. One row, two successes, no unique violation.
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_concurrent_first_calls_share_the_derived_connection() -> anyhow::Result<()> {
@@ -539,16 +542,27 @@ async fn postgres_concurrent_first_calls_share_the_derived_connection() -> anyho
         let actor = id(&session["user"], "id")?;
         let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
         let scope = super::super::smoke::conversation(&state, actor, org).await?;
-        // Hold back inserts (not reads) so both calls pass the existence check before either
-        // inserts.
+        // Hold back inserts (not reads) so both transactions pass the existence check before
+        // either inserts.
         let mut gate = pool.begin().await?;
         sqlx::query("LOCK TABLE model_connections IN SHARE ROW EXCLUSIVE MODE")
             .execute(&mut *gate)
             .await?;
         let calls: Vec<_> = (0..2)
             .map(|_| {
-                let (state, cfg, args) = (state.clone(), cfg.clone(), json!({"scope": scope}));
-                tokio::spawn(async move { execute(&state, &cfg, "budget.policy", &args).await })
+                let (pool, tenant, binding) = (
+                    pool.clone(),
+                    cfg.admission.tenant.clone(),
+                    cfg.binding.value(),
+                );
+                tokio::spawn(async move {
+                    let mut tx = pool.begin().await?;
+                    let added =
+                        connections::ensure_platform(&mut tx, &tenant, PROVIDER, Some(binding?), org)
+                            .await?;
+                    tx.commit().await?;
+                    Ok::<bool, AppError>(added)
+                })
             })
             .collect();
         let mut waiting = 0;
@@ -563,16 +577,29 @@ async fn postgres_concurrent_first_calls_share_the_derived_connection() -> anyho
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        assert_eq!(waiting, 2, "both first calls reach the insert");
+        assert_eq!(waiting, 2, "both transactions reach the insert");
         gate.commit().await?;
+        let mut added = Vec::new();
         for call in calls {
-            let policy = call.await?.map_err(|error| anyhow::anyhow!("{error:?}"))?;
-            assert_eq!(policy["connectionId"], json!(derived));
+            added.push(call.await?.map_err(|error| anyhow::anyhow!("{error:?}"))?);
         }
+        added.sort();
+        assert_eq!(added, [false, true], "one adds the row, the other finds it");
         assert_eq!(
             connection_rows(&pool, org).await?,
             vec![(derived, "active".to_owned(), true, 1, None)]
         );
+        // Both callers then use that connection.
+        let calls: Vec<_> = (0..2)
+            .map(|_| {
+                let (state, cfg, args) = (state.clone(), cfg.clone(), json!({"scope": scope}));
+                tokio::spawn(async move { execute(&state, &cfg, "budget.policy", &args).await })
+            })
+            .collect();
+        for call in calls {
+            let policy = call.await?.map_err(|error| anyhow::anyhow!("{error:?}"))?;
+            assert_eq!(policy["connectionId"], json!(derived));
+        }
         anyhow::Ok(())
     }
     .await;
