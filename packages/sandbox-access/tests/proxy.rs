@@ -114,6 +114,9 @@ pub(crate) struct ServerState {
     output_closed: Arc<AtomicBool>,
     input_frames: Arc<AtomicUsize>,
     pub(crate) header_hold: Arc<std::sync::Mutex<Option<HeaderHold>>>,
+    pub(crate) admin_calls: Arc<std::sync::Mutex<Vec<String>>>,
+    pub(crate) retain_sandbox_on_delete: Arc<AtomicBool>,
+    pub(crate) sandbox_list_delay: Arc<std::sync::Mutex<Option<Duration>>>,
     initial_policy: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
     authorities: Arc<std::sync::Mutex<Vec<(String, Value)>>>,
     pub(crate) members: Arc<
@@ -133,6 +136,14 @@ pub(crate) struct ServerState {
         >,
     >,
     pub(crate) sandboxes: Arc<tokio::sync::Mutex<std::collections::HashMap<String, Vec<Sandbox>>>>,
+    pub(crate) sandbox_pages: Arc<
+        tokio::sync::Mutex<
+            std::collections::HashMap<
+                String,
+                system_sandbox_access::proto::openshell::v1::ListSandboxesResponse,
+            >,
+        >,
+    >,
     pub(crate) workspaces: Arc<
         tokio::sync::Mutex<
             std::collections::HashMap<
@@ -301,12 +312,16 @@ pub(crate) async fn fixture() -> Fixture {
         calls: Arc::new(AtomicUsize::new(0)),
         jwk: serde_json::from_value(jwk).expect("test fixture succeeds"),
         sandboxes: Default::default(),
+        sandbox_pages: Default::default(),
         workspaces: Default::default(),
         templates: Default::default(),
         input_closed: Arc::new(AtomicBool::new(false)),
         output_closed: Arc::new(AtomicBool::new(false)),
         input_frames: Arc::new(AtomicUsize::new(0)),
         header_hold: Default::default(),
+        admin_calls: Default::default(),
+        retain_sandbox_on_delete: Default::default(),
+        sandbox_list_delay: Default::default(),
         initial_policy: Default::default(),
         authorities: Default::default(),
         members: Default::default(),
@@ -691,6 +706,13 @@ async fn upstream(
         .expect("signed scoped identity")
         .claims
     };
+    if admin {
+        state
+            .admin_calls
+            .lock()
+            .expect("fixture admin calls")
+            .push(method.clone());
+    }
     if !admin {
         state
             .authorities
@@ -961,6 +983,19 @@ async fn upstream(
             }
             "ListSandboxes" => {
                 let request = v::ListSandboxesRequest::decode(&body[5..]).expect("list sandboxes");
+                let delay = *state.sandbox_list_delay.lock().expect("sandbox list delay");
+                if let Some(delay) = delay {
+                    tokio::time::sleep(delay).await;
+                }
+                let page = state
+                    .sandbox_pages
+                    .lock()
+                    .await
+                    .get(&request.page_token)
+                    .cloned();
+                if let Some(page) = page {
+                    return grpc(page.encode_to_vec(), 0);
+                }
                 let sandboxes = state
                     .sandboxes
                     .lock()
@@ -1007,11 +1042,12 @@ async fn upstream(
             "DeleteSandbox" => {
                 let request = v::DeleteSandboxRequest::decode(&body[5..]).expect("delete sandbox");
                 assert!(request.allow_missing);
-                if let Some(sandboxes) = state
-                    .sandboxes
-                    .lock()
-                    .await
-                    .get_mut(&selected_workspace(request.workspace_scope))
+                if !state.retain_sandbox_on_delete.load(Ordering::SeqCst)
+                    && let Some(sandboxes) = state
+                        .sandboxes
+                        .lock()
+                        .await
+                        .get_mut(&selected_workspace(request.workspace_scope))
                 {
                     sandboxes.retain(|sandbox| {
                         sandbox.metadata.as_ref().expect("metadata").name != request.name
@@ -1274,22 +1310,17 @@ async fn upstream(
             }
             "CreateProvider" | "UpdateProvider" => {
                 let (provider, workspace) = if method == "CreateProvider" {
-                    let request = v::CreateProviderRequest::decode(&body[5..])
-                        .expect("provider create");
+                    let request =
+                        v::CreateProviderRequest::decode(&body[5..]).expect("provider create");
                     (request.provider, request.workspace_scope)
                 } else {
-                    let request = v::UpdateProviderRequest::decode(&body[5..])
-                        .expect("provider update");
+                    let request =
+                        v::UpdateProviderRequest::decode(&body[5..]).expect("provider update");
                     (request.provider, request.workspace_scope)
                 };
                 let provider = provider.expect("provider");
                 let name = provider.metadata.clone().expect("provider name").name;
-                let key = format!(
-                    "{}/{}/{}",
-                    gateway.0,
-                    selected_workspace(workspace),
-                    name
-                );
+                let key = format!("{}/{}/{}", gateway.0, selected_workspace(workspace), name);
                 {
                     let mut providers = state.providers.lock().await;
                     // A provider is created once per gateway and workspace,

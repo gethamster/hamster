@@ -129,6 +129,9 @@ async fn call_tool(state: &AppState, grant: &Grant, name: &str, input: &Value) -
         return run_tool(state, grant, name, input).await;
     };
     let call = match tools::route(verb, input) {
+        Ok(tools::Resolved::Section(text)) => {
+            return tools::for_era(tools::ontology_text(text), true);
+        }
         Ok(tools::Resolved::Ontology) => {
             return match crate::system_mcp::tests::root_for_eval(state, grant).await {
                 Ok(result) => result,

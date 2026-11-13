@@ -184,21 +184,9 @@ async fn connection_era_handshake_names_system_and_its_tools() -> anyhow::Result
     let names: Vec<_> = listed.iter().map(|tool| tool["name"].clone()).collect();
     assert_eq!(
         names,
-        [
-            "create",
-            "read",
-            "update",
-            "delete",
-            "search",
-            "message",
-            "submit_feedback"
-        ]
+        ["create", "read", "update", "search", "message"]
     );
-    assert_eq!(
-        listed[6],
-        serde_json::to_value(feedback::definition())?,
-        "every field of submit_feedback passes through"
-    );
+    assert_eq!(listed.len(), 5, "submit_feedback is create feedback/tools now, unlisted");
     for (listed, expected) in listed.iter().zip(tools::definitions()) {
         // The SDK passes every field through: name, title, description, schema and hints.
         for field in [
@@ -558,7 +546,7 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
             assert!(!text.contains("Settings > Team > Invite"), "{read}");
             assert!(!text.contains(&account_origin), "{read}");
         }
-        for verb in ["create", "update", "delete", "search", "message"] {
+        for verb in ["create", "update", "search", "message"] {
             let refused = call_as(
                 state.clone(),
                 grant.clone(),
@@ -610,8 +598,8 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
                 state.clone(),
                 grant.clone(),
                 None,
-                "delete",
-                json!({"path":"invitations/33333333-3333-4333-8333-333333333333"}),
+                "update",
+                json!({"path":"invitations/33333333-3333-4333-8333-333333333333/revocation"}),
             )
             .await?;
             let error = &revoke["result"]["structuredContent"]["error"];
@@ -848,8 +836,8 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     for (verb, arguments, hosted_refusal) in [
         ("read", json!({"path":"members"}), false),
         (
-            "delete",
-            json!({"path":"grants/33333333-3333-4333-8333-333333333333"}),
+            "update",
+            json!({"path":"grants/33333333-3333-4333-8333-333333333333/removal"}),
             false,
         ),
         (
@@ -858,8 +846,8 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
             hosted,
         ),
         (
-            "delete",
-            json!({"path":"invitations/33333333-3333-4333-8333-333333333333"}),
+            "update",
+            json!({"path":"invitations/33333333-3333-4333-8333-333333333333/revocation"}),
             hosted,
         ),
     ] {
@@ -1273,15 +1261,15 @@ async fn projects_and_people(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(refused(&self_grant), "forbidden", "{self_grant}");
     let by_reader = call(
         &reader,
-        "delete",
-        json!({"path": format!("grants/{grant_id}")}),
+        "update",
+        json!({"path": format!("grants/{grant_id}/removal")}),
     )
     .await?;
     assert_eq!(refused(&by_reader), "forbidden", "{by_reader}");
     let removed = call(
         &admin,
-        "delete",
-        json!({"path": format!("grants/{grant_id}")}),
+        "update",
+        json!({"path": format!("grants/{grant_id}/removal")}),
     )
     .await?;
     assert_eq!(removed["structuredContent"]["removed"], true, "{removed}");
@@ -1294,8 +1282,8 @@ async fn projects_and_people(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     let gone = call(
         &admin,
-        "delete",
-        json!({"path": format!("grants/{grant_id}")}),
+        "update",
+        json!({"path": format!("grants/{grant_id}/removal")}),
     )
     .await?;
     assert_eq!(refused(&gone), "not_found", "{gone}");
@@ -1308,8 +1296,8 @@ async fn projects_and_people(pool: sqlx::PgPool) -> anyhow::Result<()> {
             json!({"path":"invitations?subject=existing-account","body":"Teammate"}),
         ),
         (
-            "delete",
-            json!({"path": format!("invitations/{invitation}")}),
+            "update",
+            json!({"path": format!("invitations/{invitation}/revocation")}),
         ),
     ] {
         let by_reader = call(&reader, verb, arguments.clone()).await?;
@@ -1338,13 +1326,27 @@ async fn tools_call_teaches_the_ontology_without_studio() -> anyhow::Result<()> 
     )
     .await?;
     let error = &cancel["result"]["structuredContent"]["error"];
-    assert_eq!(error["allow"], json!(["delete"]), "{cancel}");
+    assert_eq!(error["allow"], json!(["update"]), "{cancel}");
+    assert!(
+        error["recovery"]
+            .as_str()
+            .unwrap()
+            .contains("discovery/<invocationId>/cancellation"),
+        "{cancel}"
+    );
+
+    let deleted = call_tool(
+        "delete",
+        json!({"path":"discovery/11111111-1111-4111-8111-111111111111"}),
+    )
+    .await?;
+    assert!(deleted["error"].is_object() || deleted["result"]["isError"] == true, "{deleted}");
 
     let update = call_tool("update", json!({"path":"threads/x","body":"stop"})).await?;
     assert_eq!(update["result"]["isError"], true, "{update}");
     let error = &update["result"]["structuredContent"]["error"];
     assert_eq!(error["code"], "method_not_allowed");
-    assert_eq!(error["allow"], json!(["read", "delete", "message"]));
+    assert_eq!(error["allow"], json!(["read", "message"]));
     assert!(
         error["ontology"]
             .as_str()
@@ -1980,11 +1982,11 @@ async fn crud_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
         structured(&context)["applicableDecisions"].is_array(),
         "{context}"
     );
-    // Cancelling an ask is a delete; it runs chief.cancel under the grant.
+    // Cancelling an ask is an update to its cancellation; it runs chief.cancel under the grant.
     let cancel = call(
         &owner,
-        "delete",
-        json!({"path":format!("discovery/{invocation}")}),
+        "update",
+        json!({"path":format!("discovery/{invocation}/cancellation")}),
     )
     .await?;
     let code = cancel["structuredContent"]["error"]["code"].as_str();

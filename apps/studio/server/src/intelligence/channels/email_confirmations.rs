@@ -311,15 +311,32 @@ pub(super) async fn consume(tx: &mut PgConnection, input: &Inbound, event: Uuid)
     Ok(())
 }
 
+/// An inbox event of the conversation carries the actor's confirmation through a binding
+/// whose epoch is still live. Only Studio's confirmed admission path can stamp an inbox
+/// event with this proof. Arguments are SQL expressions: `connection` a uuid, `actor` and
+/// `conversation` text. Recovery applies this predicate before its batch limit.
+pub(in crate::intelligence) fn confirmed(
+    connection: &str,
+    actor: &str,
+    conversation: &str,
+) -> String {
+    format!(
+        "EXISTS(SELECT 1 FROM intelligence_events i JOIN intelligence_channel_bindings b ON b.id::text=i.payload->>'confirmedBindingId' AND b.org_id=i.org_id AND b.connection_id=i.connection_id AND b.resource_id=i.resource_id AND b.actor_id::text=i.payload->>'confirmedActorId' AND b.provider='email' AND b.external_member_id=i.payload->>'externalMemberId' AND b.revoked_at IS NULL AND b.email_confirmation_epoch::text=i.payload->>'confirmedBindingEpoch' WHERE i.connection_id={connection} AND i.direction='inbox' AND i.kind='channel.message' AND i.producer='system-agent:channel:email' AND i.payload->>'confirmedActorId'={actor} AND i.payload->>'conversationId'={conversation})"
+    )
+}
+
 pub(super) async fn require_context(
     state: &AppState,
     connection: Uuid,
     conversation: Uuid,
     actor: Uuid,
 ) -> AppResult<()> {
-    // Only Studio's confirmed admission path can stamp an inbox event with this proof.
-    let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_events e JOIN intelligence_channel_bindings b ON b.id::text=e.payload->>'confirmedBindingId' AND b.org_id=e.org_id AND b.connection_id=e.connection_id AND b.resource_id=e.resource_id AND b.actor_id::text=e.payload->>'confirmedActorId' AND b.provider='email' AND b.external_member_id=e.payload->>'externalMemberId' AND b.revoked_at IS NULL AND b.email_confirmation_epoch::text=e.payload->>'confirmedBindingEpoch' WHERE e.connection_id=$1 AND e.direction='inbox' AND e.kind='channel.message' AND e.producer='system-agent:channel:email' AND e.payload->>'confirmedActorId'=$2 AND e.payload->>'conversationId'=$3)")
-        .bind(connection).bind(actor.to_string()).bind(conversation.to_string()).fetch_one(&state.pool).await?;
+    let valid: bool = sqlx::query_scalar(&format!("SELECT {}", confirmed("$1", "$2", "$3")))
+        .bind(connection)
+        .bind(actor.to_string())
+        .bind(conversation.to_string())
+        .fetch_one(&state.pool)
+        .await?;
     if !valid {
         return Err(AppError::Forbidden);
     }

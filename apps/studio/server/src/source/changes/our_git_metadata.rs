@@ -234,35 +234,45 @@ fn api_base(
         return Err(invalid("remote config"));
     }
     let mut base = remote.clone();
-    // The binding keeps its canonical URL. The override changes only the transport
-    // to the installation's authenticated service for that same canonical base,
-    // which the private service serves from its own root.
-    if let Some(internal) = internal {
-        let canonical = canonical
-            .and_then(crate::source::our_git::parse_installation_base)
-            .filter(origin)
-            .ok_or_else(|| invalid("api config"))?;
+    let canonical = canonical
+        .map(|value| {
+            crate::source::our_git::parse_installation_base(value)
+                .filter(origin)
+                .ok_or_else(|| invalid("api config"))
+        })
+        .transpose()?;
+    if internal.is_some() && canonical.is_none() {
+        return Err(invalid("api config"));
+    }
+    if let Some(canonical) = canonical {
         // Bindings recorded before the installation moved Our Git under its path keep the
         // root form; the installation still serves Git there, but not the API.
         let root_form =
             remote.origin() == canonical.origin() && remote.path() == format!("/{expected}");
         if root_form || canonical.join(&expected).ok().as_ref() == Some(&remote) {
-            let internal = url::Url::parse(internal).map_err(|_| invalid("api config"))?;
-            let loopback = internal.host_str().is_some_and(|host| {
-                host == "localhost"
-                    || host
-                        .parse::<std::net::IpAddr>()
-                        .is_ok_and(|ip| ip.is_loopback())
-            });
-            if !origin(&internal)
-                || !internal.path().ends_with('/')
-                || internal.scheme() == "http" && !loopback
-            {
-                return Err(invalid("api config"));
-            }
-            base = internal
+            base = canonical
                 .join(&expected)
                 .map_err(|_| invalid("api config"))?;
+            // The private transport is optional; public metadata still uses the
+            // installation's current path when the binding predates that path.
+            if let Some(internal) = internal {
+                let internal = url::Url::parse(internal).map_err(|_| invalid("api config"))?;
+                let loopback = internal.host_str().is_some_and(|host| {
+                    host == "localhost"
+                        || host
+                            .parse::<std::net::IpAddr>()
+                            .is_ok_and(|ip| ip.is_loopback())
+                });
+                if !origin(&internal)
+                    || !internal.path().ends_with('/')
+                    || internal.scheme() == "http" && !loopback
+                {
+                    return Err(invalid("api config"));
+                }
+                base = internal
+                    .join(&expected)
+                    .map_err(|_| invalid("api config"))?;
+            }
         }
     }
     let path = base

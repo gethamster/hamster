@@ -74,7 +74,7 @@ async fn view(state: &AppState, grant: &Grant) -> AppResult<Value> {
     Ok(json!({ "webhook": webhook }))
 }
 
-/// `read`, `update` and `delete webhook`: the same webhook as Settings > Agents, set by the
+/// `read`, `update` and `update webhook/removal`: the same webhook as Settings > Agents, set by the
 /// connection's own agent. The grant is the connection, so the agent can change only its own.
 pub async fn execute(
     state: &AppState,

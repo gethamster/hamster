@@ -16,11 +16,15 @@ use crate::{
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 mod seal;
+/// Sealing and digests, for tests that store messages as earlier Studio releases did.
+#[cfg(test)]
+pub(crate) use seal::{
+    DIGEST_VERSION, VERSION as KEY_VERSION, digest, legacy_digest, seal as seal_body,
+};
 
 /// The event a member's connection subscribes to for messages.
 pub const EVENT: &str = "message.updated";
@@ -442,7 +446,6 @@ async fn deliver(conn: &mut PgConnection, grant: &Grant, draft: Draft<'_>) -> Ap
         )));
     }
     let content = draft.content();
-    let digest = seal::digest(content.as_bytes())?;
     let existing: Option<(Uuid, String, i64)> = sqlx::query_as(
         "SELECT id,digest,digest_version FROM team_messages WHERE project_id=$1 AND sender_id=$2 AND operation_id=$3",
     )
@@ -452,23 +455,11 @@ async fn deliver(conn: &mut PgConnection, grant: &Grant, draft: Draft<'_>) -> Ap
     .fetch_optional(&mut *conn)
     .await?;
     if let Some((id, stored, version)) = existing {
-        let matches = match version {
-            0 => stored == digest || stored == hex::encode(Sha256::digest(content.as_bytes())),
-            1 => stored == digest,
-            _ => false,
-        };
-        if !matches {
+        if !seal::digest_matches(&stored, version, content.as_bytes())? {
             return Err(AppError::Conflict(
                 "This key already sent a different message. Use a new key for a new message."
                     .into(),
             ));
-        }
-        if version == 0 {
-            sqlx::query("UPDATE team_messages SET digest=$2,digest_version=1 WHERE id=$1")
-                .bind(id)
-                .bind(&digest)
-                .execute(&mut *conn)
-                .await?;
         }
         return receipt(conn, grant, id, &draft.recipients, true).await;
     }
@@ -495,9 +486,10 @@ async fn deliver(conn: &mut PgConnection, grant: &Grant, draft: Draft<'_>) -> Ap
     // Only the sealed body is stored; `body` stays NULL.
     let id = Uuid::new_v4();
     let sealed = seal::seal(id, draft.body)?;
-    sqlx::query("INSERT INTO team_messages(id,org_id,project_id,sender_id,reply_to,body_sealed,key_version,operation_id,digest,digest_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,1)")
+    let digest = seal::digest(content.as_bytes())?;
+    sqlx::query("INSERT INTO team_messages(id,org_id,project_id,sender_id,reply_to,body_sealed,key_version,operation_id,digest,digest_version) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
         .bind(id).bind(grant.org_id).bind(draft.project_id).bind(grant.actor_id).bind(draft.reply_to)
-        .bind(&sealed).bind(seal::VERSION).bind(draft.operation_id).bind(&digest)
+        .bind(&sealed).bind(seal::VERSION).bind(draft.operation_id).bind(&digest).bind(seal::DIGEST_VERSION)
         .execute(&mut *conn).await?;
     sqlx::query(
         "INSERT INTO team_message_recipients(message_id,recipient_id) SELECT $1,unnest($2::uuid[])",

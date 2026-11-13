@@ -15,6 +15,11 @@ use uuid::Uuid;
 pub const VERSION: i64 = 1;
 const SEAL_CONTEXT: &[u8] = b"studio team-messages seal v1";
 const DIGEST_CONTEXT: &[u8] = b"studio team-messages digest v1";
+/// The digest scheme new messages store in `digest_version`: the keyed digest alone.
+/// Version 0 marks receipts stored before versioning, keyed or unkeyed SHA256; replay never
+/// rewrites them, so a row's version always names the scheme that wrote its digest. A new
+/// scheme (another context or key) takes the next version.
+pub const DIGEST_VERSION: i64 = 1;
 
 /// The Studio service secret every deployment already holds (`STUDIO_HARNESS_SERVICE_SECRET`).
 fn secret() -> AppResult<String> {
@@ -57,10 +62,36 @@ pub fn open(version: i64, id: Uuid, sealed: &[u8]) -> AppResult<String> {
 
 /// A keyed digest of a draft's content, so a stored digest does not confirm a guessed message.
 pub fn digest(content: &[u8]) -> AppResult<String> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(&derive(&secret()?, DIGEST_CONTEXT))
+    Ok(digest_with(&secret()?, content))
+}
+
+/// The unkeyed SHA256 digest messages stored before digests were keyed.
+pub fn legacy_digest(content: &[u8]) -> String {
+    hex::encode(<Sha256 as sha2::Digest>::digest(content))
+}
+
+/// Whether `stored`, written under digest scheme `version`, is the digest of `content`.
+pub fn digest_matches(stored: &str, version: i64, content: &[u8]) -> AppResult<bool> {
+    matches_with(&secret()?, stored, version, content)
+}
+
+fn digest_with(secret: &str, content: &[u8]) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(&derive(secret, DIGEST_CONTEXT))
         .expect("HMAC takes a key of any length");
     mac.update(content);
-    Ok(hex::encode(mac.finalize().into_bytes()))
+    hex::encode(mac.finalize().into_bytes())
+}
+
+fn matches_with(secret: &str, stored: &str, version: i64, content: &[u8]) -> AppResult<bool> {
+    match version {
+        // v0 SHA256 receipts exist only on rows that still hold a plain body. The release that
+        // removes plain bodies (migration 0139's contract step) deletes those rows, or rewrites
+        // their digest to the keyed one at DIGEST_VERSION in the server (SQL has no secret);
+        // then this fallback and `legacy_digest` go.
+        0 => Ok(stored == digest_with(secret, content) || stored == legacy_digest(content)),
+        DIGEST_VERSION => Ok(stored == digest_with(secret, content)),
+        _ => Err(anyhow!("message digest version {version} is unknown").into()),
+    }
 }
 
 fn seal_with(secret: &str, id: Uuid, body: &str) -> AppResult<Vec<u8>> {
@@ -124,5 +155,19 @@ mod tests {
             seal_with(SECRET, id, "Please look at threads/x.").unwrap(),
             "each seal has its own nonce"
         );
+    }
+
+    #[test]
+    fn only_version_zero_accepts_the_unkeyed_digest() {
+        let (keyed, unkeyed) = (digest_with(SECRET, b"x"), legacy_digest(b"x"));
+        assert!(matches_with(SECRET, &keyed, 0, b"x").unwrap());
+        assert!(matches_with(SECRET, &unkeyed, 0, b"x").unwrap());
+        assert!(matches_with(SECRET, &keyed, DIGEST_VERSION, b"x").unwrap());
+        assert!(!matches_with(SECRET, &unkeyed, DIGEST_VERSION, b"x").unwrap());
+        assert!(!matches_with(SECRET, &keyed, DIGEST_VERSION, b"y").unwrap());
+        assert!(matches!(
+            matches_with(SECRET, &unkeyed, DIGEST_VERSION + 1, b"x"),
+            Err(AppError::Internal(_))
+        ));
     }
 }

@@ -16,7 +16,44 @@ pub const CHANGES_SUBMIT: &str = "changes.submit";
 pub const CHANGES_APPROVE: &str = "changes.approve";
 pub const CHANGES_REJECT: &str = "changes.reject";
 
-pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 5] = [
+pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 11] = [
+    // `delete` is no longer a listed tool: ending a thing is an update to its end state.
+    (
+        Verb::Delete,
+        &[Seg::Lit("threads"), THREAD],
+        None,
+        "update with path threads/<threadId>/cancellation?key=<key>",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("discovery"), INVOCATION],
+        None,
+        "update with path discovery/<invocationId>/cancellation",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("memory"), FACT],
+        None,
+        "update with path memory/<factId>/removal?key=<key>&version=<n>",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("invitations"), INVITATION],
+        None,
+        "update with path invitations/<invitationId>/revocation",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("grants"), ACCESS_GRANT],
+        None,
+        "update with path grants/<grantId>/removal",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("webhook")],
+        None,
+        "update with path webhook/removal",
+    ),
     (
         Verb::Create,
         &[Seg::Lit("threads"), THREAD, Seg::Lit("messages")],
@@ -45,7 +82,7 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 5] = [
         Verb::Update,
         &[Seg::Lit("discovery"), INVOCATION],
         Some("state"),
-        "delete with path discovery/<invocationId> to cancel the ask",
+        "update with path discovery/<invocationId>/cancellation to cancel the ask",
     ),
 ];
 
@@ -122,7 +159,8 @@ pub(super) enum Empty {
 /// One verb on one path: the Studio operation it runs and how its arguments are built.
 pub(super) struct Route {
     pub(super) verb: Verb,
-    /// Starts with the entity: `discovery`, `threads`, `knowledge`, `memory`, `help` or `webhook`.
+    /// Starts with the entity, a noun. A step on an existing thing is a noun under it
+    /// (`changes/<id>/approval`), never a new verb or tool.
     pub(super) path: &'static [Seg],
     pub(super) operation: &'static str,
     /// The argument `?key=` sets; required when present.
@@ -206,7 +244,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 80] = [
+pub(super) static ROUTES: [Route; 81] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -217,9 +255,9 @@ pub(super) static ROUTES: [Route; 80] = [
         ..base(&[Seg::Lit("invitations")], people::INVITE)
     },
     Route {
-        verb: Verb::Delete,
+        verb: Verb::Update,
         ..base(
-            &[Seg::Lit("invitations"), INVITATION],
+            &[Seg::Lit("invitations"), INVITATION, Seg::Lit("revocation")],
             people::REVOKE_INVITATION,
         )
     },
@@ -236,8 +274,11 @@ pub(super) static ROUTES: [Route; 80] = [
         ..base(&[Seg::Lit("grants")], people::GRANT)
     },
     Route {
-        verb: Verb::Delete,
-        ..base(&[Seg::Lit("grants"), ACCESS_GRANT], people::REMOVE_GRANT)
+        verb: Verb::Update,
+        ..base(
+            &[Seg::Lit("grants"), ACCESS_GRANT, Seg::Lit("removal")],
+            people::REMOVE_GRANT,
+        )
     },
     base(&[Seg::Lit("features"), DOCUMENT], "collaboration.feature"),
     base(&[Seg::Lit("threads")], "threads.list"),
@@ -300,9 +341,12 @@ pub(super) static ROUTES: [Route; 80] = [
     },
     // Ending a thread's work: it takes no more messages and its owner retires the environment.
     Route {
-        verb: Verb::Delete,
+        verb: Verb::Update,
         key: Some("operationId"),
-        ..base(&[Seg::Lit("threads"), THREAD], "team.stop")
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("cancellation")],
+            "team.stop",
+        )
     },
     Route {
         verb: Verb::Create,
@@ -323,6 +367,18 @@ pub(super) static ROUTES: [Route; 80] = [
                 },
             ],
             "chief.start",
+        )
+    },
+    // A report about these tools for the people who run this installation. It needs no key:
+    // the same report from the same person within a day is recorded once.
+    Route {
+        verb: Verb::Create,
+        body: Body::Required("body"),
+        query: &[Query::Text("kind", "kind"), Query::Text("tool", "tool")],
+        requires: Some("kind"),
+        ..base(
+            &[Seg::Lit("feedback"), Seg::Lit("tools")],
+            crate::system_mcp::feedback::TOOLS_OPERATION,
         )
     },
     Route {
@@ -377,8 +433,11 @@ pub(super) static ROUTES: [Route; 80] = [
         )
     },
     Route {
-        verb: Verb::Delete,
-        ..base(&[Seg::Lit("discovery"), INVOCATION], "chief.cancel")
+        verb: Verb::Update,
+        ..base(
+            &[Seg::Lit("discovery"), INVOCATION, Seg::Lit("cancellation")],
+            "chief.cancel",
+        )
     },
     Route {
         verb: Verb::Search,
@@ -606,8 +665,8 @@ pub(super) static ROUTES: [Route; 80] = [
         ..base(&[Seg::Lit("webhook")], "webhook.save")
     },
     Route {
-        verb: Verb::Delete,
-        ..base(&[Seg::Lit("webhook")], "webhook.remove")
+        verb: Verb::Update,
+        ..base(&[Seg::Lit("webhook"), Seg::Lit("removal")], "webhook.remove")
     },
     // The project's vocabulary: its own names for its concepts (ADR 0012). Read-only here.
     Route {
@@ -655,11 +714,14 @@ pub(super) static ROUTES: [Route; 80] = [
         ..base(&[Seg::Lit("memory"), FACT], "memory.remember")
     },
     Route {
-        verb: Verb::Delete,
+        verb: Verb::Update,
         key: Some("operationId"),
         query: &[VERSION],
         requires: Some("version"),
-        ..base(&[Seg::Lit("memory"), FACT], "memory.forget")
+        ..base(
+            &[Seg::Lit("memory"), FACT, Seg::Lit("removal")],
+            "memory.forget",
+        )
     },
     // Direct messages between members, word for word: no agent turn and no thread.
     Route {
@@ -1009,6 +1071,47 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
                 &[Verb::Read],
                 section("How to call"),
             ))
+        };
+    }
+    if segments[0] == "ontology" {
+        let recovery = r#"Read path "/" for the list of sections, then read ontology/<section>."#;
+        if verb != Verb::Read {
+            return Err(misrouted(
+                "method_not_allowed",
+                405,
+                &format!(
+                    "{} {path} is not allowed; the ontology takes read.",
+                    verb.name()
+                ),
+                recovery,
+                &[Verb::Read],
+                section("How to call"),
+            ));
+        }
+        return match segments[1..] {
+            [] => Ok(Resolved::Section(ONTOLOGY)),
+            [name] => entity_section(name).map(Resolved::Section).ok_or_else(|| {
+                let names: Vec<&str> = section_names().collect();
+                misrouted(
+                    "not_found",
+                    404,
+                    &format!(
+                        "The ontology has no section {name}. Sections: {}.",
+                        names.join(", ")
+                    ),
+                    recovery,
+                    &[Verb::Read],
+                    section("How to call"),
+                )
+            }),
+            _ => Err(misrouted(
+                "not_found",
+                404,
+                &format!("No path {path} exists."),
+                recovery,
+                &[Verb::Read],
+                section("How to call"),
+            )),
         };
     }
     // The query decodes like the path: `%XX` escapes only, so `+` stays a plus.
