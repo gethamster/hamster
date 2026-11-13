@@ -62,7 +62,7 @@ impl Verb {
                 r#"Read one item or list a collection in Supabuild by path: delivery threads, outstanding decisions and questions, Discovery asks, published knowledge, the team's vocabulary, your own private memory, members, messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a Supabuild link where the item has one."#
             }
             Verb::Create => {
-                "Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, start a thread Signals suggested, create a project (source/project), invite a person (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback with this project (feedback, with the report as body), report a problem with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
+                "Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, start a thread Signals suggested, create a project (source/project), invite a person (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback with this project (feedback, with the report as body), report a problem with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
             }
             Verb::Update => concat!(
                 "Change something that exists in Supabuild by path, with the change as body: answer a delivery thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close an incident (incidents/<incidentId>/closure), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, invitations/<invitationId>/revocation, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, providers/subscription), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
@@ -768,6 +768,26 @@ fn invalid(message: &str, recovery: &str, ontology: &str) -> Value {
 
 const KEY_RECOVERY: &str = "Add ?key= with a stable ID you make up for this one change: 1 to 128 letters, digits, ., :, _ or - (for example ?key=steer-checkout-1). Retry an uncertain result with the same key and body; a new key is a new change.";
 
+/// The next step when a person may not change the project's knowledge: publishing needs their
+/// own edit permission, also when Chief publishes for them (`knowledge_files` `publish`). An
+/// archived project refuses edit to everyone (`authz` `permissions`), and the refusal does not
+/// say which case it is, so both are named.
+pub(super) const KNOWLEDGE_EDIT_RECOVERY: &str = "The person cannot change this project's knowledge. In an active project an Editor or a Content steward can; nobody can change an archived project's knowledge. Asking Chief does not help: Chief changes knowledge as the person. Tell the person; nothing changed.";
+
+/// A capture refused before Chief, as the card and the model see it: the person cannot edit
+/// this project's knowledge, so no proposal could be published.
+pub(super) fn knowledge_edit_refused() -> Value {
+    result(
+        error(
+            "forbidden",
+            403,
+            "You can't change this project's knowledge, so nothing was captured.",
+            KNOWLEDGE_EDIT_RECOVERY,
+        ),
+        true,
+    )
+}
+
 /// A call `tools/call` runs: the route, and the Studio operation's arguments built from the
 /// path, query and body.
 pub struct Call {
@@ -934,6 +954,16 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("unavailable" | "internal", Retry::Read) => {
             "Nothing changed. Retry this read shortly.".into()
         }
+        // Chief's workspace has never started (`team_work::workspace::REQUESTED`), so the ask
+        // did not reach it; repeating the call now cannot help.
+        ("unavailable", Retry::Key)
+            if route.operation == "chief.start"
+                && message == crate::team_work::workspace::REQUESTED =>
+        {
+            format!(
+                "The ask did not reach Chief's workspace, which has not started yet. Tell the person, and do not repeat the call now. Later, call {label} again with the same key and body: it is delivered at most once."
+            )
+        }
         ("unavailable" | "internal", Retry::Key) if route.operation == "chief.start" => format!(
             "The ask may not have reached Chief. Call {label} again with the same key and body: it is delivered at most once. A new key starts a separate ask."
         ),
@@ -951,6 +981,9 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("forbidden", _) if route.entity() == "grants" => "The member cannot grant or remove this role on this resource: that needs Manage access and the right to delegate each of the role's actions there, as in Settings > Access. Tell the person who can; nothing changed.".into(),
         ("not_found", _) if ["members", "invitations", "grants"].contains(&route.entity()) => "Check the ID with read members. Only this organization's members, roles, groups, grants and pending invitations are visible.".into(),
         ("forbidden", _) if route.operation == route::DECIDE_OPERATION => "Approval was refused under the person's own permissions. Check read decisions and name the missing action and project. If approve is missing, read teammates?grantors=approve and offer to message a returned person for the returned role. Send nothing without the person's yes. Role changes apply at once; no reconnect is needed. Nothing changed.".into(),
+        ("forbidden", _) if route.entity() == "knowledge" && route.verb == Verb::Create => {
+            KNOWLEDGE_EDIT_RECOVERY.into()
+        }
         ("forbidden", _) if route.operation == route::CHANGES_APPROVE => "Approval was refused under the person's own Git permissions. Read access.approve and project state. Request a project role with teammates?grantors=git_merge only when Our Git lacks Merge Git on this project and has no separate repository access project, after the person's yes. Reviewer does not grant Merge Git; Content steward is broader and its other actions must be explained before confirmation. If the repository belongs to another access project, or the right is still missing after a project grant, do not ask again: this route does not apply. An administrator of that access project must change access in Settings > Access. A GitHub pull request instead requires organization administration. Nothing changed.".into(),
         ("forbidden", _) if route.entity() == "changes" => "The member's own Git permissions do not allow this: reading needs Read Git, submitting or rejecting Write Git, approving Merge Git on the project and the repository (organization admin for a GitHub pull request). Tell the person who can grant it; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "source" => "Only an organization admin may change the project's source or repository choices. Read source for the current setup status and githubNextStep; nothing changed.".into(),

@@ -2988,10 +2988,9 @@ async fn unasked(
 }
 
 /// A coding session outlives the turn that started it, and the runtime refuses its own
-/// suspension while one runs. While it runs the runtime checkpoints its code at least
-/// once a minute, so the backstop leaves a thread up while its generation changed its
-/// code within the hold, past a preview hold's ceiling too. An old change, or one of an
-/// earlier generation, holds nothing.
+/// suspension while one runs. A checkpoint of changed code within the hold leaves the
+/// thread up for the backstop, past a preview hold's ceiling too. An old change, or one
+/// of an earlier generation, holds nothing.
 async fn coding_session(
     state: &AppState,
     pool: &PgPool,
