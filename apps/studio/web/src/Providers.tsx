@@ -11,11 +11,12 @@ import { ConfirmInline } from './components/ConfirmInline';
 import { DividedList } from './components/DividedList';
 import { SettingsRow, SettingsSection, SettingsStatus } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
-import { Field, formClass } from './admin/AdminControls';
+import { Field, formClass, reloadWarning } from './admin/AdminControls';
 import { cancelProviderSignIn, changeProvider, connectProvider, loadProviders, providerSignInStatus, startProviderSignIn, submitProviderSignInCode, type LibraryProvider, type ProviderConnection, type ProviderScope, type ProviderSignIn } from './provider-connections';
 import { singleFlight } from './single-flight.mjs';
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
+import { runAction } from './run-action';
 import { loadModelSettings } from './model-settings';
 
 const icon = (category: string) => category === 'Subscription' ? <Terminal size={18}/> : category === 'Cloud' ? <Cloud size={18}/> : <Plug size={18}/>;
@@ -95,12 +96,11 @@ export function Providers() {
     const outcome=failedReadOutcome(failure,{shown:shown.current,started});
     if(outcome==='refused')refuse(failure);
     else if(outcome==='in-place')setLoadError(userMessage(failure));
-    else if(outcome==='toast')toast.warning('Changes saved, but the latest providers could not be loaded. Refresh the page.',{id:'providers:reload'});
+    else if(outcome==='toast')reloadWarning('providers','providers:reload');
   }
   // The reload after a successful change: its failure is not the change's failure.
   async function reload() {await refresh().catch(failure=>{if(mounted.current)readFailed(failure,true);});}
-  // Without a toast id the failure belongs to the connect/update form and shows there.
-  async function act(work:()=>Promise<void>,toastId?:string) {if(busyRef.current)return;busyRef.current=true;setBusy(true);setError('');setOversizedFile(undefined);try{await work();if(toastId)toast.dismiss(toastId);}catch(failure){let message=userMessage(failure);try{await refresh();}catch(readFailure){if(isAccessRefusal(readFailure))refuse(readFailure);else message=`${message} Could not refresh provider status.`;}if(toastId)toast.error(message,{id:toastId});else if(mounted.current)setError(message);}finally{busyRef.current=false;if(mounted.current)setBusy(false);}}
+  async function act(work:()=>Promise<void>,toastId?:string) {if(busyRef.current)return;busyRef.current=true;setBusy(true);setError('');setOversizedFile(undefined);try{await runAction(work,{toastId,onFormError:message=>{if(mounted.current)setError(message);},describe:async failure=>{let message=userMessage(failure);try{await refresh();}catch(readFailure){if(isAccessRefusal(readFailure))refuse(readFailure);else message=`${message} Could not refresh provider status.`;}return message;}});}finally{busyRef.current=false;if(mounted.current)setBusy(false);}}
   // Shows only the server's answer for this one connection until the reload confirms it; a finished revoke comes back 'revoked', which the list omits.
   function applied({state,...changed}:Omit<ProviderConnection,'state'>&{state:ProviderConnection['state']|'revoked'}) {
     setData(current=>current&&{...current,connections:state==='revoked'?current.connections.filter(item=>item.id!==changed.id):current.connections.some(item=>item.id===changed.id)?current.connections.map(item=>item.id===changed.id?{...changed,state}:item):[...current.connections,{...changed,state}]});

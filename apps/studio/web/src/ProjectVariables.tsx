@@ -13,7 +13,7 @@ import { StatusRegion } from './components/StatusRegion';
 import { LoadingPulse } from './components/LoadingPulse';
 import { deleteSecret, saveSecret, deleteVariable, loadVariables, saveVariable, saveDeliveryVariableEnvironment, type DeliveryVariableEnvironment, type ProjectVariable, type VariableConsumer, type VariableInput } from './variables';
 import { userMessage } from "./api-errors.mjs";
-import { toast } from './components/ui/sonner';
+import { runAction } from './run-action';
 
 const consumers: { value: VariableConsumer; label: string }[] = [
   { value: 'delivery', label: 'Delivery' }, { value: 'build', label: 'Build' },
@@ -46,12 +46,10 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
     return () => { mounted.current = false; controller.abort(); };
   }, [orgId, projectId]);
 
-  // A form's rejection shows at the form; a row action's failure is toasted.
   async function act(operation: () => Promise<void>, message = '', toastId?: string) {
     if (busy) return;
     setBusy(true); setError(''); setNotice('');
-    try { await operation(); if (toastId) toast.dismiss(toastId); if (mounted.current) setNotice(message); }
-    catch (failure) { if (toastId) toast.error(userMessage(failure), { id: toastId }); else if (mounted.current) setError(userMessage(failure)); }
+    try { if (await runAction(operation, { toastId, onFormError: said => { if (mounted.current) setError(said); } }) && mounted.current) setNotice(message); }
     finally { if (mounted.current) setBusy(false); }
   }
   function begin(record?: ProjectVariable, isSecret = false) {
