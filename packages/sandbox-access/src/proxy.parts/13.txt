@@ -1,0 +1,91 @@
+("unknown field `{field}`"));
+    if unknown("method") || unknown("forward_port") {
+        Some(&["method", "forward_port"])
+    } else {
+        None
+    }
+}
+
+struct Framed {
+    body: Body,
+    buffer: BytesMut,
+}
+impl Framed {
+    async fn message(&mut self) -> io::Result<Option<Bytes>> {
+        loop {
+            if self.buffer.len() >= 5 {
+                if self.buffer[0] != 0 {
+                    return Err(io::Error::other("compressed request denied"));
+                }
+                let length =
+                    u32::from_be_bytes(self.buffer[1..5].try_into().map_err(io::Error::other)?)
+                        as usize;
+                if length > MAX_MESSAGE {
+                    return Err(io::Error::other("message too large"));
+                }
+                if self.buffer.len() >= length + 5 {
+                    return Ok(Some(self.buffer.split_to(length + 5).freeze()));
+                }
+            }
+            match self.body.frame().await {
+                Some(frame) => {
+                    let frame = frame.map_err(io::Error::other)?;
+                    if let Ok(data) = frame.into_data() {
+                        if self.buffer.len() + data.len() > MAX_MESSAGE * 2 + 10 {
+                            return Err(io::Error::other("buffer limit exceeded"));
+                        }
+                        self.buffer.extend_from_slice(&data);
+                    }
+                }
+                None if self.buffer.is_empty() => return Ok(None),
+                None => return Err(io::Error::other("incomplete message")),
+            }
+        }
+    }
+}
+
+/// Resolve a fixed tenant authorization destination from registered placement.
+pub fn studio_endpoint(config: &crate::config::Config, binding: &Binding) -> String {
+    config
+        .studio_endpoint_template
+        .replace("{tenant}", &binding.tenant_id)
+        .replace("{team_namespace}", &binding.team_namespace)
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_lifecycle_response_waits_past_the_ordinary_rpc_deadline() {
+        for method in [
+            "CreateSandbox",
+            "StartSandbox",
+            "StopSandbox",
+            "DeleteSandbox",
+        ] {
+            let (sender, receiver) = tokio::sync::oneshot::channel::<u8>();
+            let cancellation = CancellationToken::new();
+            let waiting = tokio::spawn(async move {
+                receive_upstream_headers(method, &cancellation, receiver).await
+            });
+            tokio::task::yield_now().await;
+            tokio::time::advance(Duration::from_secs(35)).await;
+            tokio::task::yield_now().await;
+            assert!(
+                !waiting.is_finished(),
+                "{method} must allow an actual VM boot beyond thirty seconds"
+            );
+            sender.send(7).expect("lifecycle request remains active");
+            assert_eq!(
+                waiting
+                    .await
+                    .expect("lifecycle waiter joins")
+                    .expect("lifecycle response"),
+                7
+            );
+        }
+    }
+
+    #[to
