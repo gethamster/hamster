@@ -47,13 +47,11 @@ impl Fixture {
         .execute(&mut *tx)
         .await?;
         let project = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Delivery','delivery')",
-        )
-        .bind(project)
-        .bind(org)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Delivery',$1::text)")
+            .bind(project)
+            .bind(org)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(admin).execute(&mut *tx).await?;
         let grant = Uuid::new_v4();
         sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Contract',$5,now()+interval '1 hour')")
@@ -239,11 +237,13 @@ async fn postgres_each_lapse_gets_its_own_continuation() -> anyhow::Result<()> {
         // Access lapses again before the retried continuation is sent: delivery re-checks
         // it and blocks the same continuation, with the same reason.
         f.member(false).await?;
-        dispatch_one(&f.state).await?;
+        // The failed send is the delivery's outcome, not this pass's error.
+        let dispatched = dispatch_one(&f.state).await;
         let (work, progress, _) = f.work().await?;
         assert_eq!(
             (work.as_str(), progress.as_str()),
-            ("blocked", AUTHORITY_BLOCKED)
+            ("blocked", AUTHORITY_BLOCKED),
+            "{dispatched:?}"
         );
         let continuations = f.continuations().await?;
         assert_eq!(
@@ -339,7 +339,8 @@ async fn postgres_a_connection_that_ended_names_no_retry() -> anyhow::Result<()>
             let (work, progress, _) = f.work().await?;
             assert_eq!((work.as_str(), progress.as_str()), ("blocked", CONNECTION_ENDED), "{ended}");
             assert!(f.continuations().await?.is_empty(), "{ended}");
-            let waiting = status(&f.state, f.admin, f.org, f.thread).await?["attention"]["waitingFor"].clone();
+            // Each fixture's own owner reads it: later fixtures may share the first organization.
+            let waiting = status(&f.state, f.owner, f.org, f.thread).await?["attention"]["waitingFor"].clone();
             assert_eq!(
                 (&waiting["message"], &waiting["deliveryId"]),
                 (&json!(CONNECTION_ENDED), &Value::Null),
