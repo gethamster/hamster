@@ -65,7 +65,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   question.
 - **Ask Chief only for new work the person asks for.** `create discovery` starts a Chief
   turn that can use the web and write knowledge, so use it only when the person asks
-  for new research, a knowledge change or new delivery. When the person already has the
+  for new research, a knowledge change their edit permission allows or new delivery. When the person already has the
   whole new document, `create knowledge/<document path>` publishes it directly and at once. There is no way to create a thread;
   to start delivery, `create discovery` with the request in `body`.
 - **Set up what the work needs before delivery.** Setup is finished when `read source` shows
@@ -117,6 +117,8 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   into the base branch: `update changes/<changeId>/approval` needs no card and no trip to
   Supabuild, and nothing stops you approving a change your own work produced. Read the change
   first and pass the exact `headSha` you read. A merge cannot be undone here.
+- **Do not route around a missing edit right.** Chief changes knowledge as the person, so without their edit
+  permission do not ask Chief: say they cannot edit knowledge here; in an active project an Editor or a Content steward can.
 - **Offer a way to get missing access.** Approval uses the person's own live permissions, not a separate bot scope.
   A card's `canDecide: false` can mean its host cannot show trusted buttons; it is not proof of missing rights.
   Check `read decisions`, a Source change's `access.approve`, or the action's `forbidden` result.
@@ -179,12 +181,12 @@ Every path in this file acts in the home project. To act in another covered proj
 ## discovery
 
 Discovery asks go to Chief, your team's agent. Chief researches across the workspace, drafts and
-publishes proposed knowledge, and starts delivery threads. Each ask is a conversation you
+publishes proposed knowledge as the person who asked, and starts delivery threads. Each ask is a conversation you
 own, named by its `invocationId`.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| create | `discovery?key=<key>` | required: what you want done or answered, with the context it needs | Starts an ask and waits for it, usually returning its answer. Use it for new research, a knowledge change or new delivery the person asked for, not to look something up. |
+| create | `discovery?key=<key>` | required: what you want done or answered, with the context it needs | Starts an ask and waits for it, usually returning its answer. Use it for new research, a knowledge change the person's edit permission allows or new delivery the person asked for, not to look something up. |
 | message | `discovery/<invocationId>?key=<key>` | required: the follow-up | Follows up a finished ask in the same conversation, so the agent keeps its context. |
 | read | `discovery/<invocationId>` | none | The ask's state. Reads stored state; call it as often as you need. |
 | read | `discovery/<invocationId>/requests` | none | Only the ask's open `inputRequests`. |
@@ -359,7 +361,7 @@ guidance, `proposed` awaits a person's decision, `historical` is rejected or sup
 `reference` is background. Every read is at one published `revision`; omit `?revision=` for
 the current one. Add a new document with `create knowledge/<document path>`: its exact
 content is published as written, as a proposal when it is a decision. Change or remove an
-existing document with `create discovery`. A person's accept, reject or retire decision on a knowledge document is recorded with update knowledge/<documentId>/decision?key=<key>&revision=<revision> and the decision as body: it runs under their own approve permission and adapts to the document's standing.
+existing document with `create discovery`. Chief changes it as the person, under their own edit permission, so a person who cannot edit this project's knowledge cannot change or propose it through Chief either. When they cannot, do not ask Chief: tell them they cannot edit knowledge here, and that in an active project an Editor or a Content steward can. A person's accept, reject or retire decision on a knowledge document is recorded with update knowledge/<documentId>/decision?key=<key>&revision=<revision> and the decision as body: it runs under their own approve permission and adapts to the document's standing.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
