@@ -144,9 +144,9 @@ try {
   await signIn.getByLabel('OIDC client ID', { exact: true }).fill('fixture-client');
   await signIn.getByLabel('OIDC client secret', { exact: true }).fill('fixture-only-secret');
   await signIn.getByRole('button', { name: 'Add provider', exact: true }).click();
-  await toastWith(page, 'Identity service unavailable.').waitFor();
+  await toastWith(page, 'Changes saved, but the latest identity settings could not be loaded. Refresh the page.').waitFor();
   assert.equal(await signIn.getByLabel('Name', { exact: true }).inputValue(), '', 'The added provider still resets its form');
-  assert.equal(await page.getByRole('alert').filter({ hasText: 'Identity service unavailable.' }).count(), 0, 'A failed reload is not shown inline');
+  assert.equal(await page.getByText('Identity service unavailable.').count(), 0, 'The reload failure is the saved-change warning only');
   await page.getByText('New company SSO', { exact: true }).waitFor();
   identityReloadFailsAfterWrite = false; identityUnavailable = false;
   // A write that needs a fresh sign-in shows the sign-in-again prompt only.

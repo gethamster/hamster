@@ -12,8 +12,8 @@ export type IdentityData = {
 };
 
 /** Existing identity API shared by People account actions and organization sign-in configuration.
- * A form's rejection shows in `error`, as do a failed first load and Try again; a button's failure toasts under `<area>:action`. */
-export function useIdentitySettings(orgId: string, area: string, onChanged?: () => Promise<void>) {
+ * A form's rejection shows in `error`, as does a failed first load or Try again; a button's failure toasts. */
+export function useIdentitySettings(orgId: string, onChanged?: () => Promise<void>) {
   const [data, setData] = useState<IdentityData | null>(null);
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false);
   const [reauthenticate, setReauthenticate] = useState(false), [refused, setRefused] = useState(false);
@@ -21,39 +21,39 @@ export function useIdentitySettings(orgId: string, area: string, onChanged?: () 
   const base = `/api/v1/identity/${encodeURIComponent(orgId)}`;
   const refresh = useCallback(async () => {
     const value = await request<IdentityData>(base);
-    if (alive.current) setData(value);
+    if (alive.current) { setData(value); setError(''); }
   }, [base]);
   const readFailed = useCallback((e: unknown, shown: boolean, started: boolean) => {
     if (!alive.current) return;
-    const message = userMessage(e, 'Identity settings could not be loaded. Refresh the page.');
     const outcome = failedReadOutcome(e, { shown, started });
-    if (outcome === 'toast') toast.warning(message, { id: `${area}:reload` });
-    else if (outcome !== 'silent') { setData(null); setError(message); setRefused(outcome === 'refused'); }
-  }, [area]);
+    if (outcome === 'toast') toast.warning('Changes saved, but the latest identity settings could not be loaded. Refresh the page.', { id: 'identity:reload' });
+    else { setData(null); setError(userMessage(e, 'Identity settings could not be loaded. Refresh the page.')); setRefused(outcome === 'refused'); }
+  }, []);
   useEffect(() => {
     alive.current = true;
     setData(null); setError(''); setNotice(''); setRefused(false);
     void refresh().catch(e => readFailed(e, false, false));
     return () => { alive.current = false; };
   }, [refresh, readFailed]);
-  async function act(work: () => Promise<void>, source: 'form' | 'button' = 'form') {
+  /** `work` may return its success sentence; it is toasted once the reload shows the change. */
+  async function act(work: () => Promise<string | void>, { source = 'form' }: { source?: 'form' | 'button' } = {}) {
     if (operating.current) return;
     operating.current = true; setBusy(true); setError(''); setNotice('');
     try {
-      try { await work(); }
+      let saved: string | void;
+      try { saved = await work(); }
       catch (e) {
         if (e instanceof ApiError && e.code === 'reauthentication_required') { if (alive.current) setReauthenticate(true); return; }
-        // With nothing loaded, the only action is Try again: a read the person started.
-        if (!data) { readFailed(e, false, true); return; }
         const message = userMessage(e, 'The change could not be completed. Refresh the page.');
-        if (source === 'button') toast.error(message, { id: `${area}:action` });
+        if (source === 'button') toast.error(message, { id: 'identity:action' });
         else if (alive.current) setError(message);
         return;
       }
-      // The change took effect; a failed reload only means the screen may be out of date.
-      await refresh().catch(e => readFailed(e, true, true));
+      toast.dismiss('identity:action');
+      await refresh().then(() => { if (saved) toast.success(saved, { id: 'identity:saved' }); }, e => readFailed(e, true, true));
       await onChanged?.();
     } finally { operating.current = false; if (alive.current) setBusy(false); }
   }
-  return { base, data, error, refused, notice, busy, reauthenticate, act, refresh, setNotice, alive };
+  const retry = () => void refresh().catch(e => readFailed(e, false, true));
+  return { base, data, error, refused, notice, busy, reauthenticate, act, retry, setNotice, alive };
 }

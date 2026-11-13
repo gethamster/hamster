@@ -10,8 +10,8 @@ import { BasicPages } from './BasicPages';
 import { GroupsPage, RolesPage } from './GroupsRolesPages';
 import { AccessPage } from './AccessPage';
 import { ActivityPage } from './ActivityPage';
-import { pageTitles, type AccessData, type AdminData, type OrganizationPage, type ProjectAccessOptions } from './admin-types';
-import { failedReadOutcome, userMessage } from "../api-errors.mjs";
+import { pageTitles, type AccessData, type AdminData, type Mutate, type OrganizationPage, type ProjectAccessOptions } from './admin-types';
+import { isAccessRefusal, userMessage } from "../api-errors.mjs";
 export type { OrganizationPage } from './admin-types';
 
 type LoadedData = { kind: 'organization'; data: AdminData } | { kind: 'access'; data: AccessData };
@@ -38,11 +38,10 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     }
     if (mounted.current && !signal?.aborted) setData(next);
   }, [base, page, projectId, canManageOrganization]);
-  // Only runs with nothing loaded: the first load (automatic) and Try again (started).
   const load = useCallback((signal?: AbortSignal) => refresh(signal).catch(failure => {
     if (signal?.aborted || !mounted.current) return;
     setError(userMessage(failure, 'Organization settings could not be loaded. Refresh the page.'));
-    setRetryable(failedReadOutcome(failure, { shown: false, started: !signal }) === 'in-place' && isTransientError(failure));
+    setRetryable(isTransientError(failure));
   }), [refresh]);
   useEffect(() => {
     mounted.current = true;
@@ -57,12 +56,11 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     try { await refresh(); }
     catch (failure) {
       if (!mounted.current) return;
-      const message = userMessage(failure, 'Organization settings could not be loaded. Refresh the page.');
-      if (failedReadOutcome(failure, { shown: true, started: true }) === 'refused') { setData(null); setError(message); setRetryable(false); }
-      else toast.warning(message, { id: 'admin:reload' });
+      if (isAccessRefusal(failure)) { setData(null); setError(userMessage(failure)); setRetryable(false); }
+      else toast.warning('Changes saved, but the latest organization settings could not be loaded. Refresh the page.', { id: 'admin:reload' });
     }
   }
-  async function mutate(path: string, body: unknown, method = 'POST', source: 'form' | 'button' = 'form') {
+  const mutate: Mutate = async (path, body, { method = 'POST', source = 'form' } = {}) => {
     setBusy(true);
     setError('');
     try {
@@ -73,13 +71,14 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
         else if (mounted.current) setError(message);
         return false;
       }
+      toast.dismiss('admin:save');
       await refreshSession();
       if (!mounted.current) return false;
       // The change was saved, so the caller still closes its form.
       await reloadAfterChange();
       return mounted.current;
     } finally { if (mounted.current) setBusy(false); }
-  }
+  };
   const props = data?.kind === 'organization' ? { data: data.data, base, busy, mutate } : null;
   return <section aria-label={`${pageTitles[page]} settings`} className="grid gap-5">
     {!data && <PanelContentHeader title={pageTitles[page]} />}

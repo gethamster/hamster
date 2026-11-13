@@ -153,13 +153,13 @@ try {
     return reply(route, {});
   };
   await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).click();
-  await toastWith(page, unreachable).waitFor();
+  await toastWith(page, 'Changes saved, but the latest access could not be loaded. Refresh the page.').waitFor();
   assert.equal(await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).count(), 0, 'The saved change still closes its form');
-  assert.equal(await page.getByRole('alert').filter({ hasText: unreachable }).count(), 0, 'A failed reload is not repeated inline');
+  assert.equal(await page.getByText(unreachable).count(), 0, 'The reload failure is the saved-change warning only');
   await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
   assert.equal(await page.getByText('Inherits access from its parent', { exact: true }).count(), 1, 'The last loaded access stays on screen');
 
-  // A page reload that fails after a saved change warns with its own sentence, not the save failure, and the change still closes its form.
+  // A page reload that fails after a saved change warns that the change saved, and the change still closes its form.
   const pageReloadFailure = 'Project access options are temporarily unavailable.';
   accessRead = route => reply(route, projectAccess);
   accessWrite = route => {
@@ -168,10 +168,10 @@ try {
   };
   await changeInheritance.click();
   await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).click();
-  await toastWith(page, pageReloadFailure).waitFor();
+  await toastWith(page, 'Changes saved, but the latest organization settings could not be loaded. Refresh the page.').waitFor();
   assert.equal(await toastWith(page, 'The change could not be saved').count(), 0, 'A failed reload is not reported as a failed save');
   await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).waitFor({ state: 'detached' }); // the saved change still closes its form
-  assert.equal(await page.getByRole('alert').filter({ hasText: pageReloadFailure }).count(), 0, 'A failed page reload is not shown inline');
+  assert.equal(await page.getByText(pageReloadFailure).count(), 0, 'The page reload failure is the saved-change warning only');
   await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
 
   // Removing your own access: the reload after the change is refused, and the refusal replaces the access.
