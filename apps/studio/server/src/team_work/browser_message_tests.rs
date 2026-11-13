@@ -22,7 +22,7 @@ async fn deliveries(pool: &PgPool, thread: Uuid) -> anyhow::Result<Vec<(Uuid, St
 }
 
 /// Studio's state for a contract probe on `pool`, with no provider configured.
-async fn contract_state(pool: &PgPool, url: String) -> anyhow::Result<AppState> {
+pub(super) async fn contract_state(pool: &PgPool, url: String) -> anyhow::Result<AppState> {
     Ok(AppState {
         pool: pool.clone(),
         config: Arc::new(crate::config::Config {
