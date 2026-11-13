@@ -141,8 +141,8 @@ async fn teammates(
     .bind(&crate::authz::SEEDED_ROLE_NAMES[..])
     .fetch_all(&mut *conn)
     .await?;
-    let resource: Value = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',r.id,'kind',r.kind,'name',p.name) \
+    let (resource_id, kind, project_name): (Uuid, String, String) = sqlx::query_as(
+        "SELECT r.id,r.kind,p.name \
          FROM resources r JOIN projects p ON p.id=r.id AND p.org_id=r.org_id \
          WHERE r.org_id=$1 AND r.id=$2",
     )
@@ -150,6 +150,7 @@ async fn teammates(
     .bind(grant.project_id)
     .fetch_one(&mut *conn)
     .await?;
+    let resource = json!({"id": resource_id, "kind": kind, "name": project_name});
     let role_ids: Vec<Uuid> = roles.iter().map(|(id, _, _)| *id).collect();
     let mut own_role = None;
     let mut selected = Vec::new();
@@ -229,8 +230,7 @@ async fn teammates(
     } else if teammates.is_empty() {
         // The next step belongs where the bot reads that nobody can grant it, as a send's guidance does.
         result["guidance"] = json!(format!(
-            "Nobody reachable from {} can grant {action}. An organization administrator can grant it in Settings > Access. A role change applies at once, without reconnecting.",
-            resource["name"].as_str().unwrap_or("this project")
+            "Nobody reachable from {project_name} can grant {action}. An organization administrator can grant it in Settings > Access. A role change applies at once, without reconnecting."
         ));
     }
     Ok(result)
