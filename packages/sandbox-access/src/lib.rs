@@ -16,6 +16,7 @@ pub mod policy;
 mod power;
 mod preparation_targets;
 pub mod provision;
+#[path = "proxy_gate.rs"]
 pub mod proxy;
 mod recheck;
 pub mod runtime;
