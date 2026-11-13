@@ -33,6 +33,7 @@ import { LoadingPulse } from "./components/LoadingPulse";
 import { THREAD_PAGE_SIZE, mergePolledPage, pollLimit, readCachedList, writeCachedList } from "./thread-list-cache.mjs";
 import { filterThreads } from "./threads.mjs";
 import { ApiError, request, post, command as apiCommand, resendCommand, operationId } from "./api";
+import { observeThreadRead, retryThreadMessage, sendThreadMessage } from "./thread-message-send";
 import { useAuth } from "./auth/AuthBoundary";
 import { SharedDocument } from "./SharedDocument";
 import { SignalsPage } from "./SignalsPage";
@@ -340,18 +341,26 @@ function WorkspaceApp() {
     itemsRef.current=place(itemsRef.current);setItems(place);
     setDetail(previous=>previous?.id===next.id?newerThread(previous,next):opening?next:previous);
   }
-  async function dispatch(id:string,action:string,payload:Record<string,unknown>={}):Promise<ThreadDetail>{
+  /** The version a command on the thread expects: the newer of its list row and its open detail. */
+  function commandVersion(id:string){
     const listedThread=itemsRef.current.find(item=>item.id===id);
     const open=detailRef.current?.id===id?detailRef.current:undefined;
     const current=open&&listedThread?newerThread<{version:number}>(listedThread,open):open||listedThread;
+    return current?.version;
+  }
+  /** Applies a command's answer; a refusal marks the activity read failed, and a 409 re-reads the thread. */
+  async function applied(id:string,sent:Promise<ThreadDetail>):Promise<ThreadDetail>{
     try{
-      const next:ThreadDetail=await apiCommand(id,current?.version,action,payload);
+      const next=await sent;
       applyThread(next);return next;
     }catch(error){
       threadActivity.fail(id,error);
       if(error instanceof ApiError&&error.status===409)applyThread(await request<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(id)}`));
       throw error;
     }
+  }
+  function dispatch(id:string,action:string,payload:Record<string,unknown>={}):Promise<ThreadDetail>{
+    return applied(id,apiCommand(id,commandVersion(id),action,payload));
   }
   const listItems=conversationRows(conversations,items,session.user.id).filter(row => projectThreadIds.has(row.ownerId)).map(row=>({...row,pinned:pins.some(pin=>pin.id===row.id),...threadListPresentation(row,conversations.find(node=>node.id===row.id)!,items.find(item=>item.id===row.ownerId)!)}));
   type ListItem=typeof listItems[number];
@@ -523,7 +532,12 @@ function WorkspaceApp() {
         </>:<PageContent><p role="status">This record is unavailable.</p><Button variant="ghost" onClick={backToThreads}>Back to threads</Button></PageContent>)}
         {/* As on main, the open thread is read whether or not its row is in the loaded list. */}
         {threadsActive && openId && <ThreadActivityRead key={activityRoute} id={openId}
-          onRead={next => { threadActivity.observe(next); setDetail(previous => previous?.id === next.id ? newerThread(previous, next) : next); }}
+          onRead={next => {
+            threadActivity.observe(next);
+            // The raw read settles sent messages, before the merge below may keep an older detail.
+            for (const node of conversations) if (node.ownerId === next.id) observeThreadRead(next.id, node.id, conversationContent(node, next).messages, session.user.id);
+            setDetail(previous => previous?.id === next.id ? newerThread(previous, next) : next);
+          }}
           onFailure={(id, error) => { threadActivity.fail(id, error); setNotice(userMessage(error)); }}
         />}
         {section === "Threads" && (creating || listed) && (
@@ -561,7 +575,15 @@ function WorkspaceApp() {
                   const discussion = next.discussions?.at(-1);
                   if (discussion) openThread(discussion.id);
                 }}
-                onMessage={async (text, attachmentIds) => { await dispatch(thread.id,"message", {text,resourceId:conversationResource(conversation)!==thread.id?conversationResource(conversation):undefined,...(attachmentIds.length?{attachmentIds}:{})}); }}
+                onMessage={(text, files) => {
+                  const resource=conversationResource(conversation);
+                  const sent=sendThreadMessage(thread.id,conversation!.id,{text,files,resourceId:resource!==thread.id?resource:undefined,expectedVersion:commandVersion(thread.id)});
+                  return sent&&applied(thread.id,sent);
+                }}
+                onResend={() => {
+                  const sent=retryThreadMessage(thread.id,conversation!.id);
+                  return sent&&applied(thread.id,sent);
+                }}
                 onRetryMessage={async message => {
                   try { applyThread(await resendCommand(thread.id,message)); }
                   catch (error) { threadActivity.fail(thread.id,error); throw error; }
