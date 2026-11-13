@@ -552,6 +552,17 @@ async fn postgres_admin_route_refuses_a_derived_connection_id() -> anyhow::Resul
                 "The operation ID must be a random (version 4) UUID. Generate a new one and send the request again."
             );
         }
+        // The broker-authenticated enroll route names new connections the same way.
+        let mut enrollment = super::super::smoke::enrollment(
+            org,
+            connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER),
+            "platform",
+        );
+        enrollment["provider"] = json!(PROVIDER);
+        assert!(matches!(
+            connections::enroll(&state, &cfg.admission, &enrollment).await,
+            Err(AppError::Forbidden)
+        ));
         let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM model_connections")
             .fetch_one(&pool)
             .await?;
