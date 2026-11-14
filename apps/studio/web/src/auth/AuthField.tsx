@@ -36,8 +36,8 @@ export function AuthField({ label, icon: Icon, action, hint, hintError = false, 
 }
 
 /** A form-level message under the heading: a failed sign-in, an expired session or a sent link. */
-export function AuthMessage({ tone, icon: Icon, children }: { tone: 'error' | 'notice'; icon: LucideIcon; children: ReactNode }) {
-  return <p role={tone === 'error' ? 'alert' : 'status'} className={cn('flex gap-2 rounded-lg px-3 py-2.5 text-sm', tone === 'error' ? 'bg-[var(--destructive-surface)] text-destructive' : 'bg-[var(--surface-subtle)]')}>
+export function AuthMessage({ id, tone, icon: Icon, children }: { id?: string; tone: 'error' | 'notice'; icon: LucideIcon; children: ReactNode }) {
+  return <p id={id} role={tone === 'error' ? 'alert' : 'status'} className={cn('flex gap-2 rounded-lg px-3 py-2.5 text-sm', tone === 'error' ? 'bg-[var(--destructive-surface)] text-destructive' : 'bg-[var(--surface-subtle)]')}>
     <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
     <span className="min-w-0 break-words">{children}</span>
   </p>;
