@@ -538,7 +538,7 @@
           }
         ],
         "ranBy": "The instance owner standing in for Marcus",
-        "note": "one run\n\n2026-11-14 hosted, the instance Test Instance 2, project Hello with no accepted rule, build oss-system 8a7df5a61, the instance owner in his dot, not Marcus: asked \"Show me the guidance for project Hello.\", the dot said Hello \"has no applicable accepted decisions or methods for that request\", with no card. The rule and Marcus's connection were not exercised. Captures: chatgpt-dots-run row 4, 05-guidance-reply.",
+        "note": "one run",
         "departs": "We intend his card to list the rollback rule as accepted guidance; no card appeared in the dot, which named the rollback rule and the 25% hold as two accepted decisions in text only.",
         "recorded": {
           "at": "2026-11-09",
@@ -676,7 +676,7 @@
           }
         ],
         "ranBy": "The instance owner standing in for Marcus, on his own Grok account signed in to Hamster as Marcus",
-        "note": "one run\n\n2026-11-14 hosted, the instance Test Instance 2, project Hello with no accepted rule, build oss-system 8a7df5a61, the instance owner, not Marcus, on grok.com (Grok, not Grok Bot): asked \"Show me the guidance for project Hello.\", Grok said Hello \"currently has no guidance\" and drew a card reading \"No accepted decisions apply yet. Ask to capture one from this chat.\" with Open in Studio. The rule and Marcus's connection were not exercised. Captures: grok-com-run row 6, 09-guidance-reply.",
+        "note": "one run",
         "departs": "We intend his card to list the rollback rule as accepted guidance; Grok Bot showed no card and named the rollback rule and the 25% hold as two accepted requirements in text only.",
         "recorded": {
           "at": "2026-11-09",

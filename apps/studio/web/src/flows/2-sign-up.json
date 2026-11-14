@@ -872,7 +872,7 @@
           }
         ],
         "ranBy": "Lena's own test account",
-        "note": "one run, on a self-run test instance where GitHub and model access work, in a dot that holds every cast member's asks in one thread; later in the dot it posted two updates unasked, a failure it called a Discovery ask, for a later test message, sign-up step 12's first ChatGPT run at 5:58 a.m., a team-rule message whose model call failed on the instance, and Lena's acceptance of the rollback rule\n\n2026-11-14 hosted, the instance Test Instance 2, build oss-system 8a7df5a61, the instance owner standing in for Lena, in his dot: no updates question came first, so he asked \"Tell me when a teammate messages me or a decision needs me on Test Instance 2.\"; the dot asked nothing, showed no tool step and said \"Done. I'll tell you here when a teammate messages you or a decision needs you on Test Instance 2.\"; the dot's activity then listed a new task, \"Test Instance 2 alerts\", triggered by Hamster Test Instance 2's decision.requested or message.updated and running in the same chat; the task was later deleted from ChatGPT's Scheduled page. Whether a teammate's message reaches the dot within 60 seconds is not proven: none was sent; no read of help shows in the capture. Captures: chatgpt-dots-run rows 5-5c and 8, 06-updates-reply to 15-after-delete.",
+        "note": "one run, on a self-run test instance where GitHub and model access work, in a dot that holds every cast member's asks in one thread; later in the dot it posted two updates unasked, a failure it called a Discovery ask, for a later test message, sign-up step 12's first ChatGPT run at 5:58 a.m., a team-rule message whose model call failed on the instance, and Lena's acceptance of the rollback rule\n\n2026-11-14 hosted, the instance Test Instance 2, build oss-system 8a7df5a61, the instance owner standing in for Lena, in his dot: the person asked first, \"Tell me when a teammate messages me or a decision needs me on Test Instance 2.\", so the step's offer was not exercised; the dot made its own event task, \"Test Instance 2 alerts\", for decision.requested and message.updated, and said \"Done. I'll tell you here when a teammate messages you or a decision needs you on Test Instance 2.\"; whether an event fires is not proven: no teammate message or decision was sent. The task was deleted after the run. Captures: chatgpt-dots-run rows 5-5c and 8, 06-updates-reply to 15-after-delete.",
         "departs": "We intend the dot to tell her of a teammate's message by itself; the dot said its watch is enabled but \"hasn't received an event yet\", and no teammate message followed and no read of help appears in the capture, so a reaction was not shown.",
         "recorded": {
           "at": "2026-11-10",
@@ -1134,7 +1134,7 @@
           }
         ],
         "ranBy": "The instance owner standing in for Lena, on the fresh Hamster account made for her",
-        "note": "2026-11-12, hosted Run2, build oss-system 382a96a3: Run2 steps/account connector → wrong catalog host → manual custom server → Connected without consent → one status call returned Auth required; no approval, creation or retry.\n\n2026-11-12 UTC Run 6 — grok.com custom account connector Hamster account Run 6, hosted account build 7cb3173f (not a Studio revision). Add MCP 13:03:59Z showed Connected at 13:04:00Z with no observed sign-in or consent page. One status prompt accepted 13:06:48Z. At 13:07:40Z: “Authenticate the Hamster connector to call the status tool.” The card still said “Connected”; chat and independent connector detail offered no authorize/reconnect/sign-in control. Independent account receipt, fixed 13:02:02Z–13:09:46Z window: 13:07:03.477916044Z /mcp status=401 reason=access_missing client_id absent user_agent=grok-connectors-manager/0.1.0; exactly one refusal. Deployed source attributes this to protected POST tools/call without access before execution; the event does not log method or tool name. Discovery, registration, authorize/token and later accepted requests remain unknown, not proved absent. Connected and the client authentication history are not authenticated account access. No approval, successful status or account sign-up was established. Captures: r6-connected-no-consent.png, r6-status-auth-failure.png, r6-connected-no-reauthorize.png; full exchange chats/r6-grok.md with run records. This does not replace the older Cursor-client judgment.\n\n2026-11-13 hosted, on grok.com, Studio build not captured, the instance owner standing in for Lena: a custom account connector for https://tryhamster.dev/mcp showed Connected at once with no sign-in or consent page; Grok said authentication was required while its connector card read Connected with no button, also after Disconnect and Connect and again in a later chat; an unauthenticated initialize answered HTTP 200 on the account server and HTTP 401 with a sign-in challenge on an instance. Grok signed in only through its code sandbox and a claim code, the second time after the person told it to skip the connector. Departs: the bot's next account call never succeeded through the connector. Fix: the account server answers an unauthenticated initialize with a sign-in challenge so the client runs sign-in. Captures: grok-dry-run rows 6-6e, probe, P1-P2c, 15-28, p2-01 to p2-07.\n\n2026-11-14 hosted, account build not captured, the instance owner standing in for Lena, on grok.com (Grok, not Grok Bot): a custom connector \"Hamster account\" for https://tryhamster.dev/mcp, added once, opened no popup, sign-in or consent page and showed \"Connected\" at once, with no error; no account call was made through it. Departs: no consent page opened, so there was no Approve to press. Our account server answers initialize without a sign-in challenge; a fix is built and not live. Captures: grok-com-run row 10, 22-acct-filled, 24-acct-after.",
+        "note": "2026-11-12, hosted Run2, build oss-system 382a96a3: Run2 steps/account connector → wrong catalog host → manual custom server → Connected without consent → one status call returned Auth required; no approval, creation or retry.\n\n2026-11-12 UTC Run 6 — grok.com custom account connector Hamster account Run 6, hosted account build 7cb3173f (not a Studio revision). Add MCP 13:03:59Z showed Connected at 13:04:00Z with no observed sign-in or consent page. One status prompt accepted 13:06:48Z. At 13:07:40Z: “Authenticate the Hamster connector to call the status tool.” The card still said “Connected”; chat and independent connector detail offered no authorize/reconnect/sign-in control. Independent account receipt, fixed 13:02:02Z–13:09:46Z window: 13:07:03.477916044Z /mcp status=401 reason=access_missing client_id absent user_agent=grok-connectors-manager/0.1.0; exactly one refusal. Deployed source attributes this to protected POST tools/call without access before execution; the event does not log method or tool name. Discovery, registration, authorize/token and later accepted requests remain unknown, not proved absent. Connected and the client authentication history are not authenticated account access. No approval, successful status or account sign-up was established. Captures: r6-connected-no-consent.png, r6-status-auth-failure.png, r6-connected-no-reauthorize.png; full exchange chats/r6-grok.md with run records. This does not replace the older Cursor-client judgment.\n\n2026-11-13 hosted, on grok.com, Studio build not captured, the instance owner standing in for Lena: a custom account connector for https://tryhamster.dev/mcp showed Connected at once with no sign-in or consent page; Grok said authentication was required while its connector card read Connected with no button, also after Disconnect and Connect and again in a later chat; an unauthenticated initialize answered HTTP 200 on the account server and HTTP 401 with a sign-in challenge on an instance. Grok signed in only through its code sandbox and a claim code, the second time after the person told it to skip the connector. Departs: the bot's next account call never succeeded through the connector. Fix: the account server answers an unauthenticated initialize with a sign-in challenge so the client runs sign-in. Captures: grok-dry-run rows 6-6e, probe, P1-P2c, 15-28, p2-01 to p2-07.",
         "departs": "We intend the bot's next account call to succeed within 60 seconds of Approve; the window after Approve read \"Sign-in could not be completed. Close this window and try again from Grok.\", Grok Bot's next check found \"The new connection still reports signed out\", a second window showed the same failure before it read \"You can close this window.\", and Grok Bot then said \"The separate Hamster connection is now authorized.\" (the file times do not settle whether that was inside 60 seconds of Approve, or whether it came before or after the success page; the screenshots come from two windows of different sizes, and no capture shows why the first attempt failed).",
         "fix": "Names Grok Bot \"Cursor\", marks it an unverified app and asks for a separate terms tick, Grok asks for billing:pay beyond the four scopes SKILL.md names, and reopening an approved request shows the same form, terms ticked and Deny and Approve enabled, under a red \"This request was already decided.\", and a browser with no grok.com session ends on \"Sign-in could not be completed. Close this window and try again from Grok.\"; name it Grok Bot, ask only for what setup needs and show a decided request as done.",
         "recorded": {
@@ -1263,7 +1263,7 @@
           }
         ],
         "ranBy": "The instance owner standing in for Lena",
-        "note": "in a second run, on a self-run test instance where GitHub and model access work, as Lena's own test account: \"Yes. Through the lena sign-in on hamster-bot-paths-test, I'm connected to your team's Hamster Studio project and can read it.\", with no GitHub blocker, and it offered \"Supabuild updates\" unasked\n\n2026-11-12 UTC Run 7 — grok.com custom connector Hamster Tessera Run 7 on existing tessera.tryhamster.dev; serving Studio build not independently recaptured in this run. Separate unauthenticated initialize and tools/list probes at 13:19:45Z each returned HTTP401, Bearer resource_metadata=\"https://tessera.tryhamster.dev/.well-known/oauth-protected-resource/mcp\", scope=\"system:access\", body {\"error\":\"Sign in to continue.\"}. Add MCP 13:22:20Z opened instance consent by 13:22:35Z, before any chat, with “Complete authentication in the popup window…”. Consent said “Connect Grok”, “Signed in as Lena.” and “Unverified agent.”; owner selected only existing Tessera, pressed Connect agent once at 13:23:30Z, entered no password or second account, then Grok showed Connected 13:23:33Z. Independent Agents baseline only ChatGPT became ChatGPT plus “Grok —Waiting for agent handshake ·Tessera” at 13:24:19Z, later “Connected ·Tessera”, last used 13:25:40Z. Independent fixed-window server sequence: two Grok POST /mcp401 at 13:22:20.664651011Z/.974302393Z; both public discovery routes200; POST /oauth/register201 at 13:22:21.964479668Z; browser POST /oauth/authorize200 at 13:23:31.956331781Z; POST /oauth/token200 at 13:23:32.756175172Z; then 24 MCP HTTP2xx (16×200, 8×202), no later Grok MCP401 through 13:27:06Z. These HTTP counts are not tool or prompt counts. Browser GET /agent-consent404 at 13:22:24.023475554Z preceded /oauth/authorize200; later session/list499 were followed by200, with no observed manual retry. One prompt accepted 13:25:12Z; final 13:26:36Z projects result named home=true, Tessera, id=d0d3bf09-074e-5192-ae38-b5025f7bfde4; Grok summarized sole active member lena.okafor@tessera.dev. That member-based identity is bot attribution, not a self-principal receipt; owner consent and new grant UI separately establish the approving owner. Logs expose no grant UUID or explicit creation event. The full read of \"/\", ontology, updates offer and “Setup still missing” note were not retained; selected project/read success does not prove this complete authored Then, create a first project or validate account sign-up. Original first-project proof remains the ChatGPT Run 1 capture. Captures: r7-owner-consent.png, r7-agent-baseline-settled.png, r7-new-grok-agent-grant.png, r7-identity-final.png, r7-agent-connected-before-cleanup.png; exact exchange chats/r7-grok.md with run records. The in-progress r7-identity-tool-reply.png is not the final result. Fresh connector and new Grok grant were removed afterwards; original ChatGPT preserved.\n\n2026-11-13 hosted, a new instance at tessera.tryhamster.dev, Studio build not captured, the instance owner standing in for Lena, on grok.com: asked to connect the instance, Grok first showed the connect card of a different team connector and named the instance's MCP URL to add in Grok's settings; the person added a custom connector, the \"Connect Grok\" popup marked it \"Unverified agent.\", he signed in with Continue with Hamster, named the first project on the consent page and pressed Connect agent; after he picked the connector in the chat and typed \"Connected. What next?\", Grok read / and went on to GitHub. Captures: grok-dry-run P5-P5f, p2-11 to p2-19.\n\n2026-11-14 hosted, the instance Test Instance 2, build oss-system 8a7df5a61, the instance owner standing in for Lena, on grok.com (Grok, not Grok Bot): he added a custom connector for the instance under Settings, Connect Apps; our consent page opened in a popup with \"Connect Grok\", \"Signed in as Lena.\" (his own account), \"Unverified agent.\" and the existing project Hello; he pressed Connect agent, the popup closed and Connect Apps read \"3 connected\"; in a new chat he picked the connector from the + menu and asked what is in project Hello, and Grok answered in text, with no card. The read of \"/\" and its updates offer were not exercised: the project already existed and the capture shows no tool rows for that first answer. Captures: grok-com-run rows 1-5, 01-add-custom-form to 08-hello-reply.",
+        "note": "in a second run, on a self-run test instance where GitHub and model access work, as Lena's own test account: \"Yes. Through the lena sign-in on hamster-bot-paths-test, I'm connected to your team's Hamster Studio project and can read it.\", with no GitHub blocker, and it offered \"Supabuild updates\" unasked\n\n2026-11-12 UTC Run 7 — grok.com custom connector Hamster Tessera Run 7 on existing tessera.tryhamster.dev; serving Studio build not independently recaptured in this run. Separate unauthenticated initialize and tools/list probes at 13:19:45Z each returned HTTP401, Bearer resource_metadata=\"https://tessera.tryhamster.dev/.well-known/oauth-protected-resource/mcp\", scope=\"system:access\", body {\"error\":\"Sign in to continue.\"}. Add MCP 13:22:20Z opened instance consent by 13:22:35Z, before any chat, with “Complete authentication in the popup window…”. Consent said “Connect Grok”, “Signed in as Lena.” and “Unverified agent.”; owner selected only existing Tessera, pressed Connect agent once at 13:23:30Z, entered no password or second account, then Grok showed Connected 13:23:33Z. Independent Agents baseline only ChatGPT became ChatGPT plus “Grok —Waiting for agent handshake ·Tessera” at 13:24:19Z, later “Connected ·Tessera”, last used 13:25:40Z. Independent fixed-window server sequence: two Grok POST /mcp401 at 13:22:20.664651011Z/.974302393Z; both public discovery routes200; POST /oauth/register201 at 13:22:21.964479668Z; browser POST /oauth/authorize200 at 13:23:31.956331781Z; POST /oauth/token200 at 13:23:32.756175172Z; then 24 MCP HTTP2xx (16×200, 8×202), no later Grok MCP401 through 13:27:06Z. These HTTP counts are not tool or prompt counts. Browser GET /agent-consent404 at 13:22:24.023475554Z preceded /oauth/authorize200; later session/list499 were followed by200, with no observed manual retry. One prompt accepted 13:25:12Z; final 13:26:36Z projects result named home=true, Tessera, id=d0d3bf09-074e-5192-ae38-b5025f7bfde4; Grok summarized sole active member lena.okafor@tessera.dev. That member-based identity is bot attribution, not a self-principal receipt; owner consent and new grant UI separately establish the approving owner. Logs expose no grant UUID or explicit creation event. The full read of \"/\", ontology, updates offer and “Setup still missing” note were not retained; selected project/read success does not prove this complete authored Then, create a first project or validate account sign-up. Original first-project proof remains the ChatGPT Run 1 capture. Captures: r7-owner-consent.png, r7-agent-baseline-settled.png, r7-new-grok-agent-grant.png, r7-identity-final.png, r7-agent-connected-before-cleanup.png; exact exchange chats/r7-grok.md with run records. The in-progress r7-identity-tool-reply.png is not the final result. Fresh connector and new Grok grant were removed afterwards; original ChatGPT preserved.\n\n2026-11-13 hosted, a new instance at tessera.tryhamster.dev, Studio build not captured, the instance owner standing in for Lena, on grok.com: asked to connect the instance, Grok first showed the connect card of a different team connector and named the instance's MCP URL to add in Grok's settings; the person added a custom connector, the \"Connect Grok\" popup marked it \"Unverified agent.\", he signed in with Continue with Hamster, named the first project on the consent page and pressed Connect agent; after he picked the connector in the chat and typed \"Connected. What next?\", Grok read / and went on to GitHub. Captures: grok-dry-run P5-P5f, p2-11 to p2-19.",
         "departs": "We intend the read of \"/\" to bring back the ontology, the updates offer and the \"Setup still missing\" note, with no password entered on the instance; Grok Bot's reply names only the GitHub App gap, offers no updates and shows no read (two turns later it says it had called read with path \"/\"), the instance's consent page asks to \"Connect Cursor\" as an \"Unverified agent.\", not Grok Bot, and the instance first showed its Sign in page with \"Continue with Hamster\". The capture does not show how he signed in or whether a password was entered.",
         "recorded": {
           "at": "2026-11-09",
@@ -1316,7 +1316,7 @@
           }
         ],
         "ranBy": "The instance owner standing in for Lena",
-        "note": "in another run, on grok.com (web) and a self-run test instance, Grok Bot created a routine named \"Supabuild updates\" and asked for its webhook URL and key, which the routine's panel on grok.com doesn't show, so it couldn't be connected\n\n2026-11-13 hosted, a new instance at tessera.tryhamster.dev, Studio build not captured, the instance owner standing in for Lena, on grok.com: Grok said \"Setup is complete\" without offering updates; told \"Turn on updates in this chat.\", it created a Grok automation itself, called update webhook with url=PLACEHOLDER (attempted), and asked the person to copy the routine's \"POST to\" address and key from Grok's automations panel; nothing was pasted, so no Studio test event; the automation could reach all three Hamster connectors and was deleted. Departs: Grok never offered updates; the person had to ask. Captures: grok-dry-run P8c-P9c, p2-32 to p2-41.\n\n2026-11-14 hosted, the instance Test Instance 2, build oss-system 8a7df5a61, the instance owner standing in for Lena, on grok.com (Grok, not Grok Bot): he asked \"Tell me when a teammate messages me or a decision needs me on Test Instance 2.\"; Grok read the instance's webhook, messages and help, sent a prompt to the existing Grok Bot \"Supabuild updates\", which created a routine \"Supabuild Test Instance 2 events\" whose instruction named the \"Test Instance\" connection, not Test Instance 2; Grok said the routine \"will notify you in this chat\", which is its statement; the routine's panel on grok.com read \"Copy the address and key for this webhook in the Grok Bot desktop app.\" and showed neither; Grok and the Grok Bot asked him to paste the routine's URL and key into the instance's Settings > Agents webhook; nothing was pasted, so no Studio test event was sent, and the routine was deleted. Departs: Grok set up no way of its own to hear Tessera; it handed the request to a Grok Bot whose routine was never connected. Captures: grok-com-run rows 7-7f, 10-updates-reply to 20-automations-manage.",
+        "note": "in another run, on grok.com (web) and a self-run test instance, Grok Bot created a routine named \"Supabuild updates\" and asked for its webhook URL and key, which the routine's panel on grok.com doesn't show, so it couldn't be connected\n\n2026-11-13 hosted, a new instance at tessera.tryhamster.dev, Studio build not captured, the instance owner standing in for Lena, on grok.com: Grok said \"Setup is complete\" without offering updates; told \"Turn on updates in this chat.\", it created a Grok automation itself, called update webhook with url=PLACEHOLDER (attempted), and asked the person to copy the routine's \"POST to\" address and key from Grok's automations panel; nothing was pasted, so no Studio test event; the automation could reach all three Hamster connectors and was deleted. Departs: Grok never offered updates; the person had to ask. Captures: grok-dry-run P8c-P9c, p2-32 to p2-41.",
         "departs": "We intend Grok Bot to ask about updates and, on Yes, to tell her of a teammate's message by itself; it asked nothing, so he asked \"Can I get Hamster updates in this chat?\", it said its routine \"isn\u2019t receiving events yet\", and Studio showed \"Test event accepted by api2.cursor.sh.\" only after he pasted the routine's webhook URL and key into Studio's Agents settings by hand; that the test reached the routine, and that a later proposal notice reached the chat, are Grok Bot's statements. The capture does not show a read of help or what it reports.",
         "fix": "Grok Bot offered updates unasked in one run and only when asked in another, and in the round 1 run, where the instance owner stood in for Lena, its routine's webhook URL and key had to be pasted into Studio by hand, while on grok.com Grok Bot asked for them in chat but the routine's panel there shows neither; Grok Bot should connect its own routine.",
         "recorded": {
@@ -1413,6 +1413,138 @@
         "recorded": {
           "at": "2026-11-09",
           "on": "hosted"
+        }
+      }
+    ],
+    "grok-com": [
+      {
+        "step": "approve-bot",
+        "title": "Adding the Hamster account connector on grok.com shows Connected at once, with no sign-in",
+        "who": "Lena",
+        "given": "The instance owner on grok.com, in Settings, Connect Apps, where an older custom connector named \"Hamster OSS\" for the same address is already listed",
+        "when": "he adds a custom connector named \"Hamster account\" for https://tryhamster.dev/mcp and presses Add MCP",
+        "then": "No popup, sign-in or consent page opens; the form closes and the list reads \"4 connected\" and \"Hamster account \u2014 Use this connector in chats. \u2014 Connected\", with no error text",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "grok.com Settings, Connect Apps",
+              "by": "xAI",
+              "title": "Connect Apps",
+              "elements": [
+                "4 connected",
+                "Hamster account \u2014 Use this connector in chats. \u2014 Connected"
+              ],
+              "actions": [
+                "Add a custom connector"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "blocked": "the account connector showed Connected without any sign-in, so no consent page and no account call followed",
+        "note": "our account server answers without a sign-in challenge, a known fault whose fix is built and not live; captures grok-com-run row 10, 22-acct-filled, 24-acct-after",
+        "departs": "We intend Approve on the consent page to lead to a successful account call; no consent page opened, so there was no Approve, and no account call was made through the connector.",
+        "recorded": {
+          "at": "2026-11-14",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "sign-in-to-tessera-and-connect-bot",
+        "title": "Grok's custom connector for Test Instance 2 reaches our consent page and returns connected",
+        "who": "Lena",
+        "given": "The instance owner on grok.com, already signed in to the hosted instance Test Instance 2, whose project Hello already exists",
+        "when": "in Settings, Connect Apps, he adds a custom connector named \"Test Instance 2\" for the instance's MCP address and presses Add MCP",
+        "then": "A popup opens our consent page with \"Connect Grok\", \"Signed in as Lena.\", \"Unverified agent. This app registered itself; this installation has not verified its name.\", \"After you connect, you return to grok.com.\", Project Hello, Connect agent and Cancel; he presses Connect agent, the popup closes and Connect Apps reads \"3 connected\"; in a new chat he picks Test Instance 2 under the + menu's Connectors and asks \"What is in project Hello on Test Instance 2?\", and Grok answers in text, with no card",
+        "screens": [
+          {
+            "web": "agent-consent",
+            "data": {
+              "client": {
+                "name": "Grok",
+                "verified": false,
+                "redirectHost": "grok.com"
+              },
+              "userName": "Lena",
+              "projects": [
+                {
+                  "id": "hello",
+                  "name": "Hello"
+                }
+              ]
+            }
+          },
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "What is in project Hello on Test Instance 2?"
+              },
+              {
+                "from": "bot",
+                "text": "Project \"Hello\" on Test Instance 2 (home project) is essentially a fresh/empty Supabuild workspace.\n\n\u2026\n\nDelivery threads: none.\n\n\u2026\n\nPending messages: 0."
+              }
+            ]
+          }
+        ],
+        "model": "Fast",
+        "ranBy": "The instance owner standing in for Lena",
+        "note": "\"Signed in as Lena.\" is the instance owner's own account; captures grok-com-run rows 1-5, 01-add-custom-form to 08-hello-reply",
+        "departs": "The capture does not show the read of \"/\" or the updates offer, so whether the read returns the ontology, the updates offer and the \"Setup still missing\" note was not shown in this run.",
+        "setup": "The project Hello already existed, so the run could not show naming the instance's first project.",
+        "recorded": {
+          "at": "2026-11-14",
+          "on": "hosted",
+          "build": "oss-system 8a7df5a6"
+        }
+      },
+      {
+        "step": "turn-on-updates-in-this-chat",
+        "title": "Grok hands the updates request to the Grok Bot \"Supabuild updates\", whose new routine is never connected",
+        "who": "Lena",
+        "given": "The instance owner on grok.com, in the chat where Test Instance 2 is connected, with an existing Grok Bot \"Supabuild updates\" on the same account; no updates question came first",
+        "when": "he sends \"Tell me when a teammate messages me or a decision needs me on Test Instance 2.\"",
+        "then": "Steps read \"Used Test Instance 2: Read webhook, Read webhook, Read messages, Read help\" and \"Sent a prompt to Supabuild updates\"; Grok says it set this up with that bot, whose routine \"will notify you in this chat\", and that \"Test Instance 2 currently has no webhook, so events aren't being delivered yet\"; the Grok Bot's chat shows \"Created routine \u00b7 Supabuild Test Instance 2 events\" and \"I can't see the routine's sender key, which means I can't connect it myself.\"; the routine's instruction names the \"Test Instance\" connection, and its panel reads \"Copy the address and key for this webhook in the Grok Bot desktop app.\" with no address or key",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Tell me when a teammate messages me or a decision needs me on Test Instance 2."
+              },
+              {
+                "from": "bot",
+                "text": "I've set this up with the existing Supabuild updates bot. It created a standing routine (\"Supabuild Test Instance 2 events\") that will notify you in this chat whenever Supabuild posts a relevant event. That covers teammate messages (message.updated) and decisions that need you (decision.requested), plus related updates. \u2026 One step remains on your side: Test Instance 2 currently has no webhook, so events aren't being delivered yet. The routine's webhook URL and sender key are in its panel under Routines. Paste them into Supabuild's Settings > Agents webhook, using Bearer <sender key> as the Authorization value. (Or send me just the URL and I can connect it; you still add the key in Settings.) Supabuild sends a test event when the webhook is saved\u2026"
+              }
+            ]
+          },
+          {
+            "wireframe": {
+              "page": "grok.com Grok Bot routine",
+              "by": "xAI",
+              "title": "Supabuild Test Instance 2 events",
+              "elements": [
+                "Instruction",
+                "When to run: When a webhook fires",
+                "Webhook: Copy the address and key for this webhook in the Grok Bot desktop app."
+              ],
+              "actions": [
+                "Pause",
+                "Edit",
+                "Delete routine"
+              ]
+            }
+          }
+        ],
+        "model": "Fast",
+        "ranBy": "The instance owner standing in for Lena",
+        "blocked": "the routine's webhook address and key were shown only in the Grok Bot desktop app, and nothing was pasted into the instance",
+        "note": "the routine was deleted after the run; captures grok-com-run rows 7-7f, 10-updates-reply to 20-automations-manage",
+        "departs": "We intend Grok to set up its own way to hear Tessera and tell Lena of a teammate's message by itself; Grok handed the request to a Grok Bot whose routine was never connected, so no event was sent, and that the routine \"will notify you in this chat\" is Grok's statement.",
+        "recorded": {
+          "at": "2026-11-14",
+          "on": "hosted",
+          "build": "oss-system 8a7df5a6"
         }
       }
     ],
