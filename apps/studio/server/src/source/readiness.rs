@@ -421,9 +421,9 @@ const DONE_STEP: &str = "Setup is finished. If the person asked for work, start 
 const SUBSCRIPTION_FIRST: &str = "A thread started without the person's coding subscription waits at its coding session, then continues on its own once it connects.";
 const REPOSITORIES_WHEN_NEEDED: &str = "Work that needs a repository waits until the project's repositories are set up; work that needs none can start without them.";
 const SAVE_WAITING: &str = "If they asked for work that has to wait, save it with create memory as \"Waiting for setup: <their request in their words>\", so it survives a disconnect, and start it with create discovery once what it needs is in place. Other requests do not wait for setup: answer them, and mention setup once.";
-/// The project's code is set up, by this member just now or by another before: only their own
-/// subscription is left.
-const OWN_SUBSCRIPTION_ONLY: &str = "Tell the person the project's code is set up and only their own coding subscription is left: each member connects their own.";
+/// The project has code connected. Explain the member's coding-session setup separately.
+const OWN_SUBSCRIPTION_ONLY: &str = "Tell the person the project's code is connected. Connecting their coding subscription lets Hamster run coding sessions for them. Reuse a subscription they already connected or named.";
+const TEAM_AND_FIRST_TASK: &str = "Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. Offer to add a project brief or start their first useful task while other setup waits. Do not describe a missing coding subscription as the only remaining step or block knowledge and planning on it.";
 
 /// Adds `canConfigure` (the member is an organization admin) and `nextStep`, what to tell
 /// them: an admin sets it up themselves, anyone else asks an admin.
@@ -453,7 +453,7 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
     }
     let url = readiness["studioUrl"].as_str().unwrap_or_default();
     if readiness["sourceReady"] != false && readiness["codingSubscription"] != false {
-        readiness["nextStep"] = json!(DONE_STEP);
+        readiness["nextStep"] = json!(format!("{DONE_STEP} {TEAM_AND_FIRST_TASK}"));
         return;
     }
     let mut parts = Vec::new();
@@ -467,9 +467,10 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
         parts.push(REPOSITORIES_WHEN_NEEDED);
     }
     parts.push(SAVE_WAITING);
+    parts.push(TEAM_AND_FIRST_TASK);
     let mut next = parts.join(" ");
     if readiness["sourceReady"] == false {
-        next.push_str(" Recommend connecting code because it lets Hamster inspect the real project and make changes that fit it. First inspect repository connections available in this chat, project context and the configured project source. Reuse the known host and repository choice, then obtain any required Hamster authorization. Ask where their code lives only when those sources leave it unclear. Accept the host they name without listing every provider. An empty project reporting provider github does not establish that the person uses GitHub. For another host, read ontology/source and the available source settings before describing support. Do not start GitHub authorization unless GitHub is the requested source. Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. These connections make the shared workspace more useful, but knowledge, planning and repository-free work can continue while setup waits. If the person chooses to connect the configured repository source, ");
+        next.push_str(" Recommend connecting code because it lets Hamster inspect the real project and make changes that fit it. First inspect repository connections available in this chat, project context and the configured project source. Reuse the known host and repository choice, then obtain any required Hamster authorization. Ask where their code lives only when those sources leave it unclear. Accept the host they name without listing every provider. An empty project reporting provider github does not establish that the person uses GitHub. For another host, read ontology/source and the available source settings before describing support. Do not start GitHub authorization unless GitHub is the requested source. These connections make the shared workspace more useful, but knowledge, planning and repository-free work can continue while setup waits. If the person chooses to connect the configured repository source, ");
         next.push_str(&source_next(readiness, admin, url));
     }
     if readiness["codingSubscription"] == false {
@@ -836,19 +837,23 @@ mod tests {
         );
         let mut ready = json!({"ready": true, "studioUrl": "u"});
         for_member(&mut ready, false);
-        assert_eq!(ready["nextStep"], DONE_STEP);
+        assert_eq!(ready["nextStep"], format!("{DONE_STEP} {TEAM_AND_FIRST_TASK}"));
+        assert!(ready["nextStep"].as_str().unwrap().contains("Recommend inviting teammates"));
         // Finished only when both the repositories and the subscription are in place.
         let mut done = json!({"ready": true, "sourceReady": true, "codingSubscription": true, "studioUrl": "u"});
         for_member(&mut done, true);
-        assert_eq!(done["nextStep"], DONE_STEP);
+        assert_eq!(done["nextStep"], format!("{DONE_STEP} {TEAM_AND_FIRST_TASK}"));
         let mut no_subscription = json!({"ready": true, "sourceReady": true, "codingSubscription": false, "studioUrl": "https://studio.test/#settings/projects/p/source"});
         for_member(&mut no_subscription, true);
-        // A teammate in a project already set up hears that only their own subscription is left.
+        // Connected code still offers team collaboration and a first task.
         let own = no_subscription["nextStep"].as_str().unwrap();
         assert!(
             own.starts_with(&format!(
                 "{OWN_SUBSCRIPTION_ONLY} {SUBSCRIPTION_FIRST} {SAVE_WAITING}"
-            )) && own.contains("Waiting for setup:"),
+            )) && own.contains("Waiting for setup:")
+                && own.contains("Recommend inviting teammates")
+                && own.contains("first useful task")
+                && !own.contains("only their own coding subscription is left"),
             "{own}"
         );
         // Without a known origin the step names the page and never a relative link.
