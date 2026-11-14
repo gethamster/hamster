@@ -6,6 +6,8 @@ use sqlx::PgPool;
 
 #[path = "minion_tests/archived.rs"]
 mod archived;
+#[path = "minion_tests/blocked_recovery.rs"]
+mod blocked_recovery;
 #[path = "minion_tests/diagnostic.rs"]
 mod diagnostic;
 #[path = "minion_tests/failed_recovery.rs"]
@@ -2097,6 +2099,13 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         let (state, pool) = (state.clone(), pool.clone());
         async move {
             failed_recovery::held_until_retry(&state, &pool, (org, project, actor, grant)).await
+        }
+    })
+    .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
+        async move {
+            blocked_recovery::stays_blocked(&state, &pool, (org, project, actor, grant)).await
         }
     })
     .await??;
