@@ -6,7 +6,7 @@ import { navigateReleases } from "./release-changes";
 import { displayTitle } from "./display-title.mjs";
 import { memberName } from "./member-name.mjs";
 import { PanelContentHeader } from "./components/PanelContentHeader";
-import { workRecoveryNotice, workSummaryText, workspaceLine } from "./work-summary-text.mjs";
+import { threadPullRequest, workRecoveryNotice, workSummaryText, workspaceLine } from "./work-summary-text.mjs";
 import type { KnowledgeProposal, TeamWorkAttention, TeamWorkStatus } from "./thread-shapes";
 import "./lifecycle-panel.css";
 /** Why the work is waiting, derived by Studio from stored state. */
@@ -31,12 +31,13 @@ export function TeamWorkSummary({ work, projectId, proposals = [], members = [],
   const workspace = workspaceLine(work);
   const summary = workSummaryText(work);
   const sourceChanges = projectId && work?.sourceChanges?.length ? work.sourceChanges : [];
+  const pullRequest = threadPullRequest(work);
   const detail = work?.state ? summary.detail : null;
   const waiting = work?.attention?.waitingFor && !shownElsewhere(work.attention.waitingFor) ? work.attention.waitingFor.message : null;
   const exhausted = work?.deliveries?.filter(delivery => delivery.state === "exhausted") ?? [];
   const questions = work?.questions ?? [];
   if (!work?.state && !notice && proposals.length === 0) return null;
-  if (!notice && !workspace && !sourceChanges.length && !detail && !waiting && !work?.scopeBinding
+  if (!notice && !workspace && !sourceChanges.length && !pullRequest && !detail && !waiting && !work?.scopeBinding
     && !exhausted.length && !questions.length && !proposals.length) return null;
   return <section className="lifecycle-section" aria-label="Shared team work">
     <PanelContentHeader title="Shared work" />
@@ -46,6 +47,7 @@ export function TeamWorkSummary({ work, projectId, proposals = [], members = [],
       {projectId && sourceChanges.length ? <EvidenceDisclosure label="Source changes">
         {sourceChanges.map(change => <p key={change.id}><Button variant="link" size="sm" onClick={() => navigateReleases(projectId, { view: "changes", change: change.id, imported: false, file: null })}>{change.repository}</Button></p>)}
       </EvidenceDisclosure> : null}
+      {pullRequest && <p><Button variant="link" size="sm" render={<a href={pullRequest.href} target="_blank" rel="noreferrer" />} nativeButton={false}>{pullRequest.label}</Button></p>}
       {detail && <MarkdownView compact content={detail} />}
       {waiting && <p>{waiting}</p>}
       {work?.scopeBinding && <EvidenceDisclosure label={`Delivery baseline · revision ${work.scopeBinding.revision.slice(0, 8)}`}>

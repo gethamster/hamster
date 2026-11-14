@@ -188,6 +188,8 @@ export interface TeamWorkStatus {
   state: string | null;
   progress: string | null;
   sourceChanges?: { id: string; repository: string; state: string }[];
+  /** The thread's own pull request address (`team_work.rs` `show_changes`), else the one its summary links. */
+  pullRequest?: string | null;
 
   workspace: { phase: string; generation: number; draftCheckpoint?: string | null; hydratedRevision?: string | null; previewHeld?: boolean } | null;
   deliveries: { id: string; sequence: number; state: string; attempts: number; failureCode: string | null }[];
