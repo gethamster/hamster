@@ -470,6 +470,36 @@ impl ZitadelClient {
             IdentityRequestKind::PasswordLogin,
         ).await
     }
+    async fn request_password_reset(&self, login: &str, public_origin: &str) -> AppResult<()> {
+        let users = self
+            .request(
+                HttpMethod::POST,
+                "/v2/users",
+                Some(json!({
+                    "queries": [
+                        {"orQuery": {"queries": [
+                            {"userNameQuery": {"userName": login, "method": "TEXT_QUERY_METHOD_EQUALS_IGNORE_CASE"}},
+                            {"emailQuery": {"emailAddress": login, "method": "TEXT_QUERY_METHOD_EQUALS_IGNORE_CASE"}}
+                        ]}},
+                        {"organizationIdQuery": {"organizationId": self.config.org_id}}
+                    ],
+                    "query": {"limit": 2}
+                })),
+            )
+            .await?;
+        let rows = users["result"].as_array().cloned().unwrap_or_default();
+        if rows.len() == 1
+            && let Some(id) = rows[0]["userId"].as_str().or(rows[0]["id"].as_str())
+        {
+            self.request(
+                HttpMethod::POST,
+                &format!("/v2/users/{}/password_reset", segment(id)?),
+                Some(json!({"sendLink": {"urlTemplate": format!("{public_origin}/#reset={{{{.UserID}}}}:{{{{.Code}}}}")}})),
+            )
+            .await?;
+        }
+        Ok(())
+    }
     pub async fn password_policy(&self) -> AppResult<Value> {
         let value = self
             .request(
@@ -2195,13 +2225,8 @@ async fn recovery_start(
 ) -> AppResult<Response> {
     preauth(&s, &h, &i.login_token)?;
     let z = ZitadelClient::for_state(&s)?;
-    let users=z.request(HttpMethod::POST,"/v2/users",Some(json!({"queries":[{"userNameQuery":{"userName":i.login_name,"method":"TEXT_QUERY_METHOD_EQUALS_IGNORE_CASE"}},{"organizationIdQuery":{"organizationId":z.config.org_id}}],"query":{"limit":2}}))).await?;
-    let rows = users["result"].as_array().cloned().unwrap_or_default();
-    if rows.len() == 1
-        && let Some(id) = rows[0]["userId"].as_str().or(rows[0]["id"].as_str())
-    {
-        z.request(HttpMethod::POST,&format!("/v2/users/{}/password_reset",segment(id)?),Some(json!({"sendLink":{"urlTemplate":format!("{}/#reset={{{{.UserID}}}}:{{{{.Code}}}}",s.config.public_origin)}}))).await?;
-    }
+    z.request_password_reset(&i.login_name, &s.config.public_origin)
+        .await?;
     Ok(response(
         StatusCode::OK,
         json!({"message":"If the account exists, a recovery link has been sent."}),

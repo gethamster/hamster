@@ -1073,3 +1073,97 @@ async fn security_settings_read_only_the_subject_factors() -> anyhow::Result<()>
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn recovery_finds_email_and_username_only_when_one_account_matches() -> anyhow::Result<()> {
+    let resets = Arc::new(tokio::sync::Mutex::new(Vec::<(String, Value)>::new()));
+    let recorded = resets.clone();
+    let app = Router::new().fallback(move |request: axum::extract::Request| {
+        let recorded = recorded.clone();
+        async move {
+            let path = request.uri().path().to_owned();
+            let bytes = axum::body::to_bytes(request.into_body(), 16384).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            if path == "/v2/users" {
+                let login = body["queries"][0]["orQuery"]["queries"][0]["userNameQuery"]["userName"]
+                    .as_str().unwrap();
+                assert_eq!(body, json!({
+                    "queries": [
+                        {"orQuery": {"queries": [
+                            {"userNameQuery": {"userName": login, "method": "TEXT_QUERY_METHOD_EQUALS_IGNORE_CASE"}},
+                            {"emailQuery": {"emailAddress": login, "method": "TEXT_QUERY_METHOD_EQUALS_IGNORE_CASE"}}
+                        ]}},
+                        {"organizationIdQuery": {"organizationId": "fixture-org"}}
+                    ], "query": {"limit": 2}
+                }));
+                let users = [
+                    ("owner", "internal-owner", "owner@example.test", "fixture-org", true),
+                    ("legacy", "legacy-handle", "legacy@example.test", "fixture-org", true),
+                    ("unverified", "internal-unverified", "unverified@example.test", "fixture-org", false),
+                    ("foreign", "internal-foreign", "foreign@example.test", "other-org", true),
+                    ("ambiguous-1", "first", "ambiguous@example.test", "fixture-org", true),
+                    ("ambiguous-2", "second", "ambiguous@example.test", "fixture-org", true),
+                    ("collision-1", "collision@example.test", "separate@example.test", "fixture-org", true),
+                    ("collision-2", "another", "collision@example.test", "fixture-org", true),
+                ];
+                let matches: Vec<_> = users.iter()
+                    .filter(|(_, username, email, org, _)| *org == "fixture-org"
+                        && (username.eq_ignore_ascii_case(login) || email.eq_ignore_ascii_case(login)))
+                    .map(|(id, username, email, _, verified)| json!({
+                        "userId": id, "username": username,
+                        "human": {"email": {"email": email, "isVerified": verified}}
+                    }))
+                    .take(2)
+                    .collect();
+                return Json(json!({"result": matches}));
+            }
+            assert!(path.ends_with("/password_reset"));
+            recorded.lock().await.push((path, body));
+            Json(json!({}))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let mut credential = tempfile::NamedTempFile::new()?;
+    writeln!(credential, "disposable-provider-fixture-service-token")?;
+    let z = ZitadelClient::new(IdentityConfig {
+        api_url: origin.clone(),
+        issuer: origin,
+        service_token_file: credential.path().into(),
+        service_key_file: None,
+        client_id: "fixture-client".into(),
+        client_secret_file: None,
+        org_id: "fixture-org".into(),
+        project_id: String::new(),
+        hosted: true,
+        bootstrap_subject: None,
+        setup_token_file: None,
+    })?;
+    for login in [
+        "OWNER@example.test",
+        "legacy-handle",
+        "unverified@example.test",
+        "unknown@example.test",
+        "foreign@example.test",
+        "ambiguous@example.test",
+        "collision@example.test",
+    ] {
+        z.request_password_reset(login, "https://instance.example.test")
+            .await?;
+    }
+    let expected_body = json!({"sendLink": {
+        "urlTemplate": "https://instance.example.test/#reset={{.UserID}}:{{.Code}}"
+    }});
+    assert_eq!(
+        *resets.lock().await,
+        ["owner", "legacy", "unverified"].map(|id| {
+            (
+                format!("/v2/users/{id}/password_reset"),
+                expected_body.clone(),
+            )
+        })
+    );
+    server.abort();
+    Ok(())
+}

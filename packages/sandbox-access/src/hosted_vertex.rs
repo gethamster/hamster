@@ -22,12 +22,32 @@ const PROVIDER: &str = "hosted-vertex";
 const KEY: &str = "GOOGLE_VERTEX_AI_TOKEN";
 /// The primary is asked to renew a token with this little life left...
 const RENEW_WHEN: Duration = Duration::from_secs(15 * 60);
-/// ...for at least this much, as the relay asks when a sandbox fetches it.
+/// ...for at least this much, which the gateway requires of the renewed token
+/// (oss-openshell `grpc/provider_credentials.rs:302-305`). A sandbox's relay asks only
+/// 300 seconds (`packages/sandbox-credential-relay/README.md`).
 const RENEW_FOR: Duration = Duration::from_secs(20 * 60);
 /// The least a renewal moves a due expiry: it was asked for at most `RENEW_WHEN` before
 /// expiry and succeeds only with `RENEW_FOR` of life. A refused renewal still stores the
 /// primary's refreshed copy of the same upstream token, whose expiry moves by seconds.
 const RENEWAL_MOVES: Duration = Duration::from_secs(RENEW_FOR.as_secs() - RENEW_WHEN.as_secs());
+/// The primary's whole message when it refreshed a due token but the shared upstream token
+/// has not rotated, quoted from oss-openshell v0.1.6-system.6
+/// `crates/openshell-server/src/grpc/provider_credentials.rs:303-305`. Its other
+/// `FailedPrecondition`s, such as a failed refresh (sanitised at :129-136), are failures.
+const NOT_ROTATED: &str = "credential cannot meet the requested remaining lifetime";
+/// Consecutive failed passes after which a tenant's failure is logged as an error, once
+/// per streak: five minutes, leaving ten of the `RENEW_WHEN` window before a due token
+/// expires.
+const FAILING_PASSES: u32 = 5;
+/// Time between two mirror passes.
+const PASS: Duration = Duration::from_secs(60);
+/// Consecutive refusals after which a tenant's refusal is logged as an error, once per
+/// streak: twice the passes of a run-up. A healthy run-up is refused from when the token
+/// falls due, `RENEW_WHEN` before it expires, until the shared token rotates before that
+/// expiry; a refusal that lasts another `RENEW_WHEN` cannot be one. The gateway refuses
+/// with the same message when the credential has no refresh state at all
+/// (oss-openshell `grpc/provider_credentials.rs:245-247`), which never clears.
+const REFUSED_PASSES: u32 = (2 * RENEW_WHEN.as_secs() / PASS.as_secs()) as u32;
 
 pub(crate) async fn ensure(
     app: &App,
@@ -234,13 +254,16 @@ async fn converge_profile(
     Ok(())
 }
 
-/// What one tenant's mirror pass could not do. Nothing after the failed step was changed.
+/// What one tenant's mirror pass could not do. Steps after a failed connect, read or write
+/// were not run; a failed renewal is reported last, after the standard record may have
+/// been written.
 #[derive(Debug)]
 pub(crate) struct Missed {
     step: &'static str,
     code: String,
-    /// Set when the primary refused to renew a due token: the expiry it still holds.
-    refused_at: Option<Timestamp>,
+    /// The primary refused to renew a due token only because the shared upstream token
+    /// has not rotated yet.
+    refused: bool,
 }
 
 impl Missed {
@@ -248,14 +271,14 @@ impl Missed {
         Self {
             step,
             code: format!("{:?}", status.code()),
-            refused_at: None,
+            refused: false,
         }
     }
     fn api(step: &'static str, error: &ApiError) -> Self {
         Self {
             step,
             code: error.1.into(),
-            refused_at: None,
+            refused: false,
         }
     }
 }
@@ -263,8 +286,9 @@ impl Missed {
 /// Copy the primary gateway's expiry for the hosted model token onto the standard
 /// gateway's record, renewing a due token first. Each copy changes the record's resource
 /// version, so the sandbox's supervisor fetches again and the stable placeholder resolves
-/// the renewed token. Only the expiry crosses: the token is dropped unread, and nothing on
-/// the primary or on any other provider is written.
+/// the renewed token. Only the expiry crosses: the token is dropped unread. A due renewal
+/// makes the primary refresh and store its token; nothing else on the primary, and no
+/// other provider, is written.
 pub(crate) async fn mirror(app: &App, binding: &Binding) -> Result<(), Missed> {
     let workspace = scope(&binding.workspace_id);
     let mut primary = admin_client_for(app, Runtime::Docker)
@@ -286,7 +310,8 @@ pub(crate) async fn mirror(app: &App, binding: &Binding) -> Result<(), Missed> {
     else {
         return Ok(());
     };
-    // Set when a due token was not renewed: the code, and whether the primary refused it.
+    // Set when a due token was not renewed: the code, and whether the primary refused it
+    // only because the shared upstream token has not rotated.
     let mut unrenewed = None;
     if due(&expiry) {
         let renewal = primary
@@ -309,9 +334,10 @@ pub(crate) async fn mirror(app: &App, binding: &Binding) -> Result<(), Missed> {
             });
         match renewal {
             Ok(Some(renewed)) => expiry = renewed,
-            Ok(None) => unrenewed = Some(("NoExpiry".to_owned(), true)),
+            Ok(None) => unrenewed = Some(("NoExpiry".to_owned(), false)),
             Err(status) => {
-                let refused = status.code() == tonic::Code::FailedPrecondition;
+                let refused = status.code() == tonic::Code::FailedPrecondition
+                    && status.message() == NOT_ROTATED;
                 unrenewed = Some((format!("{:?}", status.code()), refused));
             }
         }
@@ -335,7 +361,7 @@ pub(crate) async fn mirror(app: &App, binding: &Binding) -> Result<(), Missed> {
             return Err(Missed {
                 step: "read_standard",
                 code: "UnexpectedProvider".into(),
-                refused_at: None,
+                refused: false,
             });
         }
         let standard_app = app
@@ -346,17 +372,28 @@ pub(crate) async fn mirror(app: &App, binding: &Binding) -> Result<(), Missed> {
         converge_profile(&mut standard, &workspace, wanted)
             .await
             .map_err(|error| Missed::api("converge_profile", &error))?;
-        let copy = match record.credential_expiration_times.get(KEY) {
-            None => true,
-            // Without a renewal, the expiry the primary holds is copied only when it moved
-            // as a renewal does: it may have renewed by itself. A copy of each refusal's
-            // seconds-scale move would make every running sandbox fetch again each minute,
-            // also in the last minutes before expiry, when that fetch fails.
-            Some(held) if unrenewed.is_some() => {
-                held.seconds.abs_diff(expiry.seconds) >= RENEWAL_MOVES.as_secs()
-            }
-            Some(held) => *held != expiry,
-        };
+        // Only a live expiry is copied: from its enrollment until its first refresh the
+        // primary holds a placeholder in 1970, and a sandbox's fetch against an expired
+        // credential fails and revokes its credentials.
+        // While a renewal fails, an expiry with less life left than a sandbox's relay asks
+        // (300 seconds, the same as `RENEWAL_MOVES`) is not copied either: the fetch it
+        // causes is refused, and that revokes the sandbox's credentials.
+        let copy = live(&expiry)
+            && (unrenewed.is_none() || expiry.seconds >= now() + RENEWAL_MOVES.as_secs() as i64)
+            && match record.credential_expiration_times.get(KEY) {
+                None => true,
+                // Without a renewal, the expiry read before it is copied only when it moved
+                // forward as a renewal does: the primary may have renewed by itself. A copy
+                // of each refusal's seconds-scale move would make every running sandbox
+                // fetch again each minute, also in the last minutes before expiry, when
+                // that fetch fails.
+                Some(held) if unrenewed.is_some() => {
+                    expiry.seconds >= held.seconds + RENEWAL_MOVES.as_secs() as i64
+                }
+                // A renewed or not yet due expiry is the live token's, also when it moved
+                // back, as on a restored record.
+                Some(held) => *held != expiry,
+            };
         if copy {
             let resource_version = record
                 .metadata
@@ -384,48 +421,79 @@ pub(crate) async fn mirror(app: &App, binding: &Binding) -> Result<(), Missed> {
         Some((code, refused)) => Err(Missed {
             step: "renew_primary",
             code,
-            refused_at: refused.then_some(expiry),
+            refused,
         }),
         None => Ok(()),
     }
 }
 
-fn due(expiry: &Timestamp) -> bool {
-    let now = SystemTime::now()
+fn now() -> i64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs() as i64;
-    expiry.seconds <= now + RENEW_WHEN.as_secs() as i64
+        .as_secs() as i64
 }
 
-/// Each tenant's current refusal. A refusal repeats every minute until the shared upstream
-/// token rotates, so it is reported when it starts, when its reason changes and when it
-/// clears. Any other failure is reported every time.
-#[derive(Default)]
-struct Refusals(HashMap<String, String>);
+fn due(expiry: &Timestamp) -> bool {
+    expiry.seconds <= now() + RENEW_WHEN.as_secs() as i64
+}
 
-impl Refusals {
-    fn report(&mut self, tenant: &str, missed: &Missed) -> bool {
-        match missed.refused_at {
-            Some(_) => {
-                let previous = self.0.insert(tenant.to_owned(), missed.code.clone());
-                previous.as_ref() != Some(&missed.code)
-            }
-            None => true,
+fn live(expiry: &Timestamp) -> bool {
+    expiry.seconds > now()
+}
+
+/// How a missed pass is logged.
+#[derive(Debug, PartialEq)]
+enum Report {
+    Quiet,
+    Warn,
+    Error,
+}
+
+/// Each tenant's current refusal and failure streaks. A refusal repeats every minute until
+/// the shared upstream token rotates, so it is reported when it starts and when it clears,
+/// and as an error once when it lasts `REFUSED_PASSES` in a row. Any other failure is
+/// reported every time, and as an error once per streak of `FAILING_PASSES` in a row.
+#[derive(Default)]
+struct Reports {
+    refused: HashMap<String, u32>,
+    failing: HashMap<String, u32>,
+}
+
+impl Reports {
+    fn report(&mut self, tenant: &str, missed: &Missed) -> Report {
+        if missed.refused {
+            // A refusal is returned only after every other step of the pass worked.
+            self.failing.remove(tenant);
+            let refused = self.refused.entry(tenant.to_owned()).or_default();
+            *refused += 1;
+            return match *refused {
+                1 => Report::Warn,
+                REFUSED_PASSES => Report::Error,
+                _ => Report::Quiet,
+            };
+        }
+        let failing = self.failing.entry(tenant.to_owned()).or_default();
+        *failing += 1;
+        if *failing == FAILING_PASSES {
+            Report::Error
+        } else {
+            Report::Warn
         }
     }
 
     /// Whether the tenant was refused until a pass that completed.
     fn clear(&mut self, tenant: &str) -> bool {
-        self.0.remove(tenant).is_some()
+        self.failing.remove(tenant);
+        self.refused.remove(tenant).is_some()
     }
 }
 
 /// Mirror every tenant once a minute. Run only beside a standard runtime.
 pub async fn follow_hosted_vertex_renewals(app: App) {
-    let mut interval = tokio::time::interval(Duration::from_secs(60));
+    let mut interval = tokio::time::interval(PASS);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut refusals = Refusals::default();
+    let mut reports = Reports::default();
     loop {
         interval.tick().await;
         let tenants = match app.store.principals() {
@@ -450,7 +518,7 @@ pub async fn follow_hosted_vertex_renewals(app: App) {
             };
             match mirror(&app, &binding).await {
                 Ok(()) => {
-                    if refusals.clear(tenant) {
+                    if reports.clear(tenant) {
                         tracing::warn!(
                             tenant,
                             step = "renew_primary",
@@ -458,16 +526,26 @@ pub async fn follow_hosted_vertex_renewals(app: App) {
                         );
                     }
                 }
-                Err(missed) => {
-                    if refusals.report(tenant, &missed) {
-                        tracing::warn!(
-                            tenant,
-                            step = missed.step,
-                            code = %missed.code,
-                            "hosted Vertex expiry mirror incomplete"
-                        );
-                    }
-                }
+                Err(missed) => match reports.report(tenant, &missed) {
+                    Report::Quiet => {}
+                    Report::Warn => tracing::warn!(
+                        tenant,
+                        step = missed.step,
+                        code = %missed.code,
+                        "hosted Vertex expiry mirror incomplete"
+                    ),
+                    Report::Error => tracing::error!(
+                        tenant,
+                        step = missed.step,
+                        code = %missed.code,
+                        passes = if missed.refused {
+                            REFUSED_PASSES
+                        } else {
+                            FAILING_PASSES
+                        },
+                        "hosted Vertex expiry mirror failing; the tenant's sandboxes lose the model token when it expires"
+                    ),
+                },
             }
         }
     }
@@ -737,8 +815,8 @@ mod tests {
         let standard = record(&fixture, &binding, "standard").await;
         let missed = super::mirror(&app, &binding).await.expect_err("refused");
         assert_eq!(
-            (missed.step, missed.code.as_str(), missed.refused_at),
-            ("renew_primary", "FailedPrecondition", Some(expiry))
+            (missed.step, missed.code.as_str(), missed.refused),
+            ("renew_primary", "FailedPrecondition", true)
         );
         assert_eq!(
             fixture
@@ -759,16 +837,17 @@ mod tests {
         let expiry = in_minutes(10);
         hold(&fixture, &binding, "docker", expiry).await;
         hold(&fixture, &binding, "standard", expiry).await;
-        let mut refusals = super::Refusals::default();
+        let mut reports = super::Reports::default();
         for _ in 0..2 {
             let missed = super::mirror(&app, &binding).await.expect_err("refused");
-            assert_eq!(missed.refused_at, Some(expiry));
-            refusals.report("tenant-a", &missed);
+            assert!(missed.refused);
+            reports.report("tenant-a", &missed);
         }
         let missed = super::mirror(&app, &binding).await.expect_err("refused");
-        assert!(
-            !refusals.report("tenant-a", &missed),
-            "reported once per expiry"
+        assert_eq!(
+            reports.report("tenant-a", &missed),
+            super::Report::Quiet,
+            "reported once per run-up"
         );
         // The relay's own fetch renewed the primary once the shared token rotated.
         let renewed = in_minutes(58);
@@ -801,7 +880,7 @@ mod tests {
         hold(&fixture, &binding, "docker", expiry).await;
         hold(&fixture, &binding, "standard", expiry).await;
         let standard = record(&fixture, &binding, "standard").await;
-        let mut refusals = super::Refusals::default();
+        let mut reports = super::Reports::default();
         let mut reported = 0;
         for pass in 1..=15 {
             renew_to(
@@ -816,7 +895,7 @@ mod tests {
                 (missed.step, missed.code.as_str()),
                 ("renew_primary", "FailedPrecondition")
             );
-            if refusals.report("tenant-a", &missed) {
+            if reports.report("tenant-a", &missed) != super::Report::Quiet {
                 reported += 1;
             }
         }
@@ -840,7 +919,7 @@ mod tests {
         let expiry = in_minutes(10);
         hold(&fixture, &binding, "docker", expiry).await;
         hold(&fixture, &binding, "standard", expiry).await;
-        let mut refusals = super::Refusals::default();
+        let mut refusals = super::Reports::default();
         for pass in 1..=3 {
             renew_to(
                 &fixture,
@@ -883,30 +962,341 @@ mod tests {
                 .contains_key(super::KEY)
         );
         let missed = super::mirror(&app, &binding).await.expect_err("refused");
-        assert_eq!(missed.refused_at, Some(expiry));
+        assert!(missed.refused);
         assert_eq!(writes(&fixture), ["UpdateProvider"]);
         let standard = record(&fixture, &binding, "standard").await;
         assert_eq!(standard.credential_expiration_times[super::KEY], expiry);
     }
 
     #[test]
-    fn refusals_report_a_run_up_once_and_other_failures_every_time() {
+    fn reports_a_run_up_once_and_other_failures_every_time() {
+        use super::Report::{Quiet, Warn};
         let missed = |code: &str, refused: bool| super::Missed {
             step: "renew_primary",
             code: code.into(),
-            refused_at: refused.then(prost_types::Timestamp::default),
+            refused,
         };
-        let mut refusals = super::Refusals::default();
-        assert!(refusals.report("tenant-a", &missed("FailedPrecondition", true)));
-        assert!(!refusals.report("tenant-a", &missed("FailedPrecondition", true)));
-        assert!(refusals.report("tenant-a", &missed("Unavailable", false)));
-        assert!(refusals.report("tenant-a", &missed("Unavailable", false)));
-        assert!(!refusals.report("tenant-a", &missed("FailedPrecondition", true)));
-        assert!(refusals.report("tenant-a", &missed("NoExpiry", true)));
-        assert!(refusals.report("tenant-b", &missed("FailedPrecondition", true)));
-        assert!(refusals.clear("tenant-a"));
-        assert!(!refusals.clear("tenant-a"));
-        assert!(refusals.report("tenant-a", &missed("FailedPrecondition", true)));
+        let mut reports = super::Reports::default();
+        assert_eq!(
+            reports.report("tenant-a", &missed("FailedPrecondition", true)),
+            Warn
+        );
+        assert_eq!(
+            reports.report("tenant-a", &missed("FailedPrecondition", true)),
+            Quiet
+        );
+        assert_eq!(
+            reports.report("tenant-a", &missed("Unavailable", false)),
+            Warn
+        );
+        assert_eq!(
+            reports.report("tenant-a", &missed("Unavailable", false)),
+            Warn
+        );
+        assert_eq!(
+            reports.report("tenant-a", &missed("FailedPrecondition", true)),
+            Quiet
+        );
+        // Neither another FailedPrecondition nor a reply without an expiry is the run-up.
+        assert_eq!(
+            reports.report("tenant-a", &missed("FailedPrecondition", false)),
+            Warn
+        );
+        assert_eq!(
+            reports.report("tenant-a", &missed("FailedPrecondition", false)),
+            Warn
+        );
+        assert_eq!(reports.report("tenant-a", &missed("NoExpiry", false)), Warn);
+        assert_eq!(
+            reports.report("tenant-b", &missed("FailedPrecondition", true)),
+            Warn
+        );
+        assert!(reports.clear("tenant-a"));
+        assert!(!reports.clear("tenant-a"));
+        assert_eq!(
+            reports.report("tenant-a", &missed("FailedPrecondition", true)),
+            Warn
+        );
+    }
+
+    /// A failure that persists is raised to an error once per streak, so it reaches the
+    /// telemetry, which forwards errors only. The run-up's refusal never is.
+    #[test]
+    fn reports_raise_a_failure_streak_to_an_error_once() {
+        use super::Report::{Error, Quiet, Warn};
+        let failed = super::Missed {
+            step: "write_standard",
+            code: "Unavailable".into(),
+            refused: false,
+        };
+        let refused = super::Missed {
+            step: "renew_primary",
+            code: "FailedPrecondition".into(),
+            refused: true,
+        };
+        let mut reports = super::Reports::default();
+        let levels: Vec<_> = (0..7)
+            .map(|_| reports.report("tenant-a", &failed))
+            .collect();
+        assert_eq!(levels, [Warn, Warn, Warn, Warn, Error, Warn, Warn]);
+        assert_eq!(super::FAILING_PASSES, 5);
+        // A pass that completed ends the streak.
+        reports.clear("tenant-a");
+        for _ in 1..super::FAILING_PASSES {
+            assert_eq!(reports.report("tenant-a", &failed), Warn);
+        }
+        // So does a refusal: every other step of its pass worked.
+        assert_eq!(reports.report("tenant-a", &refused), Warn);
+        for _ in 0..20 {
+            assert_eq!(reports.report("tenant-a", &refused), Quiet);
+        }
+        for _ in 1..super::FAILING_PASSES {
+            assert_eq!(reports.report("tenant-a", &failed), Warn);
+        }
+        assert_eq!(reports.report("tenant-a", &failed), Error);
+        assert_eq!(reports.report("tenant-b", &failed), Warn);
+    }
+
+    /// A `FailedPrecondition` other than the run-up's, as a failed refresh answers for an
+    /// organization out of funds, a revoked secret or a malformed token reply (sanitised
+    /// by oss-openshell `grpc/provider_credentials.rs:129-136`), is reported every pass.
+    #[tokio::test]
+    async fn mirror_reports_other_failed_preconditions_every_pass() {
+        // oss-openshell v0.1.6-system.6 crates/openshell-server/src/grpc/provider_credentials.rs:303-305:
+        // Status::failed_precondition("credential cannot meet the requested remaining lifetime")
+        assert_eq!(
+            super::NOT_ROTATED,
+            "credential cannot meet the requested remaining lifetime"
+        );
+        let (fixture, app, binding) = enrolled().await;
+        let expiry = in_minutes(10);
+        hold(&fixture, &binding, "docker", expiry).await;
+        hold(&fixture, &binding, "standard", expiry).await;
+        fixture
+            .state
+            .provider_refusals
+            .lock()
+            .expect("valid test fixture")
+            .insert("docker/GetProviderCredentials".into(), 9);
+        let mut reports = super::Reports::default();
+        for _ in 0..3 {
+            let missed = super::mirror(&app, &binding).await.expect_err("failed");
+            assert_eq!(
+                (missed.step, missed.code.as_str(), missed.refused),
+                ("renew_primary", "FailedPrecondition", false)
+            );
+            assert_eq!(reports.report("tenant-a", &missed), super::Report::Warn);
+        }
+        assert!(writes(&fixture).is_empty());
+    }
+
+    /// The expiry `ensure` sets on the primary until its first refresh; the gateway stores
+    /// it on the record (oss-openshell `grpc/provider.rs:5197-5216`), and a re-enrollment
+    /// sets it again.
+    fn placeholder() -> prost_types::Timestamp {
+        prost_types::Timestamp {
+            seconds: 1,
+            nanos: 0,
+        }
+    }
+
+    /// A pass that reads the placeholder and whose renewal fails never copies it, whether
+    /// the standard record holds an expiry or not, and whether the refused renewal stored
+    /// the shared token's short expiry, stored nothing, or the primary was unavailable.
+    #[tokio::test]
+    async fn mirror_never_copies_the_enrollment_placeholder() {
+        for held in [None, Some(in_minutes(10))] {
+            for (stored, unavailable) in
+                [(None, false), (Some(in_minutes(10)), false), (None, true)]
+            {
+                let (fixture, app, binding) = enrolled().await;
+                hold(&fixture, &binding, "docker", placeholder()).await;
+                if let Some(held) = held {
+                    hold(&fixture, &binding, "standard", held).await;
+                }
+                *fixture
+                    .state
+                    .credential_renewal
+                    .lock()
+                    .expect("valid test fixture") = stored;
+                if unavailable {
+                    fixture
+                        .state
+                        .provider_refusals
+                        .lock()
+                        .expect("valid test fixture")
+                        .insert("docker/GetProviderCredentials".into(), 14);
+                }
+                let missed = super::mirror(&app, &binding)
+                    .await
+                    .expect_err("not renewed");
+                assert_eq!(missed.step, "renew_primary");
+                assert_eq!(
+                    record(&fixture, &binding, "standard")
+                        .await
+                        .credential_expiration_times
+                        .get(super::KEY),
+                    held.as_ref(),
+                    "held {held:?}, stored {stored:?}, unavailable {unavailable}"
+                );
+                assert!(writes(&fixture).is_empty());
+            }
+        }
+    }
+
+    /// A newly enrolled tenant's first pass in the run-up writes nothing; the first
+    /// renewal afterwards writes the real expiry.
+    #[tokio::test]
+    async fn mirror_copies_the_first_renewal_after_an_enrollment() {
+        let (fixture, app, binding) = enrolled().await;
+        hold(&fixture, &binding, "docker", placeholder()).await;
+        let missed = super::mirror(&app, &binding).await.expect_err("refused");
+        assert!(missed.refused);
+        assert!(writes(&fixture).is_empty());
+        let renewed = in_minutes(58);
+        renew_to(&fixture, renewed);
+        super::mirror(&app, &binding)
+            .await
+            .expect("valid test fixture");
+        assert_eq!(writes(&fixture), ["UpdateProvider"]);
+        let standard = record(&fixture, &binding, "standard").await;
+        assert_eq!(standard.credential_expiration_times[super::KEY], renewed);
+    }
+
+    /// An expiry that moved back, as on a restored primary record, is copied when it was
+    /// read without a renewal or renewed, and not while a renewal fails: then it cannot be
+    /// told from a stale read, and the next renewal copies whatever it renews to.
+    #[tokio::test]
+    async fn mirror_copies_a_backward_move_only_without_a_failed_renewal() {
+        let (fixture, app, binding) = enrolled().await;
+        hold(&fixture, &binding, "standard", in_minutes(50)).await;
+        let restored = in_minutes(40);
+        hold(&fixture, &binding, "docker", restored).await;
+        super::mirror(&app, &binding)
+            .await
+            .expect("valid test fixture");
+        let standard = record(&fixture, &binding, "standard").await;
+        assert_eq!(standard.credential_expiration_times[super::KEY], restored);
+        hold(&fixture, &binding, "docker", in_minutes(10)).await;
+        let missed = super::mirror(&app, &binding).await.expect_err("refused");
+        assert!(missed.refused);
+        assert_eq!(writes(&fixture), ["UpdateProvider"]);
+        assert_eq!(record(&fixture, &binding, "standard").await, standard);
+        let renewed = in_minutes(30);
+        renew_to(&fixture, renewed);
+        super::mirror(&app, &binding)
+            .await
+            .expect("valid test fixture");
+        let standard = record(&fixture, &binding, "standard").await;
+        assert_eq!(standard.credential_expiration_times[super::KEY], renewed);
+    }
+
+    /// Runs `passes` refused passes over a due token, each moving the primary's expiry by
+    /// seconds as a refused renewal does, and returns how each was reported.
+    async fn refused_passes(
+        fixture: &crate::test_fixture::Fixture,
+        app: &crate::App,
+        binding: &crate::store::Binding,
+        reports: &mut super::Reports,
+        passes: i64,
+    ) -> Vec<super::Report> {
+        let expiry = record(fixture, binding, "docker")
+            .await
+            .credential_expiration_times[super::KEY];
+        let mut levels = Vec::new();
+        for pass in 1..=passes {
+            renew_to(
+                fixture,
+                prost_types::Timestamp {
+                    seconds: expiry.seconds + pass,
+                    nanos: 0,
+                },
+            );
+            let missed = super::mirror(app, binding).await.expect_err("refused");
+            assert!(missed.refused);
+            levels.push(reports.report("tenant-a", &missed));
+        }
+        levels
+    }
+
+    /// A healthy run-up, refused on every pass from the moment the token falls due until
+    /// the shared token rotates, is never an error, and neither is the next one.
+    #[tokio::test]
+    async fn reports_no_error_for_a_full_healthy_run_up() {
+        use super::Report::{Quiet, Warn};
+        let (fixture, app, binding) = enrolled().await;
+        let mut reports = super::Reports::default();
+        // Every pass of `RENEW_WHEN`, and one more at its edge.
+        let passes = (super::RENEW_WHEN.as_secs() / super::PASS.as_secs()) as i64 + 1;
+        for _ in 0..2 {
+            // Due on every pass, though each refusal moves the held expiry by a second.
+            let expiry = in_minutes(14);
+            hold(&fixture, &binding, "docker", expiry).await;
+            hold(&fixture, &binding, "standard", expiry).await;
+            let levels = refused_passes(&fixture, &app, &binding, &mut reports, passes).await;
+            let expected: Vec<_> = (0..passes)
+                .map(|pass| if pass == 0 { Warn } else { Quiet })
+                .collect();
+            assert_eq!(levels, expected);
+            renew_to(&fixture, in_minutes(58));
+            super::mirror(&app, &binding)
+                .await
+                .expect("valid test fixture");
+            assert!(reports.clear("tenant-a"));
+        }
+    }
+
+    /// The gateway refuses with the run-up's message also when the credential has no
+    /// refresh state, and that never clears: a refusal that outlasts any run-up is logged
+    /// as an error once, then the tenant is quiet again.
+    #[tokio::test]
+    async fn reports_a_refusal_that_never_clears_as_an_error_once() {
+        use super::Report::{Error, Quiet, Warn};
+        let (fixture, app, binding) = enrolled().await;
+        let expiry = in_minutes(10);
+        hold(&fixture, &binding, "docker", expiry).await;
+        hold(&fixture, &binding, "standard", expiry).await;
+        let mut reports = super::Reports::default();
+        let levels = refused_passes(&fixture, &app, &binding, &mut reports, 40).await;
+        assert_eq!(super::REFUSED_PASSES, 30);
+        let expected: Vec<_> = (1..=40)
+            .map(|pass| match pass {
+                1 => Warn,
+                30 => Error,
+                _ => Quiet,
+            })
+            .collect();
+        assert_eq!(levels, expected);
+    }
+
+    /// While a renewal fails, an expiry with less life left than a sandbox's relay asks is
+    /// not copied: the fetch it would cause is refused and revokes the sandbox's
+    /// credentials. That holds over an empty standard record and over one whose expiry
+    /// passed, as after the mirror was down for longer than a token's life.
+    #[tokio::test]
+    async fn mirror_copies_no_expiry_a_sandbox_could_not_fetch_while_refused() {
+        let short = prost_types::Timestamp {
+            seconds: in_minutes(0).seconds + 200,
+            nanos: 0,
+        };
+        for held in [None, Some(in_minutes(-30))] {
+            let (fixture, app, binding) = enrolled().await;
+            hold(&fixture, &binding, "docker", short).await;
+            if let Some(held) = held {
+                hold(&fixture, &binding, "standard", held).await;
+            }
+            let missed = super::mirror(&app, &binding).await.expect_err("refused");
+            assert!(missed.refused);
+            assert_eq!(
+                record(&fixture, &binding, "standard")
+                    .await
+                    .credential_expiration_times
+                    .get(super::KEY),
+                held.as_ref(),
+                "held {held:?}"
+            );
+            assert!(writes(&fixture).is_empty());
+        }
     }
 
     #[tokio::test]
