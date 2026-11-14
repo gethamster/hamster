@@ -129,6 +129,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .authz
         .grant_owner_in_tx(&mut tx, org, source, bob)
         .await?;
+    // The native audience is the conversation's readers; share `first` with
+    // alice so it matches the source's shared audience in `ctx`.
+    state
+        .authz
+        .grant_owner_in_tx(&mut tx, org, first, alice)
+        .await?;
     for (id, actor, sid, target) in [
         (first, bob, "org-first", Some(source)),
         (second, bob, "org-second", None),
