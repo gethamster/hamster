@@ -274,7 +274,7 @@ pub(crate) async fn status_with(
 }
 /// How long `team.get` waits for the thread's source change, as Releases waits for a branch.
 const CHANGE_READ: std::time::Duration = std::time::Duration::from_secs(12);
-/// Set on a `team.get` status whose source change could not be read this time.
+/// Set on a `team.get` status whose source change or pull request could not be read this time.
 pub(crate) const CHANGE_UNAVAILABLE: &str = "sourceChangeUnavailable";
 /// Whether a pull request's head `branch` is `thread`'s own. The delivery agent names it
 /// `system/<first 8 characters of the thread id>-<slug>` (apps/agent/delivery/session.md);
@@ -315,15 +315,13 @@ pub(crate) async fn add_source_changes(
         .collect::<Vec<_>>();
     // A member who doesn't administer the organization reads no change on GitHub, only the
     // address of the thread's own pull request.
-    let read = tokio::time::timeout(CHANGE_READ, async {
-        tokio::join!(
-            crate::source::thread_changes(state, actor, org, project, thread, &pull_requests),
-            crate::source::thread_pull_requests(state, actor, org, project, thread),
-        )
-    })
+    let read = tokio::time::timeout(
+        CHANGE_READ,
+        crate::source::thread_changes(state, actor, org, project, thread, &pull_requests),
+    )
     .await;
     let (changes, addresses) = match read {
-        Ok((changes, addresses)) => (
+        Ok(Ok((changes, addresses))) => (
             changes.unwrap_or_else(|error| {
                 tracing::warn!(%thread, %error, "Thread Source changes could not be read");
                 status[CHANGE_UNAVAILABLE] = json!(true);
@@ -335,6 +333,11 @@ pub(crate) async fn add_source_changes(
                 Vec::new()
             }),
         ),
+        Ok(Err(error)) => {
+            tracing::warn!(%thread, %error, "Thread Source changes could not be read");
+            status[CHANGE_UNAVAILABLE] = json!(true);
+            (Vec::new(), Vec::new())
+        }
         Err(_) => {
             tracing::warn!(%thread, "Reading Thread Source changes timed out");
             status[CHANGE_UNAVAILABLE] = json!(true);
