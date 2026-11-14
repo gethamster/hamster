@@ -199,7 +199,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     return () => controller.abort();
   }, [offerPasskey]);
   function changeScreen(next: typeof screen) { restart(); setScreen(next); setError(''); setProviderFailure(''); }
-  const title = flow ? 'Verify your sign-in' : recovery ? 'Reset password' : screen === 'setup' ? 'Create your account' : screen === 'recover' ? 'Recover your account' : 'Sign in';
+  const title = flow ? 'Verify your sign-in' : recovery ? 'Reset password' : screen === 'setup' ? 'Create your account' : screen === 'recover' ? 'Recover your account' : `Sign in to ${config?.instance?.name || 'Studio'}`;
   const subtitle = flow ? flow.enrollment ? 'Set up your authenticator to finish signing in.' : 'Enter the code from your authenticator.'
     : recovery ? 'Choose a new password to finish signing in.' : screen === 'recover' ? 'Enter your email and we’ll send you a link to reset your password.' : '';
   const newPassword = screen === 'setup' || !!recovery;
@@ -207,9 +207,9 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   const policyFailed = newPassword && !passwordPolicy && !!policyError;
   const authority = normalLogin && config?.mode === 'tenant' && !config.providers.some(p => p.kind === 'federation');
   const hamster = normalLogin ? config?.providers.find(provider => provider.name === 'Hamster') : undefined;
-  const continueWithProvider = (provider: { id: string; kind?: string }) => {
+  const continueWithProvider = (provider: { id: string; kind?: string }, useAnotherAccount = false) => {
     if (provider.kind === 'federation') { window.location.assign(`/auth/login?provider=${encodeURIComponent(provider.id)}&next=${encodeURIComponent(signInReturnPath())}`); return; }
-    void act(async () => { const binding = await freshBinding(); await finish(await send(`/auth/providers/${encodeURIComponent(provider.id)}`, { loginToken: binding.loginToken, authRequest, returnPath: signInReturnPath() }), binding); });
+    void act(async () => { const binding = await freshBinding(); await finish(await send(`/auth/providers/${encodeURIComponent(provider.id)}`, { loginToken: binding.loginToken, authRequest, returnPath: signInReturnPath(), ...(useAnotherAccount ? { useAnotherAccount: true } : {}) }), binding); });
   };
   const showForm = config?.configured && !accessDenied && (!normalLogin || passwordEnabled);
   const alternatives = normalLogin && config && (passkeyEnabled || config.providers.length > 0 || authority);
@@ -222,7 +222,6 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     <div className="mb-8" role="img" aria-label="Hamster"><HamsterLogo size={40} /></div>
     <section className="grid w-full max-w-[400px] gap-6 rounded-2xl border border-border bg-[var(--surface-panel)] p-6 sm:p-8">
     <header className="grid gap-1">
-      <p className="text-sm text-muted-foreground break-words">{config?.instance?.name || window.location.host}</p>
       <h1 tabIndex={-1} className="text-title-compact font-semibold tracking-tight text-balance">{title}</h1>
       {subtitle && <p className="text-sm text-muted-foreground text-pretty">{subtitle}</p>}
     </header>
@@ -235,7 +234,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       {!config.configured && <p role="status" className="text-sm text-muted-foreground">{config.local?.migrationRequired ? 'An administrator needs to migrate this installation’s accounts to its dedicated identity service.' : 'An administrator needs to configure this installation’s identity service.'}</p>}
       {normalLogin && config.configured && !passwordEnabled && !alternatives && <p role="status" className="text-sm text-muted-foreground">No sign-in methods are enabled. Ask an administrator to enable sign-in.</p>}
       {accessDenied && <div className="grid gap-3">
-        {hamster && <Button size="lg" autoFocus disabled={busy} onClick={() => continueWithProvider(hamster)}>Use another Hamster account</Button>}
+        {hamster && <Button size="lg" autoFocus disabled={busy} onClick={() => continueWithProvider(hamster, true)}>Use another Hamster account</Button>}
         <Button variant="outline" size="lg" disabled={busy} onClick={() => changeScreen('login')}>Back to sign in</Button>
       </div>}
       {showForm && <form onSubmit={submit} aria-label={flow ? 'Verify sign-in' : recovery ? 'Reset password' : screen === 'setup' ? 'Sign up' : screen === 'recover' ? 'Recover password' : 'Sign in'}>
