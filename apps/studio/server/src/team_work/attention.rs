@@ -417,6 +417,20 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
     json!({"stage":IN_PROGRESS,"state":"Working","waitingFor":null})
 }
 
+/// What the person reads once the owner has stopped restarting a lost environment:
+/// the tries, the last cause, and the one step to take. While their retry or message
+/// is waiting for the owner, it says that instead.
+fn parked(s: &Signals) -> Option<String> {
+    let (tries, cause) = super::minion::stopped_restarting(s.lost_reason.as_deref()?)?;
+    Some(if s.wake_requested {
+        "Supabuild is trying to restart the delivery environment again, as you asked.".to_owned()
+    } else {
+        format!(
+            "Supabuild stopped trying to restart the delivery environment after {tries} tries. The last cause was: {cause}. Send a message or retry the thread to try again. If it fails again, the people who run the installation must fix it."
+        )
+    })
+}
+
 /// The environment explains a wait while it is queued for the tenant's sandbox budget,
 /// provisioning, recovering, or paused with a message queued for it.
 fn environment(s: &Signals) -> Option<Value> {
@@ -426,6 +440,7 @@ fn environment(s: &Signals) -> Option<Value> {
         _ if s.held_for_capacity => "Queued: the team is running or keeping as many delivery environments as it may; this one starts when one frees.".to_owned(),
         "requested" => "Waiting for the delivery environment to be provisioned.".to_owned(),
         "starting" => "Waiting for the delivery environment to start.".to_owned(),
+        "lost" if parked(s).is_some() => parked(s).unwrap_or_default(),
         "lost" => format!(
             "The delivery environment stopped serving{}; System is recovering it.",
             s.lost_reason

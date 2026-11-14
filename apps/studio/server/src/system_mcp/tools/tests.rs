@@ -62,8 +62,25 @@ async fn postgres_failed_chief_workspace_route_is_an_honest_mcp_refusal() -> any
         crate::team_work::workspace::lifecycle(&state, "workspace_start_status",
             &json!({"projectId":project,"generation":0,"phase":"requested","status":"failed",
                 "failureClass":"capacity","nextAttemptAt":"2099-01-01T00:00:00Z"})).await?;
-        let failed = crate::team_work::workspace::route(&state, chief).await
+        // A scheduled automatic retry keeps the person's ask retryable with the same key.
+        let pending = crate::team_work::workspace::route(&state, chief).await
             .expect_err("a failed workspace must refuse routing");
+        assert_eq!(pending.into_response().status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        let pending = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
+        let response = outcome(&ask, Err(pending));
+        let error = &response["structuredContent"]["error"];
+        assert_eq!(error["code"], "unavailable", "{response}");
+        assert_eq!(error["status"], 503, "{response}");
+        assert_eq!(error["retryable"], true, "{response}");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("recovering") && !message.contains("operator"), "{message}");
+        assert!(error["recovery"].as_str().unwrap().contains("same key"), "{response}");
+
+        // No retry is scheduled: only an operator can restore it, and the ask is not queued.
+        sqlx::query("UPDATE team_workspaces SET start_retry_at=NULL WHERE project_id=$1")
+            .bind(project).execute(&pool).await?;
+        let failed = crate::team_work::workspace::route(&state, chief).await
+            .expect_err("a parked workspace must refuse routing");
         assert_eq!(failed.into_response().status(), axum::http::StatusCode::FAILED_DEPENDENCY);
         let failed = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
         let response = outcome(&ask, Err(failed));
@@ -72,16 +89,18 @@ async fn postgres_failed_chief_workspace_route_is_an_honest_mcp_refusal() -> any
         assert_eq!(error["status"], 424, "{response}");
         assert_eq!(error["retryable"], false, "{response}");
         let message = error["message"].as_str().unwrap();
-        assert!(message.contains("could not start") && message.contains("2099-01-01"), "{message}");
+        assert!(message.contains("could not start") && message.contains("operator"), "{message}");
         assert!(!message.contains("Retry your message"), "{message}");
         assert!(error["recovery"].as_str().unwrap().contains("not queued"), "{response}");
 
+        // A lost workspace with no recorded failure is recovered automatically.
         sqlx::query("UPDATE team_workspaces SET phase='lost',start_failure_class=NULL,start_retry_at=NULL WHERE project_id=$1")
             .bind(project).execute(&pool).await?;
         let lost = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
+        assert!(lost.to_string().contains("recovering"), "{lost}");
         assert!(!lost.to_string().contains("is starting"), "{lost}");
         assert!(!lost.to_string().contains("operator"), "{lost}");
-        assert_eq!(lost.into_response().status(), axum::http::StatusCode::FAILED_DEPENDENCY);
+        assert_eq!(lost.into_response().status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
         let queued: i64 = sqlx::query_scalar("SELECT count(*) FROM backend_operations WHERE resource_id=$1")
             .bind(chief).fetch_one(&pool).await?;
         assert_eq!(queued, 0, "a routing refusal creates no accepted request");
@@ -2654,6 +2673,30 @@ fn a_thread_reads_as_its_next_step_in_words() {
     ] {
         assert_eq!(thread_next_step(&status), line, "{status}");
     }
+}
+
+/// Grok Run, 13 November 2026: a thread's change timed out three times while its pull request
+/// was open, its words said only "Working", and the bot told the person there was none.
+#[test]
+fn a_thread_whose_change_was_not_read_says_so() {
+    let studio = "https://studio.example/#thread=t";
+    let unread =
+        "Its change and pull request couldn't be read just now; read the thread again for them.";
+    let status = |state: &str| {
+        json!({
+            "state": state, "studioUrl": studio, "pullRequest": null,
+            "attention": {"stage":"Delivery in progress","state":"Working"},
+            "sourceChange": null, "sourceChanges": [], "sourceChangeUnavailable": true,
+        })
+    };
+    assert_eq!(
+        thread_next_step(&status("running")),
+        format!("Working: Delivery in progress. {unread} Supabuild: {studio}")
+    );
+    assert_eq!(
+        thread_next_step(&status("completed")),
+        format!("Delivered. {unread} Supabuild: {studio}")
+    );
 }
 
 #[test]

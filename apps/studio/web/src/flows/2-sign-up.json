@@ -872,7 +872,7 @@
           }
         ],
         "ranBy": "Lena's own test account",
-        "note": "one run, on a self-run test instance where GitHub and model access work, in a dot that holds every cast member's asks in one thread; later in the dot it posted two updates unasked, a failure it called a Discovery ask, for a later test message, sign-up step 12's first ChatGPT run at 5:58 a.m., a team-rule message whose model call failed on the instance, and Lena's acceptance of the rollback rule",
+        "note": "one run, on a self-run test instance where GitHub and model access work, in a dot that holds every cast member's asks in one thread; later in the dot it posted two updates unasked, a failure it called a Discovery ask, for a later test message, sign-up step 12's first ChatGPT run at 5:58 a.m., a team-rule message whose model call failed on the instance, and Lena's acceptance of the rollback rule\n\n2026-11-14 hosted, the instance Test Instance 2, build oss-system 8a7df5a61, the instance owner standing in for Lena, in his dot: the person asked first, \"Tell me when a teammate messages me or a decision needs me on Test Instance 2.\", so the step's offer was not exercised; the dot made its own event task, \"Test Instance 2 alerts\", for decision.requested and message.updated, and said \"Done. I'll tell you here when a teammate messages you or a decision needs you on Test Instance 2.\"; whether an event fires is not proven: no teammate message or decision was sent. The task was deleted after the run. Captures: chatgpt-dots-run rows 5-5c and 8, 06-updates-reply to 15-after-delete.",
         "departs": "We intend the dot to tell her of a teammate's message by itself; the dot said its watch is enabled but \"hasn't received an event yet\", and no teammate message followed and no read of help appears in the capture, so a reaction was not shown.",
         "recorded": {
           "at": "2026-11-10",
@@ -1413,6 +1413,138 @@
         "recorded": {
           "at": "2026-11-09",
           "on": "hosted"
+        }
+      }
+    ],
+    "grok-com": [
+      {
+        "step": "approve-bot",
+        "title": "Adding the Hamster account connector on grok.com shows Connected at once, with no sign-in",
+        "who": "Lena",
+        "given": "The instance owner on grok.com, in Settings, Connect Apps, where an older custom connector named \"Hamster OSS\" for the same address is already listed",
+        "when": "he adds a custom connector named \"Hamster account\" for https://tryhamster.dev/mcp and presses Add MCP",
+        "then": "No popup, sign-in or consent page opens; the form closes and the list reads \"4 connected\" and \"Hamster account \u2014 Use this connector in chats. \u2014 Connected\", with no error text",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "grok.com Settings, Connect Apps",
+              "by": "xAI",
+              "title": "Connect Apps",
+              "elements": [
+                "4 connected",
+                "Hamster account \u2014 Use this connector in chats. \u2014 Connected"
+              ],
+              "actions": [
+                "Add a custom connector"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "blocked": "the account connector showed Connected without any sign-in, so no consent page and no account call followed",
+        "note": "our account server answers without a sign-in challenge, a known fault whose fix is built and not live; captures grok-com-run row 10, 22-acct-filled, 24-acct-after",
+        "departs": "We intend Approve on the consent page to lead to a successful account call; no consent page opened, so there was no Approve, and no account call was made through the connector.",
+        "recorded": {
+          "at": "2026-11-14",
+          "on": "hosted"
+        }
+      },
+      {
+        "step": "sign-in-to-tessera-and-connect-bot",
+        "title": "Grok's custom connector for Test Instance 2 reaches our consent page and returns connected",
+        "who": "Lena",
+        "given": "The instance owner on grok.com, already signed in to the hosted instance Test Instance 2, whose project Hello already exists",
+        "when": "in Settings, Connect Apps, he adds a custom connector named \"Test Instance 2\" for the instance's MCP address and presses Add MCP",
+        "then": "A popup opens our consent page with \"Connect Grok\", \"Signed in as Lena.\", \"Unverified agent. This app registered itself; this installation has not verified its name.\", \"After you connect, you return to grok.com.\", Project Hello, Connect agent and Cancel; he presses Connect agent, the popup closes and Connect Apps reads \"3 connected\"; in a new chat he picks Test Instance 2 under the + menu's Connectors and asks \"What is in project Hello on Test Instance 2?\", and Grok answers in text, with no card",
+        "screens": [
+          {
+            "web": "agent-consent",
+            "data": {
+              "client": {
+                "name": "Grok",
+                "verified": false,
+                "redirectHost": "grok.com"
+              },
+              "userName": "Lena",
+              "projects": [
+                {
+                  "id": "hello",
+                  "name": "Hello"
+                }
+              ]
+            }
+          },
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "What is in project Hello on Test Instance 2?"
+              },
+              {
+                "from": "bot",
+                "text": "Project \"Hello\" on Test Instance 2 (home project) is essentially a fresh/empty Supabuild workspace.\n\n\u2026\n\nDelivery threads: none.\n\n\u2026\n\nPending messages: 0."
+              }
+            ]
+          }
+        ],
+        "model": "Fast",
+        "ranBy": "The instance owner standing in for Lena",
+        "note": "\"Signed in as Lena.\" is the instance owner's own account; captures grok-com-run rows 1-5, 01-add-custom-form to 08-hello-reply",
+        "departs": "The capture does not show the read of \"/\" or the updates offer, so whether the read returns the ontology, the updates offer and the \"Setup still missing\" note was not shown in this run.",
+        "setup": "The project Hello already existed, so the run could not show naming the instance's first project.",
+        "recorded": {
+          "at": "2026-11-14",
+          "on": "hosted",
+          "build": "oss-system 8a7df5a6"
+        }
+      },
+      {
+        "step": "turn-on-updates-in-this-chat",
+        "title": "Grok hands the updates request to the Grok Bot \"Supabuild updates\", whose new routine is never connected",
+        "who": "Lena",
+        "given": "The instance owner on grok.com, in the chat where Test Instance 2 is connected, with an existing Grok Bot \"Supabuild updates\" on the same account; no updates question came first",
+        "when": "he sends \"Tell me when a teammate messages me or a decision needs me on Test Instance 2.\"",
+        "then": "Steps read \"Used Test Instance 2: Read webhook, Read webhook, Read messages, Read help\" and \"Sent a prompt to Supabuild updates\"; Grok says it set this up with that bot, whose routine \"will notify you in this chat\", and that \"Test Instance 2 currently has no webhook, so events aren't being delivered yet\"; the Grok Bot's chat shows \"Created routine \u00b7 Supabuild Test Instance 2 events\" and \"I can't see the routine's sender key, which means I can't connect it myself.\"; the routine's instruction names the \"Test Instance\" connection, and its panel reads \"Copy the address and key for this webhook in the Grok Bot desktop app.\" with no address or key",
+        "screens": [
+          {
+            "chat": [
+              {
+                "from": "person",
+                "text": "Tell me when a teammate messages me or a decision needs me on Test Instance 2."
+              },
+              {
+                "from": "bot",
+                "text": "I've set this up with the existing Supabuild updates bot. It created a standing routine (\"Supabuild Test Instance 2 events\") that will notify you in this chat whenever Supabuild posts a relevant event. That covers teammate messages (message.updated) and decisions that need you (decision.requested), plus related updates. \u2026 One step remains on your side: Test Instance 2 currently has no webhook, so events aren't being delivered yet. The routine's webhook URL and sender key are in its panel under Routines. Paste them into Supabuild's Settings > Agents webhook, using Bearer <sender key> as the Authorization value. (Or send me just the URL and I can connect it; you still add the key in Settings.) Supabuild sends a test event when the webhook is saved\u2026"
+              }
+            ]
+          },
+          {
+            "wireframe": {
+              "page": "grok.com Grok Bot routine",
+              "by": "xAI",
+              "title": "Supabuild Test Instance 2 events",
+              "elements": [
+                "Instruction",
+                "When to run: When a webhook fires",
+                "Webhook: Copy the address and key for this webhook in the Grok Bot desktop app."
+              ],
+              "actions": [
+                "Pause",
+                "Edit",
+                "Delete routine"
+              ]
+            }
+          }
+        ],
+        "model": "Fast",
+        "ranBy": "The instance owner standing in for Lena",
+        "blocked": "the routine's webhook address and key were shown only in the Grok Bot desktop app, and nothing was pasted into the instance",
+        "note": "the routine was deleted after the run; captures grok-com-run rows 7-7f, 10-updates-reply to 20-automations-manage",
+        "departs": "We intend Grok to set up its own way to hear Tessera and tell Lena of a teammate's message by itself; Grok handed the request to a Grok Bot whose routine was never connected, so no event was sent, and that the routine \"will notify you in this chat\" is Grok's statement.",
+        "recorded": {
+          "at": "2026-11-14",
+          "on": "hosted",
+          "build": "oss-system 8a7df5a6"
         }
       }
     ],

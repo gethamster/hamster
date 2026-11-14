@@ -1328,6 +1328,60 @@ async fn a_sandbox_without_a_node_is_lost_after_the_capacity_window() {
 }
 
 #[tokio::test]
+async fn repeated_counted_losses_delay_the_next_boot_and_then_park_the_thread() {
+    let mut h = Harness::thread(Some(Phase::Provisioning), vec![lifecycle("lost", 200)]).await;
+    let record = h.owner.store.records.get(THREAD).cloned().unwrap();
+    for loss in 1..backoff::MAX_LOSSES {
+        h.owner
+            .lose(THREAD, &record, 3, "agent did not answer", Loss::Counted)
+            .await;
+        assert!(
+            !h.owner.backoff.ready(THREAD, Instant::now()),
+            "loss {loss} waits before the next boot"
+        );
+        assert!(!h.owner.backoff.parked(THREAD, "\"lost\":3"));
+    }
+    h.owner
+        .lose(THREAD, &record, 3, "agent did not answer", Loss::Counted)
+        .await;
+    assert!(h.owner.backoff.parked(THREAD, "\"lost\":3"));
+    let reasons: Vec<_> = h.sent("lost").await;
+    let last = reasons.last().unwrap()["reason"].as_str().unwrap();
+    // Studio parses this exact wording (`stopped_restarting` in
+    // `apps/studio/server/src/team_work/minion.rs`, pinned there too).
+    assert_eq!(
+        last,
+        "restarts stopped after 8 failed tries; last cause: agent did not answer"
+    );
+    // An explicit change of state, such as a person's retry, starts it over.
+    h.owner.backoff.resume_if_changed(THREAD, "\"requested\":3");
+    assert!(!h.owner.backoff.parked(THREAD, "\"lost\":3"));
+}
+
+/// Studio parses the park reason's fixed prefix, so a long cause is what gets cut.
+#[tokio::test]
+async fn a_long_cause_never_cuts_the_park_prefix() {
+    let mut h = Harness::thread(Some(Phase::Provisioning), vec![lifecycle("lost", 200)]).await;
+    let record = h.owner.store.records.get(THREAD).cloned().unwrap();
+    let cause = format!(
+        "the agent stopped before it served: exit status 1: {}",
+        "é".repeat(300)
+    );
+    for _ in 0..backoff::MAX_LOSSES {
+        h.owner.lose(THREAD, &record, 3, &cause, Loss::Counted).await;
+    }
+    let sent = h.sent("lost").await;
+    let last = sent.last().unwrap()["reason"].as_str().unwrap();
+    assert!(last.len() <= 200 && last.ends_with('…'), "{last}");
+    assert!(
+        last.starts_with(
+            "restarts stopped after 8 failed tries; last cause: the agent stopped before it served"
+        ),
+        "{last}"
+    );
+}
+
+#[tokio::test]
 async fn a_serving_environment_without_a_record_is_reported_lost() {
     let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("lost", 200)]).await;
     h.owner.converge(&desired("run", "active")).await.unwrap();
