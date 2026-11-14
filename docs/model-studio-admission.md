@@ -160,9 +160,9 @@ Hosted transport supports OpenRouter, Tuara, OpenAI, and Anthropic connections.
 Other model-compatible libraries report
 `provider_not_supported_on_hosted_transport`. A supported library without
 `STUDIO_PROVIDER_CREDENTIALS_CONFIG` reports
-`hosted_provider_transport_not_configured`: “Your provider is connected, but this
-hosted instance is not configured to use personal API keys. Ask your instance
-operator to enable provider transport.” Standalone provider transport is unchanged.
+`hosted_provider_transport_not_configured`, with its sentence from
+[`model-refusals.json`](../apps/studio/web/src/model-refusals.json) (see
+[What the person reads](#what-the-person-reads)). Standalone provider transport is unchanged.
 Saving an unusable model choice is rejected before persistence. Both save and
 runtime selection return HTTP 409 with the same stable reason code, explanatory
 `error`, and `retryable: false`. This refusal does not change conversation recovery
@@ -262,9 +262,10 @@ Studio answers each model refusal a person can act on with HTTP 409, a stable
 `apps/studio/server/crates/studio-core/src/error.rs`) and its tests keep that file
 equal to what Studio sends.
 
-Who can act, in the table and in every sentence, is named in the ontology's words
-for the operator: "the people who run this Studio installation"
-(`apps/studio/server/src/system_mcp/ontology.md`). No sentence sends a member to an
+Who can act, in the table and in every sentence, is named with the ontology's phrase
+for the operator, "the people who run this Supabuild installation"
+(`apps/studio/server/src/system_mcp/ontology.md`), with the product named as the web
+app shows it: "the people who run this Studio installation". No sentence sends a member to an
 organization administrator: no screen, CLI command or MCP route lets one act on
 these states (the only route is the hand-written
 `/api/v1/organizations/<org>/model-connections` API).
@@ -328,7 +329,7 @@ Nothing else reaches the person as written:
   "Delivery execution failed: " and the refusal's sentence, or "Delivery execution
   failed." otherwise. A Discovery ask to Chief that fails (`read
   discovery/<invocationId>`, the capture card) reports the refusal's sentence, or
-  "Chief's turn failed.". A thread that failed before this change stored the
+  "Chief's turn failed.". A thread that failed before Studio typed model refusals stored the
   agent's message after that prefix; migration 0146 keeps it only when it is exactly
   one of Studio's sentences and otherwise stores the fixed line, also where
   stopping the thread copied it after "Last progress: ".
