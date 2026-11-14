@@ -313,44 +313,57 @@ pub(crate) async fn add_source_changes(
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect::<Vec<_>>();
-    let read = tokio::time::timeout(
-        CHANGE_READ,
-        crate::source::thread_changes(state, actor, org, project, thread, &pull_requests),
-    )
+    // A member who doesn't administer the organization reads no change on GitHub, only the
+    // address of the thread's own pull request.
+    let read = tokio::time::timeout(CHANGE_READ, async {
+        tokio::join!(
+            crate::source::thread_changes(state, actor, org, project, thread, &pull_requests),
+            crate::source::thread_pull_requests(state, actor, org, project, thread),
+        )
+    })
     .await;
-    let changes = match read {
-        Ok(Ok(changes)) => changes,
-        Ok(Err(error)) => {
-            tracing::warn!(%thread, %error, "Thread Source changes could not be read");
-            status[CHANGE_UNAVAILABLE] = json!(true);
-            Vec::new()
-        }
+    let (changes, addresses) = match read {
+        Ok((changes, addresses)) => (
+            changes.unwrap_or_else(|error| {
+                tracing::warn!(%thread, %error, "Thread Source changes could not be read");
+                status[CHANGE_UNAVAILABLE] = json!(true);
+                Vec::new()
+            }),
+            addresses.unwrap_or_else(|error| {
+                tracing::warn!(%thread, %error, "Thread pull requests could not be read");
+                status[CHANGE_UNAVAILABLE] = json!(true);
+                Vec::new()
+            }),
+        ),
         Err(_) => {
             tracing::warn!(%thread, "Reading Thread Source changes timed out");
             status[CHANGE_UNAVAILABLE] = json!(true);
-            Vec::new()
+            (Vec::new(), Vec::new())
         }
     };
     let submissions = submitters(state, thread).await.unwrap_or_else(|error| {
         tracing::warn!(%thread, %error, "Thread Source change attribution could not be read");
         Vec::new()
     });
-    show_changes(status, changes, &submissions);
+    show_changes(status, changes, &addresses, &submissions);
 }
 
 /// Puts the thread's `changes` on its `status`, each named by who submitted and approved it.
 /// The thread's `pullRequest` is the one pull request GitHub just returned on the thread's own
-/// delivery branch (`delivery_branch`), whether or not a summary links it: the card's Open
-/// pull request and the "Pull request:" in its words open the change the status shows, never
-/// another pull request a summary links. Without one, the summary's link stays.
+/// delivery branch (`delivery_branch`), whether or not a summary links it: a GitHub change's,
+/// or one of `addresses`, the addresses alone a member who reads no change on GitHub gets. The
+/// card's Open pull request and the "Pull request:" in its words open the change the status
+/// shows, never another pull request a summary links. Without one, the summary's link stays.
 fn show_changes(
     status: &mut Value,
     changes: Vec<crate::source::ThreadChange>,
+    addresses: &[String],
     submissions: &[Submitter],
 ) {
     let mut pull_requests = changes
         .iter()
-        .filter_map(|change| change.pull_request.as_deref());
+        .filter_map(|change| change.pull_request.as_deref())
+        .chain(addresses.iter().map(String::as_str));
     if let (Some(url), None) = (pull_requests.next(), pull_requests.next()) {
         status["pullRequest"] = json!(url);
     }
@@ -2383,7 +2396,7 @@ mod tests {
         };
         let shown = |summary: Option<&str>, changes| {
             let mut status = json!({ "pullRequest": summary });
-            show_changes(&mut status, changes, &[]);
+            show_changes(&mut status, changes, &[], &[]);
             status
         };
         // Before any summary links it.
@@ -2404,6 +2417,39 @@ mod tests {
             change("github:9:7", Some(other)),
         ];
         assert!(shown(None, two)["pullRequest"].is_null());
+    }
+    /// The same run: the person who asked for the change reads the thread but doesn't
+    /// administer the organization, so they read no change on GitHub, and still got "Pull
+    /// request: None yet". They get its address, by the same rule, and no change.
+    #[test]
+    fn a_reader_gets_the_address_of_the_thread_pull_request() {
+        let own = "https://github.com/owner/repo/pull/109";
+        let other = "https://github.com/owner/repo/pull/7";
+        let shown = |summary: Option<&str>, changes, addresses: &[&str]| {
+            let addresses: Vec<String> = addresses.iter().map(|url| (*url).to_owned()).collect();
+            let mut status = json!({ "pullRequest": summary });
+            show_changes(&mut status, changes, &addresses, &[]);
+            status
+        };
+        for summary in [None, Some(other)] {
+            let status = shown(summary, Vec::new(), &[own]);
+            assert_eq!(status["pullRequest"], own, "{status}");
+            assert!(status["sourceChange"].is_null(), "{status}");
+            assert_eq!(status["sourceChanges"], json!([]), "{status}");
+        }
+        // Beside a reader's Our Git change, which carries no pull request.
+        let ours = crate::source::ThreadChange {
+            summary: json!({"id":"thread:t","state":"available"}),
+            pull_request: None,
+        };
+        let status = shown(Some(other), vec![ours], &[own]);
+        assert_eq!(status["pullRequest"], own, "{status}");
+        assert_eq!(status["sourceChange"]["id"], "thread:t");
+        // Two keep the summary's link.
+        assert_eq!(
+            shown(Some(other), Vec::new(), &[own, other])["pullRequest"],
+            other
+        );
     }
     #[test]
     fn ended_names_the_states_the_sql_ended_list_holds() {
