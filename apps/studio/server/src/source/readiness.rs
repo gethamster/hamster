@@ -723,6 +723,22 @@ mod tests {
 
     #[test]
     fn steps_name_what_is_missing_in_order() {
+        // The Our Git alternative depends on process configuration; this case has none.
+        const OUR_GIT: [&str; 4] = [
+            "STUDIO_OUR_GIT_URL",
+            "STUDIO_PUBLIC_ORIGIN",
+            "STUDIO_OUR_GIT_MERGE_TOKEN",
+            "STUDIO_OUR_GIT_ENROLL_TOKEN",
+        ];
+        let _environment =
+            crate::integrations::conversations::fake_harness::Environment::keys(&OUR_GIT);
+        for key in OUR_GIT {
+            if std::env::var_os(key).is_some() {
+                // SAFETY: only reached when the ambient process configured Our Git;
+                // the guard restores it when the test ends.
+                unsafe { std::env::remove_var(key) };
+            }
+        }
         assert_eq!(missing_steps(true, true), Vec::<&str>::new());
         assert_eq!(missing_steps(false, false).len(), 2);
         assert_eq!(missing_steps(false, true)[0], "GitHub is not connected.");

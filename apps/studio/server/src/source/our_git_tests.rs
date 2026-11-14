@@ -34,6 +34,12 @@ async fn postgres_source_enrollment_is_scoped_replayable_and_keeps_credentials_o
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     use crate::model_access::smoke::{body, get, http, seed};
     use axum::http::StatusCode;
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_SANDBOX_ACCESS_TENANT",
+        "STUDIO_OUR_GIT_URL",
+        "STUDIO_OUR_GIT_ALLOWED_IPS",
+        "STUDIO_SANDBOX_ACCESS_URL",
+    ]);
     unsafe {
         std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "source-enrollment-test");
         std::env::set_var("STUDIO_OUR_GIT_URL", "https://source.example.test/");

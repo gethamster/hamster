@@ -703,6 +703,9 @@ mod tests {
     async fn postgres_created_repositories_converge_from_the_legacy_policy_once()
     -> anyhow::Result<()> {
         studio_db::test_util::isolated("our_git_policy", |pool| async move {
+            let _environment = crate::integrations::conversations::fake_harness::Environment::keys(
+                &["STUDIO_OUR_GIT_MERGE_TOKEN"],
+            );
             unsafe { std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-token") };
             let (host, puts) = policy_host(legacy_policy("trunk", "source-owner")).await;
             let (owner, org, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());

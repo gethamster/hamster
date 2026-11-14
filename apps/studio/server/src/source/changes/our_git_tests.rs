@@ -39,6 +39,9 @@ async fn postgres_discovery_is_read_only_and_review_freezes_exact_source() -> an
 }
 
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_OUR_GIT_MERGE_TOKEN",
+    ]);
     unsafe {
         std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
     }
@@ -389,6 +392,9 @@ fn write(root: &FsPath, path: &str, contents: &str) -> anyhow::Result<String> {
 }
 
 async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_OUR_GIT_MERGE_TOKEN",
+    ]);
     unsafe {
         std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
     }
