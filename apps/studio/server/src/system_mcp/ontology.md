@@ -65,8 +65,8 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   question.
 - **Ask Chief only for new work the person asks for.** `create discovery` starts a Chief
   turn that can use the web and write knowledge, so use it only when the person asks
-  for new research, a knowledge change their edit permission allows or new delivery. When the person already has the
-  whole new document, `create knowledge/<document path>` publishes it directly and at once. There is no way to create a thread;
+  for new research, a knowledge change their edit permission allows or new delivery. When the person dictates a whole
+  new document or rule, `create knowledge/<document path>` publishes it without Chief. There is no way to create a thread;
   to start delivery, `create discovery` with the request in `body`.
 - **Set up what the work needs before delivery.** Setup is finished when `read source` shows
   `sourceReady` and `codingSubscription` both true; until then `read /` starts with
@@ -369,7 +369,7 @@ lists the ones in use. Each document has a `standing`: `accepted` is current
 guidance, `proposed` awaits a person's decision, `historical` is rejected or superseded, and
 `reference` is background. Every read is at one published `revision`; omit `?revision=` for
 the current one. Add a new document with `create knowledge/<document path>`: its exact
-content is published as written, as a proposal when it is a decision. Change or remove an
+content is published as written, as a proposal when it is a decision. A rule or decision the person dictates whole is saved this way, without Chief; when they also say to accept it and may approve, accept it in the same turn with `update knowledge/<documentId>/decision`. Change or remove an
 existing document with `create discovery`. Chief changes it as the person, under their own edit permission, so a person who cannot edit this project's knowledge cannot change or propose it through Chief either. When they cannot, do not ask Chief: tell them they cannot edit knowledge here, and that in an active project an Editor or a Content steward can. A person's accept, reject or retire decision on a knowledge document is recorded with update knowledge/<documentId>/decision?key=<key>&revision=<revision> and the decision as body: it runs under their own approve permission and adapts to the document's standing.
 
 | Verb | Path | Body | What it does |
