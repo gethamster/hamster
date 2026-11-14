@@ -629,8 +629,27 @@ pub(crate) async fn external(
             }
             // The owner's state matters only when this answer queues work under their
             // authority, so finished work and a late answer say what they say for any owner.
-            if !record_only {
-                owner_can_run(state, work.get("grant_id"), thread).await?;
+            // The starter's account or access state is for a caller who may execute the
+            // thread (ac3036061); a respondent who may only comment reads the generic line.
+            if !record_only
+                && let Err(refused) = owner_can_run(state, work.get("grant_id"), thread).await
+            {
+                let detailed = matches!(&refused, AppError::Conflict(reason)
+                    if reason == OWNER_INACTIVE || reason == OWNER_ACCESS_LAPSED);
+                if !detailed {
+                    return Err(refused);
+                }
+                return Err(
+                    match state
+                        .authz
+                        .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
+                        .await
+                    {
+                        Ok(()) => refused,
+                        Err(AppError::Forbidden) => AppError::Conflict(AUTHORITY_BLOCKED.into()),
+                        Err(error) => error,
+                    },
+                );
             }
             sqlx::query("UPDATE team_questions SET answer=$2,answered_by=$3,answer_operation=$4,answered_at=now() WHERE id=$1").bind(question).bind(answer).bind(grant.actor_id).bind(op).execute(&mut *tx).await?;
             if record_only {

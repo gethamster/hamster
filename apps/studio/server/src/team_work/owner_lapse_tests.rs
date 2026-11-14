@@ -533,6 +533,80 @@ async fn postgres_a_delivered_delivery_reads_it_cannot_be_retried_for_an_inactiv
     .await
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_commenter_answering_for_a_lapsed_owner_reads_the_generic_line()
+-> anyhow::Result<()> {
+    probe("team_owner_commenter_answer", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let project: Uuid =
+            sqlx::query_scalar("SELECT project_id FROM team_work WHERE thread_id=$1")
+                .bind(f.thread)
+                .fetch_one(&pool)
+                .await?;
+        // A member who may read and comment, and not execute, with their own client.
+        let commenter = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Commenter')")
+            .bind(commenter)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+            .bind(f.org)
+            .bind(commenter)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$2,'user',$3,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name='Commenter'")
+            .bind(Uuid::new_v4()).bind(f.org).bind(commenter).execute(&pool).await?;
+        let connection = Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Commenter',$5,now()+interval '1 hour')")
+            .bind(connection).bind(commenter).bind(f.org).bind(project).bind(Uuid::new_v4().to_string()).execute(&pool).await?;
+        let respondent = agent_access::home_grant(&f.state, connection).await?;
+        let asked = Uuid::new_v4();
+        sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-commenter','Which format?',$3)")
+            .bind(asked).bind(f.thread).bind(commenter).execute(&pool).await?;
+        // The admin, who may execute the thread, is asked too.
+        let member = member_grant(&f).await?;
+        let admin_asked = f.question().await?;
+        let answer = |question: Uuid, key: &str| {
+            json!({"threadId":f.thread,"questionId":question,"operationId":key,"answer":"CSV"})
+        };
+
+        let refusal = |answered: AppResult<Value>| match answered {
+            Err(error @ AppError::Conflict(_)) => error.to_string(),
+            other => panic!("{other:?}"),
+        };
+        // An inactive account, then lost access: the commenter reads only that the thread
+        // cannot continue, never the starter's state; the admin keeps the detailed reason.
+        sqlx::query("UPDATE users SET active=false WHERE id=$1")
+            .bind(f.owner)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            refusal(f.call(&respondent, "team.answer", answer(asked, "c-1")).await),
+            AUTHORITY_BLOCKED
+        );
+        assert_eq!(
+            refusal(f.call(&member, "team.answer", answer(admin_asked, "a-1")).await),
+            OWNER_INACTIVE
+        );
+        sqlx::query("UPDATE users SET active=true WHERE id=$1")
+            .bind(f.owner)
+            .execute(&pool)
+            .await?;
+        drop_roles(&f, &["Executor"]).await?;
+        assert_eq!(
+            refusal(f.call(&respondent, "team.answer", answer(asked, "c-2")).await),
+            AUTHORITY_BLOCKED
+        );
+        assert_eq!(
+            refusal(f.call(&member, "team.answer", answer(admin_asked, "a-2")).await),
+            OWNER_ACCESS_LAPSED
+        );
+        Ok(())
+    })
+    .await
+}
+
 /// The owner's side, put in one state while another member calls.
 #[derive(Clone, Copy, Debug)]
 enum OwnerState {
