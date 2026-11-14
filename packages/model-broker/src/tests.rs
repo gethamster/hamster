@@ -1312,6 +1312,55 @@ pub(crate) fn ingress(id: &str) -> String {
     .repeat(64)
 }
 
+/// Collects what the broker logs on this thread while it lives.
+pub(crate) struct Logs {
+    written: Arc<std::sync::Mutex<Vec<u8>>>,
+    _guard: tracing::subscriber::DefaultGuard,
+}
+struct LogWriter(Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl Logs {
+    pub(crate) fn capture() -> Self {
+        let written = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = written.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || LogWriter(writer.clone()))
+            .finish();
+        Self {
+            written,
+            _guard: tracing::subscriber::set_default(subscriber),
+        }
+    }
+    pub(crate) fn lines(&self, message: &str) -> Vec<String> {
+        String::from_utf8(self.written.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains(message))
+            .map(str::to_owned)
+            .collect()
+    }
+    /// No line carries a credential or an authority.
+    pub(crate) fn assert_no_secret(&self) {
+        let all = self.lines("");
+        assert!(
+            all.iter().all(|line| !line.contains("authority-")
+                && !line.contains(&ingress("one"))
+                && !line.contains(&ingress("two"))),
+            "{all:#?}"
+        );
+    }
+}
+
 /// Writes `bytes` as the private file `path`, replacing it whole.
 pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8]) {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};

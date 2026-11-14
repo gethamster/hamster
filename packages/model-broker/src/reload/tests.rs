@@ -1,6 +1,6 @@
 use super::*;
 use crate::tests::{
-    Fixture, REFUSED, TERMINAL, TEST_CA, config_value, ingress, only_tenant, request_as,
+    Fixture, Logs, REFUSED, TERMINAL, TEST_CA, config_value, ingress, only_tenant, request_as,
     write_config, write_private,
 };
 use axum::{
@@ -98,55 +98,6 @@ fn ready(loaded: &str, skipped: usize, rejected: Option<&str>) -> (StatusCode, s
         StatusCode::OK,
         json!({"configuration_sha256": loaded, "tenants_skipped": skipped, "rejected_sha256": rejected}),
     )
-}
-
-/// Collects what the broker logs on this thread while it lives.
-struct Logs {
-    written: Arc<Mutex<Vec<u8>>>,
-    _guard: tracing::subscriber::DefaultGuard,
-}
-struct LogWriter(Arc<Mutex<Vec<u8>>>);
-impl std::io::Write for LogWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-impl Logs {
-    fn capture() -> Self {
-        let written = Arc::new(Mutex::new(Vec::new()));
-        let writer = written.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::INFO)
-            .with_writer(move || LogWriter(writer.clone()))
-            .finish();
-        Self {
-            written,
-            _guard: tracing::subscriber::set_default(subscriber),
-        }
-    }
-    fn lines(&self, message: &str) -> Vec<String> {
-        String::from_utf8(self.written.lock().unwrap().clone())
-            .unwrap()
-            .lines()
-            .filter(|line| line.contains(message))
-            .map(str::to_owned)
-            .collect()
-    }
-    /// No line carries a credential or an authority.
-    fn assert_no_secret(&self) {
-        let all = self.lines("");
-        assert!(
-            all.iter().all(|line| !line.contains("authority-")
-                && !line.contains(&ingress("one"))
-                && !line.contains(&ingress("two"))),
-            "{all:#?}"
-        );
-    }
 }
 
 const DELTA: &str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n";
