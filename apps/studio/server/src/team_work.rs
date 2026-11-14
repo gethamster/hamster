@@ -561,11 +561,6 @@ pub(crate) async fn external(
                     }
                 )));
             }
-            // Reconciling an authority block is exactly these checks: the retrying member
-            // may execute the thread, and the owner's grant is active and still authorized.
-            // Delivery re-checks both on every attempt, so a block that is still real recurs.
-            // Work that cannot be retried says so first, whatever the owner's state.
-            owner_can_run(state, work.get("grant_id"), thread).await?;
             let changed = if lifecycle == "failed" {
                 // A failed session is terminal. End it so the next delivery goes to a new
                 // session, which is seeded with the thread's earlier turns.
@@ -613,6 +608,12 @@ pub(crate) async fn external(
                     "You can retry only a blocked delivery, a delivery that ran out of attempts, or the latest delivery of failed work.".into(),
                 ));
             }
+            // Reconciling an authority block is exactly these checks: the retrying member
+            // may execute the thread, and the owner's grant is active and still authorized.
+            // Delivery re-checks both on every attempt, so a block that is still real recurs.
+            // Work that cannot be retried says so first, whatever the owner's state; a refusal
+            // here drops this transaction, so nothing above is kept.
+            owner_can_run(state, work.get("grant_id"), thread).await?;
             sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id) VALUES($1,$2,$3,$4,$5)")
                 .bind(thread).bind(grant.actor_id).bind(op).bind(delivery).bind(grant.id).execute(&mut *tx).await?;
             // The block's reason no longer holds once its delivery is queued again: the work
@@ -622,6 +623,9 @@ pub(crate) async fn external(
                 .execute(&mut *tx)
                 .await?;
             minion::request_resume(&mut tx, thread).await?;
+            if lifecycle == "failed" {
+                minion::restart_for_retry(&mut tx, thread).await?;
+            }
         }
     } else if operation == "team.answer" {
         let question = id(args, "questionId")?;
@@ -660,8 +664,27 @@ pub(crate) async fn external(
             }
             // The owner's state matters only when this answer queues work under their
             // authority, so finished work and a late answer say what they say for any owner.
-            if !record_only {
-                owner_can_run(state, work.get("grant_id"), thread).await?;
+            // The starter's account or access state is for a caller who may execute the
+            // thread (ac3036061); a respondent who may only comment reads the generic line.
+            if !record_only
+                && let Err(refused) = owner_can_run(state, work.get("grant_id"), thread).await
+            {
+                let detailed = matches!(&refused, AppError::Conflict(reason)
+                    if reason == OWNER_INACTIVE || reason == OWNER_ACCESS_LAPSED);
+                if !detailed {
+                    return Err(refused);
+                }
+                return Err(
+                    match state
+                        .authz
+                        .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
+                        .await
+                    {
+                        Ok(()) => refused,
+                        Err(AppError::Forbidden) => AppError::Conflict(AUTHORITY_BLOCKED.into()),
+                        Err(error) => error,
+                    },
+                );
             }
             sqlx::query("UPDATE team_questions SET answer=$2,answered_by=$3,answer_operation=$4,answered_at=now() WHERE id=$1").bind(question).bind(answer).bind(grant.actor_id).bind(op).execute(&mut *tx).await?;
             if record_only {
@@ -2113,14 +2136,9 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
         return Ok(false);
     };
     let thread: Uuid = row.get("thread_id");
-    let grant = thread_grant(state, row.get("grant_id"), thread).await;
-    let lapsed = matches!(
-        grant,
-        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound)
-    );
-    let (lifecycle, progress) = match grant {
-        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => ("blocked", None),
-        Err(error) => return Err(error),
+    // The owner's grant and their execute on the thread, as dispatch checks them: losing
+    // either is a lapse, so this thread blocks rather than holding up the others.
+    let scoped = match thread_grant(state, row.get("grant_id"), thread).await {
         Ok(grant) => {
             let scoped = AppState {
                 authz: Arc::new(state.authz.within_project(
@@ -2130,7 +2148,20 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
                 )),
                 ..state.clone()
             };
-            authorize(&scoped, &grant, thread, "execute").await?;
+            authorize(&scoped, &grant, thread, "execute")
+                .await
+                .map(|()| scoped)
+        }
+        Err(error) => Err(error),
+    };
+    let lapsed = matches!(
+        scoped,
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound)
+    );
+    let (lifecycle, progress) = match scoped {
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => ("blocked", None),
+        Err(error) => return Err(error),
+        Ok(scoped) => {
             let history = match conversations::history_as(
                 &scoped,
                 row.get("actor_id"),
@@ -2329,7 +2360,7 @@ fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
 /// The agent writes the event, and its `message` may be a provider's upstream text, so only
 /// Studio's own sentence for the failure is shown (`ModelRefusal::failed_turn_sentence`), and
 /// any other failure reads as a fixed line.
-fn observed_failure(history: &Value) -> Option<String> {
+pub(crate) fn observed_failure(history: &Value) -> Option<String> {
     for event in history["events"].as_array()?.iter().rev() {
         match event["type"].as_str() {
             Some("session.failed" | "turn.failed") => {
@@ -2599,6 +2630,43 @@ mod tests {
         assert_eq!(observed_lifecycle(&recovered, 1), "ready");
         let retrying = json!({"events":[{"type":"turn.failed"},{"type":"session.waiting"},{"type":"message.received"},{"type":"turn.started"}]});
         assert_eq!(observed_lifecycle(&retrying, 1), "running");
+    }
+    /// Test Instance 2, 14 November 2026: a delivery's model credential expired mid-run, the
+    /// environment refused the next model call with `credential_unavailable`, and the thread
+    /// read only "Delivery execution failed." This is the failed turn the harness wrote then.
+    #[test]
+    fn a_delivery_whose_model_access_was_unavailable_says_why() {
+        let body = r#"{"error":"credential_unavailable","message":"Credential placeholder could not be resolved"}"#;
+        let failed = |message: &str| {
+            observed_failure(&json!({"events":[
+                {"type":"turn.started"},
+                {"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED","message":message,
+                    "details":{"errorId":"c0fe09c7-cace-4464-abd7-3c2d0dcec8f4","message":message,
+                        "name":"AI_APICallError","detail":format!("AI_APICallError: {message}"),
+                        "statusCode":500,"upstreamStatusCode":500,
+                        "upstreamMessage":"Credential placeholder could not be resolved",
+                        "apiErrorMessage":"Credential placeholder could not be resolved",
+                        "responseBodySnippet":body}}},
+                {"type":"session.waiting"}
+            ]}))
+        };
+        assert_eq!(
+            failed("credential_unavailable").as_deref(),
+            Some(
+                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped."
+            )
+        );
+        // Only the code itself: text around it is the agent's and reads as the fixed line.
+        for message in [
+            "credential_unavailable: token expired",
+            "Credential_Unavailable",
+        ] {
+            assert_eq!(
+                failed(message).as_deref(),
+                Some("Delivery execution failed."),
+                "{message}"
+            );
+        }
     }
     /// The harness's request when `session` reaches its token limit, as Adam mints it.
     fn limit_of(session: &str, kind: &str, used: u64) -> Value {
