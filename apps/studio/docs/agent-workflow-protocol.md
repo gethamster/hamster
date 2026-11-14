@@ -186,7 +186,8 @@ or search simply runs again.
 A refused call returns `isError` with `structuredContent.error`:
 `{code, status, message, retryable, recovery}`. `code` is `invalid_input`,
 `method_not_allowed`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `gone`,
-`rate_limited`, `unavailable` or `internal`; `message` is Studio's wording (internal failures are never
+`workspace_start_failed`, `rate_limited`, `not_configured`, `unavailable` or `internal`;
+`message` is Studio's wording (internal failures are never
 described); `recovery` is the next step. A wrong path or verb also carries `allow`, the
 verbs that path takes, and `ontology`, the section of the contract that applies.
 
