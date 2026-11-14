@@ -1522,7 +1522,7 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         .err()
         .unwrap();
     assert!(
-        parked_error.to_string().contains("operator"),
+        parked_error.to_string().contains("people who run"),
         "{parked_error}"
     );
     let ws = lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":1,"sandboxId":"ws-a","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18820/sandboxes/tw-a/"})).await?;
@@ -1654,7 +1654,7 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         .err()
         .unwrap();
     assert!(
-        parked_lost.to_string().contains("operator"),
+        parked_lost.to_string().contains("people who run"),
         "{parked_lost}"
     );
     assert_eq!(
