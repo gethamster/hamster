@@ -45,6 +45,12 @@ async fn native_history(State(owner): State<Owner>, Path(session): Path<String>)
         json!({"type":"message.completed","meta":{"id":"component-reply"},"data":{"turnId":"component-turn","stepIndex":0,"message":"COMPONENT-NATIVE-REPLY"}})
     )
 }
+async fn single_finding(State(owner): State<Owner>, Path(id): Path<String>) -> Json<Value> {
+    let finding = owner.finding.lock().unwrap().clone();
+    assert_eq!(finding["id"], id);
+    owner.reads.fetch_add(1, Ordering::SeqCst);
+    Json(finding)
+}
 async fn resolutions(State(owner): State<Owner>, Path(id): Path<String>) -> Json<Value> {
     assert_eq!(owner.finding.lock().unwrap()["id"], id);
     owner.reads.fetch_add(1, Ordering::SeqCst);
@@ -211,7 +217,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .bind(json!({"backendVersions":[{"id":"validation","artifactVersions":[]}]})).execute(&pool).await?;
     let finding = json!({"id":Uuid::new_v4(),"tenant_id":"signals-smoke","project_id":"signals-project",
         "thread_id":thread,"run_id":"original-run","source_ref":format!("studio:{thread}:checkpoint:validation"),
-        "summary":"Fixture regression","kind":"test_failure","severity":"high"});
+        "summary":"Fixture regression","kind":"test_failure","severity":"high","scope":"product"});
     let owner = Owner {
         state: state.clone(),
         actor,
@@ -230,6 +236,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             Router::new()
                 .route("/eve/v1/session/{id}/stream", get(native_history))
                 .route("/v1/findings", get(list))
+                .route("/v1/findings/{id}", get(single_finding))
                 .route("/v1/findings/{id}/resolutions", get(resolutions))
                 .with_state(owner.clone()),
         )
