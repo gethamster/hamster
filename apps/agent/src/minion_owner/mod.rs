@@ -1362,6 +1362,12 @@ impl Owner {
                     return self.start_thread(thread, &sandbox, generation).await;
                 }
             }
+            // The paths below take the sandbox over: a window a launch's wait left
+            // open must not shorten the startup window of the boot they begin. An
+            // unanswered lookup takes nothing over and keeps the window.
+            if !matches!(presence, Presence::Unknown(_)) {
+                self.close_windows(thread);
+            }
             match presence {
                 Presence::Ready | Presence::Stopped => {
                     self.unforward(thread).await;

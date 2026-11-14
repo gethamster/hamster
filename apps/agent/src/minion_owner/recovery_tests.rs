@@ -1058,6 +1058,32 @@ async fn a_launch_past_its_window_is_still_replaced() {
     }
 }
 
+/// A launch whose resumed wait failed is taken over by the restart path: its first
+/// boot gets the whole startup window, not what the failed wait left of it.
+#[tokio::test]
+async fn a_failed_launch_wait_leaves_no_window_for_the_first_boot() {
+    let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("activate", 409)]).await;
+    let mut first = desired("run", "requested");
+    first["generation"] = json!(0);
+    *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
+    assert!(h.owner.converge(&first).await.is_err());
+    // The resumed wait ends with the sandbox failed.
+    *h.placement.start_fails.lock().unwrap() = true;
+    assert!(h.owner.converge(&first).await.is_err());
+    assert!(
+        h.owner.starting_since.contains_key(THREAD),
+        "the launch waited"
+    );
+    // The restart path takes it over and boots it.
+    *h.placement.start_fails.lock().unwrap() = false;
+    let _ = h.owner.converge(&first).await;
+    assert_eq!(h.sent("activate").await.len(), 1, "the first boot began");
+    assert!(
+        !h.owner.starting_since.contains_key(THREAD),
+        "no startup window is left from the launch"
+    );
+}
+
 /// edwin-org-3, 2026-11-13: a new workspace waited 87 s for a node. When it was
 /// ready the owner stopped and started it, 83 s more, before its first boot.
 #[tokio::test]
