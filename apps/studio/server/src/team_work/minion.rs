@@ -935,10 +935,16 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                     .bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
                 if replacing {
                     // Failed work keeps its sandbox for `team.retry`, but only a retry
-                    // runs it again: its continuation waits for one.
-                    let held = super::ended(&work_state);
+                    // runs it again: its continuation waits for one. So does blocked
+                    // work, unless a spent retry budget is all that blocks it.
                     replacement_continuation(
-                        &mut tx, thread, &env, current, generation, sandbox, held,
+                        &mut tx,
+                        thread,
+                        &env,
+                        current,
+                        generation,
+                        sandbox,
+                        &work_state,
                     )
                     .await?;
                 }
@@ -1201,9 +1207,13 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
 /// progress, reports their recoveries too (`recovery::folded`). The caller holds
 /// the thread's `team_work` row lock.
 ///
-/// A `held` continuation is for failed work: it is recorded `exhausted`, so it and
-/// the deliveries before it wait for a person's `team.retry` (`RETRYABLE`), and the
-/// work's state and progress stay as the failure left them.
+/// Failed work's continuation is recorded `exhausted`, so it and the deliveries
+/// before it wait for a person's `team.retry` (`RETRYABLE`), and the work's state and
+/// progress stay as the failure left them. Blocked work stays as its block left it
+/// too, unless a spent retry budget is all that blocks it, which the new sandbox lifts:
+/// its continuation waits behind a delivery still blocked, is itself blocked in place
+/// of a blocked one this withdraws, and is not recorded when no retry can continue the
+/// work (an ended connection, the session ceiling, a stall handed to a person).
 async fn replacement_continuation(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
@@ -1211,8 +1221,9 @@ async fn replacement_continuation(
     lost_generation: i64,
     generation: i64,
     sandbox: &str,
-    held: bool,
+    work_state: &str,
 ) -> AppResult<()> {
+    let held = super::ended(work_state);
     let progress: String = env.get("progress");
     // Questions the lost generation asked stay answerable; restate the open ones.
     let open: Vec<(Uuid, String)> = sqlx::query_as(
@@ -1263,25 +1274,56 @@ async fn replacement_continuation(
     .execute(&mut **tx)
     .await?;
     // A locked dispatch, or one whose receipt is still uncertain, must settle
-    // under its original identity before another continuation can be sent.
-    sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code='superseded' WHERE id IN (SELECT id FROM team_deliveries WHERE thread_id=$1 AND recovery_generation IS NOT NULL AND state NOT IN ('delivered','withdrawn') AND NOT EXISTS (SELECT 1 FROM backend_operations o JOIN team_work w ON w.conversation_id=o.resource_id AND w.org_id=o.org_id AND w.actor_id=o.actor_id WHERE w.thread_id=team_deliveries.thread_id AND o.operation_id='team:'||team_deliveries.id::text AND o.action='agent_message' AND o.state IN ('unknown','dispatching','complete')) FOR UPDATE SKIP LOCKED)")
+    // under its original identity before another continuation can be sent. Each
+    // withdrawn one reports the state it was in: blocked work reads what held it.
+    let withdrawn: Vec<(String, Option<String>)> = sqlx::query_as("WITH earlier AS (SELECT id,state,failure_code,sequence FROM team_deliveries WHERE thread_id=$1 AND recovery_generation IS NOT NULL AND state NOT IN ('delivered','withdrawn') AND NOT EXISTS (SELECT 1 FROM backend_operations o JOIN team_work w ON w.conversation_id=o.resource_id AND w.org_id=o.org_id AND w.actor_id=o.actor_id WHERE w.thread_id=team_deliveries.thread_id AND o.operation_id='team:'||team_deliveries.id::text AND o.action='agent_message' AND o.state IN ('unknown','dispatching','complete')) FOR UPDATE SKIP LOCKED), superseded AS (UPDATE team_deliveries d SET state='withdrawn',failure_code='superseded' FROM earlier WHERE d.id=earlier.id RETURNING earlier.state,earlier.failure_code,earlier.sequence) SELECT state,failure_code FROM superseded ORDER BY sequence")
         .bind(thread)
-        .execute(&mut **tx)
+        .fetch_all(&mut **tx)
         .await?;
+    // Blocked work is released only by a member's retry, unless its block is a spent
+    // retry budget (and nothing is blocked beside it): the recovery requeues that below.
+    let (spent, barrier): (bool, bool) = if work_state == "blocked" {
+        sqlx::query_as("SELECT EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND state='exhausted'),EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND state='blocked')")
+            .bind(thread)
+            .fetch_one(&mut **tx)
+            .await?
+    } else {
+        (false, false)
+    };
+    let spent = spent || withdrawn.iter().any(|(state, _)| state == "exhausted");
+    let blocked = work_state == "blocked" && (barrier || !spent);
     let fold = Box::pin(super::recovery::folded(&mut **tx, thread, generation))
         .await?
         .ok_or_else(|| AppError::Unavailable("The recovery was not recorded.".into()))?;
-    sqlx::query(
-        "INSERT INTO team_deliveries(id,thread_id,text,recovery_generation,state) VALUES($1,$2,$3,$4,$5)",
-    )
-    .bind(Uuid::new_v4())
-    .bind(thread)
-    .bind(fold.notice(&questions, &progress))
-    .bind(generation)
-    .bind(if held { "exhausted" } else { "queued" })
-    .execute(&mut **tx)
-    .await?;
-    if held {
+    // A blocked delivery still unsent keeps the queued continuation behind it until a
+    // retry releases both, in order. Without one, the continuation takes over the
+    // block of the one withdrawn above, so the retry names it; with neither, no retry
+    // can continue the work and it gets none.
+    let continuation = if held {
+        Some(("exhausted", None))
+    } else if blocked && !barrier {
+        withdrawn
+            .into_iter()
+            .rev()
+            .find(|(state, _)| state == "blocked")
+            .map(|(_, code)| ("blocked", code))
+    } else {
+        Some(("queued", None))
+    };
+    if let Some((state, failure_code)) = continuation {
+        sqlx::query(
+            "INSERT INTO team_deliveries(id,thread_id,text,recovery_generation,state,failure_code) VALUES($1,$2,$3,$4,$5,$6)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(thread)
+        .bind(fold.notice(&questions, &progress))
+        .bind(generation)
+        .bind(state)
+        .bind(failure_code)
+        .execute(&mut **tx)
+        .await?;
+    }
+    if held || blocked {
         return Ok(());
     }
     // Deliveries that spent their retry budget on the lost environment get a

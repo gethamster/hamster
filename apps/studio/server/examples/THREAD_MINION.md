@@ -82,7 +82,10 @@ Each wake activates the next System generation on the retained sandbox, without
 restoring an older checkpoint over its files. System refuses stale or concurrent
 activations, and the owner holds an exclusive lock on its runtime so a second
 owner cannot start. A failed thread remains failed until retry; suspension alone
-never retries it. Already queued deliveries and `team.retry` wake the thread
+never retries it. A blocked thread stays blocked across a recovery: its
+continuation waits for the retry that unblocks it, and a thread no retry can
+continue gets none. Only a delivery that spent its retry budget is sent again by
+the recovery itself. Already queued deliveries and `team.retry` wake the thread
 without Chief execution, though a new composer reply to blocked work can still
 require Chief routing.
 
