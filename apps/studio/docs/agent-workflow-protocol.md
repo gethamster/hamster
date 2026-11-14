@@ -167,12 +167,13 @@ that changes.
 Work starts through Chief: there is no way to create a thread. A whole new document or
 rule the person gives is published directly with `create knowledge/<document path>`, as a
 proposal when it is a decision; Chief drafts or checks what the person asks it to and
-changes existing knowledge. A person's accept, reject or retire decision is recorded only
-when they ask for it, with `update knowledge/<documentId>/decision`, under the person's own
-approve permission; the `update` description says so. A question about what already exists
-is answered with `search` and `read`; the contract and the `create` description route new
-research, a knowledge change or new delivery to `create discovery`, because each ask is an
-agent turn that can reach the web and write knowledge.
+changes existing knowledge. Both paths need the person's edit permission. A person's
+accept, reject or retire decision is recorded only when they ask for it, with
+`update knowledge/<documentId>/decision`, under the person's own approve permission; the
+`update` description says so. A question about what already exists is answered with
+`search` and `read`; the contract and the `create` description route new research, a
+knowledge change or new delivery to `create discovery`, because each ask is an agent turn
+that can reach the web and write knowledge.
 
 ## Keys, retries and refusals
 
