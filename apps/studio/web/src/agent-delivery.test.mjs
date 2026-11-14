@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { MODEL_REFUSALS, agentDeliveryError, agentFailureReason, agentResponseError } from "./agent-delivery.mjs";
+import { agentDeliveryError, agentFailureReason, agentResponseError } from "./agent-delivery.mjs";
 import refusals from "./model-refusals.json" with { type: "json" };
 
 const { upstream: UPSTREAM } = JSON.parse(readFileSync(new URL("../tests/fixtures/failed-turns.json", import.meta.url), "utf8"));
@@ -9,8 +9,7 @@ const MODEL_FAILED = "Chief couldn’t get a response from the selected model. T
 const OTHER_FAILED = "Chief couldn’t complete this reply. Try again.";
 
 test("every coded refusal reads as its own sentence in Chief and in a thread, whatever the message says", () => {
-  assert.deepEqual(MODEL_REFUSALS, refusals.sentences);
-  for (const [code, sentence] of Object.entries(MODEL_REFUSALS)) {
+  for (const [code, sentence] of Object.entries(refusals.sentences)) {
     for (const type of ["turn.failed", "session.failed"]) {
       for (const failureCode of ["MODEL_CALL_FAILED", "MODEL_SELECTION_FAILED"]) {
         for (const retryability of [{ retryable: false }, {}, { retryable: true }]) {
@@ -25,12 +24,12 @@ test("every coded refusal reads as its own sentence in Chief and in a thread, wh
 
 test("an earlier agent's message reads only when it is exactly one of Studio's sentences", () => {
   // An agent from before agent-harness level 2 passes Studio's sentence on as the message.
-  for (const sentence of [...Object.values(MODEL_REFUSALS), ...refusals.earlierSentences]) {
+  for (const sentence of [...Object.values(refusals.sentences), ...refusals.earlierSentences]) {
     const failure = { type: "turn.failed", data: { code: "MODEL_CALL_FAILED", message: sentence } };
     assert.equal(agentFailureReason(failure), sentence);
     assert.equal(agentResponseError([failure]), sentence);
   }
-  for (const message of [UPSTREAM, "Sign in to continue.", `${MODEL_REFUSALS.conversation_model_budget_used} `, "hosted_model_not_enrolled"]) {
+  for (const message of [UPSTREAM, "Sign in to continue.", `${refusals.sentences.conversation_model_budget_used} `, "hosted_model_not_enrolled"]) {
     const failure = { type: "turn.failed", data: { code: "MODEL_CALL_FAILED", message } };
     assert.equal(agentFailureReason(failure), undefined, message);
     assert.equal(agentResponseError([failure]), MODEL_FAILED, message);
@@ -38,7 +37,7 @@ test("an earlier agent's message reads only when it is exactly one of Studio's s
 });
 
 test("an unknown reason, a reason out of place, or a message alone never reads as the event's text", () => {
-  const coded = MODEL_REFUSALS.hosted_model_not_enrolled;
+  const coded = refusals.sentences.hosted_model_not_enrolled;
   for (const code of ["MODEL_CALL_FAILED", "MODEL_SELECTION_FAILED"]) {
     for (const detail of [
       {},
@@ -65,7 +64,7 @@ test("an unknown reason, a reason out of place, or a message alone never reads a
 
 test("Chief shows a failed turn only while it is the latest terminal event", () => {
   const failure = { type: "turn.failed", data: { code: "MODEL_CALL_FAILED", details: { personFacingReason: "hosted_model_not_enrolled", retryable: false } } };
-  assert.equal(agentResponseError([failure, { type: "session.waiting" }]), MODEL_REFUSALS.hosted_model_not_enrolled);
+  assert.equal(agentResponseError([failure, { type: "session.waiting" }]), refusals.sentences.hosted_model_not_enrolled);
   for (const type of ["turn.started", "turn.completed", "turn.cancelled", "session.completed"]) {
     assert.equal(agentResponseError([failure, { type }]), "");
   }
