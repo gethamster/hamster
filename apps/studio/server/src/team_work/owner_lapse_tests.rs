@@ -160,7 +160,8 @@ where
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
-async fn postgres_a_lapsed_owner_blocks_with_its_reason_and_a_retry() -> anyhow::Result<()> {
+async fn postgres_a_lapsed_owner_blocks_with_the_authority_line_and_a_retry() -> anyhow::Result<()>
+{
     probe("team_owner_lapse", |pool| async move {
         let f = Fixture::new(&pool).await?;
         let owner = f.owner_grant().await?;
