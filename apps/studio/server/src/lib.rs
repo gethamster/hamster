@@ -129,7 +129,8 @@ fn health_response(
     if let Some(snapshot) = snapshot {
         counters.headers(&snapshot, &mut response);
     }
-    // Tells tenant-manager to delay replacing Studio while a provider sign-in is pending.
+    // Tells tenant-manager and the Mac native updater (`studio_holds_rollout`) to delay
+    // replacing Studio while a provider sign-in is pending.
     if let Some(seconds) = providers::rollout_hold_seconds()
         && let Ok(value) = HeaderValue::from_str(&seconds.to_string())
     {
