@@ -883,8 +883,13 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 sqlx::query("UPDATE team_delivery_environments SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,preview_hold_started_at=NULL,updated_at=now() WHERE thread_id=$1")
                     .bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
                 if replacing {
-                    replacement_continuation(&mut tx, thread, &env, current, generation, sandbox)
-                        .await?;
+                    // Failed work keeps its sandbox for `team.retry`, but only a retry
+                    // runs it again: its continuation waits for one.
+                    let held = super::ended(&work_state);
+                    replacement_continuation(
+                        &mut tx, thread, &env, current, generation, sandbox, held,
+                    )
+                    .await?;
                 }
                 binding
             };
@@ -1144,6 +1149,10 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
 /// lost, so they are withdrawn (`superseded`) and this one, like the thread's
 /// progress, reports their recoveries too (`recovery::folded`). The caller holds
 /// the thread's `team_work` row lock.
+///
+/// A `held` continuation is for failed work: it is recorded `exhausted`, so it and
+/// the deliveries before it wait for a person's `team.retry` (`RETRYABLE`), and the
+/// work's state and progress stay as the failure left them.
 async fn replacement_continuation(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
@@ -1151,6 +1160,7 @@ async fn replacement_continuation(
     lost_generation: i64,
     generation: i64,
     sandbox: &str,
+    held: bool,
 ) -> AppResult<()> {
     let progress: String = env.get("progress");
     // Questions the lost generation asked stay answerable; restate the open ones.
@@ -1211,14 +1221,18 @@ async fn replacement_continuation(
         .await?
         .ok_or_else(|| AppError::Unavailable("The recovery was not recorded.".into()))?;
     sqlx::query(
-        "INSERT INTO team_deliveries(id,thread_id,text,recovery_generation) VALUES($1,$2,$3,$4)",
+        "INSERT INTO team_deliveries(id,thread_id,text,recovery_generation,state) VALUES($1,$2,$3,$4,$5)",
     )
     .bind(Uuid::new_v4())
     .bind(thread)
     .bind(fold.notice(&questions, &progress))
     .bind(generation)
+    .bind(if held { "exhausted" } else { "queued" })
     .execute(&mut **tx)
     .await?;
+    if held {
+        return Ok(());
+    }
     // Deliveries that spent their retry budget on the lost environment get a
     // fresh budget for the new one; authority blocks stay for reconciliation.
     sqlx::query("UPDATE team_deliveries SET state='queued',retry_after_attempt=attempts,failure_code=NULL,next_attempt_at=now() WHERE thread_id=$1 AND state='exhausted'")
