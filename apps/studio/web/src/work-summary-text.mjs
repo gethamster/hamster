@@ -3,18 +3,20 @@ import { recoveryNotice, redoesLostWork } from './recovery-notice.mjs';
 /**
  * Text for the shared-work panel. For failed work the server's own message
  * already holds the last progress and the recovery hint, so it replaces the
- * progress in the headline instead of repeating it. Failed work that reads Done
- * has its change merged (`team_work/attention.rs` `derive`): the headline is
- * that stage alone, and the session's last progress is named as such below it.
+ * progress in the headline instead of repeating it. Failed or stopped work that
+ * reads Merged has its change merged (`team_work/attention.rs` `derive`; a merge
+ * ends work that still runs as a stop does): the headline is that stage alone.
+ * Below it a failed session's last progress is named as such; a stop's progress
+ * already says why the work ended and names its last progress, so it stays as is.
  */
 export function workSummaryText(work) {
   const waiting = work?.attention?.waitingFor;
   const failed = work?.state === 'failed';
   const retry = failed && waiting?.kind === 'failed' && waiting.message;
-  const merged = failed && work.attention?.state === 'Done';
+  const merged = (failed || work?.state === 'stopped') && work.attention?.stage === 'Merged';
   return {
     headline: [work?.attention?.stage, retry || merged ? null : work?.progress].filter(Boolean).join(' · '),
-    detail: retry ? waiting.message : merged && work.progress ? `Last progress: ${work.progress}` : null,
+    detail: retry ? waiting.message : merged && work.progress ? (failed ? `Last progress: ${work.progress}` : work.progress) : null,
   };
 }
 

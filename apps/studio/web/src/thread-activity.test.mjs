@@ -264,6 +264,9 @@ test('terminal reasons override lagging running work and use established outcome
   const activity = { ...input('terminal').activity, reason: 'failed' };
   const merged = { state: 'failed', progress: 'Old failure', attention: { state: 'Done', stage: 'Merged' } };
   assert.equal(read('terminal', { activity, work: merged }).label, 'Merged');
+  // A merge ends work that still runs as a stop does, and a lagging stopped outcome reads Merged too.
+  const ended = { state: 'stopped', progress: 'Its change was merged, so its work ended.', attention: { state: 'Done', stage: 'Merged' } };
+  assert.equal(read('terminal', { activity: { ...activity, reason: 'stopped' }, work: ended }).label, 'Merged');
 });
 
 test('a completed or stopped stage that matches the outcome keeps its progress', () => {
