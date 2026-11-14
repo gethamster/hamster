@@ -5,10 +5,25 @@ import { LoadingPulse } from '../components/LoadingPulse';
 import { Button } from '../components/ui/button';
 import { Separator } from '../components/ui/separator';
 import { AuthField, AuthMessage } from './AuthField';
-import { assertionOptions, bindingExpired, credentialJson, decode, expiry, loadConfiguration, loadPasswordPolicy, passwordRequirements, send, type LoginConfig, type PasswordPolicy } from './identity-client';
+import { assertionOptions, bindingExpired, IdentityError, credentialJson, decode, expiry, loadConfiguration, loadPasswordPolicy, passwordRequirements, send, type LoginConfig, type PasswordPolicy } from './identity-client';
 import { userMessage } from "../api-errors.mjs";
 
-const passwordRejected = 'The email or password is incorrect.';
+function providerFailureMessage(code: string): string {
+  switch (code) {
+    case 'accessDenied': return 'This account doesn’t have access to this instance. Use another Hamster account or ask an administrator for access.';
+    case 'cancelled': return 'Sign-in was cancelled. Choose a sign-in method to continue.';
+    case 'expired': return 'Your sign-in expired. Start sign-in again.';
+    case 'unavailable': return 'The sign-in service is unavailable. Try again in a few minutes.';
+    case 'existingAccount': return 'An account with this email already exists. Sign in, then connect the provider in Settings → Security.';
+    default: return code ? 'Provider sign-in could not finish. Start sign-in again.' : '';
+  }
+}
+function signInReturnPath(): string {
+  const url = new URL(window.location.href);
+  for (const key of ['identityError', 'mfa', 'enroll']) url.searchParams.delete(key);
+  const fragment = /(?:^#|&)(?:invite|reset|setup)=/.test(url.hash) ? '' : url.hash;
+  return url.pathname + url.search + fragment;
+}
 type Recovery = { subject: string; code: string; emailCode?: string };
 type Flow = { id: string; token: string; enrollment: boolean; expiresAt: number; secret?: string };
 function recoveryLink(): Recovery | null {
@@ -36,10 +51,8 @@ function callbackFlow(): Flow | null {
 }
 export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated: () => Promise<void>; sessionError?: string }) {
   const [config, setConfig] = useState<LoginConfig | null>(null);
-  const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState(() => {
-    const code = new URLSearchParams(window.location.search).get('identityError');
-    return code === 'existingAccount' ? 'An account with this email already exists. Sign in, then connect the provider in Settings → Security.' : code ? 'Provider sign-in could not finish. Try again.' : '';
-  }), [notice, setNotice] = useState('');
+  const [providerFailure, setProviderFailure] = useState(() => new URLSearchParams(window.location.search).get('identityError') || '');
+  const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState(() => providerFailureMessage(new URLSearchParams(window.location.search).get('identityError') || '')), [notice, setNotice] = useState('');
   const [loginName, setLoginName] = useState(''), [password, setPassword] = useState(''), [setupToken, setSetupToken] = useState(setupLink);
   const [screen, setScreen] = useState<'login' | 'setup' | 'recover'>(() => setupLink() ? 'setup' : 'login');
   const [passwordPolicy, setPasswordPolicy] = useState<PasswordPolicy | null>(null), [policyError, setPolicyError] = useState('');
@@ -52,12 +65,12 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   const [invalidRecovery] = useState(() => /(?:^#|&)(?:invite|reset)=/.test(window.location.hash) && !recoveryLink());
   const [flow, setFlow] = useState<Flow | null>(callbackFlow), [code, setCode] = useState('');
   const [passkeyPending, setPasskeyPending] = useState(false);
-  const alive = useRef(true), operating = useRef(false), passkeyAbort = useRef<AbortController | null>(null);
+  const alive = useRef(true), operating = useRef(false), navigating = useRef(false), passkeyAbort = useRef<AbortController | null>(null);
   const authRequest = new URLSearchParams(window.location.search).get('authRequest');
   useEffect(() => { if (screen === 'setup' || recovery) void readPasswordPolicy(); }, [screen, recovery]);
   async function reload() {
-    setLoading(true); setError('');
-    try { const value = await loadConfiguration(); if (alive.current) { setConfig(value); if (!value.setupAvailable && !value.signupAvailable) setScreen(current => current === 'setup' ? 'login' : current); setFlow(current => current && !current.token ? { ...current, token: value.loginToken } : current); } }
+    setLoading(true);
+    try { const value = await loadConfiguration(); if (alive.current) { setConfig(value); setError(providerFailureMessage(providerFailure)); if (!value.setupAvailable && !value.signupAvailable) setScreen(current => current === 'setup' ? 'login' : current); setFlow(current => current && !current.token ? { ...current, token: value.loginToken } : current); } }
     catch (e) { if (alive.current) setError(userMessage(e, 'Sign-in settings are unavailable. Refresh the page.')); }
     finally { if (alive.current) setLoading(false); }
   }
@@ -70,7 +83,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   function restart() {
     setFlow(null); setCode(''); setPassword(''); setNotice('');
     const url = new URL(window.location.href);
-    url.searchParams.delete('mfa'); url.searchParams.delete('enroll');
+    url.searchParams.delete('mfa'); url.searchParams.delete('enroll'); url.searchParams.delete('identityError');
     window.history.replaceState(null, '', url);
   }
   useEffect(() => {
@@ -98,20 +111,21 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       }
       return;
     }
-    if (result.redirectUrl) { window.location.assign(result.redirectUrl); return; }
+    if (result.redirectUrl) { navigating.current = true; window.location.assign(result.redirectUrl); return; }
     setRecovery(null); restart();
     await onAuthenticated();
   }
   async function act(work: () => Promise<void>) {
     if (operating.current) return;
     passkeyAbort.current?.abort();
-    operating.current = true; setBusy(true); setError(''); setNotice('');
+    operating.current = true; setBusy(true); setError(''); setNotice(''); setProviderFailure('');
     try { await work(); }
     catch (e) {
       if (!alive.current) return;
       if (bindingExpired(e)) restart();
+      if (e instanceof IdentityError && e.code === 'access_denied') setProviderFailure('accessDenied');
       setError(bindingExpired(e) ? 'Your sign-in session expired. Sign in again to restart verification.' : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? 'Passkey sign-in was cancelled or timed out. You can try again.' : userMessage(e, 'Sign-in failed. Try again.'));
-    } finally { operating.current = false; if (alive.current) setBusy(false); }
+    } finally { operating.current = false; if (alive.current && !navigating.current) setBusy(false); }
   }
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -128,7 +142,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       } else {
         await finish(await send(screen === 'setup' ? '/auth/signup' : '/auth/password', screen === 'setup'
           ? { email: loginName, password, setupToken: setupToken || undefined, loginToken: binding.loginToken }
-          : { loginName, password, authRequest, loginToken: binding.loginToken }), binding);
+          : { loginName, password, authRequest, returnPath: signInReturnPath(), loginToken: binding.loginToken }), binding);
       }
     });
   }
@@ -137,7 +151,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     const binding = await freshBinding();
     controller.signal.throwIfAborted();
     const account = mediation !== 'conditional' && loginName.trim() ? { loginName: loginName.trim() } : {};
-    const challenge = await send('/auth/passkeys/begin', { ...account, loginToken: binding.loginToken, authRequest });
+    const challenge = await send('/auth/passkeys/begin', { ...account, loginToken: binding.loginToken, authRequest, returnPath: signInReturnPath() });
     controller.signal.throwIfAborted();
     const expiresAt = expiry(challenge.expiresIn);
     const value = typeof challenge.publicKey === 'string' ? JSON.parse(challenge.publicKey) : challenge.publicKey;
@@ -164,7 +178,10 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     });
   }
   const normalLogin = !flow && !recovery && screen === 'login';
-  const offerPasskey = Boolean(config?.configured && !loading && normalLogin && !busy);
+  const passwordEnabled = Boolean(config?.configured && config.methods?.password !== false);
+  const passkeyEnabled = Boolean(config?.configured && config.methods?.passkey !== false);
+  const accessDenied = providerFailure === 'accessDenied';
+  const offerPasskey = Boolean(passkeyEnabled && !loading && normalLogin && !busy && !providerFailure);
   useEffect(() => {
     if (!offerPasskey) return;
     const controller = new AbortController();
@@ -181,7 +198,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     })();
     return () => controller.abort();
   }, [offerPasskey]);
-  function changeScreen(next: typeof screen) { restart(); setScreen(next); setError(''); }
+  function changeScreen(next: typeof screen) { restart(); setScreen(next); setError(''); setProviderFailure(''); }
   const title = flow ? 'Verify your sign-in' : recovery ? 'Reset password' : screen === 'setup' ? 'Create your account' : screen === 'recover' ? 'Recover your account' : 'Sign in';
   const subtitle = flow ? flow.enrollment ? 'Set up your authenticator to finish signing in.' : 'Enter the code from your authenticator.'
     : recovery ? 'Choose a new password to finish signing in.' : screen === 'recover' ? 'Enter your email and we’ll send you a link to reset your password.' : '';
@@ -189,14 +206,13 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   // A failed reload only matters while no policy is loaded; an earlier policy still describes the field.
   const policyFailed = newPassword && !passwordPolicy && !!policyError;
   const authority = normalLogin && config?.mode === 'tenant' && !config.providers.some(p => p.kind === 'federation');
-  // A hosted instance has no local password for a person who signed up at Hamster; the upstream provider is the way in.
-  const hamster = normalLogin && config?.identityMode === 'hosted' ? config.providers.find(p => p.name === 'Hamster') : undefined;
-  const shownError = error === passwordRejected && hamster ? `${passwordRejected} If you signed up at Hamster, use Continue with Hamster.` : error;
-  const continueWithHamster = (provider: { id: string; kind?: string }) => {
-    if (provider.kind === 'federation') { window.location.assign(`/auth/login?provider=${encodeURIComponent(provider.id)}`); return; }
-    void act(async () => { const binding = await freshBinding(); await finish(await send(`/auth/providers/${encodeURIComponent(provider.id)}`, { loginToken: binding.loginToken, authRequest }), binding); });
+  const hamster = normalLogin ? config?.providers.find(provider => provider.name === 'Hamster') : undefined;
+  const continueWithProvider = (provider: { id: string; kind?: string }) => {
+    if (provider.kind === 'federation') { window.location.assign(`/auth/login?provider=${encodeURIComponent(provider.id)}&next=${encodeURIComponent(signInReturnPath())}`); return; }
+    void act(async () => { const binding = await freshBinding(); await finish(await send(`/auth/providers/${encodeURIComponent(provider.id)}`, { loginToken: binding.loginToken, authRequest, returnPath: signInReturnPath() }), binding); });
   };
-  const alternatives = normalLogin && config && (config.configured || config.providers.length > 0 || authority);
+  const showForm = config?.configured && !accessDenied && (!normalLogin || passwordEnabled);
+  const alternatives = normalLogin && config && (passkeyEnabled || config.providers.length > 0 || authority);
   // Text links sit on a 20px text line (no border, which would make them 22px and push the row);
   // a 4px overlay lifts the hit area past the 24px target minimum without moving the layout.
   const textLink = 'relative h-auto border-0 p-0 after:absolute after:-inset-1';
@@ -206,22 +222,24 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     <div className="mb-8" role="img" aria-label="Hamster"><HamsterLogo size={40} /></div>
     <section className="grid w-full max-w-[400px] gap-6 rounded-2xl border border-border bg-[var(--surface-panel)] p-6 sm:p-8">
     <header className="grid gap-1">
+      <p className="text-sm text-muted-foreground break-words">{config?.instance?.name || window.location.host}</p>
       <h1 tabIndex={-1} className="text-title-compact font-semibold tracking-tight text-balance">{title}</h1>
       {subtitle && <p className="text-sm text-muted-foreground text-pretty">{subtitle}</p>}
     </header>
-    {(shownError || sessionError) && <AuthMessage tone="error" icon={CircleAlert}>{shownError || sessionError}</AuthMessage>}
+    {(error || sessionError) && <AuthMessage id="signin-error" tone="error" icon={CircleAlert}>{error || sessionError}</AuthMessage>}
     {notice && <AuthMessage tone="notice" icon={CircleCheck}>{notice}</AuthMessage>}
     {invalidRecovery && <AuthMessage tone="error" icon={CircleAlert}>This recovery link is invalid. Request a new link to reset your password.</AuthMessage>}
     {loading && <LoadingPulse label="Loading sign-in options…" />}
     {!loading && !config && <Button variant="outline" size="lg" onClick={() => void reload()}>Try again</Button>}
     {config && !loading && <>
       {!config.configured && <p role="status" className="text-sm text-muted-foreground">{config.local?.migrationRequired ? 'An administrator needs to migrate this installation’s accounts to its dedicated identity service.' : 'An administrator needs to configure this installation’s identity service.'}</p>}
-      {hamster && <>
-        <Button size="lg" autoFocus disabled={busy} onClick={() => continueWithHamster(hamster)}>Continue with Hamster</Button>
-        {config.configured && <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />or<Separator aria-hidden="true" /></div>}
-      </>}
-      {config.configured && <form onSubmit={submit} aria-label={flow ? 'Verify sign-in' : recovery ? 'Reset password' : screen === 'setup' ? 'Sign up' : screen === 'recover' ? 'Recover password' : 'Sign in'}>
-        <fieldset disabled={busy} className="grid min-w-0 gap-4">
+      {normalLogin && config.configured && !passwordEnabled && !alternatives && <p role="status" className="text-sm text-muted-foreground">No sign-in methods are enabled. Ask an administrator to enable sign-in.</p>}
+      {accessDenied && <div className="grid gap-3">
+        {hamster && <Button size="lg" autoFocus disabled={busy} onClick={() => continueWithProvider(hamster)}>Use another Hamster account</Button>}
+        <Button variant="outline" size="lg" disabled={busy} onClick={() => changeScreen('login')}>Back to sign in</Button>
+      </div>}
+      {showForm && <form onSubmit={submit} aria-label={flow ? 'Verify sign-in' : recovery ? 'Reset password' : screen === 'setup' ? 'Sign up' : screen === 'recover' ? 'Recover password' : 'Sign in'}>
+        <fieldset disabled={busy} aria-describedby={error || sessionError ? 'signin-error' : undefined} className="grid min-w-0 gap-4">
           {flow ? <>
             {flow.secret && <AuthField label="Authenticator setup secret" readOnly value={flow.secret} autoComplete="off" spellCheck={false} className="font-mono" hint="Add this secret to your authenticator. Verification expires after five minutes." />}
             {flow.enrollment && !flow.secret && <Button type="button" variant="outline" size="lg" onClick={() => void act(async () => {
@@ -234,27 +252,27 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
             <AuthField label="Authenticator code" autoFocus name="one-time-code" autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} spellCheck={false} className="tracking-[0.2em] tabular-nums" value={code} onChange={e => setCode(e.target.value)} required />
             <Button type="submit" size="lg" className={submitButton} disabled={flow.enrollment && !flow.secret}>{busy ? 'Verifying…' : 'Verify'}</Button>
           </> : <>
-            {!recovery && <AuthField label="Email" icon={Mail} type="email" name="email" inputMode="email" autoFocus={normalLogin && !hamster} autoComplete={normalLogin ? 'username webauthn' : 'username'} autoCapitalize="none" spellCheck={false} value={loginName} onChange={e => setLoginName(e.target.value)} required />}
+            {!recovery && <AuthField label="Email" icon={Mail} type="email" name="email" inputMode="email" autoFocus={normalLogin} autoComplete={normalLogin ? 'username webauthn' : 'username'} autoCapitalize="none" spellCheck={false} value={loginName} onChange={e => setLoginName(e.target.value)} required />}
             {/* Keyed by screen so a password revealed on sign-in is masked again on sign-up. */}
             {screen !== 'recover' && <AuthField key={screen} label={recovery ? 'New password' : 'Password'} icon={Lock} type="password" name={newPassword ? 'new-password' : 'password'} autoComplete={newPassword ? 'new-password' : 'current-password'} minLength={newPassword ? passwordPolicy?.minLength : undefined} maxLength={1024} value={password} onChange={e => setPassword(e.target.value)} required
               action={normalLogin && <Button type="button" variant="link" className={`${textLink} font-normal text-muted-foreground hover:text-foreground focus-visible:text-foreground`} onClick={() => changeScreen('recover')}>Forgot password?</Button>}
               hint={newPassword ? passwordPolicy ? passwordRequirements(passwordPolicy) : policyError || 'Loading password requirements…' : undefined} hintError={policyFailed} />}
             {policyFailed && <Button type="button" variant="ghost" size="sm" className="justify-self-start" onClick={() => void readPasswordPolicy()}>Try again</Button>}
             {screen === 'setup' && config.setupTokenRequired && <AuthField label="Setup token" icon={Ticket} type="password" name="setup-token" autoComplete="off" value={setupToken} onChange={e => setSetupToken(e.target.value)} required />}
-            <Button type="submit" size="lg" variant={hamster ? 'outline' : 'default'} className={submitButton} disabled={newPassword && !passwordPolicy}>{busy ? 'Working…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create account' : 'Sign in'}</Button>
+            <Button type="submit" size="lg" className={submitButton} disabled={newPassword && !passwordPolicy}>{busy ? 'Working…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create account' : 'Sign in'}</Button>
           </>}
         </fieldset>
       </form>}
-      {alternatives && <>
-        {config.configured && <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />or<Separator aria-hidden="true" /></div>}
+      {alternatives && !accessDenied && <>
+        {showForm && <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />or<Separator aria-hidden="true" /></div>}
         <div className="grid gap-3">
-          {config.configured && <Button variant="outline" size="lg" disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Sign in with a passkey</Button>}
-          {config.providers.filter(provider => provider !== hamster).map(provider => <Button key={`${provider.kind}:${provider.id}`} variant="outline" size="lg" disabled={busy} onClick={() => continueWithHamster(provider)}>Continue with {provider.name}</Button>)}
-          {authority && <Button variant="outline" size="lg" disabled={busy} onClick={() => window.location.assign('/auth/login')}>Sign in with your authority</Button>}
+          {passkeyEnabled && <Button variant={passwordEnabled ? 'outline' : 'default'} size="lg" disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Sign in with a passkey</Button>}
+          {config.providers.map(provider => <Button key={`${provider.kind}:${provider.id}`} variant="outline" size="lg" disabled={busy} onClick={() => continueWithProvider(provider)}>Continue with {provider.name}</Button>)}
+          {authority && <Button variant="outline" size="lg" disabled={busy} onClick={() => window.location.assign(`/auth/login?next=${encodeURIComponent(signInReturnPath())}`)}>Sign in with your authority</Button>}
           {passkeyPending && <Button variant="ghost" size="lg" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey sign-in</Button>}
         </div>
       </>}
-      {config.configured && normalLogin && (config.setupAvailable || config.signupAvailable) && <p className="text-center text-sm text-muted-foreground">Don’t have an account? <Button variant="link" className={`${textLink} font-medium text-foreground`} disabled={busy} onClick={() => changeScreen('setup')}>Create an account</Button></p>}
+      {config.configured && normalLogin && !accessDenied && (config.setupAvailable || config.signupAvailable) && <p className="text-center text-sm text-muted-foreground">Don’t have an account? <Button variant="link" className={`${textLink} font-medium text-foreground`} disabled={busy} onClick={() => changeScreen('setup')}>Create an account</Button></p>}
       {screen === 'setup' && !flow && !recovery && <p className="text-center text-sm text-muted-foreground">Already have an account? <Button variant="link" className={`${textLink} font-medium text-foreground`} disabled={busy} onClick={() => changeScreen('login')}>Sign in</Button></p>}
       {(flow || screen === 'recover') && <Button variant="ghost" size="sm" className="justify-self-center" disabled={busy} onClick={() => changeScreen('login')}><ArrowLeft aria-hidden="true" />{flow ? 'Restart sign-in' : 'Back to sign in'}</Button>}
     </>}
