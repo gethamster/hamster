@@ -1186,11 +1186,13 @@ async fn postgres_old_failure_text_reads_the_fixed_line_on_every_surface() -> an
 }
 
 /// Running work parked on a session token limit whose session has ended (the agent restarted
-/// as another build) is not blocked: System's approval ends that session, keeping its
-/// transcript, and the next delivery continues the work in a new session seeded with it.
+/// as another build) is neither blocked nor left to read `ready`: System's approval ends that
+/// session, keeping its transcript, and queues one continuation, which the next dispatch sends
+/// to a new session seeded with the transcript. Both parked histories: a bare turn, and one
+/// that also completed its turn and waits (`turn.completed`, `session.waiting`).
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
-async fn postgres_an_approval_for_an_ended_session_leaves_the_work_running() -> anyhow::Result<()> {
+async fn postgres_an_approval_for_an_ended_session_continues_the_work() -> anyhow::Result<()> {
     use crate::integrations::conversations::{
         fake_harness::{Environment, Harness},
         transcripts,
@@ -1200,61 +1202,94 @@ async fn postgres_an_approval_for_an_ended_session_leaves_the_work_running() -> 
     let harness = Harness::default();
     let (runtime, server) = harness.serve().await?;
     let result = probe("team_limit_ended_session", |pool| async move {
-        let f = Fixture::new(&pool).await?;
-        // SAFETY: database tests run one per process; `_environment` restores these on drop.
-        unsafe {
-            std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({f.org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"rev"}}).to_string());
-            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
-            std::env::set_var("STUDIO_HARNESS_URL", &runtime);
-            std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
-        }
-        let conversation: Uuid =
-            sqlx::query_scalar("SELECT conversation_id FROM team_work WHERE thread_id=$1")
-                .bind(f.thread)
-                .fetch_one(&pool)
-                .await?;
-        sqlx::query("UPDATE agent_conversations SET runtime_url=$2,execution_tenant='tenant',execution_project='profile',application_revision='rev',harness_session_id='parked' WHERE id=$1")
-            .bind(conversation).bind(&runtime).execute(&pool).await?;
-        transcripts::bind(&pool, conversation, "parked", None).await?;
-        let limit = json!({"requestId":"parked:limit:input:100","kind":"session-limit","prompt":"Continue?","action":{"kind":"tool-call","toolName":"session_limit_continuation","callId":"parked:limit:input:100","input":{"kind":"input","limit":99,"usedTokens":100}},"display":"confirmation","allowFreeform":false,"options":[{"description":"Grant a fresh token budget","id":"continue","label":"Approve","style":"primary"},{"description":"Stop now","id":"stop","label":"Stop","style":"danger"}]});
-        harness.sessions.lock().unwrap().insert(
-            "parked".into(),
-            vec![
-                json!({"type":"message.received","meta":{"id":"parked-message"},"data":{"message":"Use the shared Button.","turnId":0}}),
-                json!({"type":"turn.started","meta":{"id":"parked-turn"},"data":{"sequence":1,"turnId":"parked-turn"}}),
-                json!({"type":"input.requested","meta":{"id":"parked-limit"},"data":{"requests":[limit]}}),
-            ],
-        );
-        // The agent restarted as another build: the session refuses the approval.
-        harness.end_sessions();
-        assert!(reconcile_one(&f.state).await?);
-        let (work, progress, _) = f.work().await?;
-        assert_eq!((work.as_str(), progress.as_str()), ("running", RUNNING));
-        let ended: (String, Option<String>) = sqlx::query_as("SELECT state,ended_reason FROM conversation_sessions WHERE conversation_id=$1 AND harness_session_id='parked'")
-            .bind(conversation).fetch_one(&pool).await?;
-        assert_eq!(
-            (ended.0.as_str(), ended.1.as_deref()),
-            ("ended", Some(transcripts::SESSION_ENDED))
-        );
-        let copied: i64 = sqlx::query_scalar("SELECT count(*) FROM conversation_events WHERE conversation_id=$1")
-            .bind(conversation).fetch_one(&pool).await?;
-        assert_eq!(copied, 3, "the ended session's transcript is kept");
-        assert!(f.continuations().await?.is_empty());
+        for (case, waiting) in [(0, false), (1, true)] {
+            let f = Fixture::new(&pool).await?;
+            // SAFETY: database tests run one per process; `_environment` restores these on drop.
+            unsafe {
+                std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({f.org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"rev"}}).to_string());
+                std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
+                std::env::set_var("STUDIO_HARNESS_URL", &runtime);
+                std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+            }
+            let conversation: Uuid =
+                sqlx::query_scalar("SELECT conversation_id FROM team_work WHERE thread_id=$1")
+                    .bind(f.thread)
+                    .fetch_one(&pool)
+                    .await?;
+            let parked = format!("parked-{case}");
+            sqlx::query("UPDATE agent_conversations SET runtime_url=$2,execution_tenant='tenant',execution_project='profile',application_revision='rev',harness_session_id=$3 WHERE id=$1")
+                .bind(conversation).bind(&runtime).bind(&parked).execute(&pool).await?;
+            transcripts::bind(&pool, conversation, &parked, None).await?;
+            let id = format!("{parked}:limit:input:100");
+            let limit = json!({"requestId":id,"kind":"session-limit","prompt":"Continue?","action":{"kind":"tool-call","toolName":"session_limit_continuation","callId":id,"input":{"kind":"input","limit":99,"usedTokens":100}},"display":"confirmation","allowFreeform":false,"options":[{"description":"Grant a fresh token budget","id":"continue","label":"Approve","style":"primary"},{"description":"Stop now","id":"stop","label":"Stop","style":"danger"}]});
+            let mut events = vec![
+                json!({"type":"message.received","meta":{"id":format!("{parked}-message")},"data":{"message":"Use the shared Button.","turnId":0}}),
+                json!({"type":"turn.started","meta":{"id":format!("{parked}-turn")},"data":{"sequence":1,"turnId":"parked-turn"}}),
+                json!({"type":"input.requested","meta":{"id":format!("{parked}-limit")},"data":{"requests":[limit]}}),
+            ];
+            if waiting {
+                events.push(json!({"type":"turn.completed","meta":{"id":format!("{parked}-completed")},"data":{"sequence":1,"turnId":"parked-turn"}}));
+                events.push(json!({"type":"session.waiting","meta":{"id":format!("{parked}-waiting")},"data":{}}));
+            }
+            let copied_events = i64::try_from(events.len())?;
+            harness.sessions.lock().unwrap().insert(parked.clone(), events);
+            // The agent restarted as another build: the session refuses the approval.
+            harness.end_sessions();
+            assert!(reconcile_one(&f.state).await?, "case {case}");
+            let (work, progress, _) = f.work().await?;
+            assert_eq!(
+                (work.as_str(), progress.as_str()),
+                ("queued", RUNNING),
+                "case {case}"
+            );
+            let ended: (String, Option<String>) = sqlx::query_as("SELECT state,ended_reason FROM conversation_sessions WHERE conversation_id=$1 AND harness_session_id=$2")
+                .bind(conversation).bind(&parked).fetch_one(&pool).await?;
+            assert_eq!(
+                (ended.0.as_str(), ended.1.as_deref()),
+                ("ended", Some(transcripts::SESSION_ENDED)),
+                "case {case}"
+            );
+            let copied: i64 = sqlx::query_scalar("SELECT count(*) FROM conversation_events WHERE conversation_id=$1")
+                .bind(conversation).fetch_one(&pool).await?;
+            assert_eq!(copied, copied_events, "case {case}: the transcript is kept");
+            let queued = f.continuations().await?;
+            let [(_, state, failure, text)] = queued.as_slice() else {
+                panic!("case {case}: one continuation: {queued:?}");
+            };
+            assert_eq!(
+                (state.as_str(), failure.as_deref(), text.as_str()),
+                ("queued", None, SESSION_ENDED_CONTINUATION),
+                "case {case}"
+            );
+            // Another pass queues no second one and asks for no approval.
+            // (The pass may read another case's thread; only this thread's outcome matters.)
+            let _another_pass = reconcile_one(&f.state).await;
+            assert_eq!(f.continuations().await?, queued, "case {case}");
 
-        // The next delivery opens a new session seeded with that transcript.
-        sqlx::query("INSERT INTO team_deliveries(id,thread_id,text) VALUES($1,$2,'Carry on with the Button.')")
-            .bind(Uuid::new_v4()).bind(f.thread).execute(&pool).await?;
-        assert!(dispatch_one(&f.state).await?);
-        assert_eq!(harness.created.lock().unwrap().len(), 1);
-        let sent = harness.messages.lock().unwrap().last().cloned().unwrap();
-        assert_eq!(sent["message"], "Carry on with the Button.");
-        let sent = sent.to_string();
-        assert!(
-            sent.contains("This conversation continues after its earlier agent session ended")
-                && sent.contains("User: Use the shared Button."),
-            "{sent}"
-        );
-        assert_eq!(f.work().await?.0, "running");
+            // The next dispatch sends the continuation to a new session seeded with the
+            // transcript; the work runs again, and the approval is never asked for again.
+            let created = harness.created.lock().unwrap().len();
+            assert!(dispatch_one(&f.state).await?, "case {case}");
+            assert_eq!(harness.created.lock().unwrap().len(), created + 1, "case {case}");
+            let sent = harness.messages.lock().unwrap().last().cloned().unwrap();
+            assert_eq!(sent["message"], SESSION_ENDED_CONTINUATION, "case {case}");
+            let sent = sent.to_string();
+            assert!(
+                sent.contains("This conversation continues after its earlier agent session ended")
+                    && sent.contains("User: Use the shared Button."),
+                "case {case}: {sent}"
+            );
+            assert!(
+                !harness
+                    .messages
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|message| message.get("inputResponses").is_some()),
+                "case {case}: no approval reached any session"
+            );
+            assert_eq!(f.work().await?.0, "running", "case {case}");
+        }
         Ok(())
     })
     .await;

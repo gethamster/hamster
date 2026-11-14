@@ -1,6 +1,7 @@
-//! An answer to an agent's question whose session has ended continues the conversation in a
-//! new session, as a message does, carrying each question it answers. Real PostgreSQL and
-//! owning commands; the harness is a mock session server that refuses the ended session.
+//! A person's answer to a question whose agent session has ended is refused with the truth:
+//! it was not sent, and a message continues the conversation, which the same test proves by
+//! sending the answer as a message. Real PostgreSQL and owning commands; the harness is a
+//! mock session server that refuses the ended session.
 use super::*;
 use crate::integrations::conversations::{
     fake_harness::{Environment, Harness},
@@ -10,7 +11,8 @@ use std::sync::Arc;
 
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
-async fn postgres_an_answer_to_an_ended_session_continues_in_a_new_one() -> anyhow::Result<()> {
+async fn postgres_an_answer_to_an_ended_session_says_to_send_it_as_a_message() -> anyhow::Result<()>
+{
     studio_db::test_util::isolated("ended_session_answer", exercise).await
 }
 
@@ -78,55 +80,46 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await?;
     conversations::send(&state, actor, id, "ask-launch", "Plan the launch.").await?;
-
-    // The agent asks two questions in one batch.
     let delivery = harness.events("session-1")[0]["meta"]["deliveryIds"].clone();
-    let question = |id: &str, prompt: &str, options: Value| json!({"requestId":id,"kind":"question","prompt":prompt,"allowFreeform":options.is_null(),"options":options,"action":{"kind":"tool-call","toolName":"ask_question","callId":id,"input":{}}});
     harness.emit(
         "session-1",
-        json!({"type":"input.requested","meta":{"id":"launch-questions","deliveryIds":delivery},"data":{"requests":[
-            question("color", "Which color?", json!([{"id":"blue","label":"Blue"}])),
-            question("date", "When should we launch?", Value::Null),
+        json!({"type":"input.requested","meta":{"id":"launch-question","deliveryIds":delivery},"data":{"requests":[
+            {"requestId":"date","kind":"question","prompt":"When should we launch?","allowFreeform":true,"action":{"kind":"tool-call","toolName":"ask_question","callId":"date","input":{}}},
         ]}}),
     );
-    let mut context = browser_context(&state, actor, org, Some(thread)).await?;
-    context.conversation_id = Some(id);
-    let readable = conversations::load(&state, actor, id, "read").await?;
-    capture_native_inputs(&state, &context, &readable).await?;
-    // One answer is already held for the batch's send.
-    sqlx::query("UPDATE intelligence_native_inputs SET reply_operation_id='held-date',reply_value='{\"text\":\"Friday\"}',replied_by=$2,replied_at=now() WHERE conversation_id=$1 AND input_request_id='date'")
-        .bind(id)
-        .bind(actor)
-        .execute(&pool)
-        .await?;
 
     // The agent restarts as another build: the session refuses every message.
     harness.end_sessions();
-    let answered = reply_as(
+    let refused = reply_as(
         &state,
         actor,
         id,
         Reply {
-            input_request_id: "color".into(),
-            operation_id: "answer-color".into(),
-            value: json!({"optionId":"blue"}),
+            input_request_id: "date".into(),
+            operation_id: "answer-date".into(),
+            value: json!({"text":"Friday"}),
         },
     )
-    .await?;
-    assert_eq!(answered["state"], "submitted", "{answered}");
+    .await
+    .expect_err("an ended session cannot take the answer");
+    let (status, body) = refused.answer();
     assert_eq!(
-        answered["receipt"]["agentSessionId"], "session-2",
-        "{answered}"
+        (status.as_u16(), &body["code"], &body["error"]),
+        (
+            410,
+            &json!("agent_session_ended"),
+            &json!("The session that asked this question ended. Send your answer as a message.")
+        ),
+        "{body}"
     );
+    assert_eq!(harness.created.lock().unwrap().len(), 1, "nothing was sent");
 
-    // A new session, seeded with the transcript, receives both answers with their questions.
+    // What the sentence says is true: the answer, sent as a message, continues the
+    // conversation in a new session seeded with its transcript.
+    conversations::send(&state, actor, id, "send-date", "Friday").await?;
     assert_eq!(harness.created.lock().unwrap().len(), 2);
-    let received = harness.events("session-2")[0]["data"]["message"].clone();
-    assert_eq!(
-        received,
-        "Answer to \"Which color?\": Blue\nAnswer to \"When should we launch?\": Friday"
-    );
     let sent = harness.messages.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(sent["message"], "Friday");
     let sent = sent.to_string();
     assert!(
         sent.contains("This conversation continues after its earlier agent session ended")
@@ -140,13 +133,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .fetch_one(&pool)
     .await?;
     assert_eq!(ended.as_deref(), Some(transcripts::SESSION_ENDED));
-    let inputs: Vec<String> = sqlx::query_scalar(
-        "SELECT state FROM intelligence_native_inputs WHERE conversation_id=$1 ORDER BY input_request_id",
-    )
-    .bind(id)
-    .fetch_all(&pool)
-    .await?;
-    assert_eq!(inputs, ["submitted", "submitted"]);
     server.abort();
     Ok(())
 }
