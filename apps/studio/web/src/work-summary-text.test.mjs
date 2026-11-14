@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canStop, threadChangeLinks, workRecoveryNotice, workSummaryText, workspaceLine } from './work-summary-text.mjs';
+import { canStop, threadChangeLinks, threadPullRequest, workRecoveryNotice, workSummaryText, workspaceLine } from './work-summary-text.mjs';
 const hint = 'Build broke. An authorized teammate can retry it.';
 const failed = { state: 'failed', progress: 'Build broke.', attention: { stage: 'Execution failed', state: 'x', waitingFor: { kind: 'failed', message: hint, actionRequired: false } } };
 test('failed work shows the server recovery hint once', () => {
@@ -59,4 +59,11 @@ test('a thread links to each of its changes in Releases, including one awaiting 
   assert.deepEqual(links.map(link => link.label), ['Open change in fixture/repo', 'Open change in fixture/docs']);
   assert.deepEqual(threadChangeLinks('project-1', { state: 'running' }), []);
   assert.deepEqual(threadChangeLinks(null, { sourceChanges: [pending] }), []);
+});
+test('a thread links to its own pull request when the server sends one, and to none otherwise', () => {
+  const pullRequest = 'https://github.com/acme/app/pull/92';
+  assert.deepEqual(threadPullRequest({ state: 'completed', pullRequest }), { label: 'Pull request', href: pullRequest });
+  assert.equal(threadPullRequest({ state: 'completed' }), null);
+  assert.equal(threadPullRequest({ state: 'completed', pullRequest: null }), null);
+  assert.equal(threadPullRequest(undefined), null);
 });

@@ -974,11 +974,25 @@ fn a_thread_the_owner_stopped_restarting_says_so() {
     assert!(!stopped.contains("recovering"), "{stopped}");
     // The person asked: a retry is pending.
     assert!(lost(parked, true).contains("trying to restart the delivery environment again"));
-    // Any other loss, as an older owner reports it, keeps the recovering text.
-    assert_eq!(
-        lost("sandbox deleted", false),
-        "The delivery environment stopped serving (sandbox deleted); System is recovering it."
-    );
+    // Any other loss keeps the recovering text, without the owner's reason: that stays in
+    // `lostReason`, for operators.
+    for reason in ["sandbox deleted", "starting with no boot in progress"] {
+        assert_eq!(
+            lost(reason, false),
+            "The delivery environment stopped serving; System is recovering it."
+        );
+        let signals = Signals {
+            environment: Some("lost".into()),
+            lost_reason: Some(reason.into()),
+            ..failed(false, true)
+        };
+        let waiting = environment(&signals).unwrap();
+        assert_eq!(waiting["lostReason"], reason, "{waiting}");
+        assert!(
+            !waiting["message"].as_str().unwrap().contains(reason),
+            "{waiting}"
+        );
+    }
 }
 
 /// A workspace the owner stopped starting says how often, why and the one step.

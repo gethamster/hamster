@@ -596,9 +596,12 @@ pub(crate) struct ThreadChange {
     pub(crate) pull_request: Option<String>,
 }
 
-/// The changes made by this thread, on the member's current Source permissions: none for an
-/// Our Git repository while the thread still works with nothing submitted there, which never
-/// reads Git.
+/// The changes made by this thread, on the member's current Source permissions, and the
+/// addresses of the pull requests on its own delivery branch. Only a member who administers
+/// the organization reads a change on GitHub, which carries its address; any other member
+/// gets the address alone, which the thread's progress already shows its readers when its
+/// agent writes it down. One reading of the member's permissions decides which, so no pull
+/// request comes back as both. The caller checks that the member reads the thread.
 pub(crate) async fn thread_changes(
     state: &AppState,
     actor: Uuid,
@@ -606,19 +609,53 @@ pub(crate) async fn thread_changes(
     project: Uuid,
     thread: Uuid,
     pull_requests: &[String],
+) -> AppResult<(AppResult<Vec<ThreadChange>>, AppResult<Vec<String>>)> {
+    let member = crate::member_state(state).await?;
+    let permissions = authorize(&member, actor, org, project).await;
+    // Without an answer, or for a project that is gone, no address is looked up.
+    let addressed = matches!(
+        permissions,
+        Ok(Permissions { github: false, .. }) | Err(AppError::Forbidden)
+    );
+    let addresses = async {
+        match addressed {
+            true => github::thread_pull_requests(&member, org, project, thread).await,
+            false => Ok(Vec::new()),
+        }
+    };
+    let changes = read_changes(
+        &member,
+        actor,
+        org,
+        project,
+        thread,
+        pull_requests,
+        permissions,
+    );
+    Ok(tokio::join!(changes, addresses))
+}
+
+/// The changes made by this thread on `permissions`: none for an Our Git repository while the
+/// thread still works with nothing submitted there, which never reads Git.
+async fn read_changes(
+    member: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    pull_requests: &[String],
+    permissions: AppResult<Permissions>,
 ) -> AppResult<Vec<ThreadChange>> {
     use futures::{StreamExt, stream};
 
-    let member = crate::member_state(state).await?;
-    let permissions = match authorize(&member, actor, org, project).await {
+    let permissions = match permissions {
         Ok(permissions) => permissions,
         Err(AppError::Forbidden | AppError::NotFound) => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
     let mut results = Vec::new();
     if permissions.read {
-        let repositories = submissions::repositories(&member, org, project, thread).await?;
-        let member = &member;
+        let repositories = submissions::repositories(member, org, project, thread).await?;
         results.extend(
             stream::iter(repositories)
                 .map(|binding| async move {
@@ -641,7 +678,7 @@ pub(crate) async fn thread_changes(
     }
     if permissions.github {
         results.extend(
-            github::thread_changes(&member, org, project, thread, pull_requests)
+            github::thread_changes(member, org, project, thread, pull_requests)
                 .await?
                 .into_iter()
                 .map(|result| result.map(Some)),
@@ -662,7 +699,7 @@ pub(crate) async fn thread_changes(
     if changes.is_empty() {
         return failure.map_or(Ok(Vec::new()), Err);
     }
-    let permissions = authorize(&member, actor, org, project).await?;
+    let permissions = authorize(member, actor, org, project).await?;
     let name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=$1 AND org_id=$2")
         .bind(project)
         .bind(org)
@@ -670,7 +707,7 @@ pub(crate) async fn thread_changes(
         .await?;
     let mut visible = Vec::new();
     for change in changes {
-        match visible_change(&member, actor, org, project, &change, permissions).await {
+        match visible_change(member, actor, org, project, &change, permissions).await {
             Ok(access) => visible.push(ThreadChange {
                 pull_request: change.url.clone().filter(|_| change.provider == "github"),
                 summary: summary(access.apply(change), access, &name),
@@ -680,28 +717,6 @@ pub(crate) async fn thread_changes(
         }
     }
     Ok(visible)
-}
-
-/// The addresses of the pull requests on the thread's own delivery branch, for a member who
-/// reads the thread but doesn't administer the organization: the address alone, which the
-/// thread's progress already shows its readers when its agent writes it down. Reviewing the
-/// pull request still needs `manage_org`, whose `thread_changes` carries its address.
-pub(crate) async fn thread_pull_requests(
-    state: &AppState,
-    actor: Uuid,
-    org: Uuid,
-    project: Uuid,
-    thread: Uuid,
-) -> AppResult<Vec<String>> {
-    let member = crate::member_state(state).await?;
-    let organization = member
-        .authz
-        .permissions(actor, org, org, &["manage_org"])
-        .await?;
-    if organization.allows("manage_org") {
-        return Ok(Vec::new());
-    }
-    github::thread_pull_requests(&member, org, project, thread).await
 }
 
 #[cfg(test)]
@@ -717,6 +732,7 @@ pub(crate) async fn thread_change(
     Ok(
         thread_changes(state, actor, org, project, thread, &pull_requests)
             .await?
+            .0?
             .pop()
             .map(|change| change.summary),
     )

@@ -228,7 +228,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).execute(&pool).await?;
     sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'gate-start',repeat('a',64),'running')")
         .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(&pool).await?;
-    let working = changes::thread_changes(&state, actor, org, project, thread, &[]).await?;
+    let working = changes::thread_changes(&state, actor, org, project, thread, &[])
+        .await?
+        .0?;
     assert_eq!(
         working
             .iter()
@@ -241,7 +243,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(thread)
         .execute(&pool)
         .await?;
-    let finished = changes::thread_changes(&state, actor, org, project, thread, &[]).await?;
+    let finished = changes::thread_changes(&state, actor, org, project, thread, &[])
+        .await?
+        .0?;
     assert_eq!(
         finished.len(),
         2,

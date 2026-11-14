@@ -485,21 +485,37 @@ async fn thread_change(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .is_empty()
     );
     server.abort();
-    // Studio reads it as the GitHub App, which this process lacks: looked up, never skipped.
-    let plain = add_member(&pool, org, "Reader", &["read"]).await?;
-    for member in [reader, plain] {
-        assert!(
-            super::super::thread_pull_requests(&state, member, org, project, thread)
-                .await
-                .is_err()
-        );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_pull_request_is_a_change_or_an_address() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("github_change_or_address", change_or_address).await
+}
+
+/// One reading of the member's permissions decides whether a thread's pull request comes back
+/// as a change or as an address alone, so a reader never gets it twice, which would keep the
+/// summary's link. Studio reads both as the GitHub App, which this process lacks: a lookup
+/// shows as its failure, never as a skip.
+async fn change_or_address(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let (state, actor, org, project) = github_project(&pool).await?;
+    let thread = github_thread(&pool, actor, org, project).await?;
+    let linked = ["https://github.com/owner/repo/pull/7".to_owned()];
+    // The administrator's change carries the address: no address list.
+    let (changes, addresses) =
+        super::super::thread_changes(&state, actor, org, project, thread, &linked).await?;
+    assert!(changes.is_err(), "the change is looked up");
+    assert!(addresses?.is_empty());
+    for reader in [
+        add_member(&pool, org, "Git reader", &["read", "git_read"]).await?,
+        add_member(&pool, org, "Reader", &["read"]).await?,
+    ] {
+        let (changes, addresses) =
+            super::super::thread_changes(&state, reader, org, project, thread, &linked).await?;
+        assert!(changes?.is_empty(), "no change on GitHub");
+        assert!(addresses.is_err(), "the address is looked up");
     }
-    // An administrator's change carries the address: no second read.
-    assert!(
-        super::super::thread_pull_requests(&state, actor, org, project, thread)
-            .await?
-            .is_empty()
-    );
     Ok(())
 }
 

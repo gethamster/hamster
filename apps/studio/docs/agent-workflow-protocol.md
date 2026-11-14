@@ -343,7 +343,8 @@ the guidance in `body`. Finished, failed or blocked work takes no message: the c
 refused as `conflict`, and its `recovery` names the next call, a retry only when the
 thread has a delivery to retry. `update threads/<threadId>/questions/<questionId>?key=<key>`
 answers the agent's question with the answer in `body`; only the asked respondent can
-answer. `create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>`, with no
+answer. A respondent without `execute` whose thread's starter has lost access is told only
+that the thread cannot continue. `create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>`, with no
 body, retries an exhausted or authority-blocked delivery, or a failed execution; the
 owner grant must be active. `update threads/<threadId>/cancellation?key=<key>`, with no body, stops the
 thread's work for good: its work becomes `stopped`, deliveries not yet sent are withdrawn,
