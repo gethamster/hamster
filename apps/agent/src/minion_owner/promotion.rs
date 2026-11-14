@@ -660,7 +660,7 @@ impl Owner {
             sandbox_id: Some(target_id.to_owned()),
             authority: Some(target_authority.clone()),
             promotion: None,
-            pending_deletion: self.store.get(&key)?.pending_deletion.clone(),
+            pending_deletion: self.store.get(key)?.pending_deletion.clone(),
             workspace_image_revision: intent
                 .workspace_image_revision
                 .clone()
@@ -668,14 +668,14 @@ impl Owner {
             image_behind_since: None,
             replaced,
             // Recorded with the target's creation, after `source` was read.
-            start_image: self.store.get(&key)?.start_image.clone(),
+            start_image: self.store.get(key)?.start_image.clone(),
             ..source.clone()
         };
         target
             .retained
             .insert("workspaceTransferred".into(), json!(true));
         // Only a fully copied, checked destination can become the durable active record.
-        self.store.put(&key, target)?;
+        self.store.put(key, target)?;
         let event = if image_update {
             "workspace_image_updated"
         } else {
@@ -704,8 +704,7 @@ impl Owner {
             self.boot_workspace(text(work, "projectId")?, target_id, intent.generation)
                 .await?;
         } else {
-            self.start_thread(&key, target_id, intent.generation)
-                .await?;
+            self.start_thread(key, target_id, intent.generation).await?;
         }
         Ok(())
     }
