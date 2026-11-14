@@ -495,6 +495,44 @@ async fn postgres_a_member_retrying_for_an_inactive_owner_reads_why() -> anyhow:
     .await
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_delivered_delivery_reads_it_cannot_be_retried_for_an_inactive_owner()
+-> anyhow::Result<()> {
+    probe("team_owner_inactive_delivered", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let member = member_grant(&f).await?;
+        let delivered: Uuid = sqlx::query_scalar(
+            "SELECT id FROM team_deliveries WHERE thread_id=$1 AND state='delivered'",
+        )
+        .bind(f.thread)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query("UPDATE users SET active=false WHERE id=$1")
+            .bind(f.owner)
+            .execute(&pool)
+            .await?;
+        reconcile_one(&f.state).await?;
+        // Work that cannot be retried says so first, whatever the owner's state.
+        let refused = f
+            .call(
+                &member,
+                "team.retry",
+                json!({"threadId":f.thread,"deliveryId":delivered,"operationId":"member-retry"}),
+            )
+            .await;
+        match refused {
+            Err(error @ AppError::Conflict(_)) => assert_eq!(
+                error.to_string(),
+                "You can retry only a blocked delivery, a delivery that ran out of attempts, or the latest delivery of failed work."
+            ),
+            other => panic!("{other:?}"),
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// The owner's side, put in one state while another member calls.
 #[derive(Clone, Copy, Debug)]
 enum OwnerState {
@@ -690,11 +728,14 @@ async fn owner_state_case(state_of: OwnerState) -> anyhow::Result<()> {
                 (axum::http::StatusCode::SERVICE_UNAVAILABLE, OWNER_UNCONFIRMED)
             }
         };
-        let delivery: Uuid =
-            sqlx::query_scalar("SELECT id FROM team_deliveries WHERE thread_id=$1")
-                .bind(f.thread)
-                .fetch_one(&pool)
-                .await?;
+        // A delivery that ran out of attempts: a retry would take it, so the owner check is
+        // what refuses it.
+        let delivery: Uuid = sqlx::query_scalar(
+            "UPDATE team_deliveries SET state='exhausted' WHERE thread_id=$1 RETURNING id",
+        )
+        .bind(f.thread)
+        .fetch_one(&pool)
+        .await?;
         // The composer first: a pending question would send its message to Chief.
         let mut answers = vec![(
             "composer",

@@ -530,11 +530,6 @@ pub(crate) async fn external(
                     }
                 )));
             }
-            // Reconciling an authority block is exactly these checks: the retrying member
-            // may execute the thread, and the owner's grant is active and still authorized.
-            // Delivery re-checks both on every attempt, so a block that is still real recurs.
-            // Work that cannot be retried says so first, whatever the owner's state.
-            owner_can_run(state, work.get("grant_id"), thread).await?;
             let changed = if lifecycle == "failed" {
                 // A failed session is terminal. End it so the next delivery goes to a new
                 // session, which is seeded with the thread's earlier turns.
@@ -582,6 +577,12 @@ pub(crate) async fn external(
                     "You can retry only a blocked delivery, a delivery that ran out of attempts, or the latest delivery of failed work.".into(),
                 ));
             }
+            // Reconciling an authority block is exactly these checks: the retrying member
+            // may execute the thread, and the owner's grant is active and still authorized.
+            // Delivery re-checks both on every attempt, so a block that is still real recurs.
+            // Work that cannot be retried says so first, whatever the owner's state; a refusal
+            // here drops this transaction, so nothing above is kept.
+            owner_can_run(state, work.get("grant_id"), thread).await?;
             sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id) VALUES($1,$2,$3,$4,$5)")
                 .bind(thread).bind(grant.actor_id).bind(op).bind(delivery).bind(grant.id).execute(&mut *tx).await?;
             // The block's reason no longer holds once its delivery is queued again: the work
