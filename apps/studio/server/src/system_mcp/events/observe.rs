@@ -332,6 +332,9 @@ impl ThreadKey {
                 "blocked" => out.push("blocked"),
                 "completed" => out.push("completed"),
                 "failed" => out.push("failed"),
+                // A merge ends work that still runs (`team_work::end_merged_in_tx`): the
+                // change's own event says so, and no member stopped anything.
+                "stopped" if now.source == "merged" && before.source != "merged" => {}
                 "stopped" => out.push("stopped"),
                 _ => {}
             }
@@ -1561,6 +1564,30 @@ fn punctuate(line: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Grok Run, 14 November 2026: a merge ends the work of a thread that still runs its
+    /// checks (`team_work::end_merged_in_tx`). The person hears that the change merged, not
+    /// that a member stopped the thread; a member's stop is still a stop.
+    #[test]
+    fn a_merge_that_ends_running_work_is_one_merged_event() {
+        let key = |state: &str, change: &str| {
+            ThreadKey::of(&json!({"state":state,"sourceChange":{"id":"github:9:7","state":change}}))
+        };
+        let working = key("running", "open");
+        assert_eq!(
+            ThreadKey::changes(Some(&working), &key("stopped", "merged")),
+            vec!["merged"]
+        );
+        assert_eq!(
+            ThreadKey::changes(Some(&working), &key("stopped", "open")),
+            vec!["stopped"]
+        );
+        let merged = key("running", "merged");
+        assert_eq!(
+            ThreadKey::changes(Some(&merged), &key("stopped", "merged")),
+            vec!["stopped"]
+        );
+    }
 
     #[test]
     fn progress_is_a_change_only_while_working() {

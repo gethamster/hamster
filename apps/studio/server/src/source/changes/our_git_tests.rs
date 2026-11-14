@@ -358,6 +358,56 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(imported.head_sha, base);
     assert_eq!(imported.title, "original");
     assert!(!imported.can_approve);
+    // Grok Run, 14 November 2026: Studio merges a thread's last unmerged change while the
+    // thread still runs its checks. The merge ends that work as a stop does.
+    git(&repo, &["checkout", "-q", &branch])?;
+    let third = commit(&repo, "third change")?;
+    let third_tree = git(&repo, &["rev-parse", &format!("{third}^{{tree}}")])?;
+    sqlx::query(
+        "UPDATE team_work SET state='running',progress='Running its checks' WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,$2,'tm-merge')")
+        .bind(thread).bind(thread.to_string()).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,$3,'tm-merge','http://127.0.0.1:1/')")
+        .bind(Uuid::new_v4()).bind(thread).bind(thread.to_string()).execute(&pool).await?;
+    sqlx::query(
+        "INSERT INTO team_deliveries(id,thread_id,text) VALUES($1,$2,'Fix the login button')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(thread)
+    .execute(&pool)
+    .await?;
+    // The other repository's change merged earlier.
+    sqlx::query("UPDATE source_submissions SET state='merged' WHERE repository_id=$1")
+        .bind(second)
+        .execute(&pool)
+        .await?;
+    let approved = Uuid::new_v4();
+    sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,approved_by,approved_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'approved',$8,now())")
+        .bind(approved).bind(project).bind(thread).bind(repository).bind(&next).bind(&third).bind(&third_tree).bind(actor).execute(&pool).await?;
+    // The first pass fixes the merge commit; the work goes on until the merge lands.
+    crate::source::merge::reconcile(&state).await?;
+    assert_eq!(work_of(&pool, actor, thread).await?["state"], "running");
+    crate::source::merge::reconcile(&state).await?;
+    let landed: String = sqlx::query_scalar("SELECT state FROM source_submissions WHERE id=$1")
+        .bind(approved)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(landed, "merged");
+    let ended = json!({
+        "state":"stopped",
+        "progress":"Its change was merged, so its work ended. Last progress: Running its checks",
+        "delivery":"withdrawn/stopped",
+        "binding":"revoked/stopped",
+        "attention":{"stage":"Merged","state":"Done","waitingFor":null},
+    });
+    assert_eq!(work_of(&pool, actor, thread).await?, ended);
+    // Nothing is left to merge, and the ended work stays as it is.
+    crate::source::merge::reconcile(&state).await?;
+    assert_eq!(work_of(&pool, actor, thread).await?, ended);
     assert!(matches!(
         changes::detail(
             State(state),
@@ -369,6 +419,22 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     ));
     server.abort();
     Ok(())
+}
+
+/// A thread's work, its queued message and its binding as stored, and its attention.
+async fn work_of(pool: &sqlx::PgPool, actor: Uuid, thread: Uuid) -> anyhow::Result<Value> {
+    let mut stored: Value = sqlx::query_scalar("SELECT jsonb_build_object('state',w.state,'progress',w.progress,'delivery',(SELECT d.state||'/'||COALESCE(d.failure_code,'') FROM team_deliveries d WHERE d.thread_id=w.thread_id),'binding',(SELECT b.state||'/'||COALESCE(b.revoke_reason,'') FROM team_delivery_bindings b WHERE b.thread_id=w.thread_id)) FROM team_work w WHERE w.thread_id=$1")
+        .bind(thread)
+        .fetch_one(pool)
+        .await?;
+    let mut conn = pool.acquire().await?;
+    stored["attention"] =
+        crate::team_work::attention::projections_in_tx(&mut conn, &[thread], actor)
+            .await?
+            .0
+            .remove(&thread)
+            .expect("team work");
+    Ok(stored)
 }
 
 #[tokio::test]

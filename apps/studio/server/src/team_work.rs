@@ -50,6 +50,19 @@ fn ended(state: &str) -> bool {
     matches!(state, "failed" | "completed" | "stopped")
 }
 
+/// Whether the change of thread `w` (a `team_work` row) is merged, with nobody retrying the
+/// work after that merge, from stored state alone, so the thread list, a thread's detail,
+/// its status and the end of its work on a merge (`end_merged_in_tx`) agree without
+/// reading Git or GitHub. In each Our Git repository the thread submitted to, its latest
+/// submission is merged (`source::changes::our_git_change` reads the same rows). A thread
+/// with no submission is merged when Studio merged a GitHub pull request whose head branch
+/// is the thread's (`delivery_branch`, stated again here); Studio records that branch when
+/// it merges (`source/changes/github.rs` `finish`). A pull request merged on GitHub itself
+/// is recorded nowhere and stays unseen here.
+pub(crate) const CHANGE_MERGED: &str = "COALESCE(\
+ (SELECT bool_and(l.state='merged' AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>l.updated_at)) FROM (SELECT DISTINCT ON (repository_id) state,updated_at FROM source_submissions WHERE thread_id=w.thread_id AND project_id=w.project_id ORDER BY repository_id,created_at DESC,id DESC) l),\
+ EXISTS(SELECT 1 FROM source_review_operations o WHERE o.project_id=w.project_id AND o.stage='merged' AND (starts_with(o.head_ref,'system/'||left(w.thread_id::text,8)||'-') OR position(w.thread_id::text in o.head_ref)>0) AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>o.updated_at)))";
+
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     crate::workspace::payload_id(args, key)
 }
@@ -280,9 +293,8 @@ pub(crate) const CHANGE_UNAVAILABLE: &str = "sourceChangeUnavailable";
 /// `system/<first 8 characters of the thread id>-<slug>` (apps/agent/delivery/session.md);
 /// a branch naming the whole thread id is its own too. Another thread's pull request linked
 /// in its summary isn't. Both the source-change card (which offers Approve and merge) and
-/// the walkthrough on the pull request decide by this one rule. A thread's attention states
-/// it again in SQL, over the head branches Studio recorded when it merged
-/// (`attention.rs` `SIGNALS`); keep the two the same.
+/// the walkthrough on the pull request decide by this one rule. `CHANGE_MERGED` states it
+/// again in SQL, over the head branches Studio recorded when it merged; keep the two the same.
 pub(crate) fn delivery_branch(branch: &str, thread: Uuid) -> bool {
     let id = thread.to_string();
     branch.starts_with(&format!("system/{}-", &id[..8])) || branch.contains(&id)
@@ -744,11 +756,7 @@ pub(crate) async fn member_stop(
     Ok(())
 }
 
-/// Ends delivery work for good at a member's request. Its work becomes `stopped`,
-/// every delivery not yet sent is withdrawn (`failure_code='stopped'`), coding
-/// sessions are closed, and the environment's bindings are revoked, so the
-/// runtime's calls are refused at once and the lifecycle owner retires the
-/// environment (`minion::desired`). Delivered messages, progress and results stay.
+/// Ends delivery work for good at a member's request, as `end_in_tx` ends it.
 /// Stopping stopped work changes nothing; completed work has nothing left to stop.
 /// Progress names the member by display name, as knowledge receipts name their `actor`
 /// (`knowledge_files/acceptance.rs`); their id stays in the audit row each caller writes
@@ -774,9 +782,60 @@ async fn stop_in_tx(
         }
         _ => {}
     }
+    let lead = format!("Stopped by {}.", member_name(tx, actor).await?);
+    end_in_tx(tx, thread, &lead).await
+}
+
+/// Ends the work of the project's threads whose change Studio has just merged
+/// (`CHANGE_MERGED`) while they still work, as a stop ends it. A merged change reads as
+/// Merged (`attention.rs`), and its thread must not keep running checks or fix rounds on a
+/// branch that already merged. Its callers record the merge in `tx` and are the only check:
+/// whoever may merge the change ends the work that made it, which is no member's stop.
+/// Nothing here reaches the environment; its owner retires it once the bindings are revoked.
+pub(crate) async fn end_merged_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Uuid,
+) -> AppResult<()> {
+    let working = format!("w.state NOT IN {ENDED} AND {CHANGE_MERGED} ORDER BY w.thread_id");
+    let threads: Vec<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT w.thread_id FROM team_work w WHERE w.project_id=$1 AND {working}"
+    ))
+    .bind(project)
+    .fetch_all(&mut **tx)
+    .await?;
+    if threads.is_empty() {
+        return Ok(());
+    }
+    // A thread's resource is locked before its work, as `member_stop` locks them.
+    sqlx::query("SELECT id FROM resources WHERE id=ANY($1) ORDER BY id FOR UPDATE")
+        .bind(&threads)
+        .fetch_all(&mut **tx)
+        .await?;
+    let threads: Vec<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT w.thread_id FROM team_work w WHERE w.thread_id=ANY($1) AND {working} FOR UPDATE OF w"
+    ))
+    .bind(&threads)
+    .fetch_all(&mut **tx)
+    .await?;
+    for thread in threads {
+        end_in_tx(tx, thread, "Its change was merged, so its work ended.").await?;
+    }
+    Ok(())
+}
+
+/// Ends delivery work for good. Its work becomes `stopped` with `lead` before its last
+/// progress, every delivery not yet sent is withdrawn (`failure_code='stopped'`), coding
+/// sessions are closed, and the environment's bindings are revoked, so the runtime's
+/// calls are refused at once and the lifecycle owner retires the environment
+/// (`minion::desired`). Delivered messages, progress and results stay.
+async fn end_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+    lead: &str,
+) -> AppResult<()> {
     sqlx::query("UPDATE team_work SET state='stopped',progress=$2||CASE WHEN progress='' THEN '' ELSE ' Last progress: '||progress END,updated_at=now() WHERE thread_id=$1")
         .bind(thread)
-        .bind(format!("Stopped by {}.", member_name(tx, actor).await?))
+        .bind(lead)
         .execute(&mut **tx)
         .await?;
     // A delivery a dispatch holds is skipped; that dispatch withdraws it unless it was

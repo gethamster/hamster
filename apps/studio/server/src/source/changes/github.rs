@@ -681,6 +681,7 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
             own_head_ref(&current, repository),
         )
         .await?;
+        crate::team_work::end_merged_in_tx(&mut tx, project_id).await?;
         tx.commit().await?;
         record_merge(state, project_id, repository, app, token, &current).await?;
         return Ok(project(&current, repository, true));
@@ -726,6 +727,7 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
         own_head_ref(&current, repository),
     )
     .await?;
+    crate::team_work::end_merged_in_tx(&mut tx, project_id).await?;
     crate::authz::Authorization::bump_in_tx(&mut tx,org,actor,project_id,"source.approve",json!({"provider":"github","operationId":input.operation_id,"headSha":input.head_sha,"actor":format!("{}[bot]",app.slug)})).await?;
     tx.commit().await?;
     let result = read_pr(app, repository, number, token).await?;

@@ -21,6 +21,8 @@ struct Fixture {
     checks_forbidden: bool,
     /// The pull requests the repository lists.
     pulls: Vec<Value>,
+    /// The pull request's head branch.
+    head_ref: String,
 }
 
 async fn respond(
@@ -71,7 +73,7 @@ async fn respond(
     } else if path.ends_with("/pulls") {
         json!(state.pulls)
     } else if path.ends_with("/pulls/7") {
-        json!({"number":7,"title":"Fix login","head":{"sha":state.head,"ref":"fix-login","repo":{"id":9}},"base":{"sha":"b".repeat(40),"ref":"main","repo":{"id":9}},"state":if state.merged {"closed"}else{"open"},"merged":state.merged,"merged_at":if state.merged{json!("2026-11-06T00:00:00Z")}else{Value::Null},"merge_commit_sha":if state.merged{json!("c".repeat(40))}else{Value::Null},"draft":false,"mergeable":true})
+        json!({"number":7,"title":"Fix login","head":{"sha":state.head,"ref":state.head_ref,"repo":{"id":9}},"base":{"sha":"b".repeat(40),"ref":"main","repo":{"id":9}},"state":if state.merged {"closed"}else{"open"},"merged":state.merged,"merged_at":if state.merged{json!("2026-11-06T00:00:00Z")}else{Value::Null},"merge_commit_sha":if state.merged{json!("c".repeat(40))}else{Value::Null},"draft":false,"mergeable":true})
     } else {
         json!({"allow_squash_merge":true})
     };
@@ -83,6 +85,56 @@ async fn respond(
 async fn postgres_github_review_reconciles_uncertain_effects_and_rejects_stale_inputs()
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_review", exercise).await
+}
+
+/// A thread of `project` whose work is in `lifecycle`, running its checks in a sandbox
+/// whose binding is active, with a message queued for its agent.
+async fn working_thread(
+    pool: &sqlx::PgPool,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    lifecycle: &str,
+) -> anyhow::Result<Uuid> {
+    let (thread, conversation, grant) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,kind,creator_id,data) VALUES($1,$2,$3,'thread',$4,$5)")
+        .bind(thread).bind(org).bind(project).bind(actor).bind(json!({"title":"Fix login"})).execute(pool).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
+        .bind(conversation).bind(org).bind(project).bind(thread).bind(actor).execute(pool).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,'merge-conversation')")
+        .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).execute(pool).await?;
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'fixture','Merge',now()+interval '1 hour')")
+        .bind(grant).bind(actor).bind(org).bind(project).execute(pool).await?;
+    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state,progress) VALUES($1,$2,$3,$4,$5,$6,'merge-start',repeat('a',64),$7,'Running its checks')")
+        .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).bind(lifecycle).execute(pool).await?;
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,$2,'tm-merge')")
+        .bind(thread).bind(thread.to_string()).execute(pool).await?;
+    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,$3,'tm-merge','http://127.0.0.1:1/')")
+        .bind(Uuid::new_v4()).bind(thread).bind(thread.to_string()).execute(pool).await?;
+    sqlx::query(
+        "INSERT INTO team_deliveries(id,thread_id,text) VALUES($1,$2,'Fix the login button')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(thread)
+    .execute(pool)
+    .await?;
+    Ok(thread)
+}
+
+/// A thread's work, its queued message and its binding as stored, and its attention.
+async fn work_of(pool: &sqlx::PgPool, actor: Uuid, thread: Uuid) -> anyhow::Result<Value> {
+    let mut stored: Value = sqlx::query_scalar("SELECT jsonb_build_object('state',w.state,'progress',w.progress,'delivery',(SELECT d.state||'/'||COALESCE(d.failure_code,'') FROM team_deliveries d WHERE d.thread_id=w.thread_id),'binding',(SELECT b.state||'/'||COALESCE(b.revoke_reason,'') FROM team_delivery_bindings b WHERE b.thread_id=w.thread_id)) FROM team_work w WHERE w.thread_id=$1")
+        .bind(thread)
+        .fetch_one(pool)
+        .await?;
+    let mut conn = pool.acquire().await?;
+    stored["attention"] =
+        crate::team_work::attention::projections_in_tx(&mut conn, &[thread], actor)
+            .await?
+            .0
+            .remove(&thread)
+            .expect("team work");
+    Ok(stored)
 }
 
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
@@ -99,6 +151,27 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?;
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type,connected_by) VALUES($1,1,'owner','Organization',$2)").bind(org).bind(actor).execute(&pool).await?;
     sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,1,9,'owner/repo','main',$3)").bind(project_id).bind(org).bind(actor).execute(&pool).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project_id).bind(org).bind(actor).execute(&pool).await?;
+    // Grok Run, 14 November 2026: the bot approved the thread's pull request while the
+    // thread still ran its checks, and the thread kept running after the merge. The merge
+    // ends that work as a stop does; other work in the project stays as it was.
+    let thread = working_thread(&pool, actor, org, project_id, "running").await?;
+    let branch = format!("system/{}-fix-login", &thread.to_string()[..8]);
+    let other = working_thread(&pool, actor, org, project_id, "running").await?;
+    let mut settled = Vec::new();
+    for lifecycle in ["completed", "failed"] {
+        let ended = working_thread(&pool, actor, org, project_id, lifecycle).await?;
+        sqlx::query("UPDATE team_deliveries SET state='delivered' WHERE thread_id=$1")
+            .bind(ended)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO source_review_operations(id,project_id,actor_id,change_id,head_sha,base_sha,merge_method,stage,head_ref) VALUES($1,$2,$3,$4,'a','b','squash','merged',$5)")
+            .bind(Uuid::new_v4()).bind(project_id).bind(actor).bind(format!("github:9:{lifecycle}"))
+            .bind(format!("system/{}-earlier", &ended.to_string()[..8])).execute(&pool).await?;
+        settled.push((ended, work_of(&pool, actor, ended).await?));
+    }
+    let untouched = work_of(&pool, actor, other).await?;
     let fixture = Arc::new(Mutex::new(Fixture {
         head: "a".repeat(40),
         marker: None,
@@ -110,6 +183,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         checks_passed: true,
         checks_forbidden: false,
         pulls: Vec::new(),
+        head_ref: branch.clone(),
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let app = GitHubApp::fixture(&format!("http://{}", listener.local_addr()?));
@@ -159,6 +233,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     assert_eq!(fixture.lock().unwrap().reviews, 1);
     assert_eq!(fixture.lock().unwrap().merges, 1);
+    // GitHub merged it, but Studio has not recorded the merge yet: the work goes on.
+    assert_eq!(work_of(&pool, actor, thread).await?["state"], "running");
     fixture.lock().unwrap().checks_forbidden = true;
     let row = read_pr(&app, &repo, 7, "fixture-token").await?;
     let mut missing_checks = project(&row, &repo, true);
@@ -174,6 +250,18 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let merged = approve_with(context(), input(operation, &"a".repeat(40))).await?;
     assert_eq!(merged.state, "merged");
     assert_eq!(merged.merge_sha, Some("c".repeat(40)));
+    let ended = json!({
+        "state":"stopped",
+        "progress":"Its change was merged, so its work ended. Last progress: Running its checks",
+        "delivery":"withdrawn/stopped",
+        "binding":"revoked/stopped",
+        "attention":{"stage":"Merged","state":"Done","waitingFor":null},
+    });
+    assert_eq!(work_of(&pool, actor, thread).await?, ended);
+    assert_eq!(work_of(&pool, actor, other).await?, untouched);
+    for (settled, before) in &settled {
+        assert_eq!(&work_of(&pool, actor, *settled).await?, before);
+    }
     let merged_at = "SELECT updated_at FROM source_review_operations WHERE id=$1";
     let first: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(merged_at)
         .bind(operation)
@@ -192,6 +280,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .fetch_one(&pool)
         .await?;
     assert_eq!(first, replayed);
+    assert_eq!(work_of(&pool, actor, thread).await?, ended);
     assert!(matches!(
         approve_with(context(), input(operation, &"d".repeat(40))).await,
         Err(AppError::Conflict(_))
@@ -203,7 +292,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .await?;
     assert_eq!(stored["stage"], "merged");
     // The head branch names the pull request's delivery thread (`team_work/attention.rs`).
-    assert_eq!(stored["head_ref"], "fix-login");
+    assert_eq!(stored["head_ref"], branch);
     assert!(!stored.to_string().contains("fixture-token"));
     let accepted: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM source_merged_revisions WHERE project_id=$1 AND commit_sha=$2",
@@ -240,6 +329,20 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         super::super::authorize(&state, actor, org, Uuid::new_v4()).await,
         Err(AppError::NotFound)
     ));
+    // A fresh merge ends its thread's work in the same way.
+    let fresh = working_thread(&pool, actor, org, project_id, "running").await?;
+    {
+        let mut fixture = fixture.lock().unwrap();
+        fixture.head = "e".repeat(40);
+        fixture.checks_passed = true;
+        fixture.checks_forbidden = false;
+        fixture.head_ref = format!("system/{}-green", &fresh.to_string()[..8]);
+    }
+    let merged = approve_with(context(), input(Uuid::new_v4(), &"e".repeat(40))).await?;
+    assert_eq!(merged.state, "merged");
+    assert_eq!(fixture.lock().unwrap().merges, 2);
+    assert_eq!(work_of(&pool, actor, fresh).await?, ended);
+    assert_eq!(work_of(&pool, actor, other).await?, untouched);
     server.abort();
     Ok(())
 }
@@ -401,6 +504,7 @@ async fn thread_change(pool: sqlx::PgPool) -> anyhow::Result<()> {
         checks_passed: true,
         checks_forbidden: false,
         pulls: Vec::new(),
+        head_ref: "fix-login".into(),
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let app = GitHubApp::fixture(&format!("http://{}", listener.local_addr()?));
