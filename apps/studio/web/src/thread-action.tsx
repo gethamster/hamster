@@ -13,12 +13,12 @@ export type UncertainScope = { kind: "thread"; threadId: string } | { kind: "pin
 type UncertainLine = { scope: UncertainScope; action: string; message: string; after: number | null };
 /** `runAction`'s options for a no-form action, whose `toastId` also names its line. `settledBy`:
  * a later read of the scope shows the action's effect (`"read"`), or no read here can (`"nothing"`). */
-export type ScopedActionOptions = RunActionOptions & { toastId: string; settledBy?: "read" | "nothing" };
+type ScopedActionOptions = RunActionOptions & { toastId: string; settledBy?: "read" | "nothing" };
 
 /** The page's uncertain lines (`App.tsx` owns one and provides it). A line stays until the same
  * action is tried again in its scope, a read issued after it settles it, the person leaves its
  * thread, or the person dismisses it; clearing one never clears another. */
-export type UncertainLinesStore = {
+type UncertainLinesStore = {
   lines: UncertainLine[];
   dismiss: (scope: UncertainScope, action: string) => void;
   /** Runs a no-form action from `scope`: its failure toasts under `toastId`, which its next success
