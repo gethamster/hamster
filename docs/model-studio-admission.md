@@ -366,7 +366,7 @@ Agent's `ADMISSION_REASONS`, its sentence to the map, and its row to the table a
 The native signed `budget.reserve` capability with `hostedBroker:true` obtains a
 finite reservation and a random one-use call permit. PostgreSQL stores only its
 SHA256. The permit binds tenant, organization, actor, conversation, session,
-call, provider/model, selected connection revision, limits and deadline. Its unclaimed lifetime is at most 110 seconds from the first reservation of its request, and at least 60 seconds from its own issue.
+call, provider/model, selected connection revision, limits and deadline. Its unclaimed lifetime is at most 110 seconds and at least 60 seconds from its own issue: a retry takes over the expiry of the reservation it replaces only when more than 60 seconds of it are left (see above).
 
 Broker-only `POST /internal/models/claim` consumes it atomically, binds the actual
 provider wire SHA256 and wire byte count and returns a unique lease. The native
