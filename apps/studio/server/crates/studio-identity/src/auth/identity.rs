@@ -1,5 +1,7 @@
 //! Headless identity-provider transport and provider-independent session authority.
 use super::*;
+#[path = "identity_signin.rs"]
+mod signin;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
 use reqwest::Method as HttpMethod;
 use std::{env, path::PathBuf, sync::LazyLock, time::Duration};
@@ -223,7 +225,10 @@ impl ZitadelClient {
     async fn login_policy(&self) -> AppResult<Value> {
         self.request(
             HttpMethod::GET,
-            &format!("/v2/settings/login?ctx.orgId={}", segment(&self.config.org_id)?),
+            &format!(
+                "/v2/settings/login?ctx.orgId={}",
+                segment(&self.config.org_id)?
+            ),
             None,
         )
         .await
@@ -1039,9 +1044,28 @@ async fn configuration(State(s): State<AppState>, h: HeaderMap) -> AppResult<Res
         );
     }
     let local = super::local::options(&s).await?;
+    let methods = if let Some(config) = &config {
+        let z = ZitadelClient::new(config.clone())?;
+        let policy = z.login_policy().await?;
+        let recovery: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM external_identities e JOIN users u ON u.id=e.user_id WHERE e.issuer=$1 AND e.recovery AND u.active)")
+            .bind(&config.issuer).fetch_one(&s.pool).await?;
+        if !policy["settings"]["allowExternalIdp"]
+            .as_bool()
+            .unwrap_or(false)
+        {
+            providers.clear();
+        }
+        signin::methods(&policy["settings"], recovery)
+    } else {
+        json!({"password":false,"passkey":false})
+    };
+    let instance_name = studio_core::env::var("STUDIO_DISPLAY_NAME")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "Studio".into());
     let mut r = response(
         StatusCode::OK,
-        json!({"providers":providers,"configured":config.is_some(),"mode":s.config.federation.mode,"federationMode":s.config.federation.mode,"identityMode":config.as_ref().map(|c|if c.hosted{"hosted"}else{"local"}),"loginToken":token,"setupTokenRequired":first && config.as_ref().is_some_and(|c|c.setup_token_file.is_some()),"setupAvailable":first && config.as_ref().is_some_and(IdentityConfig::permits_owner_setup),"signupAvailable":config.as_ref().is_some_and(|c|!c.hosted),"issuer":config.as_ref().map(|c|&c.issuer),"local":local}),
+        json!({"instance":{"name":instance_name,"origin":s.config.public_origin},"methods":methods,"providers":providers,"configured":config.is_some(),"mode":s.config.federation.mode,"federationMode":s.config.federation.mode,"identityMode":config.as_ref().map(|c|if c.hosted{"hosted"}else{"local"}),"loginToken":token,"setupTokenRequired":first && config.as_ref().is_some_and(|c|c.setup_token_file.is_some()),"setupAvailable":first && config.as_ref().is_some_and(IdentityConfig::permits_owner_setup),"signupAvailable":config.as_ref().is_some_and(|c|!c.hosted),"issuer":config.as_ref().map(|c|&c.issuer),"local":local}),
     );
     set_cookie(&s, &mut r, "login", &token, 600)?;
     Ok(r)
@@ -1053,6 +1077,7 @@ struct LoginInput {
     password: String,
     login_token: String,
     auth_request: Option<String>,
+    return_path: Option<String>,
 }
 async fn password_login(
     State(s): State<AppState>,
@@ -1065,19 +1090,23 @@ async fn password_login(
             "The email or password is too long. Enter a shorter one.".into(),
         ));
     }
+    let return_path = signin::return_path(i.return_path.as_deref())?;
     let z = ZitadelClient::for_state(&s)?;
     let v = z
         .authenticate_password(&email_address(&i.login_name)?, &i.password)
         .await?;
-    complete(
-        &s,
-        &z,
-        value_string(&v, "/sessionId")?,
-        value_string(&v, "/sessionToken")?,
-        i.auth_request.as_deref(),
-        &i.login_token,
+    signin::response(
+        complete_at(
+            &s,
+            &z,
+            value_string(&v, "/sessionId")?,
+            value_string(&v, "/sessionToken")?,
+            i.auth_request.as_deref(),
+            &i.login_token,
+            return_path,
+        )
+        .await,
     )
-    .await
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1194,6 +1223,7 @@ struct PasskeyBegin {
     login_name: Option<String>,
     login_token: String,
     auth_request: Option<String>,
+    return_path: Option<String>,
 }
 async fn passkey_begin(
     State(s): State<AppState>,
@@ -1201,6 +1231,7 @@ async fn passkey_begin(
     Json(i): Json<PasskeyBegin>,
 ) -> AppResult<Response> {
     preauth(&s, &h, &i.login_token)?;
+    let return_path = signin::return_path(i.return_path.as_deref())?;
     let checks = match (i.user_id.as_deref(), i.login_name.as_deref()) {
         (Some(id), None) => {
             segment(id)?;
@@ -1221,7 +1252,7 @@ async fn passkey_begin(
     sqlx::query("DELETE FROM identity_login_flows WHERE expires_at<=now()")
         .execute(&s.pool)
         .await?;
-    sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request) VALUES($1,$2,$3,$4,$5)").bind(hash(&flow)).bind(hash(&i.login_token)).bind(value_string(&v,"/sessionId")?).bind(value_string(&v,"/sessionToken")?).bind(i.auth_request).execute(&s.pool).await?;
+    sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request,return_path) VALUES($1,$2,$3,$4,$5,$6)").bind(hash(&flow)).bind(hash(&i.login_token)).bind(value_string(&v,"/sessionId")?).bind(value_string(&v,"/sessionToken")?).bind(i.auth_request).bind(return_path).execute(&s.pool).await?;
     Ok(response(
         StatusCode::OK,
         json!({"flowId":flow,"expiresIn":300,"publicKey":v.pointer("/challenges/webAuthN/publicKeyCredentialRequestOptions").cloned().unwrap_or_else(||v["challenges"]["webAuthN"].clone())}),
@@ -1244,15 +1275,18 @@ async fn passkey_finish(
     let flow=sqlx::query("DELETE FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING *").bind(hash(&i.flow_id)).bind(hash(&i.login_token)).fetch_optional(&s.pool).await?.ok_or(AppError::LoginExpired)?;
     let id: String = flow.get("provider_session_id");
     let v=z.request(HttpMethod::PATCH,&format!("/v2/sessions/{}",segment(&id)?),Some(json!({"checks":{"webAuthN":{"credentialAssertionData":i.credential}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
-    complete(
-        &s,
-        &z,
-        &id,
-        value_string(&v, "/sessionToken")?,
-        flow.get::<Option<String>, _>("auth_request").as_deref(),
-        &i.login_token,
+    signin::response(
+        complete_at(
+            &s,
+            &z,
+            &id,
+            value_string(&v, "/sessionToken")?,
+            flow.get::<Option<String>, _>("auth_request").as_deref(),
+            &i.login_token,
+            flow.get::<Option<String>, _>("return_path").as_deref(),
+        )
+        .await,
     )
-    .await
 }
 pub(super) async fn ensure_identity(
     conn: &mut sqlx::PgConnection,
@@ -1294,6 +1328,27 @@ pub(super) async fn complete(
     auth_request: Option<&str>,
     login_token: &str,
 ) -> AppResult<Response> {
+    complete_at(
+        s,
+        z,
+        session_id,
+        session_token,
+        auth_request,
+        login_token,
+        None,
+    )
+    .await
+}
+async fn complete_at(
+    s: &AppState,
+    z: &ZitadelClient,
+    session_id: &str,
+    session_token: &str,
+    auth_request: Option<&str>,
+    login_token: &str,
+    return_path: Option<&str>,
+) -> AppResult<Response> {
+    let return_path = signin::return_path(return_path)?;
     let result = z.get_session(session_id).await?;
     let session = &result["session"];
     if session["expirationDate"]
@@ -1319,10 +1374,7 @@ pub(super) async fn complete(
     let designated_recovery:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM external_identities WHERE issuer=$1 AND subject=$2 AND recovery)").bind(&z.config.issuer).bind(sub).fetch_one(&s.pool).await?;
     let login_policy = z.login_policy().await?;
     let policy = &login_policy["settings"];
-    if !external
-        && !designated_recovery
-        && !local_authentication_allowed(policy)
-    {
+    if !external && !designated_recovery && !local_authentication_allowed(policy) {
         return Err(AppError::Forbidden);
     }
     if external && !policy["allowExternalIdp"].as_bool().unwrap_or(false) {
@@ -1348,10 +1400,10 @@ pub(super) async fn complete(
         && session.pointer("/factors/totp").is_none()
     {
         let flow = random()?;
-        sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request) VALUES($1,$2,$3,$4,$5)").bind(hash(&flow)).bind(hash(login_token)).bind(session_id).bind(session_token).bind(auth_request).execute(&s.pool).await?;
+        sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request,return_path) VALUES($1,$2,$3,$4,$5,$6)").bind(hash(&flow)).bind(hash(login_token)).bind(session_id).bind(session_token).bind(auth_request).bind(return_path).execute(&s.pool).await?;
         return Ok(response(
             StatusCode::ACCEPTED,
-            json!({"mfaRequired":true,"mfaEnrollmentRequired":!enrolled_totp,"flowId":flow,"expiresIn":300}),
+            json!({"mfaRequired":true,"mfaEnrollmentRequired":!enrolled_totp,"flowId":flow,"expiresIn":300,"returnPath":return_path}),
         ));
     }
     let u = z
@@ -1395,13 +1447,6 @@ pub(super) async fn complete(
     .fetch_optional(&mut *tx)
     .await?;
     let recovery = known.as_ref().is_some_and(|r| r.get::<bool, _>("recovery"));
-    if z.config.hosted
-        && !external
-        && !recovery
-        && !z.config.permits_private_invitations(&s.config.federation)
-    {
-        return Err(AppError::Forbidden);
-    }
     let bootstrap = z.config.bootstrap_subject.as_deref() == Some(sub);
     let invitations=sqlx::query("SELECT org_id FROM identity_invitations WHERE issuer=$1 AND subject=$2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())").bind(&z.config.issuer).bind(sub).fetch_all(&mut *tx).await?;
     let new_local_account = !z.config.hosted
@@ -1481,7 +1526,10 @@ pub(super) async fn complete(
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at,identity_id,provider_session_id,provider_verified_at,authentication_time) SELECT $1,$2,$3,$4,$5,to_timestamp($9),id,$6,now(),now() FROM external_identities WHERE user_id=$2 AND issuer=$7 AND subject=$8")
       .bind(id).bind(user).bind(hash(&token)).bind(csrf).bind(if recovery{"recovery"}else{"oidc"}).bind(session_id).bind(&z.config.issuer).bind(sub).bind(expires as f64).execute(&s.pool).await?;
-    let mut r = response(StatusCode::OK, json!({"userId":user}));
+    let mut r = response(
+        StatusCode::OK,
+        json!({"userId":user,"redirectUrl":return_path}),
+    );
     set_cookie(
         s,
         &mut r,
@@ -1676,11 +1724,52 @@ pub async fn oidc_login(
 pub async fn oidc_callback(
     s: &AppState,
     h: &HeaderMap,
+    code: Option<&str>,
+    state: Option<&str>,
+    error: Option<&str>,
+) -> AppResult<Response> {
+    let Some(state) = state.filter(|value| value.len() == 43) else {
+        return signin::failure(None, "expired");
+    };
+    let Ok(binding) = cookie(h, &cookie_name(s, "login")) else {
+        return signin::failure(None, "expired");
+    };
+    let return_path = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT return_path FROM browser_logins WHERE state_hash=$1 AND binding_hash=$2",
+    )
+    .bind(hash(state))
+    .bind(hash(&binding))
+    .fetch_optional(&s.pool)
+    .await?
+    .flatten();
+    if error.is_some() {
+        let removed = sqlx::query("DELETE FROM browser_logins WHERE state_hash=$1 AND binding_hash=$2 AND expires_at>now()")
+            .bind(hash(state)).bind(hash(&binding)).execute(&s.pool).await?.rows_affected();
+        return signin::failure(
+            return_path.as_deref(),
+            if removed > 0 { "cancelled" } else { "expired" },
+        );
+    }
+    let result = match code.filter(|value| !value.is_empty() && value.len() <= 4096) {
+        Some(code) => oidc_callback_inner(s, h, code, state).await,
+        None => Err(AppError::LoginExpired),
+    };
+    match result {
+        Ok(response) => Ok(response),
+        Err(error) => {
+            tracing::warn!(%error, "Instance sign-in did not finish");
+            signin::failure(return_path.as_deref(), signin::error_code(&error))
+        }
+    }
+}
+async fn oidc_callback_inner(
+    s: &AppState,
+    h: &HeaderMap,
     code: &str,
     state: &str,
 ) -> AppResult<Response> {
     let binding = cookie(h, &cookie_name(s, "login"))?;
-    let row=sqlx::query("DELETE FROM browser_logins WHERE state_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING nonce,verifier,return_path").bind(hash(state)).bind(hash(&binding)).fetch_optional(&s.pool).await?.ok_or(AppError::Unauthorized)?;
+    let row=sqlx::query("DELETE FROM browser_logins WHERE state_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING nonce,verifier,return_path").bind(hash(state)).bind(hash(&binding)).fetch_optional(&s.pool).await?.ok_or(AppError::LoginExpired)?;
     let return_path: Option<String> = row.get("return_path");
     let z = ZitadelClient::for_state(s)?;
     let mut form = vec![
@@ -1728,27 +1817,21 @@ pub async fn oidc_callback(
     {
         return Err(AppError::Unauthorized);
     }
-    let completed = complete(s, &z, provider_session, "", None, &binding).await?;
-    let successful = completed.status() == StatusCode::OK;
-    let mut response = redirect_completion(completed).await?;
-    if successful {
-        let continuation = take_continuation(s, state, &binding, &z.config.issuer).await?;
-        // Checked again on the way out: only a consent or preview path is ever a destination.
-        let target = match continuation {
-            Some(request) => Some(format!("/auth/continue?request={request}")),
-            None => return_path
-                .as_deref()
-                .and_then(sign_in_return)
-                .map(str::to_owned),
-        };
-        if let Some(target) = target {
-            response.headers_mut().insert(
-                header::LOCATION,
-                target.parse().map_err(|_| AppError::Unauthorized)?,
-            );
-        }
-    }
-    Ok(response)
+    let continuation = take_continuation(s, state, &binding, &z.config.issuer).await?;
+    let return_path = continuation
+        .map(|request| format!("/auth/continue?request={request}"))
+        .or(return_path);
+    let completed = complete_at(
+        s,
+        &z,
+        provider_session,
+        "",
+        None,
+        &binding,
+        return_path.as_deref(),
+    )
+    .await?;
+    redirect_completion(completed).await
 }
 
 pub(super) async fn take_continuation(
@@ -1765,6 +1848,9 @@ pub(super) async fn take_continuation(
 struct ProviderBegin {
     login_token: String,
     auth_request: Option<String>,
+    return_path: Option<String>,
+    #[serde(default)]
+    use_another_account: bool,
 }
 async fn provider_begin(
     State(s): State<AppState>,
@@ -1773,6 +1859,7 @@ async fn provider_begin(
     Json(i): Json<ProviderBegin>,
 ) -> AppResult<Response> {
     preauth(&s, &h, &i.login_token)?;
+    let return_path = signin::return_path(i.return_path.as_deref())?;
     let z = ZitadelClient::for_state(&s)?;
     segment(&id)?;
     let known: bool =
@@ -1795,10 +1882,12 @@ async fn provider_begin(
             Some(json!({"idpId":id,"urls":{"successUrl":success,"failureUrl":success}})),
         )
         .await?;
-    sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request) VALUES($1,$2,'','',$3)").bind(hash(&flow)).bind(hash(&i.login_token)).bind(i.auth_request).execute(&s.pool).await?;
+    let redirect_url =
+        signin::provider_redirect(value_string(&v, "/authUrl")?, i.use_another_account)?;
+    sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request,return_path) VALUES($1,$2,'','',$3,$4)").bind(hash(&flow)).bind(hash(&i.login_token)).bind(i.auth_request).bind(return_path).execute(&s.pool).await?;
     Ok(response(
         StatusCode::OK,
-        json!({"redirectUrl":value_string(&v,"/authUrl")?}),
+        json!({"redirectUrl":redirect_url}),
     ))
 }
 #[derive(Deserialize)]
@@ -1818,13 +1907,28 @@ async fn provider_callback(
     h: HeaderMap,
     Query(i): Query<ProviderCallback>,
 ) -> AppResult<Response> {
+    let Ok(binding) = cookie(&h, &cookie_name(&s, "login")) else {
+        return signin::failure(None, "expired");
+    };
+    let return_path = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT return_path FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2",
+    )
+    .bind(hash(&i.flow))
+    .bind(hash(&binding))
+    .fetch_optional(&s.pool)
+    .await?
+    .flatten();
+    let cancelled = i.error.is_some();
     match provider_callback_inner(&s, h, i).await {
         Ok(response) => Ok(response),
-        Err(AppError::Conflict(_)) => {
-            Ok(axum::response::Redirect::to("/?identityError=existingAccount").into_response())
-        }
-        Err(_) => {
-            Ok(axum::response::Redirect::to("/?identityError=providerSignIn").into_response())
+        Err(error) => {
+            tracing::warn!(%error, "Provider sign-in did not finish");
+            let code = if cancelled && !matches!(error, AppError::LoginExpired) {
+                "cancelled"
+            } else {
+                signin::error_code(&error)
+            };
+            signin::failure(return_path.as_deref(), code)
         }
     }
 }
@@ -1833,11 +1937,12 @@ async fn provider_callback_inner(
     h: HeaderMap,
     i: ProviderCallback,
 ) -> AppResult<Response> {
+    let binding = cookie(&h, &cookie_name(s, "login"))?;
+    let row=sqlx::query("DELETE FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING auth_request,return_path").bind(hash(&i.flow)).bind(hash(&binding)).fetch_optional(&s.pool).await?.ok_or(AppError::LoginExpired)?;
     if i.error.is_some() {
         return Err(AppError::Unauthorized);
     }
-    let binding = cookie(&h, &cookie_name(s, "login"))?;
-    let row=sqlx::query("DELETE FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2 AND expires_at>now() RETURNING auth_request").bind(hash(&i.flow)).bind(hash(&binding)).fetch_optional(&s.pool).await?.ok_or(AppError::LoginExpired)?;
+    let return_path: Option<String> = row.get("return_path");
     let id =
         i.id.as_deref()
             .or(i.idp_intent_id.as_deref())
@@ -1874,13 +1979,14 @@ async fn provider_callback_inner(
         .inspect_err(|_| {
             tracing::warn!(stage = "provider-session", "Provider sign-in failed");
         })?;
-    let r = complete(
+    let r = complete_at(
         s,
         &z,
         value_string(&session, "/sessionId")?,
         value_string(&session, "/sessionToken")?,
         row.get::<Option<String>, _>("auth_request").as_deref(),
         &binding,
+        return_path.as_deref(),
     )
     .await
     .inspect_err(|_| {
@@ -1996,15 +2102,16 @@ async fn redirect_completion(r: Response) -> AppResult<Response> {
     let target = if let Some(url) = result["redirectUrl"].as_str() {
         url.to_owned()
     } else if status == StatusCode::ACCEPTED {
-        format!(
-            "/?mfa={}{}",
+        let mut target = signin::destination(
+            result["returnPath"].as_str(),
+            "mfa",
             result["flowId"].as_str().ok_or(AppError::Unauthorized)?,
-            if result["mfaEnrollmentRequired"] == true {
-                "&enroll=1"
-            } else {
-                ""
-            }
-        )
+        )?;
+        if result["mfaEnrollmentRequired"] == true {
+            let fragment = target.find('#').unwrap_or(target.len());
+            target.insert_str(fragment, "&enroll=1");
+        }
+        target
     } else {
         "/".into()
     };
@@ -2061,15 +2168,18 @@ async fn mfa_finish(
         .bind(hash(&i.login_token))
         .execute(&s.pool)
         .await?;
-    complete(
-        &s,
-        &z,
-        &id,
-        value_string(&v, "/sessionToken")?,
-        row.get::<Option<String>, _>("auth_request").as_deref(),
-        &i.login_token,
+    signin::response(
+        complete_at(
+            &s,
+            &z,
+            &id,
+            value_string(&v, "/sessionToken")?,
+            row.get::<Option<String>, _>("auth_request").as_deref(),
+            &i.login_token,
+            row.get::<Option<String>, _>("return_path").as_deref(),
+        )
+        .await,
     )
-    .await
 }
 
 #[derive(Deserialize)]

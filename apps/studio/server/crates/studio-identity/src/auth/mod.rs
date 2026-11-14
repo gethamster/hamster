@@ -352,30 +352,15 @@ async fn callback(
     headers: HeaderMap,
     Query(input): Query<Callback>,
 ) -> AppResult<Response> {
-    let dedicated = if identity::IdentityConfig::from_env()?.is_some() {
-        sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM browser_logins WHERE state_hash=$1 AND expires_at>now())",
-        )
-        .bind(hash(input.state.as_deref().unwrap_or("")))
-        .fetch_one(&state.pool)
-        .await?
-    } else {
-        false
-    };
-    if dedicated {
-        if input.error.is_some() {
-            return Err(AppError::Unauthorized);
-        }
+    if identity::IdentityConfig::from_env()?.is_some() {
         return identity::oidc_callback(
             &state,
             &headers,
-            input.code.as_deref().ok_or(AppError::Unauthorized)?,
-            input.state.as_deref().ok_or(AppError::Unauthorized)?,
+            input.code.as_deref(),
+            input.state.as_deref(),
+            input.error.as_deref(),
         )
         .await;
-    }
-    if identity::IdentityConfig::from_env()?.is_some() {
-        return Err(AppError::Unauthorized);
     }
     if state.config.federation.mode != federation::config::Mode::Off
         || !state.config.federation.providers.is_empty()

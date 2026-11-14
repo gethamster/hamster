@@ -85,6 +85,153 @@ async fn postgres_local_signup_keeps_workspaces_and_installation_authority_separ
     }).await
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_hosted_instance_credentials_require_membership_and_keep_return_path()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("hosted_instance_credentials", |pool| async move {
+        let state = super::super::identity_tests::state(pool.clone()).await?;
+        let mut fixture = signup_fixture_with_policy(true, true).await?;
+        fixture.client.config.setup_token_file = None;
+        let z = &fixture.client;
+        assert!(
+            !z.config
+                .permits_private_invitations(&state.config.federation)
+        );
+        let created = z.request(HttpMethod::POST, "/v2/users/human", Some(json!({
+            "email":{"email":"member@example.test"},"profile":{"givenName":"Instance member"},
+            "password":{"password":"fixture-current-password"}
+        }))).await?;
+        let subject = value_string(&created, "/userId")?;
+        let mut tx = pool.begin().await?;
+        let member = ensure_identity(
+            &mut tx,
+            &z.config.issuer,
+            subject,
+            "Instance member",
+            Some("member@example.test"),
+            false,
+        )
+        .await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, member).await?;
+        tx.commit().await?;
+        assert!(local_authentication_allowed(&z.login_policy().await?["settings"]));
+        assert!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM memberships WHERE user_id=$1 AND active)").bind(member).fetch_one(&pool).await?);
+        assert!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM external_identities WHERE issuer=$1 AND subject=$2)").bind(&z.config.issuer).bind(subject).fetch_one(&pool).await?);
+        let response = complete_at(
+            &state,
+            z,
+            subject,
+            "proof",
+            None,
+            "binding",
+            Some("/projects/team?view=active"),
+        )
+        .await.map_err(|error| anyhow::anyhow!("initial hosted completion: {error:?}"))?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let result = private_invitation_json(response).await?;
+        assert_eq!(result["redirectUrl"], "/projects/team?view=active");
+        assert_eq!(result["userId"], member.to_string());
+        fixture.users.lock().await[0]["totp"] = json!(true);
+        let verification = complete_at(&state, z, subject, "proof", None, "binding", Some("/projects/team?view=active")).await?;
+        assert_eq!(verification.status(), StatusCode::ACCEPTED);
+        let verification = private_invitation_json(verification).await?;
+        let flow = sqlx::query("SELECT return_path,provider_session_id FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2")
+            .bind(hash(verification["flowId"].as_str().unwrap())).bind(hash("binding")).fetch_one(&pool).await?;
+        assert_eq!(flow.get::<String,_>("return_path"), "/projects/team?view=active");
+        assert_eq!(flow.get::<String,_>("provider_session_id"), subject);
+        fixture.users.lock().await[0]["totp"] = json!(false);
+        let sessions: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM browser_sessions WHERE user_id=$1")
+                .bind(member)
+                .fetch_one(&pool)
+                .await?;
+        sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
+            .bind(org)
+            .bind(member)
+            .execute(&pool)
+            .await?;
+        assert!(matches!(
+            complete_at(
+                &state,
+                z,
+                subject,
+                "proof",
+                None,
+                "binding",
+                Some("/projects/team")
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM browser_sessions WHERE user_id=$1")
+                .bind(member)
+                .fetch_one(&pool)
+                .await?,
+            sessions
+        );
+        let uninvited = z
+            .request(
+                HttpMethod::POST,
+                "/v2/users/human",
+                Some(json!({
+                    "email":{"email":"uninvited@example.test"},"profile":{"givenName":"Uninvited"},
+                    "password":{"password":"fixture-current-password"}
+                })),
+            )
+            .await?;
+        assert!(matches!(
+            complete_at(
+                &state,
+                z,
+                value_string(&uninvited, "/userId")?,
+                "proof",
+                None,
+                "binding",
+                None
+            )
+            .await,
+            Err(AppError::Forbidden)
+        ));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema"]
+async fn postgres_provider_cancellation_and_expiry_restore_bound_instance_page()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("provider_return_path", |pool| async move {
+        let state = super::super::identity_tests::state(pool.clone()).await?;
+        let binding = "b".repeat(43);
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, format!("{}={binding}", cookie_name(&state, "login")).parse()?);
+        for (flow, expired, expected) in [("cancelled", false, "cancelled"), ("expired", true, "expired")] {
+            sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,return_path,expires_at) VALUES($1,$2,'','',$3,now()+$4*interval '1 minute')")
+                .bind(hash(flow)).bind(hash(&binding)).bind("/projects/team?view=active").bind(if expired {-1_i32} else {5}).execute(&pool).await?;
+            let response = provider_callback(State(state.clone()), headers.clone(), Query(ProviderCallback {
+                flow: flow.into(), id: None, token: None, idp_intent_id: None, idp_intent_token: None,
+                error: Some("access_denied".into()), user_id: None,
+            })).await?;
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert_eq!(response.headers()[header::LOCATION], format!("/projects/team?view=active&identityError={expected}"));
+        }
+        let oidc_state = "s".repeat(43);
+        sqlx::query("INSERT INTO browser_logins(state_hash,binding_hash,nonce,verifier,return_path,expires_at) VALUES($1,$2,'nonce','verifier',$3,now()+interval '5 minutes')")
+            .bind(hash(&oidc_state)).bind(hash(&binding)).bind("/projects/team?view=active").execute(&pool).await?;
+        let cancelled = oidc_callback(&state, &headers, None, Some(&oidc_state), Some("access_denied")).await?;
+        assert_eq!(cancelled.headers()[header::LOCATION], "/projects/team?view=active&identityError=cancelled");
+        let foreign = provider_callback(State(state), headers, Query(ProviderCallback {
+            flow: "foreign".into(), id: None, token: None, idp_intent_id: None, idp_intent_token: None,
+            error: None, user_id: None,
+        })).await?;
+        assert_eq!(foreign.headers()[header::LOCATION], "/?identityError=expired");
+        Ok(())
+    }).await
+}
+
 fn setup_input(email: &str, proof: Option<&str>) -> SignupInput {
     SignupInput {
         email: email.into(),
@@ -797,7 +944,10 @@ async fn signup_fixture_with_policy(hosted: bool, allow_local: bool) -> anyhow::
                     _ if path.ends_with("/authentication_methods") => {
                         let id = path.trim_start_matches("/v2/users/").trim_end_matches("/authentication_methods");
                         let configured = users.iter().find(|user| user["id"] == id).unwrap()["password"] == true;
-                        json!({"authMethodTypes":if configured {vec!["AUTHENTICATION_METHOD_TYPE_PASSWORD"]} else {vec![]}})
+                        let totp = users.iter().find(|user| user["id"] == id).unwrap()["totp"] == true;
+                        let mut methods = if configured {vec!["AUTHENTICATION_METHOD_TYPE_PASSWORD"]} else {vec![]};
+                        if totp { methods.push("AUTHENTICATION_METHOD_TYPE_TOTP"); }
+                        json!({"authMethodTypes":methods})
                     }
                     _ if method == axum::http::Method::POST && path.ends_with("/password_reset") => {
                         assert_eq!(body, json!({"returnCode":{}}));

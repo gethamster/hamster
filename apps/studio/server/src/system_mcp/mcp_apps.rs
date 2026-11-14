@@ -46,7 +46,7 @@ pub const CARD_META: &str = "supabuild/card";
 pub const WALKTHROUGH_META: &str = "supabuild/walkthrough";
 /// Host kinds that get the card tools and the view, by name, provider or redirect pin. Listing
 /// them grants no authority: each card tool is one path call under the connection's own grant.
-pub const CARD_KINDS: [&str; 4] = ["openai", "claude", "cursor", "grok"];
+pub const CARD_KINDS: [&str; 5] = ["openai", "claude", "codex", "cursor", "grok"];
 pub const DECIDE: &str = "decide_proposal";
 /// Prefixes a card action's operation id in its receipt key, apart from Studio's own ids.
 pub const CARD_KEY_PREFIX: &str = "mcp-app:";
