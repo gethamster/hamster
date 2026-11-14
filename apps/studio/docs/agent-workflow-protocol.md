@@ -377,7 +377,7 @@ are served at `/mcp` with the same grant as the tools.
 | Event | Arguments | `change` |
 | --- | --- | --- |
 | `discovery.updated` | `invocationId?`, `project?` | `completed`, `input_required`, `failed`, `progress`. The payload is the `read discovery/<invocationId>` result plus `change`. |
-| `thread.updated` | `threadId?`, `project?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, `stopped`, `submitted`, `approved`, `merged`, `held`, with `state`, `title`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries`, the change's `title` and size, and `studioUrl`. |
+| `thread.updated` | `threadId?`, `project?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, `stopped`, `submitted`, `approved`, `merged`, `held`, with `state`, `title`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries`, the change's `title` and size, and `studioUrl`. A merge that ends a still-working thread's work reports `merged`, not `stopped`. |
 | `decision.requested` | `documentId?`, `project?` | `requested`, then `accepted`, `rejected` or `withdrawn`, with `documentId`, `standing`, `canDecide`, the agent-written `title`, `proposedBy` (who published the proposal's current content, by name and time only, without the `actorId` that `read knowledge/<documentId>` carries; only while it is proposed and Studio can tell) and `studioUrl`. |
 
 A subscription hears every project its connection covers. `project`, a covered project's

@@ -109,15 +109,15 @@ impl App {
     /// This app with the tenant's own owner images (its release track's delivery
     /// thread images) in place of the operator images, and its release's standard
     /// owner policies accepted beside the operator's. Without them it is unchanged.
+    /// A stored policy record that cannot be read or no longer validates adds
+    /// nothing: the tenant keeps the operator's policies, as with no record.
     pub(crate) fn for_tenant(&self, tenant: &str) -> Result<Self, ApiError> {
-        let unavailable = |_| {
+        let images = self.store.owner_images(tenant).map_err(|_| {
             ApiError(
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
                 "store_unavailable",
             )
-        };
-        let images = self.store.owner_images(tenant).map_err(unavailable)?;
-        let policies = self.store.owner_policies(tenant).map_err(unavailable)?;
+        })?;
         let mut app = self.clone();
         if let Some(images) = images {
             app.config = Arc::new(app.config.with_owner_images(&images).map_err(|_| {
@@ -127,13 +127,41 @@ impl App {
                 )
             })?);
         }
-        if let Some(policies) = policies {
-            app.config = Arc::new(app.config.with_owner_policies(&policies).map_err(|_| {
-                ApiError(
-                    axum::http::StatusCode::CONFLICT,
-                    "owner_policies_outside_operator_templates",
-                )
-            })?);
+        // Only a fixed class of the reason is logged: a parser's message can quote
+        // the record (a wrong-typed policy, an unknown key).
+        let refusal = match self.store.owner_policies(tenant) {
+            Ok(None) => None,
+            Ok(Some(policies)) => match app.config.with_owner_policies(&policies) {
+                Ok(config) => {
+                    app.config = Arc::new(config);
+                    None
+                }
+                Err(_) => Some(("record_invalid", None)),
+            },
+            Err(error) if error.is::<serde_json::Error>() => Some(("record_unparsable", None)),
+            Err(error) => Some((
+                "record_unreadable",
+                error
+                    .downcast_ref::<std::io::Error>()
+                    .map(std::io::Error::kind),
+            )),
+        };
+        if let Some((reason, io_error)) = refusal
+            && self.store.first_owner_policies_refusal(tenant)
+        {
+            match io_error {
+                Some(io_error) => tracing::warn!(
+                    %tenant,
+                    %reason,
+                    ?io_error,
+                    "stored owner policies refused; the operator's policies alone apply"
+                ),
+                None => tracing::warn!(
+                    %tenant,
+                    %reason,
+                    "stored owner policies refused; the operator's policies alone apply"
+                ),
+            }
         }
         Ok(app)
     }

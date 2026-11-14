@@ -543,11 +543,7 @@ async fn removing_a_tenant_deletes_its_owner_policies() {
         .0,
         StatusCode::OK
     );
-    use sha2::Digest;
-    let file = fixture.app.config.state_dir.join(format!(
-        "owner-policies-{}.json",
-        hex::encode(sha2::Sha256::digest(b"tenant-a"))
-    ));
+    let file = policies_file(&fixture);
     assert!(file.exists(), "stored in its own file");
     // Never a field of the owner images record.
     assert_eq!(
@@ -564,4 +560,143 @@ async fn removing_a_tenant_deletes_its_owner_policies() {
         fixture.app.store.owner_policies("tenant-a").expect("store"),
         None
     );
+}
+
+/// The tenant-a owner policies record in the fixture's state directory.
+fn policies_file(fixture: &Fixture) -> std::path::PathBuf {
+    use sha2::Digest;
+    fixture.app.config.state_dir.join(format!(
+        "owner-policies-{}.json",
+        hex::encode(sha2::Sha256::digest(b"tenant-a"))
+    ))
+}
+
+/// Everything logged on this thread while the returned guard lives.
+#[derive(Clone, Default)]
+struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("logs").extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl Logs {
+    fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+        let logs = Self::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        (logs, tracing::subscriber::set_default(subscriber))
+    }
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().expect("logs")).into_owned()
+    }
+}
+
+/// Text placed in bad records that must never reach the log.
+const MARKER: &str = "MARKER_7f3c";
+
+/// A stored record Access can no longer accept adds nothing and refuses nothing:
+/// the tenant is served exactly as with no record, a warning names the tenant
+/// and the reason's `class` once, never the record's text, and the provisioner's
+/// next good assignment applies again.
+async fn a_bad_record_leaves_the_operators_policies(record: &[u8], class: &str) {
+    let mut fixture = with_owner().await;
+    with_normal_runtime(&mut fixture);
+    let (logs, _guard) = Logs::capture();
+    let owner = mint(&fixture.state, OWNER);
+    let unassigned = refresh(&fixture, Some(&owner)).await;
+    assert_eq!(unassigned.0, StatusCode::OK, "{}", unassigned.1);
+    let release = release_policy("registry.npmjs.org");
+    std::fs::write(policies_file(&fixture), record).expect("stored record");
+    for _ in 0..2 {
+        assert_eq!(refresh(&fixture, Some(&owner)).await, unassigned);
+        for template in ["thread-minion", "team-workspace"] {
+            assert!(admits(&fixture, "tenant-a", template, OPERATOR_POLICY));
+        }
+        assert!(!admits(&fixture, "tenant-a", "thread-minion", &release));
+    }
+    let warnings = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|line| line.contains("stored owner policies refused"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let text = logs.text();
+    let warned = warnings(&text);
+    assert_eq!(warned.len(), 1, "{text}");
+    let warning = &warned[0];
+    assert!(
+        warning.contains("WARN") && warning.contains("tenant=tenant-a"),
+        "{warning}"
+    );
+    // The reason's class, never the record's text.
+    assert!(
+        !warning.contains(MARKER)
+            && !warning.contains("registry.npmjs.org")
+            && !warning.contains("version"),
+        "{warning}"
+    );
+    assert!(warning.contains(&format!("reason={class}")), "{warning}");
+
+    let provisioner = crate::provision::local_provisioner_tests::google_token(&fixture).await;
+    let policies = release_policies(&[release.as_str()], &[OPERATOR_POLICY]);
+    assert_eq!(
+        put(
+            &fixture,
+            "owner-policies",
+            "tenant-a",
+            &provisioner,
+            &policies
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert!(admits(&fixture, "tenant-a", "thread-minion", &release));
+    // The warning stays once per tenant per process: a good assignment does not
+    // re-arm it.
+    std::fs::write(policies_file(&fixture), record).expect("stored record");
+    assert!(!admits(&fixture, "tenant-a", "thread-minion", &release));
+    assert_eq!(warnings(&logs.text()).len(), 1);
+}
+
+#[tokio::test]
+async fn a_stored_record_that_no_longer_validates_leaves_the_operators_policies() {
+    // Valid when stored except for one policy a later parser refuses.
+    let record = serde_json::json!({"standard": {
+        "thread-minion": [
+            release_policy("registry.npmjs.org"),
+            format!("version: 1\n{MARKER}: {{}}\n"),
+        ],
+        "team-workspace": [OPERATOR_POLICY],
+    }});
+    a_bad_record_leaves_the_operators_policies(
+        &serde_json::to_vec(&record).expect("record"),
+        "record_invalid",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn an_unparsable_stored_record_leaves_the_operators_policies() {
+    // Truncated, a policy of the wrong type, and an unknown key: a parser's
+    // message would quote the last two.
+    let wrong_type = serde_json::json!({"standard": {
+        "thread-minion": format!("version: 1\n# {MARKER}\n"),
+        "team-workspace": [OPERATOR_POLICY],
+    }});
+    let unknown_key = serde_json::json!({MARKER: [OPERATOR_POLICY]});
+    for record in [
+        b"{\"standard\": ".to_vec(),
+        serde_json::to_vec(&wrong_type).expect("record"),
+        serde_json::to_vec(&unknown_key).expect("record"),
+    ] {
+        a_bad_record_leaves_the_operators_policies(&record, "record_unparsable").await;
+    }
 }

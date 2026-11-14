@@ -14,6 +14,13 @@ test('failed work whose change is merged reads Merged, with no retry hint and it
   const review = { state: 'failed', progress: 'Build broke.', attention: { stage: 'Review needed', state: 'Needs you', waitingFor: { kind: 'knowledge_acceptance', message: '1 proposed knowledge change is awaiting acceptance or rejection.', actionRequired: true } } };
   assert.deepEqual(workSummaryText(review), { headline: 'Review needed · Build broke.', detail: null });
 });
+test('work a merge ended reads Merged, with why it ended below, and a member stop keeps its stage', () => {
+  const merged = { state: 'stopped', progress: 'Its change was merged, so its work ended. Last progress: Running its checks', attention: { stage: 'Merged', state: 'Done', waitingFor: null } };
+  assert.deepEqual(workSummaryText(merged), { headline: 'Merged', detail: merged.progress });
+  assert.deepEqual(workSummaryText({ ...merged, progress: '' }), { headline: 'Merged', detail: null });
+  const stopped = { state: 'stopped', progress: 'Stopped by Ada.', attention: { stage: 'Execution stopped', state: 'Done', waitingFor: null } };
+  assert.deepEqual(workSummaryText(stopped), { headline: 'Execution stopped · Stopped by Ada.', detail: null });
+});
 test('only work that has not completed or stopped can be stopped', () => {
   for (const state of ['queued', 'running', 'waiting', 'ready', 'blocked', 'failed']) assert.equal(canStop({ state }), true, state);
   for (const state of ['completed', 'stopped']) assert.equal(canStop({ state }), false, state);
