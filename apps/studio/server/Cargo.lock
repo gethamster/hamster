@@ -3684,6 +3684,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "subtle",
+ "system-service-lifecycle",
  "thiserror 2.0.21",
  "tracing",
  "uuid",

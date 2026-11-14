@@ -265,7 +265,16 @@ fn peer_identity_refusal_reason(error: &system_identity::Error) -> &'static str 
 }
 
 fn peer_identity_refusal(error: system_identity::Error) -> AppError {
-    peer_identity_refusal_with_reason(peer_identity_refusal_reason(&error))
+    let refusal = peer_identity_refusal_with_reason(peer_identity_refusal_reason(&error));
+    match error {
+        // The identity service decided nothing about this caller. The thread owner ends
+        // a sandbox binding for good on a 4xx and waits out a 503, so an outage must
+        // not read as a refusal.
+        system_identity::Error::Unavailable | system_identity::Error::Failed => {
+            AppError::IdentityUnanswered
+        }
+        _ => refusal,
+    }
 }
 
 fn peer_identity_refusal_with_reason(reason: &'static str) -> AppError {
@@ -298,6 +307,24 @@ fn configuration_identity_refusal(refusal: ConfigurationRefusal) -> AppError {
     peer_identity_refusal_with_reason(configuration_identity_refusal_reason(&refusal))
 }
 
+/// Where Studio reaches its identity service when that is not the public issuer
+/// address: a plain-HTTP listener on a loopback address in Studio's own pod or host.
+/// A deployment sets it instead of the configuration file's `issuer_transport_origin`
+/// when an earlier Studio, which refuses a key it does not know, reads the same file.
+pub const ISSUER_TRANSPORT_ORIGIN: &str = "STUDIO_ISSUER_TRANSPORT_ORIGIN";
+
+/// Load Studio's service identity, reaching the issuer through
+/// [`ISSUER_TRANSPORT_ORIGIN`] when it is set. Studio's calls to the identity service
+/// then do not depend on the public route to its own address.
+pub(crate) fn load_service_identity(
+    path: &std::path::Path,
+) -> Result<system_identity::ServiceClient, system_identity::Error> {
+    let origin = studio_core::env::var(ISSUER_TRANSPORT_ORIGIN)
+        .ok()
+        .filter(|origin| !origin.is_empty());
+    system_identity::ServiceClient::load_with_transport_origin(path, origin.as_deref())
+}
+
 fn service_identity(path: &str) -> AppResult<system_identity::ServiceClient> {
     // Trust configuration is fixed for a running installation. The client still
     // rereads its private credential and rechecks live authorization each time.
@@ -311,7 +338,7 @@ fn service_identity(path: &str) -> AppResult<system_identity::ServiceClient> {
     {
         return Ok(identity.clone());
     }
-    let identity = system_identity::ServiceClient::load(std::path::Path::new(path))
+    let identity = load_service_identity(std::path::Path::new(path))
         .map_err(|_| configuration_identity_refusal(ConfigurationRefusal::IdentityLoadFailed))?;
     *cached = Some((path.to_owned(), identity.clone()));
     Ok(identity)
@@ -623,16 +650,36 @@ mod tests {
             Error::InvalidPrincipal,
             Error::InvalidTrust,
             Error::InvalidToken,
-            Error::Unavailable,
             Error::Rejected,
             Error::NotServed,
-            Error::Failed,
         ] {
             let response = peer_identity_refusal(error).into_response();
             assert_eq!(response.status(), expected_status);
             assert_eq!(response.headers(), &expected_headers);
             let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
             assert_eq!(body, expected_body);
+        }
+    }
+
+    /// An identity service that gave no usable answer decided nothing about the caller.
+    /// A 401 would make the thread owner end the sandbox binding for good; a 503 is
+    /// waited out.
+    #[tokio::test]
+    async fn an_unanswered_identity_check_is_unavailable_not_unauthorized() {
+        for error in [Error::Unavailable, Error::Failed] {
+            let response = peer_identity_refusal(error).into_response();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                body["error"],
+                "The identity service did not answer. Try again."
+            );
+            // The agent's client sends a call again only when the 503 says so.
+            assert!(system_service_lifecycle::wait::unreached_reply(
+                503,
+                Some(&body)
+            ));
         }
     }
 
