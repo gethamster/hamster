@@ -487,6 +487,23 @@ async fn a_directory_owned_by_another_tenant_is_refused_and_counted() {
     );
 }
 
+/// Tenant `id`, whose Studio is at `base`, with `receipts` pending completion receipts in
+/// its outbox at `directory/<id>`.
+fn pending_tenant(directory: &Path, id: &str, base: String, receipts: usize) -> Arc<Tenant> {
+    let mut tenant = Tenant::fixture(id, base);
+    let outbox =
+        crate::outbox::Outbox::open(directory.join(id), crate::outbox::Settled::Remove).unwrap();
+    for n in 0..receipts {
+        std::fs::write(
+            directory.join(id).join(format!("{n}.json")),
+            json!({"receipt":{"tenant_id":id},"errorCode":null}).to_string(),
+        )
+        .unwrap();
+    }
+    tenant.completions = Some(Arc::new(outbox));
+    Arc::new(tenant)
+}
+
 /// One tenant whose authority stalls cannot hold a delivery round: its share stops at its
 /// first failed delivery, and another tenant's pending receipt goes out in the same
 /// round.
@@ -511,26 +528,11 @@ async fn a_stalled_tenant_does_not_hold_another_tenant_s_receipts() {
         .expect(1)
         .mount(&studio)
         .await;
-    let tenant = |id: &str, base: String, receipts: usize| {
-        let mut tenant = Tenant::fixture(id, base);
-        let outbox =
-            crate::outbox::Outbox::open(directory.path().join(id), crate::outbox::Settled::Remove)
-                .unwrap();
-        for n in 0..receipts {
-            std::fs::write(
-                directory.path().join(id).join(format!("{n}.json")),
-                json!({"receipt":{"tenant_id":id},"errorCode":null}).to_string(),
-            )
-            .unwrap();
-        }
-        tenant.completions = Some(Arc::new(outbox));
-        Arc::new(tenant)
-    };
     let table = Table {
         inputs: Inputs::default(),
         tenants: vec![
-            tenant("one", format!("http://{address}"), 3),
-            tenant("two", studio.uri(), 1),
+            pending_tenant(directory.path(), "one", format!("http://{address}"), 3),
+            pending_tenant(directory.path(), "two", studio.uri(), 1),
         ],
         skipped: Vec::new(),
     };
@@ -550,6 +552,42 @@ async fn a_stalled_tenant_does_not_hold_another_tenant_s_receipts() {
     );
     studio.verify().await;
     listener.abort();
+}
+
+/// One tenant whose authority refuses every receipt, each after a second, has a share
+/// that lasts the whole round. The shares run at once, so another tenant's pending
+/// receipt still goes out in that round.
+#[tokio::test]
+async fn one_tenant_s_refused_receipts_do_not_take_another_tenant_s_round() {
+    let directory = tempfile::tempdir().unwrap();
+    let refusing = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::path("/internal/models/complete"))
+        .respond_with(wiremock::ResponseTemplate::new(422).set_delay(Duration::from_secs(1)))
+        .mount(&refusing)
+        .await;
+    let studio = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::path("/internal/models/complete"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&studio)
+        .await;
+    // Fifteen refusals of a second each outlast `ROUND`.
+    let table = Table {
+        inputs: Inputs::default(),
+        tenants: vec![
+            pending_tenant(directory.path(), "one", refusing.uri(), 15),
+            pending_tenant(directory.path(), "two", studio.uri(), 1),
+        ],
+        skipped: Vec::new(),
+    };
+    deliver_pending(&table).await;
+    assert_eq!(
+        std::fs::read_dir(directory.path().join("two"))
+            .unwrap()
+            .count(),
+        0
+    );
+    studio.verify().await;
 }
 
 /// A delivery round sends what the loaded tenants hold. A tenant a reload removed is not

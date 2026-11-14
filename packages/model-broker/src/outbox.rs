@@ -442,7 +442,7 @@ mod tests {
     }
 
     /// Each outbox orders and budgets its own receipts: one full of refused receipts does
-    /// not delay another's delivery in the same round.
+    /// not delay another's delivery running at the same time.
     #[tokio::test(start_paused = true)]
     async fn one_outbox_s_refused_receipts_do_not_delay_another_s() {
         let directory = tempfile::tempdir().unwrap();
