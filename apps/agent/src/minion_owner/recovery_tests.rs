@@ -3693,7 +3693,7 @@ async fn an_agent_that_never_answers_does_not_delay_other_environments() {
     let mut h = Harness::thread(None, vec![lifecycle("lost", 200)]).await;
     // Nothing listens: the fixed readiness wait for this port lasts minutes.
     h.owner
-        .await_ready("thread-stuck", free_port(), booted("thread-stuck"));
+        .await_ready("thread-stuck", free_port(), booted("thread-stuck"), None);
     let started = Instant::now();
     assert!(
         h.owner
@@ -3729,7 +3729,8 @@ async fn an_agent_that_stopped_is_reported_lost_with_its_cause_at_once() {
             .into(),
     );
     let started = tokio::time::Instant::now();
-    h.owner.await_ready(THREAD, free_port(), booted(THREAD));
+    h.owner
+        .await_ready(THREAD, free_port(), booted(THREAD), None);
     tokio::time::timeout(boot::READY_WITHIN / 5, async {
         while !h.owner.booting[THREAD].probe.is_finished() {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -3772,11 +3773,59 @@ async fn a_long_loss_reason_is_cut_to_what_studio_accepts() {
 #[tokio::test]
 async fn a_changed_desired_state_ends_the_readiness_wait() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
-    h.owner.await_ready(THREAD, free_port(), booted(THREAD));
+    h.owner
+        .await_ready(THREAD, free_port(), booted(THREAD), None);
     let mut lost = starting(THREAD);
     lost["phase"] = json!("lost");
     assert!(!h.owner.awaiting_boot(&lost, THREAD));
     assert!(h.owner.booting.is_empty());
+}
+
+/// 14 Nov 2026: a release stopped an owner while a thread's first boot was under way,
+/// and the stop waited for nothing. A stop now waits for the readiness wait a boot
+/// holds, and ends when that wait ends.
+#[tokio::test]
+async fn a_stop_waits_for_the_readiness_wait_it_holds() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let hold = h.owner.drain.hold_boot();
+    h.owner
+        .await_ready(THREAD, free_port(), booted(THREAD), Some(hold));
+    let finishing = tokio::spawn({
+        let drain = h.owner.drain.clone();
+        async move { drain.finish(drain::BOUND).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!finishing.is_finished(), "the readiness wait is held");
+    h.owner.unforward(THREAD).await;
+    let unfinished = tokio::time::timeout(Duration::from_secs(5), finishing)
+        .await
+        .expect("a cancelled wait releases the stop")
+        .unwrap();
+    assert_eq!(unfinished.boots, 0);
+}
+
+#[tokio::test]
+async fn a_stopping_owner_starts_no_generation() {
+    let mut h = Harness::thread(Some(Phase::Stopped), vec![]).await;
+    h.owner.drain.finish(Duration::ZERO).await;
+    for phase in ["lost", "requested", "suspended"] {
+        h.owner.converge(&desired("run", phase)).await.unwrap();
+    }
+    for phase in ["requested", "lost", "suspended"] {
+        let mut env = active_workspace();
+        env["phase"] = json!(phase);
+        h.owner.converge(&env).await.unwrap();
+    }
+    assert!(h.sent("activate").await.is_empty());
+    assert!(h.sent("workspace_activate").await.is_empty());
+    assert!(h.placement.calls().is_empty());
+    let journal = std::fs::read_to_string(h._root.path().join("owner-journal.jsonl")).unwrap();
+    let deferred = journal
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["event"] == "start_deferred")
+        .count();
+    assert_eq!(deferred, 6);
 }
 
 #[tokio::test]
@@ -3802,7 +3851,7 @@ async fn an_answering_agent_is_reported_ready_before_a_later_pass() {
         })
         .unwrap();
     h.owner
-        .await_ready(THREAD, agent.address().port(), booted(THREAD));
+        .await_ready(THREAD, agent.address().port(), booted(THREAD), None);
     *h.placement.serving.lock().unwrap() = Some(served(BINDING_4, 4));
     tokio::time::timeout(Duration::from_secs(5), async {
         while !h.owner.booting[THREAD].probe.is_finished() {
@@ -3902,7 +3951,8 @@ async fn a_ready_boot_is_published_while_another_workspace_stop_is_blocked() {
             .unwrap()
             .insert("tw-slow".into(), ("slow-sandbox".into(), Phase::Ready));
         *h.placement.stop_gate.lock().unwrap() = Some(Arc::new(tokio::sync::Notify::new()));
-        h.owner.await_ready(&key, agent.address().port(), ready);
+        h.owner
+            .await_ready(&key, agent.address().port(), ready, None);
         let authority = Authority::default();
         let converging = h.placement.stop(&authority, "tw-slow", "slow-sandbox");
         tokio::pin!(converging);
@@ -3955,7 +4005,7 @@ async fn a_new_generation_cancels_the_previous_readiness_publication() {
         .unwrap();
     *h.placement.serving.lock().unwrap() = Some(served(BINDING_4, 4));
     h.owner
-        .await_ready(THREAD, agent.address().port(), booted(THREAD));
+        .await_ready(THREAD, agent.address().port(), booted(THREAD), None);
     let probe = h.owner.booting[THREAD].probe.abort_handle();
     let reservation = h.owner.booting[THREAD].reservation.clone().unwrap();
     let mut newer = starting(THREAD);
@@ -3975,7 +4025,8 @@ async fn a_new_generation_cancels_the_previous_readiness_publication() {
 #[tokio::test]
 async fn an_acknowledged_generation_keeps_its_pending_publication() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
-    h.owner.await_ready(THREAD, free_port(), booted(THREAD));
+    h.owner
+        .await_ready(THREAD, free_port(), booted(THREAD), None);
     let mut active = starting(THREAD);
     active["phase"] = json!("active");
     assert!(h.owner.awaiting_boot(&active, THREAD));
@@ -4040,7 +4091,7 @@ async fn an_agent_serving_an_earlier_generations_boot_is_reported_lost_not_ready
         };
         *h.placement.serving.lock().unwrap() = Some(served(BINDING_3, 3));
         h.owner
-            .await_ready(&key, agent.address().port(), generation);
+            .await_ready(&key, agent.address().port(), generation, None);
         tokio::time::timeout(Duration::from_secs(5), async {
             while !h.owner.booting[&key].probe.is_finished() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -4137,6 +4188,34 @@ async fn activated_workspace(h: &mut Harness) -> (String, Value) {
     let env = json!({"kind":"workspace","projectId":"project-1","want":"run",
         "phase":"starting","generation":4,"sandboxId":SANDBOX,"organizationId":"org-1"});
     (key, env)
+}
+
+/// A boot that fails, or that the gateway declines and keeps for a later pass, holds
+/// no stop of the owner.
+#[tokio::test]
+async fn a_failed_boot_releases_the_drain() {
+    for declined in [false, true] {
+        let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+        activated_workspace(&mut h).await;
+        if declined {
+            *h.placement.uploads_declined.lock().unwrap() = vec![rate_limited()];
+        } else {
+            *h.placement.upload_denied.lock().unwrap() = true;
+        }
+        assert!(
+            h.owner
+                .boot_workspace("project-1", SANDBOX, 4)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            h.owner.refused_boots.is_empty(),
+            !declined,
+            "declined: {declined}"
+        );
+        let unfinished = h.owner.drain.finish(Duration::ZERO).await;
+        assert_eq!(unfinished.boots, 0, "declined: {declined}");
+    }
 }
 
 /// The gateway's rate limit on one of the boot's calls.
@@ -4304,14 +4383,16 @@ async fn a_boot_that_never_answers_is_replaced_but_a_refused_boot_is_not() {
 #[tokio::test]
 async fn a_waiting_subject_is_never_booted_twice() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
-    h.owner.await_ready(THREAD, free_port(), booted(THREAD));
+    h.owner
+        .await_ready(THREAD, free_port(), booted(THREAD), None);
     // While System holds the generation as starting, every pass skips the subject.
     for _ in 0..3 {
         assert!(h.owner.awaiting_boot(&starting(THREAD), THREAD));
     }
     // A second wait for the same subject replaces, and ends, the first.
     let first = h.owner.booting[THREAD].probe.abort_handle();
-    h.owner.await_ready(THREAD, free_port(), booted(THREAD));
+    h.owner
+        .await_ready(THREAD, free_port(), booted(THREAD), None);
     tokio::time::timeout(Duration::from_secs(5), async {
         while !first.is_finished() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -4330,7 +4411,7 @@ async fn a_waiting_subject_is_never_booted_twice() {
 async fn ending_the_owner_ends_its_readiness_waits() {
     let h = Harness::thread(Some(Phase::Ready), vec![]).await;
     let Harness { mut owner, .. } = h;
-    owner.await_ready(THREAD, free_port(), booted(THREAD));
+    owner.await_ready(THREAD, free_port(), booted(THREAD), None);
     let probe = owner.booting[THREAD].probe.abort_handle();
     drop(owner);
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -4447,7 +4528,7 @@ async fn a_served_binding_that_cannot_be_read_escalates_through_failing_commands
         .mount(&agent)
         .await;
     h.owner
-        .await_ready(THREAD, agent.address().port(), booted(THREAD));
+        .await_ready(THREAD, agent.address().port(), booted(THREAD), None);
     settle_when_probed(&mut h, THREAD).await;
     assert!(h.sent("lost").await.is_empty(), "within the window");
     assert!(h.owner.awaiting_boot(&starting(THREAD), THREAD));

@@ -592,8 +592,9 @@ impl Owner {
     /// Runs the owner until `stop` resolves (the platform's stop request, see
     /// `drain::stop_requests`). A stop request ends nothing at once: convergence,
     /// tunnels and callbacks keep running while the model relay workers finish the
-    /// hosted calls they have in hand, for at most `drain::BOUND`. Exiting then ends
-    /// what is left, as any exit does.
+    /// hosted calls they have in hand and the boots in progress end, for at most
+    /// `drain::BOUND`; no generation starts meanwhile. Exiting then ends what is
+    /// left, as any exit does.
     async fn serve(mut self, stop: impl Future<Output = ()>) -> Result<()> {
         let drain = self.drain.clone();
         let stopped = async {
@@ -601,7 +602,7 @@ impl Owner {
             let started = Instant::now();
             tracing::warn!(
                 bound_seconds = drain::BOUND.as_secs(),
-                "stop requested: waiting for hosted model calls in progress"
+                "stop requested: waiting for hosted model calls and boots in progress"
             );
             (drain.finish(drain::BOUND).await, started.elapsed())
         };
@@ -610,7 +611,8 @@ impl Owner {
             stopped = stopped => stopped,
         };
         self.store.record(json!({"event": "stopped",
-            "unfinishedModelCalls": unfinished, "waitedMs": waited.as_millis() as u64}));
+            "unfinishedModelCalls": unfinished.model_calls,
+            "unfinishedBoots": unfinished.boots, "waitedMs": waited.as_millis() as u64}));
         Ok(())
     }
 
@@ -928,14 +930,22 @@ impl Owner {
     }
 
     /// Waits for a booted generation's agent off the convergence loop.
-    fn await_ready(&mut self, key: &str, port: u16, ready: Ready) {
-        self.await_ready_after(key, port, ready, Duration::ZERO);
+    fn await_ready(&mut self, key: &str, port: u16, ready: Ready, hold: Option<drain::BootHold>) {
+        self.await_ready_after(key, port, ready, Duration::ZERO, hold);
     }
 
     /// Waits for a booted generation's agent, starting after `delay`. A probe that
     /// fails while the gateway or Access declines the tunnel's connections is marked
-    /// as that refusal, so it never counts against the sandbox.
-    fn await_ready_after(&mut self, key: &str, port: u16, ready: Ready, delay: Duration) {
+    /// as that refusal, so it never counts against the sandbox. `hold` keeps a stop
+    /// of the owner waiting until the probe task ends.
+    fn await_ready_after(
+        &mut self,
+        key: &str,
+        port: u16,
+        ready: Ready,
+        delay: Duration,
+        hold: Option<drain::BootHold>,
+    ) {
         if let Some(previous) = self.booting.remove(key) {
             previous.cancel();
         }
@@ -955,6 +965,8 @@ impl Owner {
         let http = self.http.clone();
         let refused = self.refused.get(key).cloned().unwrap_or_default();
         let probe = tokio::spawn(async move {
+            // Released when the wait ends, the publication included, or is aborted.
+            let _hold = hold;
             tokio::time::sleep(delay).await;
             // An agent that stopped never serves: end the wait with its cause (13 Nov
             // 2026: an agent that exited 16 s into its start was waited on for 148 s).
@@ -1054,7 +1066,7 @@ impl Owner {
             {
                 let delay = self.backoff.retry_in(&subject, Instant::now());
                 let port = record.port;
-                self.await_ready_after(&key, port, ready, delay);
+                self.await_ready_after(&key, port, ready, delay, None);
             }
         }
     }
@@ -1235,7 +1247,23 @@ impl Owner {
         if env["phase"] != "starting" || want(env)? != Want::Run {
             self.refused_boots.remove(&key);
         }
-        match (want(env)?, workspace, text(env, "phase")?) {
+        let (want, phase) = (want(env)?, text(env, "phase")?);
+        // A stopping owner starts no generation: one it began could be cut by the
+        // exit. The next owner starts it from System's unchanged phase.
+        if self.drain.is_stopping()
+            && want == Want::Run
+            && matches!(
+                (workspace, phase),
+                (false, "requested" | "suspended" | "lost")
+                    | (true, "requested" | "lost" | "suspended")
+            )
+        {
+            self.store
+                .record(json!({"event": "start_deferred", "subject": key,
+                "phase": phase, "generation": env["generation"]}));
+            return Ok(());
+        }
+        match (want, workspace, phase) {
             (Want::Retire, false, _) => self.retire(env).await,
             (Want::Run, false, "requested" | "suspended" | "lost") => self.recover(env).await,
             (Want::Run, true, "requested" | "lost") => self.provision_workspace(env).await,
@@ -1692,6 +1720,7 @@ impl Owner {
     }
 
     async fn start_thread(&mut self, thread: &str, sandbox: &str, generation: i64) -> Result<()> {
+        let hold = self.drain.hold_boot();
         let started = std::time::Instant::now();
         let record = self.store.get(thread)?.clone();
         self.forward(thread).await?;
@@ -1732,12 +1761,13 @@ impl Owner {
             binding: binding.binding_id.clone(),
             started,
         };
-        self.boot_and_await(thread, binding, activation, ready, Instant::now())
+        self.boot_and_await(thread, binding, activation, ready, Instant::now(), hold)
             .await
     }
 
-    /// Places an activated generation's boot and waits for its agent off the loop. A
-    /// boot the gateway or Access declined is kept for `resume_refused_boot`.
+    /// Places an activated generation's boot and waits for its agent off the loop,
+    /// holding a stop of the owner until that wait ends (`hold`). A boot the gateway
+    /// or Access declined is kept for `resume_refused_boot`, without the hold.
     async fn boot_and_await(
         &mut self,
         key: &str,
@@ -1745,6 +1775,7 @@ impl Owner {
         activation: Value,
         ready: Ready,
         since: Instant,
+        hold: drain::BootHold,
     ) -> Result<()> {
         if let Err(error) = self.boot(key, &binding, &activation).await {
             // Neither answer is about the sandbox. Studio answers 401 for any token it
@@ -1779,7 +1810,7 @@ impl Owner {
             })?;
         }
         self.start_relay(key, &binding.binding_id, ready.generation())?;
-        self.await_ready(key, record.port, ready);
+        self.await_ready(key, record.port, ready, Some(hold));
         Ok(())
     }
 
@@ -1812,8 +1843,15 @@ impl Owner {
             since,
         } = refused;
         Some(
-            self.boot_and_await(key, binding, activation, ready, since)
-                .await,
+            self.boot_and_await(
+                key,
+                binding,
+                activation,
+                ready,
+                since,
+                self.drain.hold_boot(),
+            )
+            .await,
         )
     }
 
@@ -2523,6 +2561,7 @@ impl Owner {
         sandbox: &str,
         generation: i64,
     ) -> Result<()> {
+        let hold = self.drain.hold_boot();
         let key = workspace_key(project);
         let started = std::time::Instant::now();
         let record = self.store.get(&key)?.clone();
@@ -2570,7 +2609,7 @@ impl Owner {
             binding: binding.binding_id.clone(),
             started,
         };
-        self.boot_and_await(&key, binding, activation, ready, Instant::now())
+        self.boot_and_await(&key, binding, activation, ready, Instant::now(), hold)
             .await
     }
 
