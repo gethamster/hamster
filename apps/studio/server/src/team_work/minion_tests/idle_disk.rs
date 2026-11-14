@@ -183,6 +183,134 @@ pub(super) async fn retained(
     Ok(())
 }
 
+/// A retry of failed work restarts its thread's sandbox in place before the retried
+/// delivery runs: the failure may be state its agent process holds (14 November 2026:
+/// a credential handle it could no longer resolve), which a new session in the same
+/// process meets again. Work that did not fail, or coding that may still be writing,
+/// keeps the running process.
+pub(super) async fn retry_restarts(
+    state: &AppState,
+    pool: &PgPool,
+    scope: (Uuid, Uuid, Uuid, Uuid),
+) -> anyhow::Result<()> {
+    let owner = Grant {
+        id: scope.3,
+        actor_id: scope.2,
+        org_id: scope.0,
+        project_id: scope.1,
+        client_id: "other".into(),
+    };
+    let retry = |thread: Uuid, delivery: Uuid, op: &str| json!({"threadId":thread,"deliveryId":delivery,"operationId":op});
+    let queued = |thread: Uuid| {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM team_deliveries WHERE thread_id=$1 AND state='queued'",
+        )
+        .bind(thread)
+        .fetch_all(pool)
+    };
+
+    let (thread, _) = placed(pool, scope, "failed").await?;
+    let prior_delivery = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,state) VALUES($1,$2,'Original task','delivered')")
+        .bind(prior_delivery).bind(thread).execute(pool).await?;
+    external(
+        state,
+        &owner,
+        "team.retry",
+        &retry(thread, prior_delivery, "retry-restarts"),
+    )
+    .await?;
+    assert_eq!(
+        desired_of(state, thread).await?,
+        wants("run", "suspend_requested"),
+        "a retry of failed work asks for the stop at once"
+    );
+    let retried = queued(thread).await?;
+    assert_eq!(retried.len(), 1);
+    assert_ne!(retried[0], prior_delivery);
+    let mut tx = pool.begin().await?;
+    assert!(
+        !admission_ready(&mut tx, thread).await?,
+        "the retry waits for the restart"
+    );
+    tx.commit().await?;
+    sqlx::query("UPDATE team_delivery_environments SET phase='quiesced' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    lifecycle_action(
+        state,
+        &json!({"action":"acknowledge","threadId":thread,"generation":2}),
+    )
+    .await?;
+    lifecycle_action(state, &json!({"action":"stopped","threadId":thread,"generation":2,"sandboxId":thread.to_string()})).await?;
+    let mut tx = pool.begin().await?;
+    assert!(!admission_ready(&mut tx, thread).await?);
+    tx.commit().await?;
+    assert_eq!(desired_of(state, thread).await?, wants("run", "suspended"));
+    let activation = lifecycle_action(state, &json!({"action":"activate","threadId":thread,"generation":3,"sandboxId":thread.to_string(),"sandboxName":"tm-disk-idle","routeUrl":"http://127.0.0.1:18871/sandboxes/tm-disk-idle/"})).await?;
+    assert!(activation["draftCheckpoint"].is_null());
+    let restarted: (i64, String, Option<String>, i64) = sqlx::query_as(
+        "SELECT generation,sandbox_id,lost_reason,(SELECT count(*) FROM team_deliveries d WHERE d.thread_id=e.thread_id AND d.recovery_generation IS NOT NULL) FROM team_delivery_environments e WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(
+        restarted,
+        (3, thread.to_string(), None, 0),
+        "the same sandbox restarts under a new generation, with no replacement continuation"
+    );
+    lifecycle_action(
+        state,
+        &json!({"action":"ready","threadId":thread,"generation":3}),
+    )
+    .await?;
+    let mut tx = pool.begin().await?;
+    assert!(
+        admission_ready(&mut tx, thread).await?,
+        "the retry reaches the restarted sandbox"
+    );
+    delivered(&mut tx, thread).await?;
+    tx.commit().await?;
+    assert_eq!(
+        queued(thread).await?,
+        retried,
+        "the retried delivery is the one sent"
+    );
+
+    // Work that did not fail keeps its process: its session is not ended.
+    let (thread, _) = placed(pool, scope, "blocked").await?;
+    let exhausted = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,state,attempts) VALUES($1,$2,'Original task','exhausted',5)")
+        .bind(exhausted).bind(thread).execute(pool).await?;
+    external(
+        state,
+        &owner,
+        "team.retry",
+        &retry(thread, exhausted, "retry-blocked"),
+    )
+    .await?;
+    assert_eq!(desired_of(state, thread).await?, wants("run", "active"));
+
+    // Coding that may still be writing keeps its process, as its stop would be refused.
+    let (thread, _) = placed(pool, scope, "failed").await?;
+    sqlx::query("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,turn,state,generation,member_id) VALUES($1,'retry-writing','claude',1,'running',2,$2)")
+        .bind(thread).bind(scope.2).execute(pool).await?;
+    let prior_delivery = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,state) VALUES($1,$2,'Original task','delivered')")
+        .bind(prior_delivery).bind(thread).execute(pool).await?;
+    external(
+        state,
+        &owner,
+        "team.retry",
+        &retry(thread, prior_delivery, "retry-writing"),
+    )
+    .await?;
+    assert_eq!(desired_of(state, thread).await?, wants("run", "active"));
+    Ok(())
+}
+
 pub(super) async fn coding_safety(
     state: &AppState,
     pool: &PgPool,

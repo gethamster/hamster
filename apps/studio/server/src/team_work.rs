@@ -609,6 +609,9 @@ pub(crate) async fn external(
                 .execute(&mut *tx)
                 .await?;
             minion::request_resume(&mut tx, thread).await?;
+            if lifecycle == "failed" {
+                minion::restart_for_retry(&mut tx, thread).await?;
+            }
         }
     } else if operation == "team.answer" {
         let question = id(args, "questionId")?;

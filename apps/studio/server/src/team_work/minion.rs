@@ -151,6 +151,57 @@ pub(crate) async fn request_resume(
     Ok(())
 }
 
+/// A person's retry of failed work asks for its thread's sandbox to be restarted in
+/// place: the session that failed may have failed for state its agent process holds,
+/// such as a model credential it can no longer resolve, and a new session in the same
+/// process fails the same way. This is the stop `idle_one` asks for, without its wait:
+/// `admission_ready` holds the retried delivery until the sandbox is stopped, then wakes
+/// the same sandbox under the next generation with a new agent process and the same
+/// disk. Coding that may still be writing keeps the running process, as `acknowledge`
+/// would refuse its stop. The caller holds the thread's `team_work` row.
+pub(crate) async fn restart_for_retry(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+) -> AppResult<()> {
+    let candidate = sqlx::query(&format!("SELECT e.generation,b.id AS binding,{RECORDED_CHECKPOINT} AS checkpoint FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN team_delivery_bindings b ON b.thread_id=e.thread_id AND b.generation=e.generation AND b.sandbox_id=e.sandbox_id AND b.state='active' WHERE e.thread_id=$1 AND e.phase='active' AND e.sandbox_id IS NOT NULL AND e.retire_reason IS NULL AND NOT {} FOR UPDATE OF e", writing()))
+        .bind(thread)
+        .fetch_optional(&mut **tx)
+        .await?;
+    if let Some(candidate) = candidate {
+        ask_stop(
+            tx,
+            thread,
+            candidate.get("generation"),
+            candidate.get("binding"),
+            candidate.get("checkpoint"),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Studio's own ask that the owner stop thread environment `thread` and keep its disk
+/// (`idle_one`, `restart_for_retry`). With a checkpoint it records a `BACKSTOP` receipt
+/// unless this generation was already asked; without one, the phase carries the ask
+/// and `acknowledge` marks the binding as an idle-disk stop.
+async fn ask_stop(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+    generation: i64,
+    binding: Uuid,
+    checkpoint: Option<String>,
+) -> AppResult<()> {
+    sqlx::query("UPDATE team_delivery_environments SET phase='suspend_requested',preview_hold_started_at=NULL,updated_at=now() WHERE thread_id=$1")
+        .bind(thread).execute(&mut **tx).await?;
+    if let Some(checkpoint) = checkpoint {
+        sqlx::query("INSERT INTO team_delivery_suspensions(thread_id,generation,binding_id,operation_id,draft_checkpoint) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
+            .bind(thread).bind(generation).bind(binding)
+            .bind(format!("{BACKSTOP}{generation}")).bind(checkpoint)
+            .execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
 /// Before admission: a sleeping or unprovisioned environment records one durable
 /// wake request and the delivery waits without spending its retry budget.
 pub(crate) async fn admission_ready(
@@ -590,14 +641,14 @@ pub async fn idle_one(state: &AppState) -> AppResult<bool> {
     let Some(candidate) = candidate else {
         return Ok(promoted);
     };
-    sqlx::query("UPDATE team_delivery_environments SET phase='suspend_requested',preview_hold_started_at=NULL,updated_at=now() WHERE thread_id=$1")
-        .bind(thread).execute(&mut *tx).await?;
-    if let Some(checkpoint) = candidate.get::<Option<String>, _>("checkpoint") {
-        sqlx::query("INSERT INTO team_delivery_suspensions(thread_id,generation,binding_id,operation_id,draft_checkpoint) VALUES($1,$2,$3,$4,$5)")
-            .bind(thread).bind(generation).bind(candidate.get::<Uuid, _>("binding"))
-            .bind(format!("{BACKSTOP}{generation}")).bind(checkpoint)
-            .execute(&mut *tx).await?;
-    }
+    ask_stop(
+        &mut tx,
+        thread,
+        generation,
+        candidate.get("binding"),
+        candidate.get("checkpoint"),
+    )
+    .await?;
     tx.commit().await?;
     Ok(true)
 }
