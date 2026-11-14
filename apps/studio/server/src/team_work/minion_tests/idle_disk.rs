@@ -573,6 +573,139 @@ pub(super) async fn retry_and_dispatch_meet_on_the_work_row(
     settle(pool, thread).await
 }
 
+/// A member opening a preview while a dispatch sends to its thread: resolving it holds
+/// the organization row and waits for the environment row the dispatch holds. It is
+/// refused as busy within the bound, which the open page waits through, never as a
+/// preview that does not exist, and the send gets the organization row meanwhile.
+pub(super) async fn preview_meets_a_sending_dispatch(
+    state: &AppState,
+    pool: &PgPool,
+    scope: (Uuid, Uuid, Uuid, Uuid),
+) -> anyhow::Result<()> {
+    let (thread, _) = placed(pool, scope, "running").await?;
+    let dispatch = holding(
+        pool,
+        "SELECT 1 FROM team_delivery_environments WHERE thread_id=$1 FOR UPDATE",
+        thread,
+    )
+    .await?;
+    let open = tokio::spawn({
+        let state = state.clone();
+        async move { crate::team_work::preview::resolve(&state, scope.2, thread, 3000).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let send = send_takes_organization(pool, scope.0).await?;
+    refused_busy(open).await?;
+    send.rollback().await?;
+    dispatch.rollback().await?;
+    settle(pool, thread).await
+}
+
+/// The delivery agent listing its thread's repositories while a follow-up dispatch sends
+/// to the same thread: `team.source.list` holds the organization row and waits for the
+/// environment row. It is refused as busy within the bound, and the send goes on.
+pub(super) async fn source_meets_a_sending_dispatch(
+    state: &AppState,
+    pool: &PgPool,
+    scope: (Uuid, Uuid, Uuid, Uuid),
+) -> anyhow::Result<()> {
+    let (thread, binding) = placed(pool, scope, "running").await?;
+    let conversation: Uuid =
+        sqlx::query_scalar("SELECT conversation_id FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(pool)
+            .await?;
+    let agent = crate::intelligence::ExecutionContext {
+        organization_id: scope.0,
+        actor_id: scope.2,
+        initiating_actor_id: scope.2,
+        conversation_id: Some(conversation),
+        audience: vec![scope.2],
+        project_id: Some(scope.1),
+        resource_id: Some(thread),
+        policy_revision: 0,
+        external_grant_id: Some(scope.3),
+        capabilities: vec![],
+    };
+    let dispatch = holding(
+        pool,
+        "SELECT 1 FROM team_delivery_environments WHERE thread_id=$1 FOR UPDATE",
+        thread,
+    )
+    .await?;
+    let list = tokio::spawn({
+        let state = state.clone();
+        async move {
+            crate::team_work::native(
+                &state,
+                &agent,
+                "team.source.list",
+                json!({"_minionBinding":binding}),
+            )
+            .await
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let send = send_takes_organization(pool, scope.0).await?;
+    refused_busy(list).await?;
+    send.rollback().await?;
+    dispatch.rollback().await?;
+    settle(pool, thread).await
+}
+
+/// Chief's `team.message` to a thread whose environment was lost, while the owner's
+/// activation (or a dispatch) holds the environment and then needs the work row: the
+/// message holds the work row and waits for the environment row. PostgreSQL ends the
+/// message, which waited first, and Chief is told the thread is busy, not a 500.
+pub(super) async fn chief_message_and_dispatch_meet_on_the_work_row(
+    state: &AppState,
+    pool: &PgPool,
+    scope: (Uuid, Uuid, Uuid, Uuid),
+) -> anyhow::Result<()> {
+    let (thread, _) = placed(pool, scope, "running").await?;
+    sqlx::query("UPDATE team_delivery_environments SET phase='lost' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(pool)
+        .await?;
+    let mut chief =
+        crate::intelligence::browser_context(state, scope.2, scope.0, Some(scope.1)).await?;
+    chief.conversation_id = Some(Uuid::new_v4());
+    chief.external_grant_id = Some(scope.3);
+    let mut holder = holding(
+        pool,
+        "SELECT 1 FROM team_delivery_environments WHERE thread_id=$1 FOR UPDATE",
+        thread,
+    )
+    .await?;
+    let message = tokio::spawn({
+        let state = state.clone();
+        let args = json!({"threadId":thread,"operationId":"chief-busy","message":"Also cover the empty cart."});
+        async move { crate::team_work::message_native(&state, &chief, &args).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let work = tokio::time::timeout(
+        BOUND,
+        sqlx::query("SELECT 1 FROM team_work WHERE thread_id=$1 FOR UPDATE")
+            .bind(thread)
+            .execute(&mut *holder),
+    )
+    .await;
+    assert!(
+        matches!(work, Ok(Ok(_))),
+        "the holder gets the work row: {work:?}"
+    );
+    refused_busy(message).await?;
+    holder.rollback().await?;
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND state='queued'",
+    )
+    .bind(thread)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(queued, 0, "a refused message keeps nothing");
+    settle(pool, thread).await
+}
+
 pub(super) async fn coding_safety(
     state: &AppState,
     pool: &PgPool,
