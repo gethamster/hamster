@@ -231,7 +231,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(
         working
             .iter()
-            .map(|change| change["repositoryId"].clone())
+            .map(|change| change.summary["repositoryId"].clone())
             .collect::<Vec<_>>(),
         vec![json!(repository.to_string())],
         "a running thread shows only the repository it submitted"

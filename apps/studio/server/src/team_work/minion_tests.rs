@@ -1470,11 +1470,13 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         .await
         .err()
         .unwrap();
-    assert!(refused.to_string().contains("could not start"), "{refused}");
-    assert!(refused.to_string().contains("2099-01-01"), "{refused}");
+    assert!(
+        crate::team_work::workspace::is_starting(&refused),
+        "{refused}"
+    );
     assert_eq!(
         refused.into_response().status(),
-        axum::http::StatusCode::FAILED_DEPENDENCY
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
     );
     assert_eq!(
         desired_of(&state, project).await?,
@@ -1611,13 +1613,16 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         .await
         .err()
         .unwrap();
-    assert!(lost.to_string().contains("could not start"), "{lost}");
+    assert!(lost.to_string().contains("recovering"), "{lost}");
     assert!(!lost.to_string().contains("is starting"), "{lost}");
     assert!(!lost.to_string().contains("operator"), "{lost}");
-    assert!(lost.to_string().contains("Automatic recovery"), "{lost}");
+    assert!(
+        crate::team_work::workspace::is_starting(&lost),
+        "a lost workspace with no recorded failure is recovered automatically: {lost}"
+    );
     assert_eq!(
         lost.into_response().status(),
-        axum::http::StatusCode::FAILED_DEPENDENCY
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
     );
     lifecycle_action(
         &state,

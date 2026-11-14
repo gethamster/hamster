@@ -72,7 +72,8 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   `sourceReady` and `codingSubscription` both true; until then `read /` starts with
   `## Setup still missing` and its `nextStep`, which you follow. `ready` is true even before
   setup: a thread can start, but it waits at its coding session until the person who started
-  it connects their coding subscription, so connect that before any delivery. A thread checks
+  it connects their coding subscription, so connect that before any delivery, in the setup
+  order below. A thread checks
   out project repositories only when its work needs them: work that needs a repository waits
   until they are chosen, and work that needs none can start without them. When the person
   asks for work that has to wait, save it with `create memory` as
@@ -91,7 +92,8 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   can configure it there. Missing controls do not prove support; ask the operator to check
   App configuration and sandbox access capability, and update older sandbox access when needed.
   Organization-admin permission alone does not grant App administration, and there is no
-  own-App administration tool. Finish the coding subscription while that is resolved.
+  own-App administration tool. While GitHub waits on an operator or administrator, do the
+  coding subscription.
   If `githubUnavailable` is true, GitHub cannot be checked now; this does not prove setup is missing.
 - **Guide setup one step at a time.** Do every step these tools can do here, and send a link
   only for what the person must do in a browser (installing the GitHub App, a sign-in): one
@@ -99,7 +101,8 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   these tools can do. That includes the coding subscription: start its sign-in in this chat
   (see `providers`), and send the Settings → Providers link in `nextStep` only when that
   sign-in cannot start here. Do setup in this order, one step per message: GitHub (or the
-  project's source), then the repositories, then the coding subscription. Message delivery
+  project's source), then the repositories, then the coding subscription. If a step waits on
+  someone else, do the next one while it waits. Message delivery
   is optional and independent of delivery setup: follow its returned offer once per
   conversation, without delaying the person's request. When setup is finished and the
   person asked for nothing yet, tell them they can deliver and ask what to build;
@@ -250,7 +253,7 @@ doing the work.
 |---|---|---|---|
 | read | `features/<documentId>` | none | Reads a feature or scope with its current knowledge context, recorded related threads and bound-baseline differences, relevant choices, questions, freshness and detail references. No agent turn or work mutation. Unlinked project questions are labeled separately; limits and unavailable Source data are explicit. A baseline difference does not prove implementation differs or authorize steering. |
 | read | `threads` | none | Lists the project's delivery threads, most recently updated first, each as a summary with a `studioUrl`: its title, `stage` and `state` (as `read threads/<threadId>` gives its `attention`), its discussions and artifacts, and its `lastMessage`. Read one thread for the rest. |
-| read | `threads/<threadId>` | none | The thread's `title` (as `read threads` lists it), state, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents. `attention.waitingFor` says what the thread needs and whether a person must act; `recovery` describes the latest time the thread's environment was lost and replaced (`lostReason`, the lost and new sandbox), together with the earlier losses its recovery notice also covers (`replaces`), as that notice states them: `filesLost` when a lost sandbox had no code checkpoint, the latest checkpoint restored (with `restoreLostAt`, the loss it recovered from), and the worst capture window; `studioUrl` opens it for them. `pullRequest` is the pull request its summary links in one of the project's repositories; `screenshots` is its walkthrough, the images its agent chose to show the change, each with an `index`, the agent's `caption` and an optional `side` (before or after); an app preview the person can open now has a `url`. `sourceChange` is the thread's source change when you can read it (its Our Git branch or submission, or the GitHub pull request its delivery opened): its `id`, `state`, `blockers`, whether you may submit it for review (`canReview`) or approve and merge it (`canApprove`), its files with line counts, and `studioUrl`, where the person can also review it; the text after the status names the next step from it, and the `changes` paths take that step. A completed thread's result also holds its newest walkthrough after the status text, each image after a text block with its caption: show them to the person. `sourceChanges` lists the changes across all repositories in the Thread. |
+| read | `threads/<threadId>` | none | The thread's `title` (as `read threads` lists it), state, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents. `attention.waitingFor` says what the thread needs and whether a person must act; `recovery` describes the latest time the thread's environment was lost and replaced (`lostReason`, the lost and new sandbox), together with the earlier losses its recovery notice also covers (`replaces`), as that notice states them: `filesLost` when a lost sandbox had no code checkpoint, the latest checkpoint restored (with `restoreLostAt`, the loss it recovered from), and the worst capture window; `studioUrl` opens it for them. `pullRequest` is the GitHub pull request its delivery opened when you administer the organization, else the one its summary links in one of the project's repositories; `screenshots` is its walkthrough, the images its agent chose to show the change, each with an `index`, the agent's `caption` and an optional `side` (before or after); an app preview the person can open now has a `url`. `sourceChange` is the thread's source change when you can read it (its Our Git branch or submission, or the GitHub pull request its delivery opened): its `id`, `state`, `blockers`, whether you may submit it for review (`canReview`) or approve and merge it (`canApprove`), its files with line counts, and `studioUrl`, where the person can also review it; the text after the status names the next step from it, and the `changes` paths take that step. A completed thread's result also holds its newest walkthrough after the status text, each image after a text block with its caption: show them to the person. `sourceChanges` lists the changes across all repositories in the Thread. |
 | read | `threads/<threadId>/questions` | none | Only the thread's `questions`. Each question reports `pending`, `answered` or `withdrawn`; stopped work retains unanswered questions as withdrawn history, with no input required. |
 | read | `threads/<threadId>/deliveries` | none | Only the thread's `deliveries`. |
 | message | `threads/<threadId>?key=<key>` | required: guidance for the thread's agent | Steers the thread: its agent continues the same work with your message, including while clarification questions remain pending. Steering does not answer or withdraw those questions. Finished, failed or blocked work takes no message (`conflict`): follow the refusal's `recovery`, which names a retry only when the thread has a delivery to retry. |
@@ -288,7 +291,7 @@ read it is refused (`conflict`) and nothing changes.
 | update | `changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash\|merge\|rebase]` | none | Approves a `pending` submission at its exact head, and Source then merges it into the base branch; or approves and merges a GitHub pull request, which also needs `base` (the `baseSha` you read) and takes `method`, by default the first the repository allows. Needs Merge Git (organization admin for a pull request). A live `thread:` change is refused: submit it first. A `held` submission is refused until its thread is reconciled and submitted again. |
 | update | `changes/<changeId>/rejection?key=<key>&head=<headSha>` | none | Rejects a thread's change that is available, held or awaiting approval, and deletes its thread branch while it still points at that head. Needs Write Git. An approved or merged change is refused, and nothing merged is deleted. |
 
-Each step returns a receipt: `changeId`, `state`, `headSha`, `mergeSha` and `studioUrl`.
+Each step returns a receipt: `changeId`, `state`, `headSha`, `mergeSha`, `pullRequest` for a GitHub change, and `studioUrl`.
 An Our Git approval usually returns `approved`, since Source merges it just after; read
 the change again for `merged` and its `mergeSha`.
 
@@ -750,7 +753,7 @@ A member connects their own coding subscription in this chat first: ask which on
 (Claude, Codex or Cursor), start the sign-in with these paths and send `authorizationUrl`.
 What comes next depends on the returned fields, not on the provider. When `userCode` is
 returned, send it in the same message and tell the person to enter it on that page. When
-`codeEntry` is true, the page shows a short code that the person pastes back: ask for it with
+`codeEntry` is true, the page shows a code that the person pastes back: ask for it with
 an ordinary text input box in the same message as the link, or in plain text if your client
 cannot show input boxes. Do not use a masked, password or secret input: you must read the
 code to submit it. When `codeEntry` is false, do not ask for a code and do not call
@@ -795,7 +798,7 @@ The body here is the Authorization value, sent with every event as given (for ex
 | `conflict` | The key was used for a different change, or the thing changed | Read it again, then retry with fresh input or a new key. |
 | `gone` | The conversation has ended | Start a new ask with a new key. |
 | `not_configured` | An operator has to install or configure something on this installation | Do not retry. Tell the person once, and continue the setup that remains. |
-| `workspace_start_failed` | Chief's workspace could not start; this synchronous request was not queued | Do not retry the call. Tell the person the reported automatic retry time, or that an operator must restore the workspace. |
+| `workspace_start_failed` | Chief's workspace could not start; this synchronous request was not queued | Do not retry the call. Tell the person what it says: an operator must restore it, or they can ask again. |
 | `rate_limited` | Too many `create feedback/tools` reports in the last hour | Carry on without sending more for now. |
 | `forbidden` / `unauthorized` | Not yours to do, or the sign-in expired | Sign in again. This connection reaches only the projects `read projects` lists. A connection lasts 30 days and does not renew: after that, reconnect and sign in again. |
 | `unavailable` / `internal` | Supabuild couldn't complete the call | Retry with the same path, key and body. |

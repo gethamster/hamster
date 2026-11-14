@@ -22,7 +22,7 @@ export function Guidance({ card, full }: { card: GuidanceCard; full: boolean }) 
   const empty = !card.decisions.length && !card.method.length;
   if (full) return <CardFrame full studioUrl={card.studioUrl}>
     {!card.complete && <Incomplete />}
-    {empty && <EmptyList message="No accepted decisions apply yet." />}
+    {empty && <EmptyList message="No accepted decisions apply yet. Ask to capture one from this chat." />}
     {card.decisions.length > 0 && <Section label="Must follow"><Entries entries={card.decisions} icon={standingIcon("accepted")} why="below" /></Section>}
     {card.method.length > 0 && <Section label="Method"><Entries entries={card.method} icon={<BookOpen size={16} />} why="below" /></Section>}
     {card.openProposals.length > 0 && <Section label="Open proposals"><Entries entries={card.openProposals} icon={standingIcon("proposed")} why="none" /></Section>}
@@ -38,7 +38,7 @@ export function Guidance({ card, full }: { card: GuidanceCard; full: boolean }) 
   const more = card.decisions.length + card.method.length > decisions.length + method.length || card.openProposals.length + card.openQuestions.length > 0;
   return <CardFrame full={false}>
     {!card.complete && <Incomplete />}
-    {empty && <EmptyList message="No accepted decisions apply yet." />}
+    {empty && <EmptyList message="No accepted decisions apply yet. Ask to capture one from this chat." />}
     {decisions.length > 0 && <Section label="Must follow"><Entries entries={decisions} icon={standingIcon("accepted")} /></Section>}
     {method.length > 0 && <Section label="Method"><Entries entries={method} icon={<BookOpen size={16} />} /></Section>}
     <Actions actions={[studioAction(card.studioUrl), more && showAllAction()]} />

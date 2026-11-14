@@ -78,18 +78,12 @@ fn main() {
                 return;
             }
             Ok(false) => {}
-            Err(error) => {
-                eprintln!("System startup configuration failed: {error}");
-                std::process::exit(2);
-            }
+            Err(error) => startup_failed(&format!("System startup configuration failed: {error}")),
         }
     }
     let role = match selected_role(starts_runtime) {
         Ok(role) => role,
-        Err(error) => {
-            eprintln!("System agent role configuration failed: {error}");
-            std::process::exit(2);
-        }
+        Err(error) => startup_failed(&format!("System agent role configuration failed: {error}")),
     };
     if starts_runtime {
         let validation = system_agent::minion::validate_startup()
@@ -115,8 +109,7 @@ fn main() {
                 system_agent::channels::observations::validate_spool().map(|_| ())
             });
         if let Err(error) = validation {
-            eprintln!("System startup configuration failed: {error}");
-            std::process::exit(2);
+            startup_failed(&format!("System startup configuration failed: {error}"));
         }
     }
     match role {
@@ -128,6 +121,19 @@ fn main() {
             delivery_runtime::main()
         }
     }
+}
+
+/// Ends a start that cannot run. The sandbox entry names a file for the message
+/// (`SYSTEM_AGENT_START_FAILURE`), so the lifecycle owner reports this cause at once
+/// instead of waiting out its readiness wait for an agent that never serves.
+fn startup_failed(message: &str) -> ! {
+    eprintln!("{message}");
+    if let Some(path) = std::env::var_os("SYSTEM_AGENT_START_FAILURE")
+        && let Err(error) = std::fs::write(&path, message)
+    {
+        eprintln!("recording the startup failure failed: {error}");
+    }
+    std::process::exit(2);
 }
 
 fn selected_role(starts_runtime: bool) -> anyhow::Result<runtime_role::Role> {

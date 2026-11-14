@@ -52,13 +52,13 @@ pub(super) async fn page(
                     let next: String =
                         url::form_urlencoded::byte_serialize(path.as_bytes()).collect();
                     format!(
-                        r#"<h1>Connect {}</h1><p>Sign in to this Studio instance to continue.</p><p><a class="button" href="/auth/login?next={}">Sign in</a></p>"#,
+                        r#"<h1>Connect {}</h1><p>Sign in to continue.</p><p><a class="button" href="/auth/login?next={}">Sign in</a></p>"#,
                         escape(&client.name),
                         escape(&next)
                     )
                 }
                 _ => format!(
-                    r#"<h1>Connect {}</h1><p>Sign in to this Studio instance, then continue here.</p><p><a class="button" href="/auth/login" target="_blank" rel="noopener noreferrer">Sign in</a></p><button id="continue">Continue</button><script nonce="{nonce}">document.getElementById('continue').onclick=()=>location.reload();</script>"#,
+                    r#"<h1>Connect {}</h1><p>Sign in, then continue here.</p><p><a class="button" href="/auth/login" target="_blank" rel="noopener noreferrer">Sign in</a></p><button id="continue">Continue</button><script nonce="{nonce}">document.getElementById('continue').onclick=()=>location.reload();</script>"#,
                     escape(&client.name)
                 ),
             };
