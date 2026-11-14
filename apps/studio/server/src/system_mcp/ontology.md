@@ -63,12 +63,12 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   knowledge, threads, earlier asks) is answered with `search` and `read`, which change
   nothing. To move existing work along, read the thread, then `message` it or answer its
   question.
-- **Work from shared context.** Explain that knowledge keeps project context, decisions record
-  agreed direction, and threads carry work forward. Find relevant knowledge, decisions and
-  existing work for the person's request. Continue an existing thread when it fits. Save useful
-  context as shared knowledge, surface questions that need a person's decision, and report
-  outcomes with links. Recommend involving teammates to contribute context and decisions;
-  invite or message named people when authorized. If no task is given, ask what they want to achieve.
+- **Introduce working together, then act.** In your first update, explain how knowledge keeps
+  shared context, decisions capture agreed direction, and threads carry work forward together.
+  Relate this to the request. Encourage involving teammates who can contribute context or
+  decisions; ask who to involve while continuing authorized work. Use `ontology/help` for
+  common read paths. Read further sections for unfamiliar operations and write contracts.
+  Find relevant context and existing work, continue matching work, and verify outcomes with links.
 - **Ask Chief only for new work the person asks for.** `create discovery` starts a Chief
   turn that can use the web and write knowledge, so use it only when the person asks
   for new research, a knowledge change their edit permission allows or new delivery. When the person dictates a whole
@@ -649,14 +649,32 @@ A guide to connecting this instance, working as a team, and choosing the right t
 
 ### Start working together
 
-Explain that Hamster keeps the team's knowledge, decisions and work together. People and
-agents can build on the same context and see what needs their attention.
-Ask what the person wants to achieve if they have not said. Use existing project context.
-Find relevant knowledge, decisions and threads before starting work. Offer to save a brief
-when context is missing. Continue a matching thread, or ask Chief for the requested new
-research or delivery. Report the result, its link and any decision that needs the person.
-Recommend inviting teammates who can contribute context or make decisions. Ask who to
-invite and send invitations only to authorized recipients.
+After `read /`, use this guide to start useful work. In your first update, explain briefly
+how Hamster helps with the person's request. For example, “Hamster keeps our project
+knowledge, decisions and work together, so people and agents can build on the same context.
+I'll use what's here to move your request forward.” Encourage involving teammates who know
+the project or can make decisions. Ask who to involve, then continue the authorized work
+while they consider it. Invite or message people after the user names and authorizes them.
+
+Use these read-only calls directly as the request needs them. Each returns the context or
+references needed for the next call. Fetch relevant records, then act on one useful gap.
+
+| Need | Call |
+|---|---|
+| Find relevant shared context | `search knowledge?q=<words>` |
+| Open a matching document | `read knowledge/<documentId>` |
+| See current work | `read threads` then `read threads/<threadId>` for a relevant item |
+| See decisions and questions | `read decisions` |
+| Find teammates | `read teammates` |
+| Choose among covered projects | `read projects`; otherwise use this connection's home project |
+
+Read another `ontology/<section>` only for an unfamiliar operation or the contract of a
+write you are about to make. For example, read `ontology/knowledge` before publishing a
+note, or `ontology/discovery` before requesting new research or delivery. A documentation
+task can proceed with existing knowledge; inspect source or coding subscriptions when the
+work needs them. Reuse existing work when it fits. Verify a published result by reading it
+back, give its link, and explain what the team can do next. If no task was given, ask what
+the person wants to achieve.
 
 ### Method videos
 
@@ -677,7 +695,7 @@ Use the current tools and instructions for setup and delivery.
 
 ### Get help for the next step
 
-Read the named section with `read ontology/<section>` before using its paths.
+Use the common reads above directly. Read the relevant section below when its detailed contract is needed.
 
 | Need | Section | First step |
 |---|---|---|

@@ -233,15 +233,18 @@ fn five_tools_named_by_verb_with_honest_hints() {
 #[test]
 fn collaboration_guidance_is_present_in_the_tool_descriptions() {
     assert!(Verb::Read.description().starts_with("Start each conversation"));
-    assert!(Verb::Read.description().contains("knowledge, decisions and existing work"));
+    assert!(Verb::Read.description().contains("encourage teammate involvement"));
     assert!(Verb::Create.description().contains("shared knowledge"));
     assert!(Verb::Create.description().contains("invite named people when authorized"));
     assert!(Verb::Update.description().contains("recording the person's decisions"));
-    assert!(crate::system_mcp::server::INSTRUCTIONS.contains("Continue existing work when it fits"));
-    assert!(INDEX.contains("Work from shared context"));
+    assert!(crate::system_mcp::server::INSTRUCTIONS.contains("In your first update"));
+    assert!(INDEX.contains("Introduce working together, then act"));
     assert!(Verb::Read.description().contains("Read ontology/help"));
     let help = entity_section("help").unwrap();
     assert!(help.contains("Start working together"));
+    assert!(help.contains("Use these read-only calls directly"));
+    assert!(help.contains("Ask who to involve, then continue the authorized work"));
+    assert!(help.contains("search knowledge?q=<words>"));
     assert!(help.contains("Get help for the next step"));
     assert!(help.contains("Account, payment or provisioning"));
 }
@@ -2581,7 +2584,7 @@ fn instructions_point_to_the_ontology_within_the_clients_budget() {
         "update",
         "message",
         r#"At the start of each new conversation, first call read with path "/""#,
-        "read ontology/<section> before using a section",
+        "read ontology/help for the short starter guide",
         "?key=",
     ] {
         assert!(
