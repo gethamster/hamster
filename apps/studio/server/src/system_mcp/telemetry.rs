@@ -112,7 +112,14 @@ impl Trace {
         CURRENT.scope(self.clone(), future).await
     }
 
-    pub(crate) fn inherit(&self, header: &str) {
+    pub(crate) fn inherit(&self, headers: &axum::http::HeaderMap) {
+        let mut values = headers.get_all("traceparent").iter();
+        let Some(header) = values.next().and_then(|value| value.to_str().ok()) else {
+            return;
+        };
+        if values.next().is_some() {
+            return;
+        }
         let fields = header.split('-').collect::<Vec<_>>();
         if fields.len() == 4
             && fields[0] == "00"
@@ -381,13 +388,7 @@ impl Trace {
 pub(crate) async fn observe(mut request: Request, next: Next) -> Response {
     let trace = Trace::new("inbound", "http");
     let mut waiting = PendingResponse(Some(trace.clone()));
-    if let Some(parent) = request
-        .headers()
-        .get("traceparent")
-        .and_then(|v| v.to_str().ok())
-    {
-        trace.inherit(parent);
-    }
+    trace.inherit(request.headers());
     if let Some(version) = request
         .headers()
         .get("mcp-protocol-version")

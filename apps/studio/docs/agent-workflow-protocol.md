@@ -164,9 +164,11 @@ never reached the agent (such as System's recovery notices after a lost environm
 sends the undelivered ones as they are. The retried delivery is not always the record
 that changes.
 
-Work starts through Chief: there is no way to create a thread, and knowledge is
-read-only here. Knowledge changes (drafting, publishing, proposing decisions) go
-through Chief. A person's accept, reject or retire decision is recorded with
+Work starts through Chief: there is no way to create a thread. A whole new document or
+rule the person gives is published directly with `create knowledge/<document path>`, as a
+proposal when it is a decision; Chief drafts or checks what the person asks it to and
+changes existing knowledge. Both paths need the person's edit permission. A person's
+accept, reject or retire decision is recorded only when they ask for it, with
 `update knowledge/<documentId>/decision`, under the person's own approve permission; the
 `update` description says so. A question about what already exists is answered with
 `search` and `read`; the contract and the `create` description route new research, a
@@ -330,7 +332,7 @@ session has used 10M input or 1M output tokens. At that point the thread is `blo
 progress says where the agent stopped.
 
 When the access of the member who started a thread lapses while its work runs, the thread
-is `blocked` with that reason as its progress and a System continuation blocked on
+is `blocked` with a generic authority line as its progress and a System continuation blocked on
 authority. Once their access is back, a member retries that delivery and the agent
 continues; nothing resumes on its own. When their connection itself ended (revoked,
 expired, or its home project archived), no retry can continue the thread: its progress says

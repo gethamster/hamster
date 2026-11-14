@@ -257,9 +257,18 @@ original gateway refuses that renewal yet moves its held expiry by seconds;
 such a move is not copied, nor is an expiry that has passed (as the placeholder
 an enrollment sets) or, while a renewal fails, one that moved back or has less
 than the relay's 300 seconds left. So the mirror's own writes make a running
-sandbox fetch once per real renewal, not each minute before it; other updates
-to the provider can still make it fetch. That refusal ("credential cannot meet
-the requested remaining lifetime") is logged when it starts and when it
+sandbox fetch once per real renewal, not each minute before it, plus once
+more ahead of it: while the renewal is refused, the first pass that finds the
+normal record's expiry more than 8 and at most 11 minutes away writes that same
+expiry back, once per expiry, if the original gateway holds as long. A
+sandbox's supervisor otherwise fetches again on its own 300 seconds before
+expiry (`expiry - min(remaining / 5, 300 s)`, set at each install), when the
+relay refuses the token and the shared token has not yet rotated, and that
+failed fetch revokes all of its credentials; the earlier fetch succeeds and
+moves its next deadline to 94–132 seconds before expiry, after the rotation.
+Other updates to the provider can still make it fetch. That refusal
+("credential cannot meet the requested remaining lifetime") is logged when it
+starts and when it
 clears, and as an error once after 30 refused passes in a row, twice the
 15-minute window: the gateway gives the same answer when the credential has no
 refresh state, which never clears. Every other failure, a renewal reply without

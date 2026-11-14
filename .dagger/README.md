@@ -1,5 +1,9 @@
 # Managed recipes
 
+Recipes with `source_paths` fingerprint their own configuration and the shared
+Dagger source. Include documentation in those paths when a build consumes it.
+Other documentation changes reuse the existing component builds.
+
 ## Studio build inputs
 
 `tenant-service-studio.json` fingerprints the files consumed by Studio's image.
