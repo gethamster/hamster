@@ -1,5 +1,8 @@
 # Managed recipes
 
+Each recipe fingerprints its own configuration and the shared Dagger source.
+Recipe documentation changes reuse the existing component builds.
+
 ## Studio build inputs
 
 `tenant-service-studio.json` fingerprints the files consumed by Studio's image.
