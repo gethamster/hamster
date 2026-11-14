@@ -274,7 +274,7 @@ pub(crate) async fn status_with(
 }
 /// How long `team.get` waits for the thread's source change, as Releases waits for a branch.
 const CHANGE_READ: std::time::Duration = std::time::Duration::from_secs(12);
-/// Set on a `team.get` status whose source change could not be read this time.
+/// Set on a `team.get` status whose source change or pull request could not be read this time.
 pub(crate) const CHANGE_UNAVAILABLE: &str = "sourceChangeUnavailable";
 /// Whether a pull request's head `branch` is `thread`'s own. The delivery agent names it
 /// `system/<first 8 characters of the thread id>-<slug>` (apps/agent/delivery/session.md);
@@ -315,15 +315,13 @@ pub(crate) async fn add_source_changes(
         .collect::<Vec<_>>();
     // A member who doesn't administer the organization reads no change on GitHub, only the
     // address of the thread's own pull request.
-    let read = tokio::time::timeout(CHANGE_READ, async {
-        tokio::join!(
-            crate::source::thread_changes(state, actor, org, project, thread, &pull_requests),
-            crate::source::thread_pull_requests(state, actor, org, project, thread),
-        )
-    })
+    let read = tokio::time::timeout(
+        CHANGE_READ,
+        crate::source::thread_changes(state, actor, org, project, thread, &pull_requests),
+    )
     .await;
     let (changes, addresses) = match read {
-        Ok((changes, addresses)) => (
+        Ok(Ok((changes, addresses))) => (
             changes.unwrap_or_else(|error| {
                 tracing::warn!(%thread, %error, "Thread Source changes could not be read");
                 status[CHANGE_UNAVAILABLE] = json!(true);
@@ -335,6 +333,11 @@ pub(crate) async fn add_source_changes(
                 Vec::new()
             }),
         ),
+        Ok(Err(error)) => {
+            tracing::warn!(%thread, %error, "Thread Source changes could not be read");
+            status[CHANGE_UNAVAILABLE] = json!(true);
+            (Vec::new(), Vec::new())
+        }
         Err(_) => {
             tracing::warn!(%thread, "Reading Thread Source changes timed out");
             status[CHANGE_UNAVAILABLE] = json!(true);
@@ -561,11 +564,6 @@ pub(crate) async fn external(
                     }
                 )));
             }
-            // Reconciling an authority block is exactly these checks: the retrying member
-            // may execute the thread, and the owner's grant is active and still authorized.
-            // Delivery re-checks both on every attempt, so a block that is still real recurs.
-            // Work that cannot be retried says so first, whatever the owner's state.
-            owner_can_run(state, work.get("grant_id"), thread).await?;
             let changed = if lifecycle == "failed" {
                 // A failed session is terminal. End it so the next delivery goes to a new
                 // session, which is seeded with the thread's earlier turns.
@@ -613,6 +611,12 @@ pub(crate) async fn external(
                     "You can retry only a blocked delivery, a delivery that ran out of attempts, or the latest delivery of failed work.".into(),
                 ));
             }
+            // Reconciling an authority block is exactly these checks: the retrying member
+            // may execute the thread, and the owner's grant is active and still authorized.
+            // Delivery re-checks both on every attempt, so a block that is still real recurs.
+            // Work that cannot be retried says so first, whatever the owner's state; a refusal
+            // here drops this transaction, so nothing above is kept.
+            owner_can_run(state, work.get("grant_id"), thread).await?;
             sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id) VALUES($1,$2,$3,$4,$5)")
                 .bind(thread).bind(grant.actor_id).bind(op).bind(delivery).bind(grant.id).execute(&mut *tx).await?;
             // The block's reason no longer holds once its delivery is queued again: the work
@@ -663,8 +667,27 @@ pub(crate) async fn external(
             }
             // The owner's state matters only when this answer queues work under their
             // authority, so finished work and a late answer say what they say for any owner.
-            if !record_only {
-                owner_can_run(state, work.get("grant_id"), thread).await?;
+            // The starter's account or access state is for a caller who may execute the
+            // thread (ac3036061); a respondent who may only comment reads the generic line.
+            if !record_only
+                && let Err(refused) = owner_can_run(state, work.get("grant_id"), thread).await
+            {
+                let detailed = matches!(&refused, AppError::Conflict(reason)
+                    if reason == OWNER_INACTIVE || reason == OWNER_ACCESS_LAPSED);
+                if !detailed {
+                    return Err(refused);
+                }
+                return Err(
+                    match state
+                        .authz
+                        .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
+                        .await
+                    {
+                        Ok(()) => refused,
+                        Err(AppError::Forbidden) => AppError::Conflict(AUTHORITY_BLOCKED.into()),
+                        Err(error) => error,
+                    },
+                );
             }
             sqlx::query("UPDATE team_questions SET answer=$2,answered_by=$3,answer_operation=$4,answered_at=now() WHERE id=$1").bind(question).bind(answer).bind(grant.actor_id).bind(op).execute(&mut *tx).await?;
             if record_only {
@@ -2116,14 +2139,9 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
         return Ok(false);
     };
     let thread: Uuid = row.get("thread_id");
-    let grant = thread_grant(state, row.get("grant_id"), thread).await;
-    let lapsed = matches!(
-        grant,
-        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound)
-    );
-    let (lifecycle, progress) = match grant {
-        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => ("blocked", None),
-        Err(error) => return Err(error),
+    // The owner's grant and their execute on the thread, as dispatch checks them: losing
+    // either is a lapse, so this thread blocks rather than holding up the others.
+    let scoped = match thread_grant(state, row.get("grant_id"), thread).await {
         Ok(grant) => {
             let scoped = AppState {
                 authz: Arc::new(state.authz.within_project(
@@ -2133,7 +2151,20 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
                 )),
                 ..state.clone()
             };
-            authorize(&scoped, &grant, thread, "execute").await?;
+            authorize(&scoped, &grant, thread, "execute")
+                .await
+                .map(|()| scoped)
+        }
+        Err(error) => Err(error),
+    };
+    let lapsed = matches!(
+        scoped,
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound)
+    );
+    let (lifecycle, progress) = match scoped {
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => ("blocked", None),
+        Err(error) => return Err(error),
+        Ok(scoped) => {
             let history = match conversations::history_as(
                 &scoped,
                 row.get("actor_id"),

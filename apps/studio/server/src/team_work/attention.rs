@@ -441,14 +441,8 @@ fn environment(s: &Signals) -> Option<Value> {
         "requested" => "Waiting for the delivery environment to be provisioned.".to_owned(),
         "starting" => "Waiting for the delivery environment to start.".to_owned(),
         "lost" if parked(s).is_some() => parked(s).unwrap_or_default(),
-        "lost" => format!(
-            "The delivery environment stopped serving{}; System is recovering it.",
-            s.lost_reason
-                .as_deref()
-                .filter(|r| !r.is_empty())
-                .map(|r| format!(" ({r})"))
-                .unwrap_or_default()
-        ),
+        // The owner's reason stays in `lostReason` below, never in the sentence a person reads.
+        "lost" => "The delivery environment stopped serving; System is recovering it.".to_owned(),
         "suspended" if s.wake_requested || queued => {
             "Waking the paused delivery environment.".to_owned()
         }
