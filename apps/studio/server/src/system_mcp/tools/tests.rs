@@ -231,12 +231,19 @@ fn five_tools_named_by_verb_with_honest_hints() {
 }
 
 #[test]
-fn onboarding_guidance_is_present_in_the_tool_descriptions() {
-    assert!(Verb::Read.description().starts_with("Start onboarding"));
-    assert!(Verb::Read.description().contains("live setup state"));
-    assert!(Verb::Create.description().contains("inviting named teammates"));
-    assert!(Verb::Update.description().contains("existing connections"));
-    assert!(crate::system_mcp::server::INSTRUCTIONS.contains("Offer teammate invitations in every setup state"));
+fn collaboration_guidance_is_present_in_the_tool_descriptions() {
+    assert!(Verb::Read.description().starts_with("Start each conversation"));
+    assert!(Verb::Read.description().contains("knowledge, decisions and existing work"));
+    assert!(Verb::Create.description().contains("shared knowledge"));
+    assert!(Verb::Create.description().contains("invite named people when authorized"));
+    assert!(Verb::Update.description().contains("recording the person's decisions"));
+    assert!(crate::system_mcp::server::INSTRUCTIONS.contains("Continue existing work when it fits"));
+    assert!(INDEX.contains("Work from shared context"));
+    assert!(Verb::Read.description().contains("Read ontology/help"));
+    let help = entity_section("help").unwrap();
+    assert!(help.contains("Start working together"));
+    assert!(help.contains("Get help for the next step"));
+    assert!(help.contains("Account, payment or provisioning"));
 }
 
 #[test]
@@ -506,9 +513,10 @@ fn read_root_offers_message_delivery_without_waiting_for_setup() {
     let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
     with_suggestion(&mut result, &offer);
     let text = result["content"][0]["text"].as_str().unwrap();
-    // Setup leads the read and the offer comes in the same read, not after setup.
+    // Shared-work guidance leads; connection requirements and the offer remain available.
+    assert!(text.starts_with(INDEX.as_str()));
     assert!(
-        text.starts_with("## Setup still missing\n\nConnect GitHub.\n\n"),
+        text.contains("## Connections for coding work\n\nConnect GitHub."),
         "{text}"
     );
     assert!(
@@ -538,7 +546,7 @@ fn read_root_is_a_short_index_and_sections_read_in_full() {
         "## Rules",
         "## Sections",
         "## Errors",
-        "## Setup still missing",
+        "## Connections for coding work",
     ] {
         assert!(INDEX.contains(core), "the index carries {core}");
     }
@@ -2747,11 +2755,9 @@ fn read_root_shows_setup_while_source_or_subscription_is_missing() {
         let mut result =
             json!({"content": [{"type": "text", "text": "# Supabuild"}], "structuredContent": {}});
         super::with_source(&mut result, &source);
-        // First, so a client that cuts a long result short still shows it.
-        result["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("## Setup still missing")
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("# Supabuild"));
+        text.contains("## Connections for coding work")
     };
     let next = "Connect GitHub.";
     assert!(shown(

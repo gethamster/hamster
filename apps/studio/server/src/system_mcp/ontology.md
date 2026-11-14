@@ -63,14 +63,20 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   knowledge, threads, earlier asks) is answered with `search` and `read`, which change
   nothing. To move existing work along, read the thread, then `message` it or answer its
   question.
+- **Work from shared context.** Explain that knowledge keeps project context, decisions record
+  agreed direction, and threads carry work forward. Find relevant knowledge, decisions and
+  existing work for the person's request. Continue an existing thread when it fits. Save useful
+  context as shared knowledge, surface questions that need a person's decision, and report
+  outcomes with links. Recommend involving teammates to contribute context and decisions;
+  invite or message named people when authorized. If no task is given, ask what they want to achieve.
 - **Ask Chief only for new work the person asks for.** `create discovery` starts a Chief
   turn that can use the web and write knowledge, so use it only when the person asks
   for new research, a knowledge change their edit permission allows or new delivery. When the person dictates a whole
   new document or rule, `create knowledge/<document path>` publishes it without Chief. There is no way to create a thread;
   to start delivery, `create discovery` with the request in `body`.
 - **Set up what the work needs before delivery.** Setup is finished when `read source` shows
-  `sourceReady` and `codingSubscription` both true; until then `read /` starts with
-  `## Setup still missing` and its `nextStep`, which you follow. `ready` is true even before
+  `sourceReady` and `codingSubscription` both true; until then `read /` includes
+  `## Connections for coding work` and its `nextStep` for work that needs those connections. `ready` is true even before
   setup: a thread can start, but it waits at its coding session until the person who started
   it connects their coding subscription, so connect that when the requested work needs a coding session. A thread checks
   out project repositories only when its work needs them: work that needs a repository waits
@@ -82,18 +88,8 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   is in place, `search memory?q=Waiting for setup` and start it. Setup gates
   only delivery: answer every other request at once and mention setup once, not every turn.
   Coding subscriptions are per member: a teammate in a project that is already set up only
-  connects their own. If `appConfigured` is false, follow `githubNextStep`.
-  `githubAppMissing: false` means the existing App is unusable: an operator repairs
-  its callback or this Supabuild's public address, rather than creating another App.
-  For a missing App with `githubAppManagement: operator`, an operator configures it.
-  With `browser_check`, an installation administrator signs in to Supabuild and checks
-  Integrations > GitHub App. When offered, Create your own App or Use an existing App
-  can configure it there. Missing controls do not prove support; ask the operator to check
-  App configuration and sandbox access capability, and update older sandbox access when needed.
-  Organization-admin permission alone does not grant App administration, and there is no
-  own-App administration tool. While GitHub waits on an operator or administrator, do the
-  coding subscription.
-  If `githubUnavailable` is true, GitHub cannot be checked now; this does not prove setup is missing.
+  connects their own.
+  Read `ontology/source` for repository connection and App administration steps.
   Recommend connecting code so Hamster can inspect the project and make suitable changes.
   First inspect this chat's repository connections, project context and configured source.
   Reuse known choices and obtain required Hamster authorization. Ask where code lives only
@@ -108,7 +104,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   the requested work. If none was requested, ask what to build; never start a practice delivery.
 - **Speak in plain words.** Never name a tool, path, field or id to the person (not `read /`,
   `nextStep` or `providers/subscription`). Say what you are doing in everyday words, for
-  example "I'm checking your setup". A reply of `done` or `ok`, or a pasted link, is not proof: read the state
+  example "I'm checking the team's current work". A reply of `done` or `ok`, or a pasted link, is not proof: read the state
   again. Ask a question only when the state leaves more than one choice.
 - **Do what the person decides.** When the person asks to accept, reject or retire a knowledge
   document, record it with `update knowledge/<documentId>/decision`: it runs under their own
@@ -328,6 +324,19 @@ handle, effective progress and expiry while the matching row exists, dropping a 
 attempt while the row shows its replacement. Success is emitted at handle-matched
 settlement without a durable marker; after the row is gone, delayed or retried success
 cannot be distinguished as the latest outcome. An in-flight request is not recalled.
+
+If `appConfigured` is false, follow `githubNextStep`.
+`githubAppMissing: false` means the existing App is unusable: an operator repairs
+its callback or this Supabuild's public address, rather than creating another App.
+For a missing App with `githubAppManagement: operator`, an operator configures it.
+With `browser_check`, an installation administrator signs in to Supabuild and checks
+Integrations > GitHub App. When offered, Create your own App or Use an existing App
+can configure it there. Missing controls do not prove support; ask the operator to check
+App configuration and sandbox access capability, and update older sandbox access when needed.
+Organization-admin permission alone does not grant App administration, and there is no
+own-App administration tool. While GitHub waits on an operator or administrator, do the
+coding subscription.
+If `githubUnavailable` is true, GitHub cannot be checked now; this does not prove setup is missing.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
@@ -633,9 +642,44 @@ no longer need.
 
 ## help
 
-What this connection's client needs to hear from Supabuild while work runs: when a thread or
-Discovery ask needs the person's answer, makes progress, finishes or fails, and when a
-proposal is waiting for the person to decide.
+A guide to connecting this instance, working as a team, and choosing the right tools.
+
+### Start working together
+
+Explain that Hamster keeps the team's knowledge, decisions and work together. People and
+agents can build on the same context and see what needs their attention.
+Ask what the person wants to achieve if they have not said. Use existing project context.
+Find relevant knowledge, decisions and threads before starting work. Offer to save a brief
+when context is missing. Continue a matching thread, or ask Chief for the requested new
+research or delivery. Report the result, its link and any decision that needs the person.
+Recommend inviting teammates who can contribute context or make decisions. Ask who to
+invite and send invitations only to authorized recipients.
+
+### Get help for the next step
+
+Read the named section with `read ontology/<section>` before using its paths.
+
+| Need | Section | First step |
+|---|---|---|
+| Account, payment or provisioning | Account MCP | Use the account MCP's `start` guide. |
+| Choose a project | `projects` | `read projects` |
+| Connect project code | `source` | `read source`; inspect existing host connections before asking where code lives. |
+| Connect a coding subscription | `providers` | `read providers`; reuse the person's named provider. |
+| Learn or save project context | `knowledge` | Search relevant knowledge; save an authorized brief or ask Chief to research it. |
+| See decisions and questions | `decisions` | `read decisions` |
+| Start useful work | `discovery` | Give Chief the person's goal and relevant context. |
+| Continue work or review results | `threads` | Read the thread before steering it or answering a question. |
+| Invite teammates | `invitations` | Read the invitation guidance, then use authorized recipients. |
+| Contact teammates | `teammates` | Find the teammate and send the person's authorized message. |
+| Receive progress and messages | `help` | `read help`; follow the client's supported delivery options below. |
+
+Connect code when the work needs it so Hamster can inspect and change the actual project.
+Keep knowledge and planning moving while a required connection waits. Account signup and
+provisioning belong to the account MCP. This instance guide remains available throughout
+ongoing work.
+
+### Receive updates
+
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
