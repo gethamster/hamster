@@ -587,6 +587,13 @@ fn stale() -> AppError {
 /// The changed files a thread's change lists; `fileCount` counts them all.
 const LISTED_FILES: usize = 50;
 
+/// A thread's change as its status shows it, and the address of its pull request when it
+/// is one on GitHub.
+pub(crate) struct ThreadChange {
+    pub(crate) summary: Value,
+    pub(crate) pull_request: Option<String>,
+}
+
 /// The changes made by this thread, on the member's current Source permissions: none for an
 /// Our Git repository while the thread still works with nothing submitted there, which never
 /// reads Git.
@@ -597,7 +604,7 @@ pub(crate) async fn thread_changes(
     project: Uuid,
     thread: Uuid,
     pull_requests: &[String],
-) -> AppResult<Vec<Value>> {
+) -> AppResult<Vec<ThreadChange>> {
     use futures::{StreamExt, stream};
 
     let member = crate::member_state(state).await?;
@@ -662,7 +669,10 @@ pub(crate) async fn thread_changes(
     let mut visible = Vec::new();
     for change in changes {
         match visible_change(&member, actor, org, project, &change, permissions).await {
-            Ok(access) => visible.push(summary(access.apply(change), access, &name)),
+            Ok(access) => visible.push(ThreadChange {
+                pull_request: change.url.clone().filter(|_| change.provider == "github"),
+                summary: summary(access.apply(change), access, &name),
+            }),
             Err(AppError::Forbidden | AppError::NotFound) => {}
             Err(error) => return Err(error),
         }
@@ -683,7 +693,8 @@ pub(crate) async fn thread_change(
     Ok(
         thread_changes(state, actor, org, project, thread, &pull_requests)
             .await?
-            .pop(),
+            .pop()
+            .map(|change| change.summary),
     )
 }
 
@@ -899,14 +910,56 @@ pub(crate) async fn reject_as_member(
 }
 
 /// What a review, approval or rejection from an agent host reports: the change it left, and
-/// where it now stands.
+/// where it now stands, with its pull request's address when it is one on GitHub.
 fn receipt(change: &Change) -> Value {
-    json!({"changeId": change.id, "state": change.state, "headSha": change.head_sha, "mergeSha": change.merge_sha})
+    let mut receipt = json!({"changeId": change.id, "state": change.state, "headSha": change.head_sha, "mergeSha": change.merge_sha});
+    if let Some(url) = change.url.as_ref().filter(|_| change.provider == "github") {
+        receipt["pullRequest"] = json!(url);
+    }
+    receipt
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Grok Run, 13 November 2026: a bot approved and merged a thread's pull request, got
+    /// back its id, state and commits with no address, and told the person there was no pull
+    /// request. An approval of a GitHub change names the pull request it merged.
+    #[test]
+    fn an_approved_pull_request_names_its_address() {
+        let change = |provider: &str, url: Option<&str>| Change {
+            id: "github:9:109".into(),
+            provider: provider.into(),
+            title: "Add a line to the README".into(),
+            repository_id: "9".into(),
+            repository: "owner/repo".into(),
+            branch: "system/8117cb86-hello".into(),
+            base_branch: "main".into(),
+            head_sha: "a".repeat(40),
+            base_sha: Some("b".repeat(40)),
+            thread_id: None,
+            url: url.map(str::to_owned),
+            author: None,
+            state: "merged".into(),
+            merge_sha: Some("c".repeat(40)),
+            latest_change_id: None,
+            held_reason: None,
+            blockers: Vec::new(),
+            can_review: true,
+            can_approve: false,
+            can_reject: false,
+            checks: Vec::new(),
+            files: None,
+            diff: None,
+        };
+        let pull = "https://github.com/owner/repo/pull/109";
+        let merged = receipt(&change("github", Some(pull)));
+        assert_eq!(merged["pullRequest"], pull, "{merged}");
+        assert_eq!(merged["mergeSha"], "c".repeat(40));
+        // An Our Git change has no pull request to name.
+        let ours = receipt(&change("our_git", None));
+        assert!(ours.get("pullRequest").is_none(), "{ours}");
+    }
     #[test]
     fn change_ids_are_bounded_provider_identities() {
         assert!(matches!(
