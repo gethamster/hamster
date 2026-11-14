@@ -231,6 +231,15 @@ fn five_tools_named_by_verb_with_honest_hints() {
 }
 
 #[test]
+fn onboarding_guidance_is_present_in_the_tool_descriptions() {
+    assert!(Verb::Read.description().starts_with("Start onboarding"));
+    assert!(Verb::Read.description().contains("live setup state"));
+    assert!(Verb::Create.description().contains("inviting named teammates"));
+    assert!(Verb::Update.description().contains("existing connections"));
+    assert!(crate::system_mcp::server::INSTRUCTIONS.contains("Offer teammate invitations in every setup state"));
+}
+
+#[test]
 fn search_takes_a_path_not_a_query_object() {
     for arguments in [
         json!({"query":"checkout"}),
