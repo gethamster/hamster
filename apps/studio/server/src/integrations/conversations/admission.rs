@@ -378,6 +378,10 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
                     result["reason"] = json!("workspace_start_failed");
                 } else {
                     result = json!({"error":NOT_DELIVERED,"reason":"not_delivered"});
+                    // Only a lost authority is fixed by reconnecting; anything else is asked again.
+                    if !matches!(error, AppError::Invalid(_)) {
+                        result["recovery"] = json!(crate::system_mcp::FORBIDDEN_RECOVERY);
+                    }
                 }
             }
             operations::finish_as(state, org, actor, &operation, &lease, status, Some(&result))

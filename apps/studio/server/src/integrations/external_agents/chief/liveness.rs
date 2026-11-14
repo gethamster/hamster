@@ -177,7 +177,7 @@ pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
         let reason = refusal["reason"].as_str().unwrap_or("not_delivered");
         let recovery = match reason {
             "workspace_start_failed" => "Nothing reached Chief. Tell the person what message says.",
-            "not_delivered" => crate::system_mcp::FORBIDDEN_RECOVERY,
+            "not_delivered" => refusal["recovery"].as_str().unwrap_or(ASK_AGAIN),
             _ => ASK_AGAIN,
         };
         let message = refusal["error"].as_str().unwrap_or(NOT_DELIVERED);
