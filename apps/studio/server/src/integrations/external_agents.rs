@@ -112,7 +112,8 @@ where
         first = perform(state, guard, &current, operation, arguments).await;
     }
     // A new ask the workspace refused at every try while starting is kept, not dropped:
-    // Studio's Chief message dispatcher sends it once the route is up.
+    // Studio's Chief message dispatcher sends it once the route is up. One it did not
+    // queue keeps its refusal.
     if unsent
         && first.as_ref().is_err_and(|error| {
             matches!(error, AppError::Unavailable(_))
@@ -122,9 +123,11 @@ where
         let guard = agent_access::operation_guard(state, grant.id).await?;
         let current = agent_access::active_grant(state, grant.id, grant.project_id).await?;
         let scoped = scoped_state(state, &current);
-        first = chief::queue(&scoped, &current, arguments).await;
-        agent_access::audit_operation(&scoped, &current, operation, arguments, first.is_ok())
-            .await?;
+        if let Some(queued) = chief::queue(&scoped, &current, arguments).await.transpose() {
+            first = queued;
+            agent_access::audit_operation(&scoped, &current, operation, arguments, first.is_ok())
+                .await?;
+        }
         guard.commit().await?;
     }
     let first = first?;

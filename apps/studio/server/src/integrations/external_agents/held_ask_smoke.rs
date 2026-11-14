@@ -824,3 +824,32 @@ async fn postgres_a_queued_ask_reaches_chief_as_the_bots_words() -> anyhow::Resu
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_an_ask_whose_delivery_is_uncertain_is_not_queued_as_unsent() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("startup_ask_uncertain", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        accepted(s.create("startup-uncertain").await);
+        // Another attempt with the same key sent it and never learned whether it arrived.
+        sqlx::query("UPDATE backend_operations SET state='unknown',request=request-'browserAdmission'-'queuedAt'-'grantId' WHERE actor_id=$1 AND action='agent_message'")
+            .bind(s.grant.actor_id)
+            .execute(&pool)
+            .await?;
+        let args = json!({"message":STARTUP_ASK,"idempotencyKey":"startup-uncertain"});
+        let scoped = super::scoped_state(&s.state, &s.grant);
+        let queued = super::chief::queue(&scoped, &s.grant, &args).await?;
+        assert!(queued.is_none(), "nothing was queued, so the ask does not read working: {queued:?}");
+        let row: (String, bool) = sqlx::query_as("SELECT state,request ? 'browserAdmission' FROM backend_operations WHERE actor_id=$1 AND action='agent_message'")
+            .bind(s.grant.actor_id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(row, ("unknown".to_owned(), false), "an uncertain delivery stays uncertain");
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}

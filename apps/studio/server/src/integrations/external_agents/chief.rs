@@ -78,8 +78,13 @@ pub(super) async fn unsent(state: &AppState, grant: &Grant, args: &Value) -> App
 
 /// Keeps an `unsent` ask whose every delivery attempt found Chief's workspace starting:
 /// Studio's Chief message dispatcher sends it once the route is up, and the ask reads
-/// `working` until then.
-pub(super) async fn queue(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Value> {
+/// `working` until then. `None` when nothing was queued (`queue_ask`): the caller keeps
+/// its refusal.
+pub(super) async fn queue(
+    state: &AppState,
+    grant: &Grant,
+    args: &Value,
+) -> AppResult<Option<Value>> {
     let key = args["idempotencyKey"]
         .as_str()
         .ok_or_else(|| AppError::Invalid("idempotencyKey is required.".into()))?;
@@ -87,7 +92,7 @@ pub(super) async fn queue(state: &AppState, grant: &Grant, args: &Value) -> AppR
     let conversation: Uuid = sqlx::query_scalar("SELECT id FROM agent_conversations WHERE org_id=$1 AND creator_id=$2 AND creation_operation=$3 AND NOT isolated")
         .bind(grant.org_id).bind(grant.actor_id).bind(&create)
         .fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
-    super::super::conversations::admission::queue_ask(
+    if !super::super::conversations::admission::queue_ask(
         state,
         grant.org_id,
         conversation,
@@ -95,8 +100,13 @@ pub(super) async fn queue(state: &AppState, grant: &Grant, args: &Value) -> AppR
         &send,
         grant.id,
     )
-    .await?;
-    invocation(state, grant, conversation, Some(&send)).await
+    .await?
+    {
+        return Ok(None);
+    }
+    invocation(state, grant, conversation, Some(&send))
+        .await
+        .map(Some)
 }
 
 /// The caller's own invocation: a conversation it started through MCP.

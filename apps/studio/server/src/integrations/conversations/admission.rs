@@ -182,9 +182,11 @@ pub(crate) async fn queued(
 }
 
 /// Queues a bot's ask whose delivery the workspace refused while starting, in its own
-/// reservation row, for `dispatch_one` to send once the route is active. Only an ask that
-/// was never sent is queued, and only once: a finished, failed, queued or in-flight row is
-/// left as it is, under the same row lock every delivery attempt takes.
+/// reservation row, for `dispatch_one` to send once the route is active, and says whether it
+/// did. Only a `pending` row is queued, one no attempt ever sent (`send_scoped` keeps a
+/// starting refusal of a never-sent ask `pending`), and only once: an uncertain, finished,
+/// failed, queued or in-flight row is left as it is, under the same row lock every delivery
+/// attempt takes.
 pub(crate) async fn queue_ask(
     state: &AppState,
     org: Uuid,
@@ -192,17 +194,17 @@ pub(crate) async fn queue_ask(
     actor: Uuid,
     operation: &str,
     grant: Uuid,
-) -> AppResult<()> {
+) -> AppResult<bool> {
     let mut tx = state.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("chief-admit:{conversation}"))
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE backend_operations SET state='pending',result=NULL,updated_at=now(),request=request||jsonb_build_object('browserAdmission',true,'queuedAt',clock_timestamp(),'grantId',$5::text) WHERE org_id=$1 AND resource_id=$2 AND actor_id=$3 AND operation_id=$4 AND action='agent_message' AND state IN ('pending','unknown') AND (lease_until IS NULL OR lease_until<=now()) AND NOT request ? 'browserAdmission'")
+    let queued = sqlx::query("UPDATE backend_operations SET state='pending',result=NULL,updated_at=now(),request=request||jsonb_build_object('browserAdmission',true,'queuedAt',clock_timestamp(),'grantId',$5::text) WHERE org_id=$1 AND resource_id=$2 AND actor_id=$3 AND operation_id=$4 AND action='agent_message' AND state='pending' AND (lease_until IS NULL OR lease_until<=now()) AND NOT request ? 'browserAdmission'")
         .bind(org).bind(conversation).bind(actor).bind(operation).bind(grant.to_string())
-        .execute(&mut *tx).await?;
+        .execute(&mut *tx).await?.rows_affected() == 1;
     tx.commit().await?;
-    Ok(())
+    Ok(queued)
 }
 
 /// Dispatches the oldest unsettled browser admission of one available conversation.
