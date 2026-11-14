@@ -164,14 +164,15 @@ never reached the agent (such as System's recovery notices after a lost environm
 sends the undelivered ones as they are. The retried delivery is not always the record
 that changes.
 
-Work starts through Chief: there is no way to create a thread, and knowledge is
-read-only here. Knowledge changes (drafting, publishing, proposing decisions) go
-through Chief. A person's accept, reject or retire decision is recorded with
-`update knowledge/<documentId>/decision`, under the person's own approve permission; the
-`update` description says so. A question about what already exists is answered with
-`search` and `read`; the contract and the `create` description route new research, a
-knowledge change or new delivery to `create discovery`, because each ask is an agent turn
-that can reach the web and write knowledge.
+Work starts through Chief: there is no way to create a thread. A whole new document or
+rule the person gives is published directly with `create knowledge/<document path>`, as a
+proposal when it is a decision; Chief drafts or checks what the person asks it to and
+changes existing knowledge. A person's accept, reject or retire decision is recorded only
+when they ask for it, with `update knowledge/<documentId>/decision`, under the person's own
+approve permission; the `update` description says so. A question about what already exists
+is answered with `search` and `read`; the contract and the `create` description route new
+research, a knowledge change or new delivery to `create discovery`, because each ask is an
+agent turn that can reach the web and write knowledge.
 
 ## Keys, retries and refusals
 
