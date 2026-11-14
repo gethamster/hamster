@@ -241,3 +241,16 @@ fn a_private_git_dependency_can_come_from_the_projects_own_checkout() {
         system_agent::sandbox_env::DEFAULTS.contains(&("CARGO_NET_GIT_FETCH_WITH_CLI", "true"))
     );
 }
+
+#[test]
+fn an_install_that_cannot_reach_its_index_is_reported_blocked() {
+    // Grok Tenant Run, 14 November 2026: the hosted policy did not allow the npm registry,
+    // and the guide said package indexes were reachable. The session retried `pnpm install`
+    // for about 18 minutes before it asked the member anything.
+    let guide = flat("delivery/session.md");
+    assert!(guide.contains("Package indexes are meant to be reachable read-only."));
+    assert!(guide.contains(
+        "If an install cannot reach its index after two tries, report that as blocked with the exact error."
+    ));
+    assert!(!guide.contains("Package indexes are reachable read-only."));
+}
