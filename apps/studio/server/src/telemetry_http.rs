@@ -101,13 +101,7 @@ pub async fn observe(request: Request, next: Next) -> Response {
     }
     let exporter = exporter();
     let context = crate::system_mcp::telemetry::Trace::new("inbound", "http");
-    if let Some(parent) = request
-        .headers()
-        .get("traceparent")
-        .and_then(|value| value.to_str().ok())
-    {
-        context.inherit(parent);
-    }
+    context.inherit(request.headers());
     let (trace, span, parent) = context.context();
     let counted = request
         .extensions()
@@ -605,6 +599,50 @@ mod native_tests {
             assert_ne!(fields[1], "00000000000000000000000000000000");
             assert_eq!(fields[1].len(), 32);
             assert_eq!(fields[2].len(), 16);
+        }
+    }
+
+    #[tokio::test]
+    async fn duplicate_traceparents_are_ignored_by_http_and_mcp() {
+        use tower::ServiceExt;
+        let parent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+        for duplicate in [
+            parent,
+            "00-fedcba9876543210fedcba9876543210-fedcba9876543210-01",
+        ] {
+            let app = axum::Router::new()
+                .route(
+                    "/version",
+                    axum::routing::get(|| async {
+                        axum::Json(crate::system_mcp::telemetry::current_context())
+                    }),
+                )
+                .layer(axum::middleware::from_fn(
+                    crate::system_mcp::telemetry::observe,
+                ))
+                .layer(axum::middleware::from_fn(observe));
+            let response = app
+                .oneshot(
+                    axum::http::Request::get("/version")
+                        .header("traceparent", parent)
+                        .header("traceparent", duplicate)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let returned = response.headers()["traceparent"]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let trace = returned.split('-').nth(1).unwrap();
+            assert_ne!(trace, "0123456789abcdef0123456789abcdef");
+            assert_ne!(trace, "fedcba9876543210fedcba9876543210");
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            let context: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(context[0], trace);
         }
     }
 

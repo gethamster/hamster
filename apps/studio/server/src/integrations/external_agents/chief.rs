@@ -480,7 +480,7 @@ fn done_recovery(ask: &Value, how: &str) -> Option<String> {
         .is_some_and(|documents| !documents.is_empty());
     Some(if saved {
         format!(
-            "Chief saved the documents listed in published, then {how}. Do not ask again with a new key: a new ask would save them a second time. Check them in Studio (each studioUrl) before asking again. To go on with this ask, follow up in the same conversation (message discovery/<invocationId>?key=<key>)."
+            "Chief saved the documents listed in published, then {how}. Do not ask again with a new key: a new ask would save them a second time. Read each one (read knowledge/<documentId>) and tell the person where it stands. To go on with this ask, follow up in the same conversation (message discovery/<invocationId>?key=<key>)."
         )
     } else {
         CONTINUE.to_owned()
@@ -967,7 +967,7 @@ mod tests {
         // The document is saved, so the recovery says so and never says to ask again with a new key.
         assert_eq!(
             after_publishing["error"]["recovery"],
-            "Chief saved the documents listed in published, then its turn failed. Do not ask again with a new key: a new ask would save them a second time. Check them in Studio (each studioUrl) before asking again. To go on with this ask, follow up in the same conversation (message discovery/<invocationId>?key=<key>)."
+            "Chief saved the documents listed in published, then its turn failed. Do not ask again with a new key: a new ask would save them a second time. Read each one (read knowledge/<documentId>) and tell the person where it stands. To go on with this ask, follow up in the same conversation (message discovery/<invocationId>?key=<key>)."
         );
         // Worked without saving anything: continue, as before.
         let worked = failure(
@@ -1000,7 +1000,7 @@ mod tests {
         assert_eq!(saved["error"]["reason"], "session_ended");
         assert_eq!(
             saved["error"]["recovery"],
-            "Chief saved the documents listed in published, then the ask stopped before Chief answered (error.message says why). Do not ask again with a new key: a new ask would save them a second time. Check them in Studio (each studioUrl) before asking again. To go on with this ask, follow up in the same conversation (message discovery/<invocationId>?key=<key>)."
+            "Chief saved the documents listed in published, then the ask stopped before Chief answered (error.message says why). Do not ask again with a new key: a new ask would save them a second time. Read each one (read knowledge/<documentId>) and tell the person where it stands. To go on with this ask, follow up in the same conversation (message discovery/<invocationId>?key=<key>)."
         );
         // Without a publication the liveness recovery stands as it was.
         let nothing = lost(&[json!({"type":"message.received"})], ended());

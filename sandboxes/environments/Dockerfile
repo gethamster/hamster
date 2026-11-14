@@ -220,6 +220,7 @@ RUN set -eu; cd /x; \
       pnpm@12.16.1+sha512.091d1dee7927575661b25dab3c2ae31cafc1c54d6b71ed6a6600cf0c1cb10434a447eae14015f1b23e2e6bedeed79df94a932e2164d2832280dce3fb32f656d1 \
       yarn@4.18.1+sha512.b2e1e7524f654f2749d32b4ebcb4622473cb5bcbc485df2007e12a154e50162a4d795526768bc5f5b8f81717bfd79deb2472813d86fb5ae2eb551fa9c872b08f; \
     PATH="/tools:$PATH" $corepack pnpm --version; \
+    test -x "$COREPACK_HOME/v1/pnpm/12.16.1/pnpm-native"; \
     chmod -R a+rX /usr/local/toolchains "$COREPACK_HOME"; \
     rm -rf /root/.cache /tmp/node-compile-cache
 

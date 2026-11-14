@@ -622,6 +622,9 @@ pub(crate) async fn external(
                 .execute(&mut *tx)
                 .await?;
             minion::request_resume(&mut tx, thread).await?;
+            if lifecycle == "failed" {
+                minion::restart_for_retry(&mut tx, thread).await?;
+            }
         }
     } else if operation == "team.answer" {
         let question = id(args, "questionId")?;
@@ -1905,7 +1908,7 @@ const AUTHORITY_BLOCKED: &str =
 pub(crate) const CONNECTION_ENDED: &str = "The connection that started this thread has ended, so the thread cannot continue. Start new work to continue it.";
 /// Refusal for a thread whose starting member's account is inactive: their connection
 /// stays, but nothing it started runs until the account is active again.
-pub(crate) const OWNER_INACTIVE: &str = "The member who started this thread has an inactive account, so the thread cannot continue. Ask your instance operator to reactivate it.";
+pub(crate) const OWNER_INACTIVE: &str = "The member who started this thread has an inactive account, so the thread cannot continue. Ask the people who run this Studio installation to reactivate it.";
 /// Refusal for a thread whose starting member lost access it needs (membership, read, execute
 /// or their connection's coverage of the project). Nothing the refused call sent is kept, and
 /// work blocked for it waits for a member's `team.retry` (`record_owner_lapse`), so it says
@@ -1915,7 +1918,7 @@ pub(crate) const OWNER_ACCESS_LAPSED: &str = "The member who started this thread
 /// read again: the identity provider refused the role check (temporary until it answers
 /// again, or persistent for an installation fault such as a rejected service credential or
 /// missing role-sync configuration), or their access changed between the two reads.
-pub(crate) const OWNER_UNCONFIRMED: &str = "Studio could not confirm the access of the member who started this thread. Try again in a few minutes; if it keeps failing, ask your instance operator.";
+pub(crate) const OWNER_UNCONFIRMED: &str = "Studio could not confirm the access of the member who started this thread. Try again in a few minutes; if it keeps failing, ask the people who run this Studio installation.";
 /// A connection `c`, with its home project `p`, that can still come back under its id: it
 /// was not revoked, has not expired and its home project is not archived.
 const CONNECTION_LIVE: &str =
@@ -2329,7 +2332,7 @@ fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
 /// The agent writes the event, and its `message` may be a provider's upstream text, so only
 /// Studio's own sentence for the failure is shown (`ModelRefusal::failed_turn_sentence`), and
 /// any other failure reads as a fixed line.
-fn observed_failure(history: &Value) -> Option<String> {
+pub(crate) fn observed_failure(history: &Value) -> Option<String> {
     for event in history["events"].as_array()?.iter().rev() {
         match event["type"].as_str() {
             Some("session.failed" | "turn.failed") => {
@@ -2599,6 +2602,43 @@ mod tests {
         assert_eq!(observed_lifecycle(&recovered, 1), "ready");
         let retrying = json!({"events":[{"type":"turn.failed"},{"type":"session.waiting"},{"type":"message.received"},{"type":"turn.started"}]});
         assert_eq!(observed_lifecycle(&retrying, 1), "running");
+    }
+    /// Test Instance 2, 14 November 2026: a delivery's model credential expired mid-run, the
+    /// environment refused the next model call with `credential_unavailable`, and the thread
+    /// read only "Delivery execution failed." This is the failed turn the harness wrote then.
+    #[test]
+    fn a_delivery_whose_model_access_was_unavailable_says_why() {
+        let body = r#"{"error":"credential_unavailable","message":"Credential placeholder could not be resolved"}"#;
+        let failed = |message: &str| {
+            observed_failure(&json!({"events":[
+                {"type":"turn.started"},
+                {"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED","message":message,
+                    "details":{"errorId":"c0fe09c7-cace-4464-abd7-3c2d0dcec8f4","message":message,
+                        "name":"AI_APICallError","detail":format!("AI_APICallError: {message}"),
+                        "statusCode":500,"upstreamStatusCode":500,
+                        "upstreamMessage":"Credential placeholder could not be resolved",
+                        "apiErrorMessage":"Credential placeholder could not be resolved",
+                        "responseBodySnippet":body}}},
+                {"type":"session.waiting"}
+            ]}))
+        };
+        assert_eq!(
+            failed("credential_unavailable").as_deref(),
+            Some(
+                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped."
+            )
+        );
+        // Only the code itself: text around it is the agent's and reads as the fixed line.
+        for message in [
+            "credential_unavailable: token expired",
+            "Credential_Unavailable",
+        ] {
+            assert_eq!(
+                failed(message).as_deref(),
+                Some("Delivery execution failed."),
+                "{message}"
+            );
+        }
     }
     /// The harness's request when `session` reaches its token limit, as Adam mints it.
     fn limit_of(session: &str, kind: &str, used: u64) -> Value {

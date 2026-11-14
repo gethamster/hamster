@@ -15,7 +15,10 @@ metadata:
 # Network egress
 
 Sandboxes and build sandboxes have no general internet access. Each host they may
-reach is listed in oss-sre, and the lists ship with releases. A System change that
+reach is listed in oss-sre or in System's own sandbox policies, and the lists ship
+with releases: hosted tenants get System's thread and workspace policies through
+the `delivery-thread-policies` track record, and the policies in oss-sre
+`platform-apps` are only the floor for a track without one. A System change that
 starts calling a new host is incomplete until that host is admitted everywhere the
 call runs. Otherwise it works on your machine and fails in production. Typical
 failures:

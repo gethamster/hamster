@@ -107,24 +107,34 @@ impl App {
     }
 
     /// This app with the tenant's own owner images (its release track's delivery
-    /// thread images) in place of the operator images. Without them it is unchanged.
+    /// thread images) in place of the operator images, and its release's standard
+    /// owner policies accepted beside the operator's. Without them it is unchanged.
     pub(crate) fn for_tenant(&self, tenant: &str) -> Result<Self, ApiError> {
-        let images = self.store.owner_images(tenant).map_err(|_| {
+        let unavailable = |_| {
             ApiError(
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
                 "store_unavailable",
             )
-        })?;
-        let Some(images) = images else {
-            return Ok(self.clone());
         };
+        let images = self.store.owner_images(tenant).map_err(unavailable)?;
+        let policies = self.store.owner_policies(tenant).map_err(unavailable)?;
         let mut app = self.clone();
-        app.config = Arc::new(self.config.with_owner_images(&images).map_err(|_| {
-            ApiError(
-                axum::http::StatusCode::CONFLICT,
-                "owner_images_outside_operator_ceiling",
-            )
-        })?);
+        if let Some(images) = images {
+            app.config = Arc::new(app.config.with_owner_images(&images).map_err(|_| {
+                ApiError(
+                    axum::http::StatusCode::CONFLICT,
+                    "owner_images_outside_operator_ceiling",
+                )
+            })?);
+        }
+        if let Some(policies) = policies {
+            app.config = Arc::new(app.config.with_owner_policies(&policies).map_err(|_| {
+                ApiError(
+                    axum::http::StatusCode::CONFLICT,
+                    "owner_policies_outside_operator_templates",
+                )
+            })?);
+        }
         Ok(app)
     }
 }
@@ -157,6 +167,10 @@ pub fn router(app: App) -> Router {
         .route(
             "/v1/tenants/{tenant}/workspace/owner-images",
             put(owner_workloads::assign),
+        )
+        .route(
+            "/v1/tenants/{tenant}/workspace/owner-policies",
+            put(owner_workloads::assign_policies),
         )
         .route(
             "/v1/tenants/{tenant}/workspace/suspend",
