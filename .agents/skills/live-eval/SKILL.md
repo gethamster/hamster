@@ -1,28 +1,44 @@
 ---
 name: live-eval
 description: >-
-  Use to validate a change live before merging: bring up or reuse a `cargo dev`
-  stack and drive it through the real System MCP (OAuth, Discovery and Delivery
-  agents included) with one-off calls or scratch scenario scripts, without
-  committing tests. "Live validation" means this, not database tests.
+  Validate the affected real user journey on the requested running target.
+  For tenant iteration, smoke-test the deployed revision through normal
+  authentication while watching correlated traces. Use cargo dev for a
+  requested local-stack target.
 metadata:
   audience: "contributors"
 ---
 
 # Live eval
 
-Validate a change the way a person's agent host would use it: against a running
-`cargo dev` stack, through `<origin>/mcp`, with a real OAuth grant, real Discovery and
-Delivery agents and real models. Database-backed `postgres_*` tests, even when they call
-the MCP handler, are not live validation; they skip the transport, the host's tool
-listing, the agents and the models.
+Validate the requested target through its real user-facing interface and normal
+authentication. For tenant iteration, use the deployed tenant on the intended
+revision. Exercise the affected journey and watch its correlated traces and
+errors while the smoke runs. Use the existing System MCP at `<origin>/mcp` when
+the change affects that interface, including real agents and models when the
+journey requires them.
+
+## Deployed tenant smoke
+
+Confirm the tenant's installed revision and runtime selection. Reuse its normal
+authenticated session and existing smoke or eval tools. Record the start time,
+operation or trace IDs, result, and completion time. Use `read signals` to select
+the project's telemetry scope, then inspect `signals/traces` and `signals/errors`
+for the smoke window. Read `signals/traces/<traceId>` for a correlated trace.
+Report a missing trace source explicitly and repair failures in the affected
+operation before rerunning its smoke.
+
+Complete tenant iteration when the intended revision serves the tenant and the
+affected journey passes with its trace evidence. Report commit creation,
+acceptance on `main`, build, deployment readiness, and smoke completion times.
+The local-stack commands below apply when a local stack is the requested target.
 
 Scenarios are throwaway by default: write them in the session scratchpad, run them, and
 report what was observed. Committed tests stay the repository's choice
 ([verified-delivery](../verified-delivery/SKILL.md)); this skill exists so checking a
 change does not require writing one.
 
-## 1. Get a stack on the intended revision
+## 1. Get a local stack on the intended revision
 
 `cargo dev` runs the whole stack; see `apps/cli/README.md`. Slots let stacks run side by
 side (`SUPABUILD_DEV_SLOT=N`, ports shifted by `N×1000`, web on `28765 + N×1000`).

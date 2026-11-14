@@ -36,6 +36,10 @@ execute. It does not grant approval, release, Git merge, access management,
 organization management or delegation. Removing the identity grant removes its
 projected permissions; downgrading it retains only the new role's permissions.
 Local suspensions and independently authored grants and denies remain authoritative.
+A member missing `approve` or `git_merge` on a project can also ask for it in a
+teammate message: `teammates?grantors=<action>` names who can grant it, and the
+grantor's assistant offers only the role System resolves for that project, saving
+the grant after the grantor confirms. Settings > Access remains the other route.
 
 Internal access tokens use Ed25519 signatures, explicit issuer and audience,
 `iat`, `exp` and `jti`, and a maximum lifetime of five minutes. Receivers verify
@@ -198,7 +202,7 @@ owner's. A failed thread with none is left running for `team.retry`, with no ski
 retire or hold.
 Studio serves no preview traffic.
 Delivery has no walkthrough step: it takes no screenshots of its own, and Studio
-does not permit `team.screenshot` to a delivery agent, so an agent of an earlier
+no longer has a `team.screenshot` operation, so an agent of an earlier
 release loses its `thread_screenshot` and `walkthrough_base` tools. When the
 request asks for screenshots, the coding session captures them and lists them in
 its report, and `delivery_run` sends each with `team.delivery_screenshot`, which

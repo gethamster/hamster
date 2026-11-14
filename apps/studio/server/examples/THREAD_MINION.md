@@ -334,8 +334,9 @@ again before a continuation is sent, the unsent one is withdrawn
 (`failure_code='superseded'`). The new one reports every recovery since the last
 continuation that was sent or is being sent, across every notice superseded
 since: a file loss or restore is never dropped, and the capture window is the
-worst of them. The thread's progress line and `team.get`'s `recovery` (its window,
-checkpoint, `replaces` and `filesLost`) report the same fold. A
+worst of them. `team.get`'s `recovery` (its window, checkpoint, `replaces` and
+`filesLost`) reports the same fold, and so does the thread's progress line unless
+the work has failed. A
 replacement locks the thread's `team_work` row before the supersede, as
 `team.retry` does before it touches a delivery, so the only lock the supersede
 skips is a dispatch's.

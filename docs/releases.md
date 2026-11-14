@@ -31,6 +31,36 @@ any manually created matching resources into OpenTofu state before applying
 the system module. These identities publish the Releases service's own image;
 System component releases use Foundry.
 
+## Tenant iteration
+
+Commit the smallest complete change to canonical `main` through the existing
+accepted-main operation. Foundry builds the changed source and inputs once.
+Use the successful build's retained artifacts and its published candidate
+selection for the intended tenant. Keep this delivery on the requested tenant.
+Broader release-track promotion follows its own requested destination.
+
+Select the exact published candidate through the tenant-manager's existing
+runtime API. Read `GET /v1/tenants/{tenant_id}/runtime`, then call
+`PUT /v1/tenants/{tenant_id}/runtime` with the observed `desired.generation` as
+`expected_generation`, the selected `track`, and its `candidate_digest`.
+Use the existing authorized tenant-manager identity. This explicit runtime
+selection requests deployment to that tenant after artifact publication.
+
+Read the same runtime resource until `observed.applied_generation` matches the
+requested generation, `observed.manifest_digest` matches the selected candidate,
+and `observed.status` is `ready`. Confirm the intended component revisions, then
+exercise the affected user journey through normal tenant authentication. Watch
+its correlated traces and errors during the smoke. Through the System MCP,
+`read signals` lists the project's telemetry scopes, `signals/traces` selects
+the smoke's time window, and `signals/traces/<traceId>` returns its spans.
+Use the existing smoke tools for the affected journey and retain its operation
+or trace IDs. Repair an observed failure and rerun the affected smoke.
+
+Record commit creation, acceptance on `main`, build start and finish, deployment
+readiness, and smoke completion. Report commit-to-working-tenant time through
+the passing smoke, with the tenant, revision, candidate digest, and stage delays.
+Guidance-only changes publish with their accepted source update.
+
 ## System component releases
 
 Enroll public service projects in Foundry's Releases controller. On each
