@@ -680,6 +680,28 @@ pub(crate) async fn thread_changes(
     Ok(visible)
 }
 
+/// The addresses of the pull requests on the thread's own delivery branch, for a member who
+/// reads the thread but doesn't administer the organization: the address alone, which the
+/// thread's progress already shows its readers when its agent writes it down. Reviewing the
+/// pull request still needs `manage_org`, whose `thread_changes` carries its address.
+pub(crate) async fn thread_pull_requests(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+) -> AppResult<Vec<String>> {
+    let member = crate::member_state(state).await?;
+    let organization = member
+        .authz
+        .permissions(actor, org, org, &["manage_org"])
+        .await?;
+    if organization.allows("manage_org") {
+        return Ok(Vec::new());
+    }
+    github::thread_pull_requests(&member, org, project, thread).await
+}
+
 #[cfg(test)]
 pub(crate) async fn thread_change(
     state: &AppState,

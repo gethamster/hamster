@@ -110,6 +110,74 @@ async fn list_pull_requests(
     })
 }
 
+/// The ids of the project's GitHub repositories `thread` checked out.
+async fn checkout_ids(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+) -> AppResult<Vec<String>> {
+    Ok(sqlx::query_scalar("SELECT source->>'repositoryId' FROM thread_source_bindings b JOIN resources t ON t.id=b.thread_id AND t.project_id=b.project_id CROSS JOIN LATERAL jsonb_array_elements(b.repositories) source WHERE t.id=$1 AND t.org_id=$2 AND t.project_id=$3 AND t.kind='thread' AND source->>'provider'='github'")
+        .bind(thread).bind(org).bind(project).fetch_all(&state.pool).await?)
+}
+
+/// The addresses of the pull requests on `thread`'s own delivery branch in the repositories it
+/// checked out, read as the GitHub App. Only the address: no title, files, checks or approval.
+pub(super) async fn thread_pull_requests(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+) -> AppResult<Vec<String>> {
+    let checkouts = checkout_ids(state, org, project, thread).await?;
+    let repositories: Vec<_> = repositories(state, org, project)
+        .await?
+        .into_iter()
+        .filter(|repository| checkouts.contains(&repository.binder.repository_id.to_string()))
+        .collect();
+    if repositories.is_empty() {
+        return Ok(Vec::new());
+    }
+    let app = GitHubApp::configured().await?;
+    let app = &*app;
+    let results = stream::iter(repositories)
+        .map(|repository| async move {
+            let token = app.review_token(&repository.binder.grant()?, false).await?;
+            thread_repository_pull_requests(app, &repository, &token, thread).await
+        })
+        .buffered(4)
+        .collect::<Vec<_>>()
+        .await;
+    // As `thread_changes`: a repository that couldn't be read fails the read only when no
+    // other repository named a pull request.
+    let mut addresses = Vec::new();
+    let mut failure = None;
+    for result in results {
+        match result {
+            Ok(found) => addresses.extend(found),
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    match failure {
+        Some(error) if addresses.is_empty() => Err(error),
+        _ => Ok(addresses),
+    }
+}
+
+async fn thread_repository_pull_requests(
+    app: &GitHubApp,
+    repository: &Repository,
+    token: &str,
+    thread: Uuid,
+) -> AppResult<Vec<String>> {
+    let rows = list_pull_requests(app, repository, token).await?;
+    Ok(thread_rows(&rows, repository, thread)
+        .filter_map(address)
+        .collect())
+}
+
 pub(super) async fn thread_changes(
     state: &AppState,
     org: Uuid,
@@ -117,8 +185,7 @@ pub(super) async fn thread_changes(
     thread: Uuid,
     links: &[String],
 ) -> AppResult<Vec<AppResult<Change>>> {
-    let checkouts: Vec<String> = sqlx::query_scalar("SELECT source->>'repositoryId' FROM thread_source_bindings b JOIN resources t ON t.id=b.thread_id AND t.project_id=b.project_id CROSS JOIN LATERAL jsonb_array_elements(b.repositories) source WHERE t.id=$1 AND t.org_id=$2 AND t.project_id=$3 AND t.kind='thread' AND source->>'provider'='github'")
-        .bind(thread).bind(org).bind(project_id).fetch_all(&state.pool).await?;
+    let checkouts = checkout_ids(state, org, project_id, thread).await?;
     let linked: Vec<_> = links
         .iter()
         .filter_map(|url| crate::github::pull_request_number(url))
@@ -166,11 +233,7 @@ async fn thread_repository_changes(
     if checked_out {
         match list_pull_requests(&app, repository, &token).await {
             Ok(rows) => numbers.extend(
-                rows.iter()
-                    .filter(|row| {
-                        valid_pr(row, repository) && is_thread_pr(row, repository, thread)
-                    })
-                    .filter_map(|row| row["number"].as_u64()),
+                thread_rows(&rows, repository, thread).filter_map(|row| row["number"].as_u64()),
             ),
             Err(error) => changes.push(Err(error)),
         }
@@ -189,6 +252,24 @@ async fn thread_repository_changes(
         changes.push(result);
     }
     Ok(changes)
+}
+
+/// The pull requests in `rows` on `thread`'s own delivery branch of `repository`.
+fn thread_rows<'a>(
+    rows: &'a [Value],
+    repository: &'a Repository,
+    thread: Uuid,
+) -> impl Iterator<Item = &'a Value> {
+    rows.iter()
+        .filter(move |row| valid_pr(row, repository) && is_thread_pr(row, repository, thread))
+}
+
+/// A pull request's address on GitHub.
+fn address(row: &Value) -> Option<String> {
+    row["html_url"]
+        .as_str()
+        .filter(|url| url.starts_with("https://"))
+        .map(str::to_owned)
 }
 
 fn is_thread_pr(row: &Value, repository: &Repository, thread: Uuid) -> bool {
@@ -245,10 +326,7 @@ fn project(row: &Value, repository: &Repository, write: bool) -> Change {
         head_sha: row["head"]["sha"].as_str().unwrap_or_default().into(),
         base_sha: row["base"]["sha"].as_str().map(str::to_owned),
         thread_id: None,
-        url: row["html_url"]
-            .as_str()
-            .filter(|url| url.starts_with("https://"))
-            .map(str::to_owned),
+        url: address(row),
         author: row["user"]["login"].as_str().map(str::to_owned),
         state: state.into(),
         merge_sha: if merged {
