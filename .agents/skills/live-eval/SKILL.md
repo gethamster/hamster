@@ -94,10 +94,9 @@ it finish rather than replaying it.
 
 ## Onboarding, end to end
 
-`onboarding/onboarding_eval.py` runs the public prompt ("Set up Hamster OSS for me. Fetch
-…/SKILL.md and follow it.") with Claude Code as the agent, and grades the chat. The playbook
-is the real `oss-website/static/SKILL.md` with only its hosts pointed at the local stack. The
-account server is `dashboard-dev`; its tenant manager reports the instance ready at this slot.
+`onboarding/onboarding_eval.py` runs the public prompt ("Set up Hamster OSS for me: connect
+<account MCP URL> and start onboarding.") with Claude Code as the agent, and grades the chat.
+The account server is `dashboard-dev`; its tenant manager reports the instance ready at this slot.
 `onboarding/mcp_shim.py` plays the client's connector UI: sign-in approval, and adding the
 instance server followed by a restart. A script plays the person. It approves sign-ins and
 the card page over HTTP. It asks you at the terminal only for the GitHub App install, GitHub
@@ -132,8 +131,8 @@ Graders check the tool trace and an independent `read source`. They cover these 
 - the run ends with `ready: true`.
 
 `--judge` adds an LLM grade of the messages. The run directory under the slot's state
-directory keeps `transcript.jsonl`, `report.json` and the localized `SKILL.md`. Run it after
-changing SKILL.md, the account MCP or the instance setup paths.
+directory keeps `transcript.jsonl` and `report.json`. Run it after changing the account MCP or
+the instance setup paths.
 
 This eval does not cover real tenant provisioning, DNS and TLS, Stripe's hosted page, or a
 hosted client's own UI. The release canary covers those.

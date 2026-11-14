@@ -232,7 +232,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
             let authorization=event;
             while(authorization?.type==="subagent.event")authorization=authorization.data?.event;
             if(authorization?.type==="authorization.required"||authorization?.type==="authorization.completed")refreshConnections();
-            if(event.error)setTurnError(typeof event.error==="string"?event.error:STOPPED_TURN);
+            // The harness writes this line, so its text is never shown: only the fixed line.
+            if(event.error)setTurnError(STOPPED_TURN);
           },controller.signal,()=>{
             if(!isCurrent())return;
             if(!opened){opened=true;ownResponse.current=observeChiefResponse([],ownResponse.current,sessionId);}

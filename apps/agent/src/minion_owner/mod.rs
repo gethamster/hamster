@@ -701,6 +701,13 @@ impl Owner {
                             || self.deletions.contains_key(key)
                             || (env["kind"] == "workspace"
                                 && self.workspace_steps.contains_key(key));
+                        // Studio reports the time of the person's last retry or message
+                        // while the environment is lost; an older Studio reports none.
+                        self.backoff.observe(
+                            &subject,
+                            env["resumeRequestedAt"].as_str().unwrap_or_default(),
+                        );
+                        self.backoff.resume_if_changed(&subject, &state);
                         if !pending
                             && (self.backoff.parked(&subject, &state)
                                 || !self.backoff.ready(&subject, Instant::now()))
@@ -793,20 +800,28 @@ impl Owner {
                 None
             }
             Err(error) => {
-                let permanent = backoff::permanent(&error);
+                let mut permanent = backoff::permanent(&error);
                 let retry = if permanent {
                     self.backoff.park(subject, &format!("{phase}:{generation}"));
                     Duration::ZERO
                 } else if let Some(delay) = backoff::waiting(&error) {
                     self.backoff.wait(subject, Instant::now(), delay)
                 } else {
-                    self.backoff.failed(subject, Instant::now())
+                    let delay = self.backoff.failed(subject, Instant::now());
+                    // Too many failures in a row: stop until the desired state changes.
+                    if self.backoff.exhausted(subject) {
+                        self.backoff.park(subject, &format!("{phase}:{generation}"));
+                        permanent = true;
+                        Duration::ZERO
+                    } else {
+                        delay
+                    }
                 };
                 // The desired state is unchanged; the next attempt retries.
                 self.store.record(json!({"event": "failed",
                     "want": want, "phase": phase, "subject": subject,
                     "retryAfterMs": retry.as_millis() as u64,
-                    "permanent": permanent,
+                    "permanent": permanent, "parked": permanent,
                     "error": format!("{error:#}").chars().take(300).collect::<String>()}));
                 let retry_at = (!permanent).then(|| {
                     (chrono::Utc::now()
@@ -941,17 +956,23 @@ impl Owner {
         let refused = self.refused.get(key).cloned().unwrap_or_default();
         let probe = tokio::spawn(async move {
             tokio::time::sleep(delay).await;
-            boot::healthy(&http, port, boot::READY_WITHIN)
-                .await
-                .map_err(|error| {
-                    if refused.get() {
-                        error.context(crate::openshell::rpc::CallerRefused)
-                    } else {
-                        error.context(tonic::Status::deadline_exceeded(
-                            "agent readiness wait elapsed",
-                        ))
-                    }
-                })?;
+            // An agent that stopped never serves: end the wait with its cause (13 Nov
+            // 2026: an agent that exited 16 s into its start was waited on for 148 s).
+            let answered = tokio::select! {
+                answered = boot::healthy(&http, port, boot::READY_WITHIN) => answered,
+                report = publication.stopped() => {
+                    return Err(boot::AgentStopped::from_report(&report).into());
+                }
+            };
+            answered.map_err(|error| {
+                if refused.get() {
+                    error.context(crate::openshell::rpc::CallerRefused)
+                } else {
+                    error.context(tonic::Status::deadline_exceeded(
+                        "agent readiness wait elapsed",
+                    ))
+                }
+            })?;
             Ok(publication.run().await)
         });
         self.booting.insert(
@@ -989,8 +1010,11 @@ impl Owner {
                     // A refused boot never arms a wait, so it never reaches this count.
                     match self.store.get(&key).cloned() {
                         Ok(record) => {
-                            let reason = "the agent did not answer within the readiness wait";
-                            self.lose(&key, &record, ready.generation(), reason, Loss::Counted)
+                            let reason = error.downcast_ref::<boot::AgentStopped>().map_or_else(
+                                || "the agent did not answer within the readiness wait".to_owned(),
+                                ToString::to_string,
+                            );
+                            self.lose(&key, &record, ready.generation(), &reason, Loss::Counted)
                                 .await;
                         }
                         Err(missing) => self.store.record(json!({"event": "loss_unrecorded",
@@ -2032,7 +2056,7 @@ impl Owner {
                 Presence::Unschedulable => {
                     return Err(crate::openshell::rpc::status_error(
                         "OpenShell workspace placement returned",
-                        &tonic::Status::resource_exhausted("sandbox has no schedulable capacity"),
+                        &tonic::Status::resource_exhausted(backoff::NO_CAPACITY),
                     ));
                 }
                 Presence::Deleting => {
@@ -2048,6 +2072,18 @@ impl Owner {
                 Presence::Missing(_) => allow_wake = false,
                 _ => {}
             }
+        }
+        // A sandbox this owner created and never booted (its record has no
+        // generation) still waits for its first boot, for example after it waited
+        // for a node. Boot it as it is: a reboot would spend a stop and a start,
+        // more than a minute, on a sandbox that has run nothing.
+        if running
+            && !behind
+            && let Some(record) = prior.as_ref().filter(|r| r.generation.is_none())
+            && let Some(sandbox) = record.sandbox_id.clone()
+        {
+            let project = text(work, "projectId")?.to_owned();
+            return self.boot_workspace(&project, &sandbox, generation).await;
         }
         if allow_wake
             && behind
@@ -2349,9 +2385,7 @@ impl Owner {
                         })?;
                         return Err(crate::openshell::rpc::status_error(
                             "OpenShell workspace placement returned",
-                            &tonic::Status::resource_exhausted(
-                                "sandbox has no schedulable capacity",
-                            ),
+                            &tonic::Status::resource_exhausted(backoff::NO_CAPACITY),
                         ));
                     }
                     self.placement
@@ -2662,6 +2696,8 @@ impl Owner {
                 {
                     self.starting_since.remove(key);
                     self.counted_losses.remove(key);
+                    self.backoff
+                        .recovered(key.strip_prefix("workspace:").unwrap_or(key));
                     return true;
                 }
                 // A probe the gateway or Access declined learned nothing: keep the window.
@@ -2778,6 +2814,28 @@ impl Owner {
         }
         self.unforward(key).await;
         self.exec_failing_since.remove(key);
+        // Each counted loss delays the next boot, and too many with no healthy
+        // answer between them stop it: a boot that is reported lost minutes later
+        // otherwise restarts at once, for as long as the cause lasts.
+        let subject = key.strip_prefix("workspace:").unwrap_or(key);
+        let mut reason = reason.to_owned();
+        let mut parked = false;
+        if loss == Loss::Counted {
+            let (streak, delay) = self.backoff.lost(subject, Instant::now());
+            if streak >= backoff::MAX_LOSSES {
+                self.backoff
+                    .park_after_loss(subject, &format!("{}:{generation}", json!("lost")));
+                parked = true;
+                // Studio parses this fixed prefix; `loss_reason` cuts only the cause.
+                reason =
+                    format!("restarts stopped after {streak} failed tries; last cause: {reason}");
+            }
+            self.store
+                .record(json!({"event": "loss_backoff", "subject": key,
+                "generation": generation, "losses": streak, "parked": parked,
+                "retryAfterMs": delay.as_millis() as u64}));
+        }
+        let reason = &loss_reason(&reason);
         let (event, body) = match key.strip_prefix("workspace:") {
             Some(project) => (
                 "workspace_lost",
@@ -2791,6 +2849,17 @@ impl Owner {
             ),
         };
         let outcome = match self.api(body).await {
+            Ok(_) if parked && key.starts_with("workspace:") => {
+                // One clear answer for the person's next start request.
+                self.queue_workspace_start_failure(
+                    subject,
+                    &json!("lost"),
+                    &json!(generation),
+                    "startup_failed",
+                    None,
+                );
+                event
+            }
             Ok(_) => event,
             Err(error) if format!("{error:#}").contains("409") => "loss_refused",
             Err(_) => "loss_report_pending",
@@ -2971,4 +3040,25 @@ mod thread_provider_tests {
             ["vertex-local", "openrouter-0123456789ab"]
         );
     }
+}
+
+/// Studio records at most this many bytes of a loss reason, and refuses a longer one
+/// (`team_work.rs` `text(input, "reason", 200)`). A refused report leaves the loss
+/// unrecorded, and the next report fails the same way.
+const LOSS_REASON_BYTES: usize = 200;
+
+/// A loss reason Studio accepts: the cause it names first, its tail cut at a character
+/// boundary and ended with "…" to fit LOSS_REASON_BYTES. NUL, which Studio refuses, is
+/// replaced.
+fn loss_reason(reason: &str) -> String {
+    let reason = reason.replace('\0', " ");
+    if reason.len() <= LOSS_REASON_BYTES {
+        return reason;
+    }
+    const MORE: &str = "…";
+    let mut end = LOSS_REASON_BYTES - MORE.len();
+    while !reason.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{MORE}", &reason[..end])
 }

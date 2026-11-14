@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
-import { toastWith } from './toasts.mjs';
+import { noToast, toastWith } from './toasts.mjs';
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
@@ -47,8 +47,17 @@ await page.route('**/api/v1/agent-connections/agent-1/webhook', route => route.r
   : route.request().method() === 'DELETE' ? reply(route, { error: 'Fixture webhook remove failure' }, 409) : reply(route, webhookRead.body, webhookRead.status));
 
 let outbound = { status: 200, body: { requests: [{ id: 'out-1', label: 'Example service', credentialOwnerId: 'owner', state: 'verified', verified: true, challengeUrl: '/api/v1/outbound-connections/out-1/challenge' }] } };
-await page.route('**/api/v1/conversations/conversation-1/outbound-connections', route => reply(route, outbound.body, outbound.status));
-await page.route('**/api/v1/outbound-connections/out-1/challenge', route => reply(route, { error: 'Fixture revoke refused' }, 409));
+// `outboundGate`/`challengeGate`: while set, the matching request waits for it, so a test can hold it.
+let outboundGate = null, challengeGate = null;
+await page.route('**/api/v1/conversations/conversation-1/outbound-connections', async route => { if (outboundGate) await outboundGate.promise; return reply(route, outbound.body, outbound.status); });
+let challenge = { status: 409, body: { error: 'Fixture revoke refused' } };
+const challenges = [];
+await page.route('**/api/v1/outbound-connections/out-1/challenge', async route => {
+  challenges.push(route.request().postDataJSON());
+  if (challengeGate) await challengeGate.promise;
+  return reply(route, challenge.body, challenge.status);
+});
+const gate = () => { let open; const promise = new Promise(resolve => { open = resolve; }); return { promise, open }; };
 
 try {
   // A first load that fails shows its reason in place of the list, with Try again.
@@ -71,7 +80,7 @@ try {
   await reloadWarning.waitFor();
   assert.equal(await reloadWarning.getAttribute('data-type'), 'warning', 'A failed reload after a revoke warns; it is not an error.');
   assert.equal(await row.count(), 0, 'The revoked row leaves the list although the reload failed.');
-  assert.equal(await toastWith(page, 'Fixture list reload failure').count() + await toastWith(page, 'Couldn\'t revoke').count(), 0, 'Only the one warning: no reload error, no revoke failure.');
+  assert.equal(await toastWith(page, 'Fixture list reload failure').filter({ hasNotText: 'Changes saved' }).count() + await toastWith(page, 'Couldn\'t revoke').count(), 0, 'Only the one warning: no reload error, no revoke failure.');
   list = { status: 200, body: listed };
   await poll();
   await row.waitFor();
@@ -172,11 +181,45 @@ try {
   const requests = page.getByRole('list', { name: 'Connection requests', exact: true });
   const service = requests.getByText('Example service', { exact: true });
   await service.waitFor();
+  // A revoke whose outcome is not known closes the confirmation and says so in its row, never in a toast. A read of the
+  // requests sent while the revoke was in flight, answered after its outcome, leaves the line.
+  challenge = { status: 503, body: { error: 'The revoke may have gone through. Reload before revoking again.' } };
+  challengeGate = gate();
+  await requests.getByRole('button', { name: 'Revoke', exact: true }).click();
+  const revokeSent = page.waitForRequest(request => request.url().endsWith('/api/v1/outbound-connections/out-1/challenge'));
+  await page.getByRole('region', { name: 'Revoke Example service', exact: true }).getByRole('button', { name: 'Revoke', exact: true }).click();
+  await revokeSent;
+  outboundGate = gate();
+  const earlyRead = page.waitForRequest(request => request.url().endsWith('/api/v1/conversations/conversation-1/outbound-connections'));
+  await page.getByRole('button', { name: 'Reload fixture', exact: true }).click();
+  await earlyRead;
+  const revokeUncertain = requests.getByRole('listitem').filter({ hasText: 'Example service' }).locator('.uncertain-line[role="alert"]').filter({ hasText: challenge.body.error });
+  challengeGate.open(); challengeGate = null;
+  await revokeUncertain.waitFor();
+  const earlyAnswer = responded('/api/v1/conversations/conversation-1/outbound-connections', 200);
+  outboundGate.open(); outboundGate = null;
+  await earlyAnswer;
+  await settle();
+  assert.equal(await revokeUncertain.count(), 1, 'A read sent before the revoke’s outcome leaves its line.');
+  assert.equal(await page.getByRole('region', { name: 'Revoke Example service', exact: true }).count(), 0, 'A revoke whose outcome is not known closes its confirmation.');
+  await noToast(page, 'A revoke whose outcome is not known shows inline, not in a toast');
+  challenge = { status: 409, body: { error: 'Fixture revoke refused' } };
   await requests.getByRole('button', { name: 'Revoke', exact: true }).click();
   await page.getByRole('region', { name: 'Revoke Example service', exact: true }).getByRole('button', { name: 'Revoke', exact: true }).click();
   await toastWith(page, 'Fixture revoke refused').waitFor();
+  assert.equal(await revokeUncertain.count(), 0, 'The next revoke clears the line about the last one.');
+  assert.equal(challenges.length, 2, 'The revoke was tried again');
+  assert.equal(challenges[1].operationId, challenges[0].operationId, 'A revoke tried again after an unknown outcome keeps its operation id.');
   assert.equal(await alertWith('Fixture revoke refused').count(), 0, 'A failed revoke leaves no inline alert.');
   await page.getByRole('region', { name: 'Revoke Example service', exact: true }).getByRole('button', { name: 'Cancel', exact: true }).click();
+  // The next read sent after an unknown outcome clears its line.
+  challenge = { status: 503, body: { error: 'The revoke may have gone through. Reload before revoking again.' } };
+  await requests.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await page.getByRole('region', { name: 'Revoke Example service', exact: true }).getByRole('button', { name: 'Revoke', exact: true }).click();
+  await revokeUncertain.waitFor();
+  assert.equal(challenges[2].operationId, challenges[0].operationId, 'Every retry of the same revoke keeps its operation id.');
+  await page.getByRole('button', { name: 'Reload fixture', exact: true }).click();
+  await revokeUncertain.waitFor({ state: 'detached' });
 
   outbound = { status: 500, body: { error: 'Fixture reload failure' } };
   const reloaded = responded('/api/v1/conversations/conversation-1/outbound-connections', 500);

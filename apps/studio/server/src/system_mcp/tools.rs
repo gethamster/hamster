@@ -775,7 +775,7 @@ const KEY_RECOVERY: &str = "Add ?key= with a stable ID you make up for this one 
 pub(super) const KNOWLEDGE_EDIT_RECOVERY: &str = "The person cannot change this project's knowledge. In an active project an Editor or a Content steward can; nobody can change an archived project's knowledge. Asking Chief does not help: Chief changes knowledge as the person. Tell the person; nothing changed.";
 
 /// A capture refused before Chief, as the card and the model see it: the person cannot edit
-/// this project's knowledge, so no proposal could be published.
+/// this project's knowledge, so Chief could save nothing.
 pub(super) fn knowledge_edit_refused() -> Value {
     result(
         error(
@@ -954,14 +954,12 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("unavailable" | "internal", Retry::Read) => {
             "Nothing changed. Retry this read shortly.".into()
         }
-        // Chief's workspace has never started (`team_work::workspace::REQUESTED`), so the ask
-        // did not reach it; repeating the call now cannot help.
         ("unavailable", Retry::Key)
             if route.operation == "chief.start"
                 && message == crate::team_work::workspace::REQUESTED =>
         {
             format!(
-                "The ask did not reach Chief's workspace, which has not started yet. Tell the person, and do not repeat the call now. Later, call {label} again with the same key and body: it is delivered at most once."
+                "The ask has not reached Chief's workspace yet. Call {label} again with the same key and body: it is delivered at most once."
             )
         }
         ("unavailable" | "internal", Retry::Key) if route.operation == "chief.start" => format!(
@@ -1094,6 +1092,12 @@ pub fn thread_next_step(status: &Value) -> String {
             None => format!("Needs attention: {review}"),
         })
     };
+    // A change that couldn't be read is unknown, never none.
+    let unread = if status[crate::team_work::CHANGE_UNAVAILABLE] == true {
+        " Its change and pull request couldn't be read just now; read the thread again for them."
+    } else {
+        ""
+    };
     // The path call that takes the change's next step, when the status names the change.
     // Approving a pull request also names the base it was reviewed against.
     let act = |step: &str| {
@@ -1134,13 +1138,16 @@ pub fn thread_next_step(status: &Value) -> String {
         Some("available") if delivered => with_links(format!(
             "Delivered. The change waits for someone with write access to Git to submit it: {review}"
         )),
-        _ if delivered => format!("{} Supabuild: {studio}", with_links("Delivered.".into())),
+        _ if delivered => format!(
+            "{}{unread} Supabuild: {studio}",
+            with_links("Delivered.".into())
+        ),
         _ => {
             let attention = &status["attention"];
             let label = link(&attention["state"]).unwrap_or("Working");
             match link(&attention["stage"]) {
-                Some(stage) => format!("{label}: {stage}. Supabuild: {studio}"),
-                None => format!("{label}. Supabuild: {studio}"),
+                Some(stage) => format!("{label}: {stage}.{unread} Supabuild: {studio}"),
+                None => format!("{label}.{unread} Supabuild: {studio}"),
             }
         }
     }

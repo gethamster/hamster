@@ -90,7 +90,7 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
         <Actions actions={[studioAction(card.studioUrl)]} />
       </>;
       return <>
-        <Heading title="Chief is drafting the proposal" pill={card.createdAt && elapsed(card.createdAt, now)} />
+        <Heading title="Chief is working on it" pill={card.createdAt && elapsed(card.createdAt, now)} />
         {card.activity && <p className="mcp-apps-muted" dir="auto">{card.activity}</p>}
       </>;
     case "input_required":

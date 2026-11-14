@@ -331,13 +331,31 @@ pub(crate) async fn add_source_changes(
             Vec::new()
         }
     };
-    let mut changes = changes;
-    match submitters(state, thread).await {
-        Ok(submissions) => attribute(&mut changes, &submissions),
-        Err(error) => {
-            tracing::warn!(%thread, %error, "Thread Source change attribution could not be read");
-        }
+    let submissions = submitters(state, thread).await.unwrap_or_else(|error| {
+        tracing::warn!(%thread, %error, "Thread Source change attribution could not be read");
+        Vec::new()
+    });
+    show_changes(status, changes, &submissions);
+}
+
+/// Puts the thread's `changes` on its `status`, each named by who submitted and approved it.
+/// The thread's `pullRequest` is the one pull request GitHub just returned on the thread's own
+/// delivery branch (`delivery_branch`), whether or not a summary links it: the card's Open
+/// pull request and the "Pull request:" in its words open the change the status shows, never
+/// another pull request a summary links. Without one, the summary's link stays.
+fn show_changes(
+    status: &mut Value,
+    changes: Vec<crate::source::ThreadChange>,
+    submissions: &[Submitter],
+) {
+    let mut pull_requests = changes
+        .iter()
+        .filter_map(|change| change.pull_request.as_deref());
+    if let (Some(url), None) = (pull_requests.next(), pull_requests.next()) {
+        status["pullRequest"] = json!(url);
     }
+    let mut changes: Vec<Value> = changes.into_iter().map(|change| change.summary).collect();
+    attribute(&mut changes, submissions);
     status["sourceChange"] = if changes.len() == 1 {
         changes[0].clone()
     } else {
@@ -584,10 +602,13 @@ pub(crate) async fn external(
             }
             sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id) VALUES($1,$2,$3,$4,$5)")
                 .bind(thread).bind(grant.actor_id).bind(op).bind(delivery).bind(grant.id).execute(&mut *tx).await?;
-            sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1")
+            // The block's reason no longer holds once its delivery is queued again: the work
+            // reads as freshly queued, with no progress, until it reports some or blocks again.
+            sqlx::query("UPDATE team_work SET state='queued',progress=CASE WHEN state='blocked' THEN '' ELSE progress END,updated_at=now() WHERE thread_id=$1")
                 .bind(thread)
                 .execute(&mut *tx)
                 .await?;
+            minion::request_resume(&mut tx, thread).await?;
         }
     } else if operation == "team.answer" {
         let question = id(args, "questionId")?;
@@ -897,6 +918,7 @@ async fn wake_for_follow_up(
             recovery: recovery.into(),
         }));
     }
+    minion::request_resume(tx, thread).await?;
     Ok(None)
 }
 
@@ -1871,10 +1893,10 @@ pub(crate) const CONNECTION_ENDED: &str = "The connection that started this thre
 /// stays, but nothing it started runs until the account is active again.
 pub(crate) const OWNER_INACTIVE: &str = "The member who started this thread has an inactive account, so the thread cannot continue. Ask your instance operator to reactivate it.";
 /// Refusal for a thread whose starting member lost access it needs (membership, read, execute
-/// or their connection's coverage of the project). It is reached only for work that could
-/// otherwise proceed: once access is restored, work that was not blocked continues, and
-/// blocked or failed work waits for a member's `team.retry` (`record_owner_lapse`).
-pub(crate) const OWNER_ACCESS_LAPSED: &str = "The member who started this thread no longer has the access it needs, so the thread cannot continue. Once their access is restored, the thread continues, or a member who can run it retries it if it is blocked or failed.";
+/// or their connection's coverage of the project). Nothing the refused call sent is kept, and
+/// work blocked for it waits for a member's `team.retry` (`record_owner_lapse`), so it says
+/// only that the call can be made again once access is back.
+pub(crate) const OWNER_ACCESS_LAPSED: &str = "The member who started this thread no longer has the access it needs, so the thread cannot continue. Try again once their access is restored.";
 /// The owner check failed although the owner's connection, account and access all hold when
 /// read again: the identity provider refused the role check (temporary until it answers
 /// again, or persistent for an installation fault such as a rejected service credential or
@@ -2290,18 +2312,19 @@ fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
 
 /// Keep the latest execution failure distinct from older agent progress or
 /// environment recovery notices. A later turn boundary makes an old error stale.
+/// The agent writes the event, and its `message` may be a provider's upstream text, so only
+/// Studio's own sentence for the failure is shown (`ModelRefusal::failed_turn_sentence`), and
+/// any other failure reads as a fixed line.
 fn observed_failure(history: &Value) -> Option<String> {
     for event in history["events"].as_array()?.iter().rev() {
         match event["type"].as_str() {
             Some("session.failed" | "turn.failed") => {
-                let message = event["data"]["message"].as_str()?.trim();
-                if message.is_empty() {
-                    return None;
-                }
-                return Some(format!(
-                    "Delivery execution failed: {}",
-                    message.chars().take(2000).collect::<String>()
-                ));
+                return Some(
+                    match crate::error::ModelRefusal::failed_turn_sentence(&event["data"]) {
+                        Some(sentence) => format!("Delivery execution failed: {sentence}"),
+                        None => "Delivery execution failed.".into(),
+                    },
+                );
             }
             Some("turn.started" | "turn.completed" | "session.completed") => return None,
             _ => {}
@@ -2346,6 +2369,41 @@ mod tests {
         assert_eq!(changes[0]["approvedAt"], "2026-11-11T00:54:00Z");
         // A branch nobody asked to have reviewed carries no names.
         assert!(changes[1].get("requestedBy").is_none() && changes[1].get("approvedBy").is_none());
+    }
+    /// Grok Run, 13 November 2026: a thread's delivery opened pull request #109 and never
+    /// completed, so no summary linked it. For fifteen minutes the thread's `pullRequest` was
+    /// null beside that pull request as its source change, and the bot said there was none.
+    #[test]
+    fn a_thread_pull_request_is_its_github_change() {
+        let own = "https://github.com/owner/repo/pull/109";
+        let other = "https://github.com/owner/repo/pull/7";
+        let change = |id: &str, pull_request: Option<&str>| crate::source::ThreadChange {
+            summary: json!({"id":id,"headSha":"511c6728","state":"pending"}),
+            pull_request: pull_request.map(str::to_owned),
+        };
+        let shown = |summary: Option<&str>, changes| {
+            let mut status = json!({ "pullRequest": summary });
+            show_changes(&mut status, changes, &[]);
+            status
+        };
+        // Before any summary links it.
+        let status = shown(None, vec![change("github:9:109", Some(own))]);
+        assert_eq!(status["pullRequest"], own, "{status}");
+        assert_eq!(status["sourceChange"]["id"], "github:9:109");
+        // Over a summary that links another pull request.
+        let status = shown(Some(other), vec![change("github:9:109", Some(own))]);
+        assert_eq!(status["pullRequest"], own, "{status}");
+        // A summary's link stays when GitHub returned no pull request, or two.
+        assert_eq!(shown(Some(other), Vec::new())["pullRequest"], other);
+        assert_eq!(
+            shown(Some(other), vec![change("thread:t", None)])["pullRequest"],
+            other
+        );
+        let two = vec![
+            change("github:9:109", Some(own)),
+            change("github:9:7", Some(other)),
+        ];
+        assert!(shown(None, two)["pullRequest"].is_null());
     }
     #[test]
     fn ended_names_the_states_the_sql_ended_list_holds() {
@@ -2431,14 +2489,57 @@ mod tests {
     fn a_parked_failed_turn_is_failed_not_waiting_for_a_message() {
         let parked = json!({"events":[{"type":"message.received"},{"type":"turn.started"},{"type":"turn.failed"},{"type":"session.waiting"}]});
         assert_eq!(observed_lifecycle(&parked, 1), "failed");
-        let failure = json!({"events":[
-            {"type":"turn.failed","data":{"message":"The hosted model budget is exhausted."}},
-            {"type":"session.waiting"}
-        ]});
+        use crate::error::ModelRefusal;
+        let failed = |kind: &str, data: Value| {
+            observed_failure(&json!({"events":[
+                {"type":kind,"data":data},
+                {"type":"session.waiting"}
+            ]}))
+        };
+        let line = |sentence: &str| Some(format!("Delivery execution failed: {sentence}"));
+        let fixed = Some("Delivery execution failed.".to_owned());
+        // A provider's upstream text never becomes the thread's failure text.
         assert_eq!(
-            observed_failure(&failure).as_deref(),
-            Some("Delivery execution failed: The hosted model budget is exhausted.")
+            failed(
+                "turn.failed",
+                json!({"code":"MODEL_CALL_FAILED",
+                "message":"Upstream 429 from api.provider.example: org-7f3a quota exceeded"})
+            ),
+            fixed
         );
+        // A reason Studio coded for a person reads as Studio's own sentence, on a failed turn
+        // and on a failed session.
+        for kind in ["turn.failed", "session.failed"] {
+            for refusal in ModelRefusal::ALL {
+                let data = json!({"code":"MODEL_CALL_FAILED","message":"anything the agent wrote",
+                    "details":{"personFacingReason":refusal.code(),"retryable":false}});
+                assert_eq!(
+                    failed(kind, data),
+                    line(refusal.sentence()),
+                    "{kind} {refusal:?}"
+                );
+            }
+        }
+        // An agent from before agent-harness level 2 sends Studio's sentence as the message,
+        // with no reason: exactly one of Studio's sentences, today's or an earlier Studio's,
+        // reads as itself; any other text the fixed line.
+        for sentence in [
+            ModelRefusal::ConversationModelBudgetUsed.sentence(),
+            ModelRefusal::EARLIER_SENTENCES[0],
+        ] {
+            let data = json!({"code":"MODEL_CALL_FAILED","message":sentence});
+            assert_eq!(failed("turn.failed", data), line(sentence));
+        }
+        // Neither a reason nor a message, an unknown reason, a reason on another failure, and
+        // a Studio sentence that is not a model refusal.
+        for data in [
+            json!({}),
+            json!({"code":"MODEL_CALL_FAILED","details":{"personFacingReason":"unknown_reason"}}),
+            json!({"code":"TOOL_CALL_FAILED","details":{"personFacingReason":"instance_model_budget_used"}}),
+            json!({"code":"MODEL_CALL_FAILED","message":"Sign in to continue."}),
+        ] {
+            assert_eq!(failed("turn.failed", data), fixed);
+        }
         let resumed = json!({"events":[
             {"type":"turn.failed","data":{"message":"Old failure"}},
             {"type":"turn.started"}

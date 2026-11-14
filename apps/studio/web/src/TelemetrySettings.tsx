@@ -57,7 +57,7 @@ export function TelemetrySettings({ orgId, projectId }: { orgId: string; project
     try { await refresh(); } catch (failure) {
       if (current !== generation.current) return;
       if (isAccessRefusal(failure)) { setData(null); setError(userMessage(failure)); }
-      else reloadWarning('telemetry credentials', 'telemetry:reload');
+      else reloadWarning('telemetry credentials', 'telemetry:reload', failure);
     }
   }
   async function act(work: () => Promise<void>, toastId?: string) {

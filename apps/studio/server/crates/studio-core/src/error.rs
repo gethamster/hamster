@@ -67,18 +67,9 @@ pub enum AppError {
     /// A conflict whose body also names the call that resolves it (`recovery`).
     #[error("{message}")]
     ConflictWithRecovery { message: String, recovery: String },
-    #[error(
-        "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it."
-    )]
-    HostedModelNotEnrolled,
-    #[error(
-        "This installation's hosted model transport does not support the selected provider yet."
-    )]
-    ProviderNotSupportedOnHostedTransport,
-    #[error(
-        "Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport."
-    )]
-    HostedProviderTransportNotConfigured,
+    /// A model refusal a person can act on: HTTP 409 with its code and sentence.
+    #[error("{0}")]
+    ModelRefusal(ModelRefusal),
     /// A GitHub repository waits for its binder: work that can skip it does.
     #[error("{0}")]
     BinderWaiting(BinderWait),
@@ -112,6 +103,130 @@ pub enum AppError {
     Internal(#[from] anyhow::Error),
 }
 
+impl From<ModelRefusal> for AppError {
+    fn from(refusal: ModelRefusal) -> Self {
+        Self::ModelRefusal(refusal)
+    }
+}
+
+/// Declares the model refusals from one table, so a refusal cannot have a code and be
+/// missing from the list: each row is the variant, its code, whether the same call can
+/// succeed later without anyone changing anything (`retryable`), and its sentence.
+macro_rules! model_refusals {
+    ($($(#[doc = $doc:literal])* $variant:ident: $code:literal, $retryable:literal, $sentence:literal;)+) => {
+        /// A model refusal a person can act on. The agent passes exactly these codes on as a
+        /// failed turn's `personFacingReason`, and the web app shows each one's sentence
+        /// (`apps/studio/web/src/model-refusals.json`, checked against this table).
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum ModelRefusal {
+            $($(#[doc = $doc])* $variant,)+
+        }
+        impl ModelRefusal {
+            /// Every model refusal, in this table's order.
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)+];
+            pub fn code(self) -> &'static str {
+                match self { $(Self::$variant => $code,)+ }
+            }
+            /// The body's `retryable`. Nothing retries on it automatically: the agent's
+            /// typed refusal is never retried within the call (`budgets::admission_refusal`).
+            pub fn retryable(self) -> bool {
+                match self { $(Self::$variant => $retryable,)+ }
+            }
+            pub fn sentence(self) -> &'static str {
+                match self { $(Self::$variant => $sentence,)+ }
+            }
+        }
+    };
+}
+
+// Who can act is named by the ontology's phrase for the operator, "the people who run this
+// Studio installation" (`system_mcp/ontology.md`), and the product by the name the web app
+// shows. An organization administrator is not named: no screen lets them act on these.
+model_refusals! {
+    HostedModelNotEnrolled: "hosted_model_not_enrolled", false,
+        "The hosted model isn’t enrolled on this installation. Ask the people who run this Studio installation to enroll it.";
+    ProviderNotSupportedOnHostedTransport: "provider_not_supported_on_hosted_transport", false,
+        "This installation's hosted model transport does not support the selected provider yet.";
+    HostedProviderTransportNotConfigured: "hosted_provider_transport_not_configured", false,
+        "Your provider is connected, but this installation isn’t set up to use personal API keys. Ask the people who run this Studio installation to set that up.";
+    HostedModelNotTurnedOn: "hosted_model_not_turned_on", false,
+        "This organization has no AI model selected. Ask the people who run this Studio installation.";
+    /// Also answers a derived connection that is active beside another selected Vertex
+    /// connection: Studio serves only the derived one, and only the operator's replacement
+    /// procedure changes which connections exist.
+    PlatformConnectionNotAdded: "platform_connection_not_added", false,
+        "Studio can’t use this organization’s AI model connection. Ask the people who run this Studio installation.";
+    /// The conversation's own window. It ends `duration_seconds` after its first call, and
+    /// the next call opens a new one for the same conversation, so a later try works.
+    ConversationModelBudgetUsed: "conversation_model_budget_used", true,
+        "This conversation has used its model allowance for now. Try again later.";
+    /// The instance's aggregate window, shared by every conversation. Its length is
+    /// configurable, so the sentence names none; the operator sets its size.
+    InstanceModelBudgetUsed: "instance_model_budget_used", true,
+        "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Studio installation to raise it.";
+    /// A request no call, window or policy can admit. Its input holds the conversation's
+    /// history, the tool results of the turn and any files sent with the message. No step
+    /// helps on every surface (only a message to Chief inside a thread carries files), so
+    /// none is named.
+    ModelRequestTooLarge: "model_request_too_large", false,
+        "This message and the conversation before it are too large for one model call.";
+}
+
+impl std::fmt::Display for ModelRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.sentence())
+    }
+}
+
+impl ModelRefusal {
+    /// Sentences an earlier Studio answered admission refusals with, without a code. An agent
+    /// from before `agent-harness` level 2 passes Studio's sentence on as a failed turn's
+    /// `message` instead of a code, so a failed turn whose `message` is exactly one of these,
+    /// or exactly one of today's sentences, is read as that sentence; any other `message` is
+    /// never shown. The first two are the release at `31e9ab7af`'s; the rest are main's
+    /// before this table. Kept until every agent speaks level 2 (`contracts/interfaces.json`).
+    pub const EARLIER_SENTENCES: &'static [&'static str] = &[
+        "The hosted model budget is exhausted.",
+        "The model call or byte budget is exhausted.",
+        "This organization has no hosted model turned on. Ask your Supabuild administrator to turn one on.",
+        "This installation used its model budget. Ask an administrator to raise the budget.",
+        "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
+    ];
+
+    /// The refusal Studio answers with `code`.
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|refusal| refusal.code() == code)
+    }
+
+    /// The sentence for a failed turn's event (`turn.failed`, `session.failed`): a failed model
+    /// call whose `details.personFacingReason` is one of these codes, or (from an earlier agent)
+    /// whose `message` is exactly one of Studio's own sentences. Any other text the agent wrote,
+    /// a provider's upstream message included, is never returned.
+    pub fn failed_turn_sentence(data: &serde_json::Value) -> Option<&'static str> {
+        if !matches!(
+            data["code"].as_str(),
+            Some("MODEL_CALL_FAILED" | "MODEL_SELECTION_FAILED")
+        ) {
+            return None;
+        }
+        if let Some(refusal) = data["details"]["personFacingReason"]
+            .as_str()
+            .and_then(Self::from_code)
+        {
+            return Some(refusal.sentence());
+        }
+        let message = data["message"].as_str()?;
+        Self::ALL
+            .iter()
+            .map(|refusal| refusal.sentence())
+            .chain(Self::EARLIER_SENTENCES.iter().copied())
+            .find(|sentence| *sentence == message)
+    }
+}
+
 impl AppError {
     /// The status and JSON body this error answers with.
     pub fn answer(&self) -> (StatusCode, serde_json::Value) {
@@ -129,11 +244,7 @@ impl AppError {
             Self::Conflict(message) | Self::ConflictWithRecovery { message, .. } => {
                 (StatusCode::CONFLICT, message.clone())
             }
-            Self::HostedModelNotEnrolled
-            | Self::ProviderNotSupportedOnHostedTransport
-            | Self::HostedProviderTransportNotConfigured => {
-                (StatusCode::CONFLICT, self.to_string())
-            }
+            Self::ModelRefusal(_) => (StatusCode::CONFLICT, self.to_string()),
             Self::BinderWaiting(_) | Self::MustLinkGitHub => {
                 (StatusCode::CONFLICT, self.to_string())
             }
@@ -154,17 +265,9 @@ impl AppError {
             }
         };
         let mut body = json!({"error":message});
-        if matches!(self, Self::HostedModelNotEnrolled) {
-            body["code"] = json!("hosted_model_not_enrolled");
-            body["retryable"] = json!(false);
-        }
-        if matches!(self, Self::ProviderNotSupportedOnHostedTransport) {
-            body["code"] = json!("provider_not_supported_on_hosted_transport");
-            body["retryable"] = json!(false);
-        }
-        if matches!(self, Self::HostedProviderTransportNotConfigured) {
-            body["code"] = json!("hosted_provider_transport_not_configured");
-            body["retryable"] = json!(false);
+        if let Self::ModelRefusal(refusal) = self {
+            body["code"] = json!(refusal.code());
+            body["retryable"] = json!(refusal.retryable());
         }
         if let Self::ConflictWithRecovery { recovery, .. } = self {
             body["recovery"] = json!(recovery);

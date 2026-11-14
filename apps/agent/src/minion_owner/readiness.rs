@@ -23,6 +23,39 @@ pub(super) struct Publication {
 }
 
 impl Publication {
+    /// Ends when the entry reports that this generation's agent stopped, with what it
+    /// recorded (`boot::STOPPED_SCRIPT`). A command that fails tells nothing: it waits
+    /// for the next check. Never ends for a boot with no record or placement authority.
+    pub async fn stopped(&self) -> String {
+        let Some((record, authority)) = self
+            .record
+            .as_ref()
+            .and_then(|record| Some((record, record.authority.as_ref()?)))
+        else {
+            return std::future::pending().await;
+        };
+        let (sandbox, _) = self.ready.booted();
+        let generation = self.ready.generation().to_string();
+        loop {
+            tokio::time::sleep(super::boot::STOP_CHECK).await;
+            let command = ["/bin/sh", "-c", super::boot::STOPPED_SCRIPT, "stopped"]
+                .map(str::to_owned)
+                .into_iter()
+                .chain([generation.clone()])
+                .collect();
+            if let Ok(report) = self
+                .placement
+                .capture(authority, &record.name, sandbox, command)
+                .await
+            {
+                let report = String::from_utf8_lossy(&report);
+                if !report.trim().is_empty() {
+                    return report.into_owned();
+                }
+            }
+        }
+    }
+
     pub async fn run(self) -> Outcome {
         match self.publish().await {
             Ok(outcome) => outcome,

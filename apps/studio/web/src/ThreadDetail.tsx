@@ -1,6 +1,7 @@
 import { TeamWorkSummary } from "./TeamWorkSummary";
 import { ThreadActionsMenu, useTeamWorkActions, WorkStopConfirmation, type StopSurface } from "./TeamWorkActions";
-import { canStop } from "./work-summary-text.mjs";
+import { canStop, messagesReachChief } from "./work-summary-text.mjs";
+import { THREAD_WORDS } from "./mcp-apps-cards.mjs";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { FailedTurn } from "./components/FailedTurn";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
@@ -17,7 +18,7 @@ import { pendingBubbles, reservationName } from "./message-outbox.mjs";
 import { threadMessages } from "./thread-message-send";
 import { runAction } from "./run-action";
 import { useMountEffect } from "./hooks/useMountEffect";
-import { toast } from "./components/ui/sonner";
+import { UncertainLines, useThreadAction } from "./thread-action";
 import { LifecycleQuestions } from "./LifecyclePanel";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PageContent } from "./components/PageContent";
@@ -231,6 +232,7 @@ export function Detail({
   const workActions = useTeamWorkActions(command, offeredStop, stoppable);
   // An open confirmation keeps its stop where it was opened (see useTeamWorkActions).
   const stopSurface = workActions.stopSurface;
+  const toChief = messagesReachChief(thread.teamWork);
   const view = normalizeThreadView(storedView, thread.revision) as View;
   useEffect(() => { if (storedView !== view) setView(view); }, [storedView, view, setView]);
   useEffect(() => {
@@ -292,12 +294,13 @@ export function Detail({
       composer.current?.setSelectionRange(next.cursor, next.cursor);
     });
   }
-  const setError = (message: string) => { if (message) toast.error(message, { id: "thread:action" }); else toast.dismiss("thread:action"); };
-  const [copied, setCopied] = useState("");
+  const runThreadAction = useThreadAction();
   const [destination, setDestination] = useState("ChatGPT");
   const heading = useRef<HTMLHeadingElement>(null);
   const closePage = useRef<HTMLButtonElement>(null);
   const stacked = useStackedPanes();
+  // Stacked panes show one at a time: the work page then covers the chat, its header included.
+  const pageCoversChat = stacked && view !== "conversation";
   usePageScrollReset(view);
   useEffect(() => {
     if (view === "conversation" && pendingCaret.current !== null) {
@@ -307,7 +310,7 @@ export function Detail({
         pendingCaret.current,
       );
       pendingCaret.current = null;
-    } else (stacked && view !== "conversation" ? closePage : heading).current?.focus({ preventScroll: true });
+    } else (pageCoversChat ? closePage : heading).current?.focus({ preventScroll: true });
   }, [view]);
   function navigate(next: View) {
     if (next === "conversation") {
@@ -317,7 +320,6 @@ export function Detail({
         setMentionDismissed(false);
       }
     }
-    setError("");
     if (
       next === "prototype" &&
       currentPrototype &&
@@ -408,23 +410,22 @@ export function Detail({
   ]
     .filter(Boolean)
     .join("\n\n");
+  /** Copies the thread for an assistant; a refused clipboard says so and shows the text to select. */
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(context);
-      setCopied("Prompt copied.");
-    } catch {
-      setCopied("Clipboard unavailable. Select and copy the context below.");
-      navigate("handoff");
-    }
+    const outcome = await runAction(() => navigator.clipboard.writeText(context), {
+      toastId: "assistant:copy",
+      describe: () => "Clipboard unavailable. Select and copy the context below.",
+      success: { id: "assistant:copied", message: () => "Prompt copied." },
+    });
+    if (outcome !== "ok") navigate("handoff");
   }
   async function invite(userId: string) {
-    try {
-      const updated = await command("add_participant", {userId,role:"member"});
-      const added = updated.members.find((member:{id:string})=>member.id===userId);
-      const insertion = pendingMention.current && added ? insertMention(draft,pendingMention.current,added.name) : null;
-      if(insertion){setDraft(insertion.text);setCursor(insertion.cursor);pendingCaret.current=insertion.cursor;navigate("conversation");setMentionDismissed(true);}
-      setError("");return true;
-    }catch(error){setError(userMessage(error));return false;}
+    let updated: ThreadDetail | undefined;
+    if (await runThreadAction(async () => { updated = await command("add_participant", {userId,role:"member"}); }, { toastId: "thread:add-participant" }) !== "ok") return false;
+    const added = updated!.members.find((member:{id:string})=>member.id===userId);
+    const insertion = pendingMention.current && added ? insertMention(draft,pendingMention.current,added.name) : null;
+    if(insertion){setDraft(insertion.text);setCursor(insertion.cursor);pendingCaret.current=insertion.cursor;navigate("conversation");setMentionDismissed(true);}
+    return true;
   }
   const pageTitle =
     view === "prototype"
@@ -446,7 +447,7 @@ export function Detail({
         scope={`thread-panes:${thread.id}`}
         className="workspace-panes"
       >
-        <Panel id="chat" label="Chat" minWidth={320} contentWidth="wide" surface="page" hidden={stacked && view !== "conversation"}>
+        <Panel id="chat" label="Chat" minWidth={320} contentWidth="wide" surface="page" hidden={pageCoversChat}>
           <PageContent width="conversation" className="conversation-header">
           <PageHeader
             title={conversation.title}
@@ -488,6 +489,7 @@ export function Detail({
               </>
             }
           />
+          {!pageCoversChat && <UncertainLines className="thread-uncertain" />}
           </PageContent>
           <section className="conversation" aria-label="Conversation">
             <div ref={scrollRef} className="messages">
@@ -626,6 +628,7 @@ export function Detail({
               value={draft}
               error={composerError?.message ?? outbox.refusal ?? undefined}
               label="Message the thread"
+              hint={toChief ? THREAD_WORDS.askHelp : undefined}
               textareaRef={composer}
               onSubmit={send}
               disabled={pending}
@@ -637,8 +640,9 @@ export function Detail({
                 "aria-activedescendant": mentionOpen
                   ? `mention-option-${activeMention}`
                   : undefined,
-                placeholder:
-                  thread.phase === "discovery"
+                placeholder: toChief
+                  ? "Message Chief…"
+                  : thread.phase === "discovery"
                     ? "What should we build?"
                     : ["building", "released"].includes(thread.phase)
                       ? "Message the thread…"
@@ -773,6 +777,7 @@ export function Detail({
               </Button>
             </div>
           </div>
+          {pageCoversChat && <UncertainLines className="thread-uncertain" />}
           {view === "journey" && (
             <PageContent spacing="responsive" align="start">
             <Journey
@@ -802,7 +807,6 @@ export function Detail({
                 setRecordId(id);
               }}
               command={command} currentUserId={currentUserId}
-              onError={setError}
             />
           )}
           {view === "context" && (
@@ -862,10 +866,7 @@ export function Detail({
                   label: name,
                 }))}
                 value={destination}
-                onChange={(name) => {
-                  setDestination(name);
-                  setCopied("");
-                }}
+                onChange={setDestination}
               />
               <textarea
                 aria-label="Assistant handoff context"
@@ -873,7 +874,6 @@ export function Detail({
                 value={context}
               />
               <Button onClick={copy}>Copy for {destination}</Button>
-              <p role="status">{copied}</p>
             </section>
             </PageContent>
           )}

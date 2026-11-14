@@ -49,37 +49,27 @@ pub(super) enum HostedProviderUnusableReason {
 }
 
 impl HostedProviderUnusableReason {
-    pub(super) fn code(self) -> &'static str {
+    fn refusal(self) -> ModelRefusal {
         match self {
             Self::ProviderNotSupportedOnHostedTransport => {
-                "provider_not_supported_on_hosted_transport"
+                ModelRefusal::ProviderNotSupportedOnHostedTransport
             }
             Self::HostedProviderTransportNotConfigured => {
-                "hosted_provider_transport_not_configured"
+                ModelRefusal::HostedProviderTransportNotConfigured
             }
         }
+    }
+
+    pub(super) fn code(self) -> &'static str {
+        self.refusal().code()
     }
 
     pub(super) fn message(self) -> &'static str {
-        match self {
-            Self::ProviderNotSupportedOnHostedTransport => {
-                "This installation's hosted model transport does not support the selected provider yet."
-            }
-            Self::HostedProviderTransportNotConfigured => {
-                "Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport."
-            }
-        }
+        self.refusal().sentence()
     }
 
     pub(super) fn error(self) -> AppError {
-        match self {
-            Self::ProviderNotSupportedOnHostedTransport => {
-                AppError::ProviderNotSupportedOnHostedTransport
-            }
-            Self::HostedProviderTransportNotConfigured => {
-                AppError::HostedProviderTransportNotConfigured
-            }
-        }
+        self.refusal().into()
     }
 }
 
@@ -239,7 +229,8 @@ pub(super) fn model_for_library(library: &str, model: &str) -> bool {
             model.len() <= 128
                 && !model.contains('/')
                 && !model.contains(':')
-                && (library != "gcp" || model == "gemini-4-argon")
+                && (library != "gcp"
+                    || studio_core::model_access_vertex_config::supports_model(model))
         }
 }
 

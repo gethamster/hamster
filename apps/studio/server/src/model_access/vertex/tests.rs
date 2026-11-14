@@ -10,15 +10,23 @@ fn binding() -> Binding {
 }
 #[test]
 fn direct_vm_binding_requires_no_openshell_export_or_consumer_identity() {
-    let public = json!({"project_id":"system-test","location":"global","model_id":"gemini-4-argon",
+    let public = json!({"project_id":"system-test","location":"global","model_id":"gemini-4-hydrogen",
         "service_account":"test-vertex@system-test.iam.gserviceaccount.com"});
     let binding = serde_json::from_value::<Binding>(public).unwrap();
     binding.validate().unwrap();
 }
 #[test]
-fn public_binding_requires_a_valid_configured_principal_and_pinned_model() {
+fn public_binding_requires_a_valid_configured_principal_and_supported_model() {
     let source = binding();
     source.validate().unwrap();
+    for model in studio_core::model_access_vertex_config::MODELS {
+        Binding {
+            model_id: model.into(),
+            ..source.clone()
+        }
+        .validate()
+        .unwrap();
+    }
     let mut alternate = source.clone();
     alternate.project_id = "other-project".into();
     alternate.service_account = "other-account@other-project.iam.gserviceaccount.com".into();
@@ -138,9 +146,9 @@ fn platform_connection_accepts_only_derived() {
     };
     assert_eq!(message, "Invalid native Vertex binding.");
 }
-/// The interlock: the binding struct of a Studio from before `platform_connection` (tenant
-/// and binding only, `deny_unknown_fields`, as on origin/main) refuses a binding that sets the
-/// field, so that server stops at start instead of adding a connection under another id.
+/// The interlock: the binding struct as it was before `platform_connection` was added
+/// (tenant and binding only, `deny_unknown_fields`) refuses a binding that sets the field,
+/// so a Studio from before it stops at start instead of adding a connection under another id.
 #[test]
 fn a_server_without_the_field_refuses_the_hosted_binding() {
     #[derive(serde::Deserialize)]

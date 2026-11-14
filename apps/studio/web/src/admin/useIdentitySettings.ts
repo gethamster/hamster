@@ -28,7 +28,7 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boo
   const readFailed = useCallback((e: unknown, shown: boolean, started: boolean) => {
     if (!alive.current) return;
     const outcome = failedReadOutcome(e, { shown, started });
-    if (outcome === 'toast') reloadWarning('identity settings', ADMIN_RELOAD_TOAST);
+    if (outcome === 'toast') reloadWarning('identity settings', ADMIN_RELOAD_TOAST, e);
     else { setData(null); setError(userMessage(e, 'Identity settings could not be loaded. Refresh the page.')); setRefused(outcome === 'refused'); }
   }, []);
   useEffect(() => {
@@ -43,10 +43,10 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boo
     operating.current = true; setBusy(true); setError(''); setNotice('');
     try {
       let saved: string | void = '';
-      if (!await runAction(async () => { saved = await work(); }, { toastId, onFormError: message => { if (alive.current) setError(message); }, describe: e => {
+      if (await runAction(async () => { saved = await work(); }, { toastId, onFormError: message => { if (alive.current) setError(message); }, describe: e => {
         if (e instanceof ApiError && e.code === 'reauthentication_required') { if (alive.current) setReauthenticate(true); return null; }
         return userMessage(e, 'The change could not be completed. Refresh the page.');
-      } })) return;
+      } }) !== 'ok') return;
       const loaded = await refresh().then(() => true, e => { readFailed(e, true, true); return false; });
       if (await onChanged?.() !== false && loaded && saved) toast.success(saved, { id: 'identity:saved' });
     } finally { operating.current = false; if (alive.current) setBusy(false); }

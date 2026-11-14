@@ -412,42 +412,25 @@ enum Attempt {
     Failed(ModelError),
 }
 
-/// Studio being down is worth waiting out. A reservation Studio refuses with a 4xx (an
-/// exhausted budget) is denied and keeps Studio's own reason; any other failure is not
-/// waited out and says so, apart from a wait that ran out. Recognized admission refusals
-/// keep typed reason metadata; other failures use [`budgets::error`]. Nothing was sent,
-/// so a retry never repeats a provider call. The cause is logged first.
+/// Studio being down is worth waiting out. Any other answer fails the call as the person
+/// reads it ([`budgets::studio_error`]): a refusal Studio typed for the person keeps its
+/// reason, an earlier Studio's uncoded sentence passes on as written, and every other answer
+/// reads as the agent's own sentence, Studio's text staying in the log. Nothing was sent, so
+/// a retry never repeats a provider call.
 fn reservation_error(error: anyhow::Error) -> Attempt {
-    tracing::warn!(error = %format!("{error:#}"), "hosted model reservation failed");
-    if let Some(refused) = budgets::admission_refusal(&error) {
-        return Attempt::Failed(refused);
-    }
     if studio_unavailable(&error) {
+        tracing::warn!(error = %format!("{error:#}"), "hosted model reservation failed");
         return Attempt::Unavailable(budgets::error(RESERVATION_UNAVAILABLE));
     }
-    Attempt::Failed(
-        match error.downcast_ref::<crate::client::CapabilityError>() {
-            // Studio's generic 403 says nothing the reader can act on.
-            Some(denied) if denied.status == reqwest::StatusCode::FORBIDDEN => {
-                budgets::error(RESERVATION_REFUSED)
-            }
-            // Studio's other refusals are already written for the person (budget used up,
-            // no hosted model turned on), so they reach the person unchanged.
-            Some(denied) if denied.status.is_client_error() => {
-                budgets::error(denied.message.clone())
-            }
-            _ => budgets::error(RESERVATION_FAILED),
-        },
-    )
+    Attempt::Failed(budgets::studio_error(error))
 }
 const RESERVATION_UNAVAILABLE: &str =
     "Studio did not answer, so the model call did not start. Try again in a few minutes.";
-const RESERVATION_REFUSED: &str = "Studio refused the model call for this session. Start the work again. If it fails again, ask your Supabuild administrator.";
-const RESERVATION_FAILED: &str = "Studio could not start the model call. Start the work again. If it fails again, ask your Supabuild administrator.";
 
 /// Studio's relay or proxy reported it down (502, 503, 504), or no connection was made.
-/// Studio's refusals (4xx), internal errors and local checks are not waited out; they
-/// fail the attempt with an `Other` error (see [`reservation_error`]).
+/// Both transports read these the same way (`client::capability_response`). Studio's
+/// refusals (4xx), internal errors and local checks are not waited out; they fail the
+/// attempt with an `Other` error (see [`reservation_error`]).
 ///
 /// Only on the direct transport is a late reservation not waited out: a request
 /// with no reply in time is a reqwest timeout, not a connect error. There the 75-second
@@ -458,8 +441,8 @@ const RESERVATION_FAILED: &str = "Studio could not start the model call. Start t
 /// reservation is waited out and reserved again. That adds no call: every attempt sends the
 /// same request hash from the same session, and Studio replaces that session's unclaimed
 /// reservation for the request while it has more than 60 of its 110 seconds left. Every
-/// attempt of this wait-out starts within 45 seconds of the first; one whose reservation
-/// reaches Studio more than 50 seconds after the first reservation adds a call.
+/// attempt of this wait-out starts within 45 seconds of the first; one whose replacement
+/// runs, after its locks, with 60 seconds or less left adds a call.
 fn studio_unavailable(error: &anyhow::Error) -> bool {
     match error.downcast_ref::<crate::client::CapabilityError>() {
         Some(refused) => matches!(refused.status.as_u16(), 502..=504),
@@ -798,145 +781,327 @@ fn final_in_task(error: HarnessError, mode: RunMode) -> Option<ModelError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::budgets::RESERVATION_FAILED;
+    use wiremock::{Mock, MockServer, Respond, ResponseTemplate, matchers::path};
 
-    type Environment = Vec<(&'static str, Option<std::ffi::OsString>)>;
-    /// Points the agent's Studio client at `studio` with a fresh service key. Returns the
-    /// key and the environment [`restore`] puts back.
-    fn studio_environment(studio: &str, identity: &std::path::Path) -> (String, Environment) {
-        let key = uuid::Uuid::new_v4().to_string().repeat(2);
-        let mut environment = vec![
-            ("ADAM_STUDIO_SERVICE_SECRET", key.clone()),
-            ("ADAM_STUDIO_TOOLS_URL", studio.to_owned()),
-            ("ADAM_PUBLIC_URL", "http://localhost:17521/".into()),
-            (
-                "ADAM_STUDIO_ORGANIZATION_EXECUTION_JSON",
-                json!({"fixture":{"applicationId":"system-agent","revision":"budget-fixture"}})
-                    .to_string(),
-            ),
-        ];
-        let mut previous = vec![(
-            "SYSTEM_SERVICE_IDENTITY_FILE",
-            std::env::var_os("SYSTEM_SERVICE_IDENTITY_FILE"),
-        )];
-        unsafe {
-            std::env::set_var("SYSTEM_SERVICE_IDENTITY_FILE", identity);
-        }
-        environment.extend(crate::session_proof::test_environment(&key));
-        for (name, value) in &environment {
-            previous.push((*name, std::env::var_os(name)));
-            unsafe {
-                std::env::set_var(name, value);
+    /// The two ways an agent reaches Studio for a model call's admission: the host
+    /// runtime's broker route, and a sandboxed runtime's conversation operations route.
+    #[derive(Clone, Copy, Debug)]
+    enum Route {
+        Host,
+        Operations,
+    }
+    impl Route {
+        fn path(self) -> &'static str {
+            match self {
+                Route::Host => "/internal/agent/broker",
+                Route::Operations => "/internal/agent/conversations/conversation/operations",
             }
         }
-        (key, previous)
-    }
-    fn restore(previous: Environment) {
-        for (name, value) in previous.into_iter().rev() {
-            unsafe {
-                match value {
-                    Some(value) => std::env::set_var(name, value),
-                    None => std::env::remove_var(name),
-                }
+        /// The client this route calls through ([`budgets::execute_on`]).
+        fn client(
+            self,
+            operations: &crate::client::StudioClient,
+        ) -> Option<&crate::client::StudioClient> {
+            match self {
+                Route::Host => None,
+                Route::Operations => Some(operations),
             }
         }
     }
 
+    /// The Studio test environment both routes use, pointed at `studio`, and the client of
+    /// the operations route.
+    async fn studio_environment(
+        studio: &MockServer,
+    ) -> (
+        crate::budgets::smoke::StudioEnvironment,
+        crate::client::StudioClient,
+    ) {
+        let environment = crate::budgets::smoke::StudioEnvironment::start(&studio.uri()).await;
+        let operations = crate::client::StudioClient::for_tests_at(&format!("{}/", studio.uri()));
+        (environment, operations)
+    }
+
+    /// Studio's answer to an admission call it refused with `code`.
+    fn coded_refusal(code: &str, error: &str) -> Value {
+        json!({"error": error, "code": code, "retryable": false})
+    }
+
+    /// A JSON file of the web app's, which its tests and these share.
+    fn web_file(path: &str) -> Value {
+        let file = format!("{}/../studio/web/{path}", env!("CARGO_MANIFEST_DIR"));
+        serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+    }
+
+    /// Studio admits a reservation: a receipt for the call it was asked for.
+    struct Admit;
+    impl Respond for Admit {
+        fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            ResponseTemplate::new(200).set_body_json(json!({
+                "callId": body["arguments"]["callId"], "callPermit": "p".repeat(64),
+                "connectionId": uuid::Uuid::new_v4(), "connectionRevision": 1,
+                "outputTokens": 512, "outputBytes": 4096,
+                "policy": {"kind": "bounded_calls", "deadlineUnixMs": now_ms() + 60_000,
+                    "maxInputBytes": 4096, "maxOutputBytes": 4096},
+            }))
+        }
+    }
+
+    /// Studio's typed refusals reach the person by their code, on both routes: Adam's
+    /// `turn.failed` carries `personFacingReason`. An earlier Studio's uncoded sentence passes
+    /// on as written, with no reason. Any other refusal, whatever Studio wrote, reads as the
+    /// agent's own sentence with no reason. Nothing is waited out and
+    /// no provider call is sent.
     #[tokio::test(flavor = "current_thread")]
     #[ignore = "mutates isolated process environment; run this HTTP smoke alone"]
-    async fn authenticated_enrollment_refusal_keeps_typed_details_without_sending_a_provider_call()
-    {
+    async fn only_studios_coded_refusals_reach_the_person_on_both_routes() {
         use adam_harness::model_call_error::extract_model_call_error_details;
-        use wiremock::{
-            Mock, MockServer, ResponseTemplate,
-            matchers::{header_exists, path},
-        };
-        const MESSAGE: &str = "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it.";
-        let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
+        const MESSAGE: &str = "Studio's sentence, which only the agent's log keeps.";
         let studio = MockServer::start().await;
         let provider = MockServer::start().await;
-        let (key, previous) = studio_environment(&studio.uri(), &identity.path);
+        let (_environment, operations) = studio_environment(&studio).await;
         let remote: SharedModel = Arc::new(
             AnthropicModel::new("claude-test", ModelAuth::ApiKey("fixture".into()))
                 .with_base_url(format!("{}/anthropic/v1", provider.uri())),
         );
-        let config = Config::plain(provider.uri(), String::new());
-        let request = ModelRequest::default();
-        let scope = json!({});
-        for (capability, status, code, typed) in [
-            ("budget.policy", 409, "hosted_model_not_enrolled", true),
-            ("budget.reserve", 409, "hosted_model_not_enrolled", true),
-            ("budget.reserve", 409, "unknown", false),
-            ("budget.reserve", 503, "hosted_model_not_enrolled", false),
-            ("budget.settle", 409, "hosted_model_not_enrolled", false),
-        ] {
-            studio.reset().await;
-            Mock::given(path("/internal/agent/broker"))
-                .and(header_exists("authorization"))
-                .and(header_exists("x-system-broker-assertion"))
-                .respond_with(ResponseTemplate::new(status).set_body_json(json!({
-                    "error": MESSAGE, "code": code, "retryable": false,
-                })))
-                .expect(1)
-                .mount(&studio)
-                .await;
-            let attempts = std::cell::Cell::new(0);
-            let result: ModelResult<ModelStream> = wait_out_unavailability(None, || {
-                attempts.set(attempts.get() + 1);
-                let remote = &remote;
-                let config = &config;
-                let request = &request;
-                let scope = &scope;
-                async move {
-                    if capability == "budget.reserve" {
-                        return reserve_and_send(config, remote, request, scope, b"{}").await;
-                    }
-                    crate::client::StudioClient::broker_execute(capability, json!({}))
-                        .await
-                        .map_err(reservation_error)?;
-                    remote
-                        .stream(ModelRequest::default())
-                        .await
-                        .map_err(Attempt::Failed)
-                }
-            })
-            .await;
-            let Err(error) = result else {
-                panic!("Studio refused admission");
-            };
-            assert_eq!(attempts.get(), 1);
-            let requests = studio.received_requests().await.unwrap();
-            assert_eq!(requests.len(), 1);
-            let assertion = requests[0]
-                .headers
-                .get("x-system-broker-assertion")
-                .unwrap()
-                .to_str()
-                .unwrap();
-            let claims = crate::session_proof::decode_callback(assertion, &key);
-            assert_eq!(claims["capability"], capability);
-            assert_eq!(claims["application_revision"], "budget-fixture");
-            assert!(provider.received_requests().await.unwrap().is_empty());
-            studio.verify().await;
-            let error = HarnessError::from(error);
-            let details = extract_model_call_error_details(&error);
-            if typed {
-                assert_eq!(
-                    details.get("personFacingReason"),
-                    Some(&json!("hosted_model_not_enrolled"))
-                );
-                assert_eq!(details.get("retryable"), Some(&json!(false)));
-                assert_eq!(error.error_message(), MESSAGE);
-                assert_eq!(
-                    classify_model_call_error(&error),
-                    ModelCallErrorClass::Recoverable
-                );
-            } else {
-                assert!(!details.contains_key("personFacingReason"), "{details:?}");
-                assert!(!details.contains_key("retryable"), "{details:?}");
-                assert_eq!(error.error_message(), RESERVATION_FAILED);
+        let mut cases: Vec<(&str, u16, Value, Option<&str>, &str)> = Vec::new();
+        for code in crate::client::ADMISSION_REASONS {
+            for capability in ["budget.policy", "budget.reserve"] {
+                cases.push((
+                    capability,
+                    409,
+                    coded_refusal(code, MESSAGE),
+                    Some(*code),
+                    "",
+                ));
             }
         }
-        restore(previous);
+        // A Studio before studio-agent-api level 3 answers with an uncoded sentence (main's
+        // `AppError::Conflict` body): an earlier Studio sentence passes on as written, as it
+        // did before; any other uncoded text does not.
+        for sentence in crate::client::EARLIER_STUDIO_SENTENCES.iter().copied() {
+            cases.push((
+                "budget.reserve",
+                409,
+                json!({ "error": sentence }),
+                None,
+                sentence,
+            ));
+        }
+        cases.extend([
+            (
+                "budget.reserve",
+                409,
+                json!({"error": "Reload the changed connection."}),
+                None,
+                RESERVATION_FAILED,
+            ),
+            (
+                "budget.reserve",
+                409,
+                coded_refusal("unknown", MESSAGE),
+                None,
+                RESERVATION_FAILED,
+            ),
+            (
+                "budget.reserve",
+                400,
+                json!({"error": "The request is missing its scope."}),
+                None,
+                RESERVATION_FAILED,
+            ),
+            (
+                "budget.reserve",
+                401,
+                json!({"error": "Sign in to continue."}),
+                None,
+                RESERVATION_FAILED,
+            ),
+            (
+                "budget.reserve",
+                404,
+                json!({"error": "The requested item was not found."}),
+                None,
+                RESERVATION_FAILED,
+            ),
+            (
+                "budget.reserve",
+                403,
+                json!({"error": "You do not have access to this action."}),
+                None,
+                RESERVATION_FAILED,
+            ),
+            (
+                "budget.reserve",
+                500,
+                json!({"error": "The request could not be completed."}),
+                None,
+                RESERVATION_FAILED,
+            ),
+            (
+                "budget.settle",
+                409,
+                coded_refusal("hosted_model_not_enrolled", MESSAGE),
+                None,
+                RESERVATION_FAILED,
+            ),
+        ]);
+        for route in [Route::Host, Route::Operations] {
+            for (capability, status, body, reason, fixed) in &cases {
+                let case = format!("{route:?} {capability} {status} {body}");
+                studio.reset().await;
+                Mock::given(path(route.path()))
+                    .respond_with(ResponseTemplate::new(*status).set_body_json(body))
+                    .expect(1)
+                    .mount(&studio)
+                    .await;
+                let attempts = std::cell::Cell::new(0);
+                let result: ModelResult<ModelStream> = wait_out_unavailability(None, || {
+                    attempts.set(attempts.get() + 1);
+                    let remote = &remote;
+                    let args = json!({"scope": operations.broker_scope()});
+                    let client = route.client(&operations);
+                    async move {
+                        budgets::execute_on(client, capability, args)
+                            .await
+                            .map_err(reservation_error)?;
+                        remote
+                            .stream(ModelRequest::default())
+                            .await
+                            .map_err(Attempt::Failed)
+                    }
+                })
+                .await;
+                let Err(error) = result else {
+                    panic!("{case}: Studio's refusal admitted the call");
+                };
+                assert_eq!(attempts.get(), 1, "{case}");
+                studio.verify().await;
+                if let Route::Host = route {
+                    let requests = studio.received_requests().await.unwrap();
+                    let assertion = requests[0].headers["x-system-broker-assertion"]
+                        .to_str()
+                        .unwrap();
+                    let claims = crate::session_proof::decode_callback(
+                        assertion,
+                        &std::env::var("ADAM_STUDIO_SERVICE_SECRET").unwrap(),
+                    );
+                    assert_eq!(claims["capability"], *capability, "{case}");
+                    assert_eq!(claims["application_revision"], "budget-fixture");
+                }
+                assert!(provider.received_requests().await.unwrap().is_empty());
+                let error = HarnessError::from(error);
+                let details = extract_model_call_error_details(&error);
+                match reason {
+                    Some(code) => {
+                        assert_eq!(
+                            details.get("personFacingReason"),
+                            Some(&json!(code)),
+                            "{case}"
+                        );
+                        assert_eq!(details.get("retryable"), Some(&json!(false)), "{case}");
+                        assert_eq!(
+                            classify_model_call_error(&error),
+                            ModelCallErrorClass::Recoverable,
+                            "{case}"
+                        );
+                    }
+                    None => {
+                        assert!(
+                            !details.contains_key("personFacingReason"),
+                            "{case}: {details:?}"
+                        );
+                        assert!(!details.contains_key("retryable"), "{case}: {details:?}");
+                        assert_eq!(error.error_message(), *fixed, "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Studio down for one reservation, with an empty 504 or a proxy's HTML 502, is waited
+    /// out within the model call's one wait on both routes. The next reservation is
+    /// admitted and the provider gets exactly one call. The host route runs the whole
+    /// `reserve_and_send`; the operations route runs the same reservation call
+    /// (`budgets::execute_on`) and then the provider call.
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "mutates isolated process environment; run this HTTP smoke alone"]
+    async fn studio_down_for_a_reservation_is_waited_out_on_both_routes() {
+        let studio = MockServer::start().await;
+        let provider = MockServer::start().await;
+        let (_environment, operations) = studio_environment(&studio).await;
+        let config = Config::plain(provider.uri(), String::new());
+        let model: SharedModel = Arc::new(
+            AnthropicModel::new("claude-test", ModelAuth::ApiKey("fixture".into()))
+                .with_base_url(format!("{}/anthropic/v1", provider.uri())),
+        );
+        let scope = operations.broker_scope();
+        for route in [Route::Host, Route::Operations] {
+            for (label, down) in [
+                ("empty 504", ResponseTemplate::new(504)),
+                (
+                    "HTML 502",
+                    ResponseTemplate::new(502)
+                        .set_body_raw("<html><body>502 Bad Gateway</body></html>", "text/html"),
+                ),
+            ] {
+                let case = format!("{route:?} {label}");
+                studio.reset().await;
+                provider.reset().await;
+                Mock::given(path(route.path()))
+                    .respond_with(down)
+                    .up_to_n_times(1)
+                    .with_priority(1)
+                    .mount(&studio)
+                    .await;
+                Mock::given(path(route.path()))
+                    .respond_with(Admit)
+                    .with_priority(2)
+                    .mount(&studio)
+                    .await;
+                Mock::given(path("/anthropic/v1/messages"))
+                    .respond_with(ResponseTemplate::new(200).set_body_raw("", "text/event-stream"))
+                    .mount(&provider)
+                    .await;
+                let result = wait_out_unavailability(None, || {
+                    let (config, model, scope) = (&config, &model, &scope);
+                    let client = route.client(&operations);
+                    async move {
+                        let Some(client) = client else {
+                            return reserve_and_send(
+                                config,
+                                model,
+                                &ModelRequest::default(),
+                                scope,
+                                b"{}",
+                            )
+                            .await;
+                        };
+                        budgets::execute_on(
+                            Some(client),
+                            "budget.reserve",
+                            json!({"scope": scope, "callId": "call"}),
+                        )
+                        .await
+                        .map_err(reservation_error)?;
+                        model
+                            .stream(ModelRequest::default())
+                            .await
+                            .map_err(Attempt::Failed)
+                    }
+                })
+                .await;
+                assert!(result.is_ok(), "{case}: {:?}", result.err());
+                assert_eq!(studio.received_requests().await.unwrap().len(), 2, "{case}");
+                assert_eq!(
+                    provider.received_requests().await.unwrap().len(),
+                    1,
+                    "{case}"
+                );
+            }
+        }
     }
 
     /// The broker answers 503 for two seconds, then serves the call. The wait-out reserves
@@ -946,7 +1111,7 @@ mod tests {
     #[ignore = "mutates isolated process environment; run this HTTP smoke alone"]
     async fn a_two_second_broker_outage_is_waited_out_with_one_request_hash() {
         use futures::StreamExt;
-        use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::path};
+        use wiremock::Request;
         // The fixture's opening, then the events that finish the message.
         let answer = [
             super::stream_fixture::OPENING,
@@ -955,10 +1120,9 @@ mod tests {
             "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
         ]
         .concat();
-        let identity = crate::openshell::identity_fixture::IdentityFixture::start().await;
         let studio = MockServer::start().await;
         let broker = MockServer::start().await;
-        let (_, previous) = studio_environment(&studio.uri(), &identity.path);
+        let _environment = studio_environment(&studio).await;
         // Studio admits every reservation for the call it names.
         Mock::given(path("/internal/agent/broker"))
             .respond_with(|request: &Request| {
@@ -1013,7 +1177,6 @@ mod tests {
         }
         assert_eq!(hashes.len(), 1, "every attempt names the same request");
         assert_eq!(calls.len(), reserves.len(), "every attempt is a new call");
-        restore(previous);
     }
 
     #[test]
@@ -1104,25 +1267,178 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         abort.cancel();
         assert!(source.resolve(None, Some(&abort)).await.is_err());
     }
-    #[test]
-    fn a_denied_reservation_keeps_studios_reason_and_never_reads_as_a_missing_key() {
-        // Adam names every `Config` error "Model provider API key missing".
-        let Attempt::Failed(exhausted) = reservation_error(
-            crate::client::CapabilityError {
-                capability: "budget.reserve".into(),
-                status: reqwest::StatusCode::CONFLICT,
-                message: "The hosted model budget is exhausted.".into(),
-                code: None,
-                retryable: None,
+    /// End to end within the agent: Studio's coded 409 on a reservation, through the real
+    /// client on the host route and Adam's real conversation loop, becomes the
+    /// `turn.failed` event Studio stores and the web app reads. Studio is a stub that
+    /// answers with the body Studio's own test pins
+    /// (`model_refusals_answer_their_code_and_sentence`).
+    #[tokio::test(flavor = "current_thread")]
+    #[ignore = "mutates isolated process environment; run this HTTP smoke alone"]
+    async fn a_coded_reservation_refusal_becomes_the_failed_turns_reason() {
+        use adam::model::LanguageModel;
+        use adam_harness::{
+            CompactionConfig, HarnessEmitFn, HarnessSession, SessionAgent, ToolLoopHarness,
+            ToolLoopHarnessConfig,
+        };
+        let fixture = web_file("tests/fixtures/failed-turns.json");
+        let coded = &fixture["coded"];
+        let reason = coded["data"]["details"]["personFacingReason"]
+            .as_str()
+            .unwrap();
+        let sentence = web_file("src/model-refusals.json")["sentences"][reason].clone();
+        /// A hosted model that reserves through Studio before each call, as `stream` does.
+        struct Reserving {
+            descriptor: SharedModel,
+            config: Config,
+        }
+        impl LanguageModel for Reserving {
+            fn provider(&self) -> &str {
+                self.descriptor.provider()
             }
-            .into(),
+            fn model_id(&self) -> &str {
+                self.descriptor.model_id()
+            }
+            fn stream(&self, request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
+                Box::pin(async move {
+                    let scope = json!({});
+                    wait_out_unavailability(None, || {
+                        reserve_and_send(&self.config, &self.descriptor, &request, &scope, b"{}")
+                    })
+                    .await
+                })
+            }
+        }
+        let studio = MockServer::start().await;
+        let provider = MockServer::start().await;
+        let _environment = studio_environment(&studio).await;
+        Mock::given(path(Route::Host.path()))
+            .respond_with(
+                ResponseTemplate::new(409)
+                    .set_body_json(coded_refusal(reason, sentence.as_str().unwrap())),
+            )
+            .expect(1)
+            .mount(&studio)
+            .await;
+        let model: SharedModel = Arc::new(Reserving {
+            descriptor: Arc::new(
+                AnthropicModel::new("claude-test", ModelAuth::ApiKey("fixture".into()))
+                    .with_base_url(format!("{}/anthropic/v1", provider.uri())),
+            ),
+            config: Config::plain(provider.uri(), String::new()),
+        });
+        let mut config = ToolLoopHarnessConfig::new(
+            RunMode::Conversation,
+            Default::default(),
+            Arc::new(move |_, _| {
+                let model = model.clone();
+                Box::pin(async move { Ok(model) })
+            }),
+        );
+        let events = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let emitted = events.clone();
+        let emit: HarnessEmitFn = Arc::new(move |event, _| {
+            emitted
+                .lock()
+                .unwrap()
+                .push(serde_json::to_value(&event).unwrap());
+            Box::pin(async { Ok(()) })
+        });
+        config.handle_event = Some(emit);
+        let harness = ToolLoopHarness::new(config);
+        let mut context = adam::context::ContextContainer::new();
+        context.set(&MODE_KEY, RunMode::Conversation);
+        let session = HarnessSession {
+            session_id: "conversation".into(),
+            continuation_token: "conversation".into(),
+            agent: SessionAgent {
+                model_reference: Some(adam::model::reference_for_id("anthropic/claude-test")),
+                ..Default::default()
+            },
+            compaction: CompactionConfig {
+                threshold: 100_000,
+                recent_window_size: 10,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let input = adam_protocol::StepInput {
+            message: Some(adam_protocol::UserContent::Text("hi".into())),
+            ..Default::default()
+        };
+        adam::context::scoped(
+            adam::context::share(context),
+            harness.run_step(session, Some(input)),
+        )
+        .await
+        .unwrap();
+        studio.verify().await;
+        assert!(provider.received_requests().await.unwrap().is_empty());
+        let events = events.lock().unwrap();
+        let failed = events
+            .iter()
+            .find(|event| event["type"] == "turn.failed")
+            .unwrap_or_else(|| panic!("no failed turn: {events:?}"));
+        // The web app's browser tests render this same event (`fixtures/failed-turns.json`,
+        // `coded`): every field it has is the agent's own; the rest (ids, sequence, the
+        // message and its copies) the web app never reads. The message is Studio's sentence.
+        assert_eq!(failed["type"], coded["type"]);
+        assert_eq!(failed["data"]["code"], coded["data"]["code"], "{failed}");
+        for field in ["personFacingReason", "retryable"] {
+            assert_eq!(
+                failed["data"]["details"][field], coded["data"]["details"][field],
+                "{field}: {failed}"
+            );
+        }
+        assert_eq!(failed["data"]["message"], sentence, "{failed}");
+        assert_eq!(
+            events.last().unwrap()["type"],
+            "session.waiting",
+            "{events:?}"
+        );
+    }
+    /// Before, any uncoded 4xx passed Studio's text to the person as the agent's error (also
+    /// "Sign in to continue."). Now a coded refusal is `AdmissionRefused`, and an uncoded one
+    /// passes on only when its text is exactly an earlier Studio sentence.
+    #[test]
+    fn an_uncoded_refusal_passes_only_an_earlier_studio_sentence_and_a_coded_one_is_admission_refused()
+     {
+        let refusal = |status: reqwest::StatusCode, message: &str, code: Option<&str>| {
+            reservation_error(
+                crate::client::CapabilityError {
+                    capability: "budget.reserve".into(),
+                    status,
+                    message: message.into(),
+                    code: code.map(str::to_owned),
+                    retryable: code.map(|_| false),
+                }
+                .into(),
+            )
+        };
+        // Adam names every `Config` error "Model provider API key missing".
+        let earlier = crate::client::EARLIER_STUDIO_SENTENCES[0];
+        let Attempt::Failed(uncoded) = refusal(reqwest::StatusCode::CONFLICT, earlier, None) else {
+            panic!("a denied reservation was waited out");
+        };
+        assert!(matches!(uncoded, ModelError::Other(_)), "{uncoded:?}");
+        assert_eq!(uncoded.to_string(), earlier);
+        let Attempt::Failed(other) = refusal(
+            reqwest::StatusCode::CONFLICT,
+            "Reload the changed connection.",
+            None,
         ) else {
             panic!("a denied reservation was waited out");
         };
-        assert!(matches!(exhausted, ModelError::Other(_)), "{exhausted:?}");
-        assert_eq!(
-            exhausted.to_string(),
-            "The hosted model budget is exhausted."
+        assert_eq!(other.to_string(), RESERVATION_FAILED);
+        let Attempt::Failed(coded) = refusal(
+            reqwest::StatusCode::CONFLICT,
+            "Studio's sentence",
+            Some("conversation_model_budget_used"),
+        ) else {
+            panic!("a coded refusal was waited out");
+        };
+        assert!(
+            matches!(&coded, ModelError::AdmissionRefused { reason, retryable: false, .. } if reason == "conversation_model_budget_used"),
+            "{coded:?}"
         );
         let Attempt::Failed(unreachable) = reservation_error(anyhow::anyhow!("connection reset"))
         else {
@@ -1133,32 +1449,22 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             "{unreachable:?}"
         );
         assert_eq!(unreachable.to_string(), RESERVATION_FAILED);
-        let Attempt::Failed(internal) = reservation_error(
-            crate::client::CapabilityError {
-                capability: "budget.reserve".into(),
-                status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
-                message: "Capability failed".into(),
-                code: None,
-                retryable: None,
-            }
-            .into(),
+        let Attempt::Failed(internal) = refusal(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            "Capability failed",
+            None,
         ) else {
             panic!("a failed reservation was waited out");
         };
         assert_eq!(internal.to_string(), RESERVATION_FAILED);
-        let Attempt::Failed(forbidden) = reservation_error(
-            crate::client::CapabilityError {
-                capability: "budget.reserve".into(),
-                status: reqwest::StatusCode::FORBIDDEN,
-                message: "You do not have access to this action.".into(),
-                code: None,
-                retryable: None,
-            }
-            .into(),
+        let Attempt::Failed(forbidden) = refusal(
+            reqwest::StatusCode::FORBIDDEN,
+            "You do not have access to this action.",
+            None,
         ) else {
             panic!("a refused reservation was waited out");
         };
-        assert_eq!(forbidden.to_string(), RESERVATION_REFUSED);
+        assert_eq!(forbidden.to_string(), RESERVATION_FAILED);
     }
     #[tokio::test]
     async fn broker_deployment_faults_never_read_as_a_missing_key() {

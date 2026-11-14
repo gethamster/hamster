@@ -182,8 +182,8 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
     setBusy(true); setUncertain('');
     try {
       let value!: ReleaseChange;
-      if (!await runAction(async () => { value = await changeAction(orgId, projectId, detail, action); },
-        { toastId: 'releases:review', onUncertain: setUncertain, describe: failure => alive.current ? userMessage(failure) : null }) || !alive.current) return;
+      if (await runAction(async () => { value = await changeAction(orgId, projectId, detail, action); },
+        { toastId: 'releases:review', onUncertain: setUncertain, describe: failure => alive.current ? userMessage(failure) : null }) !== 'ok' || !alive.current) return;
       if (currentReview.current.active && currentReview.current.selected === detail.id && releasesRoute(window.location.hash)) {
         frozen.current = value; setDetail(value);
         if (value.id !== selected) navigateReleases(projectId, { change: value.id, file: null });

@@ -358,7 +358,9 @@ when the message is delivered: a message whose sender lost it is withdrawn, not
 delivered, and the messages after it are delivered as usual. Messages in the thread's
 discussions and documents, and messages forwarded from them, go to Chief, and so do
 messages sent while a question is open or after the delivery is blocked, completed,
-failed or stopped.
+failed or stopped. In those four states, with no question open, the composer's placeholder
+reads "Message Chief…" and its description, read by screen readers, is the card's "Sends
+your request to the thread's Chief."
 
 ## MCP Events
 
@@ -440,7 +442,9 @@ instructions a Studio-configured routine is given.
   decodes to 24–64 bytes, and a signed `{"type":"verification","challenge"}` request must
   be answered with the same `challenge` before the subscription is active. A successful
   challenge is remembered per grant and URL for 24 hours: a refresh, or another event to
-  the same URL, with the same secret is not challenged again; a new secret is. A failed
+  the same URL, with the same secret is not challenged again; a new secret is. A refresh of
+  a subscription whose last delivery failed is always challenged, and a passed challenge
+  clears that failure. A failed
   challenge returns `-32015` with `data.reason` one of `timeout`, `connection_refused`,
   `tls_error`, `http_4xx`, `http_5xx` or `challenge_failed`, and a fixed message. IDs are
   deterministic over grant, URL, event and canonical arguments, so subscribing again
@@ -471,18 +475,30 @@ instructions a Studio-configured routine is given.
   the same webhook through the MCP (`update webhook?url=<url>` with the `Authorization`
   value as body, `read webhook`, `update webhook/removal`; operations `webhook.save`, `webhook.get`,
   `webhook.remove`), with the same checks and test event; `events` defaults to all three.
-  `read help` reports a connection's webhooks and the steps its client needs. While a
-  connection has no webhook and its client cannot subscribe itself, it also returns a
-  `suggestion`: one yes-or-no question the agent asks the person once, and the steps after
-  a yes (create a webhook routine, then `update webhook`). `read /` writes the required setup (`## Setup still missing`) before this offer, and the offer waits until setup is done. Setup starts the coding subscription sign-in in the chat (`update providers/subscription`) and links Settings > Providers only when that sign-in cannot start there. An `openai` connection (ChatGPT)
+  `read help` reports a connection's webhooks, its `messageDelivery` and the steps its
+  client needs. `messageDelivery.connection` is `receiving` while one of the connection's
+  live `message.updated` subscriptions has no delivery error. It is `failing` when every
+  such subscription has one, and `none` when there is none. `member` applies the same rule
+  to all of the person's live connections in the organization. A subscription to other
+  events does not establish message delivery. While `connection` is not `receiving`,
+  `read help` also returns a `suggestion`: one yes-or-no question the agent asks the person
+  once per conversation, and the steps after a yes. `read /` returns the same `suggestion`
+  and a `messageDeliveryNextStep` (`action` and `routes`). It always returns
+  `pendingMessages`, including zero. The offer does not wait for setup: `read /` writes
+  the missing setup (`## Setup still missing`) first and the offer in the same read. Setup starts the coding subscription sign-in in the chat (`update providers/subscription`) and links Settings > Providers only when that sign-in cannot start there.
+  For `none` (`set_up_message_delivery`), the steps after a yes create a webhook routine,
+  then call `update webhook`. An `openai` connection (ChatGPT)
   subscribes itself in a ChatGPT Work chat (web, or desktop with Cloud selected) or a dot,
   and only when the person asks it to watch something; in any other ChatGPT chat it cannot,
-  and `read help` tells the person to ask from a Work chat or a dot. Until it holds a
-  subscription, `read help` says the connection hears no events and its `suggestion`
-  offers to watch decisions, threads and Discovery asks and says how the agent will tell the
-  person about each (a decision in text first, its card only on request). After a yes the
-  agent calls `events/subscribe` and keeps what the person approved as the watch's
-  instructions.
+  and `read help` tells the person to ask from a Work chat or a dot. Its `suggestion` offers
+  to watch teammates' messages, decisions, threads and Discovery asks, and says how the
+  agent will tell the person about each (a decision in text first, its card only on
+  request). After a yes the agent calls `events/subscribe`, including `message.updated`,
+  and keeps what the person approved as the watch's instructions. For `failing`, the offer
+  repairs the existing route and starts no other one, and `steps` holds that repair.
+  `repair_message_subscription` refreshes the client's `message.updated` subscription
+  through its challenge. `repair_webhook` retests the Studio webhook with `update webhook`
+  and its existing events.
 - Every subscription, client or Studio-configured, gets the same events and payloads,
   including `progress` at most once per 30 seconds per thread or ask.
 - Studio sweeps stored state every 5 seconds, so an event arrives up to one sweep after

@@ -12,6 +12,7 @@ import { addReleaseSignal, releaseSignalsFor } from "./release-signals.mjs";
 import type { ThreadDetail } from "./thread-shapes";
 import "./release-lifecycle.css";
 import { runAction } from "./run-action";
+import { useThreadAction } from "./thread-action";
 
 export function ReleaseLifecycle({
   thread,
@@ -22,15 +23,23 @@ export function ReleaseLifecycle({
   thread: ThreadDetail;
   command: ThreadCommand;
   currentUserId: string;
-  onFollowUp: (text: string) => void;
+  /** Starts a follow-up discussion from a signal; resolves once it exists. */
+  onFollowUp: (text: string) => Promise<void>;
 }) {
   const [adding, setAdding] = useState(false);
   const [text, setText, clearText] = useLocalDraft([thread.id,"release",lifecycleFor(thread).currentVersionId,"signal"]);
   const [error, setError] = useState("");
+  const [followingUp, setFollowingUp] = useState(false);
+  const runThreadAction = useThreadAction();
+  async function followUp(signalText: string) {
+    setFollowingUp(true);
+    await runThreadAction(() => onFollowUp(signalText), { toastId: "lifecycle:follow-up" });
+    setFollowingUp(false);
+  }
   const signals = releaseSignalsFor(thread).filter((signal: { revision: number }) => signal.revision === lifecycleFor(thread).versions.find((v: any) => v.id === lifecycleFor(thread).currentVersionId)?.number).slice().sort((a: { at: string }, b: { at: string }) => Date.parse(b.at) - Date.parse(a.at));
   async function save() {
     setError("");
-    if (!await runAction(() => command("finding",{text}), { onFormError: setError })) return;
+    if (await runAction(() => command("finding",{text}), { onFormError: setError }) !== 'ok') return;
     clearText();
     setAdding(false);
   }
@@ -62,11 +71,9 @@ export function ReleaseLifecycle({
                 <time dateTime={signal.at}>
                   {formatHistoryDate(signal.at)}
                 </time>
-                {onFollowUp && (
-                  <Button size="sm" variant="ghost" onClick={() => onFollowUp(signal.text)}>
-                    Start follow-up
-                  </Button>
-                )}
+                <Button size="sm" variant="ghost" disabled={followingUp} onClick={() => void followUp(signal.text)}>
+                  Start follow-up
+                </Button>
               </div>
             </li>
           ))}

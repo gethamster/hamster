@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
-import { toastWith } from './toasts.mjs';
+import { noToast, toastWith } from './toasts.mjs';
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
@@ -465,8 +465,16 @@ try {
   const preparationRow = dependencies.getByText('Repository root · npm · linux', { exact: true });
   const retryPreparation = dependencies.getByRole('button', { name: 'Retry preparation', exact: true });
   await preparationRow.waitFor();
+  // A retry whose outcome is not known says so under the button, never in a toast; the next retry clears it.
+  retryFailure = { code: 503, error: 'The preparation may have been requested. Wait for its status before retrying.' };
+  await retryPreparation.click();
+  const retryUncertain = dependencies.locator('.uncertain-line[role="alert"]').filter({ hasText: retryFailure.error });
+  await retryUncertain.waitFor();
+  await noToast(page, 'A retry whose outcome is not known shows inline, not in a toast');
+  retryFailure = undefined;
   await retryPreparation.click();
   await toastWith(page, 'Preparation requested.').waitFor();
+  assert.equal(await retryUncertain.count(), 0, 'The next retry clears the line about the last one');
   retryFailure = { code: 500, error: 'The preparation queue is unavailable.' };
   await retryPreparation.click();
   await toastWith(page, retryFailure.error).waitFor();

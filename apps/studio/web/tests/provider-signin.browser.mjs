@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import refusals from '../src/model-refusals.json' with { type: 'json' };
 import { toastWith } from './toasts.mjs';
 
 // Hosted Claude sign-in: the member pastes the code from Claude's page back into Studio.
@@ -25,7 +26,7 @@ const codes = [];
 const cancelled = [];
 let status = 'pending';
 let connections = [];
-const transportMessage = 'Your provider is connected, but this hosted instance is not configured to use personal API keys. Ask your instance operator to enable provider transport.';
+const transportMessage = refusals.sentences.hosted_provider_transport_not_configured;
 let transportConfigured = false;
 let settingsUnavailable = false;
 let connectFailure = '';

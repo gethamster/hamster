@@ -10,6 +10,7 @@ mod outbox;
 mod policy;
 mod proxy;
 mod reload;
+mod sessions;
 mod stream;
 mod telemetry;
 

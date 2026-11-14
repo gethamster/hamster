@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
-import { toastWith } from './toasts.mjs';
+import { noToast, toastWith } from './toasts.mjs';
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
@@ -141,10 +141,10 @@ try {
   await page.getByText('Pinned dependency change',{exact:true}).waitFor();
   const approveImport=page.getByRole('button',{name:'Approve imported revision',exact:true});
   await approveImport.click();
-  const uncertainImport=page.getByRole('alert').filter({hasText:'Uncertain response; retry approval.'});
+  // An import approval whose outcome is not known says so in its own line, never in a toast; the next approval clears it.
+  const uncertainImport=page.locator('.uncertain-line[role="alert"]').filter({hasText:'Uncertain response; retry approval.'});
   await uncertainImport.waitFor();
-  await painted();
-  assert.equal(await toastWith(page, 'Uncertain response').count(),0,'an uncertain import approval stays inline and does not toast');
+  await noToast(page,'an uncertain import approval stays inline and does not toast');
   await approveImport.click();
   await toastWith(page, 'Imported revision approved: '+imported.commitSha).waitFor();
   assert.equal(await uncertainImport.count(),0,'the retried import approval clears the uncertain outcome');

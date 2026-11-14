@@ -1,16 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
-import { createActivityFixture, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
+import { createActivityFixture, evidenceThemes, settle as settleFrames, threadId, threadSnapshot, title, until } from './thread-activity-fixture.mjs';
 import { linkedAlertText, noToast, toastWith } from './toasts.mjs';
 
 // The thread composer sends optimistically: the message joins the list and the field empties at
 // the click, and the server's answer alone decides what happens next.
-const evidenceArgument = process.argv.find(argument => argument.startsWith('--evidence-dir='));
-const evidenceDirectory = resolve(evidenceArgument?.slice('--evidence-dir='.length)
-  || fileURLToPath(new URL('../../../../scratch/composer-send', import.meta.url)));
 const fixture = await createActivityFixture();
 let browser;
 let version = 0;
@@ -27,12 +22,6 @@ const copy = (sent, extra = {}) => ({
   id: `stored-${sent.operationId}`, authorId: 'owner', author: 'Owner', text: sent.payload.text,
   at: '2026-11-12T12:00:30.000Z', operationId: sent.operationId, ...extra,
 });
-const until = async (predicate, message) => {
-  const deadline = Date.now() + 15000;
-  while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
-  assert.ok(predicate(), message);
-};
-
 try {
   browser = await chromium.launch({
     ...(process.env.CHROME_EXECUTABLE ? { executablePath: process.env.CHROME_EXECUTABLE }
@@ -67,7 +56,7 @@ try {
   const undelivered = pane.getByRole('status').filter({ hasText: 'Chief has not received this message.' });
   // The composer's error slot.
   const composerError = form.locator('p.chat-composer-error[role="alert"]');
-  const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const settle = () => settleFrames(page);
   const wake = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
   async function mount(next) {
     fixture.set(next);
@@ -84,21 +73,8 @@ try {
     await until(() => fixture.reads.detail > before, 'A new thread read was made');
     await pane.getByText(next.messages.find(message => message.id.startsWith('response-')).text, { exact: true }).waitFor();
   }
-  /** Light and dark screenshots of `target` (the main page or an ordered tab), back to light after. */
-  async function capture(state, target = page) {
-    await mkdir(evidenceDirectory, { recursive: true });
-    const appearance = async theme => {
-      await target.evaluate(async theme => (await import('/src/appearance.mjs')).setAppearance(theme, window, document), theme);
-      await target.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      // The theme change fades colors; capture once its transitions end.
-      await target.waitForFunction(() => !document.getAnimations().some(animation => animation instanceof CSSTransition && animation.playState === 'running'));
-    };
-    for (const theme of ['light', 'dark']) {
-      await appearance(theme);
-      await target.screenshot({ path: resolve(evidenceDirectory, `${state}-${theme}.png`) });
-    }
-    await appearance('light');
-  }
+  /** Light and dark viewport screenshots of `target` (the main page or an ordered tab), only when evidence was asked for. */
+  const capture = (state, target = page) => evidenceThemes(target, state, { fullPage: false });
   /** Counts the rows with `text` on every DOM change and frame, from now until `stop`. */
   async function watchRows(text) {
     await page.evaluate(text => {
@@ -457,7 +433,7 @@ try {
       undelivered: tabPane.getByRole('status').filter({ hasText: 'Chief has not received this message.' }),
       rows: text => tabPane.locator('.chat-message').filter({ hasText: text }),
       shown: text => tabPane.getByText(text, { exact: true }).first().waitFor(),
-      settle: () => tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))),
+      settle: () => settleFrames(tab),
       /** Commands the page issued so far (counted at `fetch`, so a press's command counts at once). */
       issued: () => tab.evaluate(() => window.__commands),
       /** A new read: a focus starts a new poll generation, which aborts any read in flight. */
@@ -845,12 +821,18 @@ try {
     await t.input.fill(text);
     await t.input.press('Enter');
     const message = await t.command();
+    const { coded: codedEvent, upstream } = JSON.parse(await readFile(new URL('./fixtures/failed-turns.json', import.meta.url), 'utf8'));
+    const { sentences, earlierSentences } = JSON.parse(await readFile(new URL('../src/model-refusals.json', import.meta.url), 'utf8'));
     streamed = [
       { type: 'turn.started', meta: { id: 'turn-1-start' }, data: { turnId: 'turn-1' } },
-      { type: 'turn.failed', meta: { id: 'turn-1-failed' }, data: { turnId: 'turn-1', message: 'Model request denied or unavailable.' } },
+      { type: 'turn.failed', meta: { id: 'turn-1-failed' }, data: { turnId: 'turn-1', code: 'MODEL_CALL_FAILED', message: upstream } },
     ];
-    const row = t.tab.locator('.detail-pane .messages p.failed-turn[role="alert"]').filter({ hasText: 'Model request denied or unavailable.' });
+    // No known reason: the fixed line, and the agent's message (a provider's upstream text) nowhere.
+    const failedRows = t.tab.locator('.detail-pane .messages p.failed-turn[role="alert"]');
+    const row = failedRows.filter({ hasText: 'The agent stopped before it finished. Send your message again.' });
     await row.waitFor();
+    assert.equal(await failedRows.count(), 1, 'One failed-turn row');
+    assert.equal((await t.tab.locator('body').innerText()).includes('org-7f3a'), false, 'The upstream text is nowhere on the page');
     assert.equal(await t.rows(text).count(), 1, 'The bubble is on screen with the failed turn');
     assert.equal(await t.tab.locator('.detail-pane .conversation-composer [role="alert"]').count(), 0, 'Nothing above or in the composer');
     await capture('failed-turn', t.tab);
@@ -858,8 +840,25 @@ try {
     await t.tab.waitForTimeout(3500); // one 3 s read of the conversation fails
     assert.equal(await t.tab.locator('.detail-pane [role="alert"]').filter({ hasText: 'temporarily unavailable' }).count(), 0, 'A failed read shows nothing');
     conversationStatus = 200;
-    streamed = [...streamed, { type: 'turn.started', meta: { id: 'turn-2-start' }, data: { turnId: 'turn-2' } }];
-    await row.waitFor({ state: 'detached' });
+    // A refusal Studio coded for the person: its sentence, from the same map Chief reads.
+    const coded = sentences[codedEvent.data.details.personFacingReason];
+    streamed = [...streamed,
+      { type: 'turn.started', meta: { id: 'turn-2-start' }, data: { turnId: 'turn-2' } },
+      { type: codedEvent.type, meta: { id: 'turn-2-failed' }, data: { turnId: 'turn-2', ...codedEvent.data, message: upstream } },
+    ];
+    await failedRows.filter({ hasText: coded }).waitFor();
+    assert.equal(await failedRows.count(), 1, 'Still one failed-turn row');
+    assert.equal((await t.tab.locator('body').innerText()).includes('org-7f3a'), false, 'The upstream text is nowhere on the page');
+    await capture('failed-turn-coded', t.tab);
+    // An agent from before agent-harness level 2 sends Studio's sentence as the message.
+    streamed = [...streamed,
+      { type: 'turn.started', meta: { id: 'turn-3-start' }, data: { turnId: 'turn-3' } },
+      { type: 'turn.failed', meta: { id: 'turn-3-failed' }, data: { turnId: 'turn-3', code: 'MODEL_CALL_FAILED', message: earlierSentences[0] } },
+    ];
+    await failedRows.filter({ hasText: earlierSentences[0] }).waitFor();
+    assert.equal(await failedRows.count(), 1, 'Still one failed-turn row');
+    streamed = [...streamed, { type: 'turn.started', meta: { id: 'turn-4-start' }, data: { turnId: 'turn-4' } }];
+    await failedRows.first().waitFor({ state: 'detached' });
     await message.route.fulfill({ json: detailAt(at + 1, [copy(message.body)]) });
     await t.tab.close();
   }
@@ -900,14 +899,15 @@ try {
   const showToast = t => t.tab.evaluate(async text => (await import('/src/components/ui/sonner.tsx')).toast.error(text, { id: 'geometry', duration: Infinity }), longToast);
   async function expectClear(t, state) {
     await t.settle();
-    await t.tab.waitForFunction(() => !document.getAnimations().some(animation => animation.playState === 'running' && animation.effect?.target?.closest?.('[data-sonner-toaster]')));
+    await t.tab.waitForFunction(() => !document.getAnimations().some(animation => animation.playState === 'running' && animation.effect?.target?.closest?.('[data-sonner-toaster], .confirm-popover')));
     await t.settle();
     const gap = await t.tab.evaluate(() => {
       const toasts = [...document.querySelectorAll('li[data-sonner-toast]:not([data-removed="true"])')].map(toast => toast.getBoundingClientRect().bottom);
       const covered = [document.querySelector('.detail-pane form.chat-composer'), document.querySelector('.confirm-popover')].filter(Boolean).map(element => element.getBoundingClientRect().top);
       return Math.min(...covered) - Math.max(...toasts);
     });
-    assert.ok(gap >= 0, `${state}: the toast clears the composer (gap ${gap} px)`);
+    // Toasts sit 8 px (sonner's gap) above the composer, or above the open confirmation once it has slid into place.
+    assert.ok(gap >= 7.5, `${state}: the toast sits 8 px clear of the composer (gap ${gap} px)`);
   }
   for (const viewport of [{ width: 1440, height: 900 }, { width: 900, height: 900 }, { width: 600, height: 900 }, { width: 599, height: 900 }, { width: 390, height: 844 }]) {
     const at = `At ${viewport.width} px`;

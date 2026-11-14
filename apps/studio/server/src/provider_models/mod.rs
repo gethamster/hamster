@@ -7,7 +7,7 @@ mod settings;
 use crate::{
     AppState,
     auth::CurrentUser,
-    error::{AppError, AppResult},
+    error::{AppError, AppResult, ModelRefusal},
     intelligence::ExecutionContext,
 };
 pub(crate) use selection::{Selection, authorize_call, authorize_selected, native, selected};

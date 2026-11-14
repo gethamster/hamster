@@ -154,8 +154,10 @@ fn replay(
     Ok(found)
 }
 
-/// `team.screenshot`: stores one item of the current generation's walkthrough, replacing any
-/// earlier one at its index. It also takes the `{label}` shape (`arguments`).
+/// Stores one item of the current generation's walkthrough, replacing any earlier one at its
+/// index. Only [`save_item`] (`team.delivery_screenshot`) reaches it. `native` still sends
+/// `team.screenshot` here with the `{label}` shape (`arguments`), but no caller holds that
+/// capability: `minion_permits` and `scope` withhold it.
 pub(super) async fn save(
     state: &AppState,
     context: &ExecutionContext,
@@ -501,7 +503,8 @@ mod tests {
             "data":base64::engine::general_purpose::STANDARD.encode(PNG)});
         assert!(matches!(item_only(&label), Err(AppError::Invalid(message))
                 if message == "Send an item with index, kind and caption; this operation takes no label."),);
-        // `team.screenshot` keeps the label shape (see the test above).
+        // `arguments` still reads the label shape (see the test above); only `team.screenshot`,
+        // which no caller holds, would send it.
         assert!(arguments(&label).is_ok());
         assert!(item_only(&shot(0, PNG)).is_ok());
     }

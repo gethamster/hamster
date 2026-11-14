@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { createActivityFixture, elapse, evidence, settle, staleSuffix, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
+import { createActivityFixture, elapse, evidence, evidenceDirectory, settle, staleSuffix, threadId, threadSnapshot, title, until } from './thread-activity-fixture.mjs';
+import { noToast } from './toasts.mjs';
 
 const fixture = await createActivityFixture();
 let browser;
@@ -13,12 +14,6 @@ const snapshot = options => {
   const next = threadSnapshot({ generation, version: ++version, ...options });
   return { ...next, brief: `List response ${next.version}` };
 };
-
-async function until(predicate, message, timeout = 12000) {
-  const deadline = Date.now() + timeout;
-  while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
-  assert.ok(predicate(), message);
-}
 
 try {
   browser = await chromium.launch({
@@ -108,7 +103,7 @@ try {
   await refresh(snapshot({ kind: 'terminal', reason: 'completed', state: 'completed', stage: 'Execution complete', progress: '' }));
   await expectActivity(false, 'Execution complete');
   await evidence(page, 'list-completed.png');
-  console.log('PASS list active -> completed; real App list poll and screenshot evidence.');
+  console.log(`PASS list active -> completed through the real App list poll${evidenceDirectory ? `; captures: ${evidenceDirectory}` : ''}.`);
 
   await refresh(snapshot());
   await expectActivity(false, 'Execution complete');
@@ -210,11 +205,21 @@ try {
     const before = fixture.reads.list;
     fixture.failList(status);
     await until(() => fixture.reads.list > before, `The actual list poll attempts refresh ${status}`);
-    await expectActivity(false, activeLabel + staleSuffix);
+    if ([401, 403, 404].includes(status)) {
+      // A refusal replaces the rows with the server's sentence and a way to try again.
+      const list = page.locator('.thread-list');
+      await list.getByRole('alert').filter({ hasText: `List refresh failed (${status})` }).waitFor();
+      await list.getByRole('button', { name: 'Try again' }).waitFor();
+      assert.equal(await row().count(), 0, `${status}: the refusal replaces the rows`);
+    } else {
+      await expectActivity(false, activeLabel + staleSuffix);
+    }
+    // A list poll the person did not start never toasts.
+    await noToast(page, `No toast after the ${status} list poll`);
     await refresh(snapshot());
     await expectActivity(true, activeLabel);
   }
-  console.log('PASS list refresh failures and recovery: retained status is stale and static until success.');
+  console.log('PASS list refresh failures and recovery: a refusal replaces the rows with its sentence; any other failure leaves the status stale and static; a good poll restores it.');
 
   fixture.holdList();
   await page.reload();

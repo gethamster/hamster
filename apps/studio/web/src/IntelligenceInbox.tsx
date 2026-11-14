@@ -38,7 +38,7 @@ function Input({conversationId,input:i,onReplied}:{conversationId:string;input:N
       // A free-text answer is a form: any failure stays in the composer's slot.
       : {onFormError:setAnswerError});
     setBusy(false);
-    if(sent){clearAnswer();onReplied();}
+    if(sent==="ok"){clearAnswer();onReplied();}
   }
   const options=i.options||[];
   return <DetailRow icon={i.kind==="tool-approval"?<CheckCheck size={17}/>:<MessageCircle size={17}/>} title={i.prompt||i.title} meta={i.targetVersion?`v${i.targetVersion}`:undefined}>

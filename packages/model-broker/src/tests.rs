@@ -969,29 +969,31 @@ async fn dropping_an_unread_backpressured_body_cancels_and_settles() {
 /// with its usage and reaches the client as written, never as an interrupted body.
 #[tokio::test]
 async fn google_stream_uses_tenant_permit_and_settles_every_finish_with_its_usage() {
-    for reason in [
-        "STOP",
-        "SAFETY",
-        "RECITATION",
-        "BLOCKLIST",
-        "MALFORMED_FUNCTION_CALL",
+    for (model, reason) in [
+        ("gemini-4-hydrogen", "STOP"),
+        ("gemini-4-carbon", "STOP"),
+        ("gemini-4-argon", "STOP"),
+        ("gemini-4-argon", "SAFETY"),
+        ("gemini-4-argon", "RECITATION"),
+        ("gemini-4-argon", "BLOCKLIST"),
+        ("gemini-4-argon", "MALFORMED_FUNCTION_CALL"),
         // The first part of a long decode; the request for the rest is refused (below).
-        "CONTINUATION",
+        ("gemini-4-argon", "CONTINUATION"),
     ] {
         let mut f = Fixture::new().await;
         let tenant = only_tenant(&mut f.broker);
         tenant.binding.connections[0].route = "google.vertex.chat";
-        tenant.binding.connections[0].models = vec!["gemini-4-argon".into()];
+        tenant.binding.connections[0].models = vec![model.into()];
         tenant.binding.connections[0].endpoint = f.upstream.uri();
         let mut lease = f.lease();
         lease["provider"] = json!("google.vertex.chat");
-        lease["model_id"] = json!("gemini-4-argon");
+        lease["model_id"] = json!(model);
         f.claim(lease).await;
         f.completion().await;
         let terminal = format!(
             "data: {{\"candidates\":[{{\"finishReason\":\"{reason}\"}}],\"usageMetadata\":{{\"promptTokenCount\":2,\"candidatesTokenCount\":3,\"thoughtsTokenCount\":4}}}}\n\n"
         );
-        Mock::given(path("/models/gemini-4-argon:streamGenerateContent"))
+        Mock::given(path(format!("/models/{model}:streamGenerateContent")))
             .and(header("authorization", "Bearer test-provider-token"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_raw(terminal.clone(), "text/event-stream"),
@@ -999,7 +1001,7 @@ async fn google_stream_uses_tenant_permit_and_settles_every_finish_with_its_usag
             .expect(1)
             .mount(&f.upstream)
             .await;
-        let request = Request::post("/google/v1/models/gemini-4-argon:streamGenerateContent?alt=sse")
+        let request = Request::post(format!("/google/v1/models/{model}:streamGenerateContent?alt=sse"))
             .header("authorization", "Bearer opaque-permit")
             .header("x-model-service-authorization", format!("Bearer {}", "a".repeat(64)))
             .header("content-type", "application/json")
@@ -1341,4 +1343,73 @@ pub(crate) fn request_as(id: &str) -> Request<Body> {
         .header("content-type", "application/json")
         .body(Body::from(json!({"model":"gpt-test","input":"hello","stream":true,"max_output_tokens":12,"store":false}).to_string()))
         .unwrap()
+}
+
+#[tokio::test]
+async fn vertex_session_checks_credit_once_and_returns_expiring_credentials() {
+    for (credit_status, expected) in [(200, StatusCode::OK), (409, StatusCode::PAYMENT_REQUIRED)] {
+        let mut f = Fixture::new().await;
+        let billing = MockServer::start().await;
+        let metadata = MockServer::start().await;
+        let outbox = tempfile::tempdir().unwrap();
+        let tenant = only_tenant(&mut f.broker);
+        tenant.billing = Some(Arc::new(super::billing::Billing {
+            authority: super::authority::Authority {
+                client: reqwest::Client::new(),
+                base: billing.uri(),
+                token: zeroize::Zeroizing::new("billing-only".into()),
+            },
+            outbox: Arc::new(
+                super::outbox::Outbox::open(
+                    outbox.path().to_path_buf(),
+                    super::outbox::Settled::Archive,
+                )
+                .unwrap(),
+            ),
+            tenant: "one".into(),
+        }));
+        tenant.sources = vec![Arc::new(super::config::CredentialSource::Google(Arc::new(
+            super::google::Source::for_test(metadata.uri()),
+        )))];
+        Mock::given(path("/api/internal/billing/model-session"))
+            .and(wiremock::matchers::body_json(json!({"resourceId":"one"})))
+            .respond_with(
+                ResponseTemplate::new(credit_status).set_body_json(json!({"allowed":true})),
+            )
+            .expect(1)
+            .mount(&billing)
+            .await;
+        if credit_status == 200 {
+            Mock::given(path("/email"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("metadata-flavor", "Google")
+                        .set_body_string("models@project.iam.gserviceaccount.com"),
+                )
+                .expect(1)
+                .mount(&metadata)
+                .await;
+            Mock::given(path("/token")).respond_with(ResponseTemplate::new(200)
+                .insert_header("metadata-flavor","Google").set_body_json(json!({"access_token":"test-token","token_type":"Bearer","expires_in":600})))
+                .expect(1).mount(&metadata).await;
+        }
+        let request = Request::builder()
+            .method("POST")
+            .uri("/sessions/vertex")
+            .header("authorization", "Bearer authority-only")
+            .body(Body::empty())
+            .unwrap();
+        let response = f.broker.router().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), expected);
+        if credit_status == 200 {
+            let body: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
+                    .unwrap();
+            assert_eq!(body["access_token"], "test-token");
+            assert_eq!(body["expires_in"], 600);
+        } else {
+            assert!(metadata.received_requests().await.unwrap().is_empty());
+        }
+        assert!(f.studio.received_requests().await.unwrap().is_empty());
+    }
 }

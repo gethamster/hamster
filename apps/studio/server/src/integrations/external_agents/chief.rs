@@ -300,7 +300,9 @@ async fn continuation(
 }
 
 /// Reduce one ask's turn (from `turn_range`) to an invocation status. A follow-up
-/// (`continueInvocationId`) is a new turn in the same conversation.
+/// (`continueInvocationId`) is a new turn in the same conversation. A failed turn's text is
+/// the sentence of a refusal Studio coded for the person, or a fixed line: the event's
+/// `message` is the agent's, and may be a provider's upstream text.
 pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Option<Value>) {
     // A failed turn ends the ask even though the session stays open for the next message.
     if let Some(failed) = turn
@@ -308,10 +310,8 @@ pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Optio
         .rev()
         .find(|e| matches!(e["type"].as_str(), Some("session.failed" | "turn.failed")))
     {
-        let text = failed["data"]["error"]["message"]
-            .as_str()
-            .or(failed["data"]["message"].as_str())
-            .unwrap_or("Chief's turn failed.");
+        let text = crate::error::ModelRefusal::failed_turn_sentence(&failed["data"])
+            .unwrap_or("Chief couldn't finish this request.");
         return ("failed", Some(json!({"code":-32000,"message":text})));
     }
     if !requests.is_empty() {
@@ -436,7 +436,9 @@ fn failure(turn: &[Value], error: Option<Value>) -> serde_json::Map<String, Valu
     fields.insert("status".into(), json!("failed"));
     fields.insert(
         "error".into(),
-        error.unwrap_or_else(|| json!({"code":-32000,"message":"Chief's turn failed."})),
+        error.unwrap_or_else(
+            || json!({"code":-32000,"message":"Chief couldn't finish this request."}),
+        ),
     );
     fields.insert("progress".into(), report);
     fields.insert("published".into(), json!(published(turn)));
@@ -544,7 +546,7 @@ pub(crate) async fn invocation(
     let created: chrono::DateTime<chrono::Utc> = row.get("created_at");
     let mut value = json!({
         "invocationId": id,
-        "createdAt": created.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "createdAt": liveness::asked_at(ask, created).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
     });
     match status(events, &requests) {
         ("failed", error) => {
@@ -727,6 +729,12 @@ pub(super) async fn execute(
                 }
             };
             scoped(state, grant, conversation).await?;
+            if !crate::team_work::workspace::placed(state, conversation).await?
+                && let Err(error) =
+                    crate::team_work::workspace::ensure(state, grant.project_id).await
+            {
+                tracing::warn!(project=%grant.project_id, %error, "Chief workspace request pending");
+            }
             // Delivery goes through the team workspace route, as any Chief message does.
             super::super::conversations::send(state, grant.actor_id, conversation, &send, &text)
                 .await?;
@@ -893,7 +901,7 @@ mod tests {
         assert!(CONTINUE.contains("do not ask again") && ASK_AGAIN.contains("Ask again"));
     }
 
-    /// A capture's card says "proposed" only from what the turn published: each changed document
+    /// A capture's card says "saved" only from what the turn published: each changed document
     /// of a `knowledge_files` publication, with Studio's revision and link. A saved draft
     /// (`published: false`), another tool's result, or a turn with no call publishes nothing.
     #[test]
@@ -1027,20 +1035,48 @@ mod tests {
 
     #[test]
     fn a_failed_turn_fails_the_ask_while_the_session_waits() {
-        // The sequence a Chief turn records when its model call is aborted.
-        let events = vec![
-            json!({"type":"message.received"}),
-            json!({"type":"step.started"}),
-            json!({"type":"step.failed","data":{"code":"MODEL_CALL_FAILED","message":"model call aborted"}}),
-            json!({"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED","message":"model call aborted"}}),
-            json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
-        ];
+        // The sequence a Chief turn records when its model call fails. The ask's error is
+        // never the event's message (here a provider's upstream text), only a coded
+        // refusal's sentence or a fixed line.
+        let failed = |data: Value| {
+            status(
+                &[
+                    json!({"type":"message.received"}),
+                    json!({"type":"step.started"}),
+                    json!({"type":"step.failed","data":data.clone()}),
+                    json!({"type":"turn.failed","data":data}),
+                    json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+                ],
+                &[],
+            )
+        };
         assert_eq!(
-            status(&events, &[]),
+            failed(json!({"code":"MODEL_CALL_FAILED",
+                "message":"Upstream 429 from api.provider.example: org-7f3a quota exceeded"})),
             (
                 "failed",
-                Some(json!({"code":-32000,"message":"model call aborted"}))
+                Some(json!({"code":-32000,"message":"Chief couldn't finish this request."}))
             )
+        );
+        let refused = crate::error::ModelRefusal::ConversationModelBudgetUsed;
+        let ask_error =
+            |sentence: &str| ("failed", Some(json!({"code":-32000,"message":sentence})));
+        assert_eq!(
+            failed(json!({"code":"MODEL_CALL_FAILED","message":"anything",
+                "details":{"personFacingReason":refused.code(),"retryable":true}})),
+            ask_error(refused.sentence())
+        );
+        // A failed session carries the reason the same way.
+        let session = [
+            json!({"type":"message.received"}),
+            json!({"type":"session.failed","data":{"code":"MODEL_CALL_FAILED","message":"anything",
+                "details":{"personFacingReason":refused.code()}}}),
+        ];
+        assert_eq!(status(&session, &[]), ask_error(refused.sentence()));
+        // An agent from before agent-harness level 2 sends Studio's sentence as the message.
+        assert_eq!(
+            failed(json!({"code":"MODEL_CALL_FAILED","message":refused.sentence()})),
+            ask_error(refused.sentence())
         );
     }
 
@@ -1165,7 +1201,10 @@ mod tests {
         let (start, end) = turn_range(&events, Some(received[1]), &[], 2).unwrap();
         let (state, error) = status(&events[start..end], &[]);
         assert_eq!(state, "failed");
-        assert_eq!(error.unwrap()["message"], "context forbidden");
+        assert_eq!(
+            error.unwrap()["message"],
+            "Chief couldn't finish this request."
+        );
     }
 
     #[test]
@@ -1193,7 +1232,10 @@ mod tests {
             json!({"type":"message.received"}),
             json!({"type":"session.failed","data":{"error":{"message":"boom"}}}),
         ];
-        assert_eq!(status(&failed, &[]).1.unwrap()["message"], "boom");
+        assert_eq!(
+            status(&failed, &[]).1.unwrap()["message"],
+            "Chief couldn't finish this request."
+        );
     }
 
     /// Drive `settle` with scripted live-read signals and re-read results. A missing signal

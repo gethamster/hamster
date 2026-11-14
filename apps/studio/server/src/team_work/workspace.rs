@@ -127,8 +127,8 @@ async fn routed(
         return Ok(None);
     };
     let mut tx = state.pool.begin().await?;
-    let Some((phase, archived, failure, retry_at, attempting)) = sqlx::query_as::<_, (String, bool, Option<String>, Option<chrono::DateTime<chrono::Utc>>, bool)>(
-        "SELECT w.phase,p.archived_at IS NOT NULL,w.start_failure_class,w.start_retry_at,w.start_attempt_at IS NOT NULL FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE w.project_id=$1 FOR UPDATE OF w",
+    let Some((phase, archived, failure, retry_at, attempting, lost_reason)) = sqlx::query_as::<_, (String, bool, Option<String>, Option<chrono::DateTime<chrono::Utc>>, bool, Option<String>)>(
+        "SELECT w.phase,p.archived_at IS NOT NULL,w.start_failure_class,w.start_retry_at,w.start_attempt_at IS NOT NULL,w.lost_reason FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE w.project_id=$1 FOR UPDATE OF w",
     )
     .bind(project)
     .fetch_optional(&mut *tx)
@@ -140,8 +140,20 @@ async fn routed(
         return Err(AppError::Forbidden);
     }
     if failure.is_some() || (phase == "lost" && !attempting) {
+        // This ask is the person's retry: the owner starts a parked workspace again
+        // when `resumeRequestedAt` in `desired` appears (see `minion::request_resume`).
+        if matches!(phase.as_str(), "requested" | "lost") {
+            sqlx::query("UPDATE team_workspaces SET wake_requested_at=COALESCE(wake_requested_at,now()) WHERE project_id=$1")
+                .bind(project)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
-        return Err(start_failed(failure.as_deref(), retry_at));
+        return Err(start_failed(
+            failure.as_deref(),
+            retry_at,
+            lost_reason.as_deref(),
+        ));
     }
     if phase == "lost" && attempting {
         tx.commit().await?;
@@ -185,7 +197,22 @@ async fn routed(
     }))
 }
 
-fn start_failed(class: Option<&str>, retry_at: Option<chrono::DateTime<chrono::Utc>>) -> AppError {
+pub(super) fn start_failed(
+    class: Option<&str>,
+    retry_at: Option<chrono::DateTime<chrono::Utc>>,
+    lost_reason: Option<&str>,
+) -> AppError {
+    // A scheduled replacement keeps accepted messages queued while the owner retries.
+    if retry_at.is_some() || class.is_none() {
+        return AppError::Unavailable(RECOVERING.into());
+    }
+    // The owner stopped trying: say how often, why, and the one step that can help.
+    if let Some((tries, cause)) = super::minion::stopped_restarting(lost_reason.unwrap_or_default())
+    {
+        return AppError::WorkspaceStartFailed(format!(
+            "Supabuild stopped trying to start Chief's workspace after {tries} tries. The last cause was: {cause}. Ask Chief again to try once more. If it fails again, the people who run the installation must fix it."
+        ));
+    }
     let reason = match class {
         Some("capacity") => "Workspace capacity is unavailable.",
         Some("access_denied") => "The workspace service refused access.",
@@ -193,21 +220,14 @@ fn start_failed(class: Option<&str>, retry_at: Option<chrono::DateTime<chrono::U
         Some("unavailable") => "The workspace service is unavailable.",
         _ => "The workspace did not become ready.",
     };
-    let next = match retry_at {
-        Some(at) => format!("The next automatic attempt is at {}.", at.to_rfc3339()),
-        None if class.is_none() => {
-            "Automatic recovery is pending. The next attempt time is not available.".into()
-        }
-        None => "An operator must restore the workspace before another attempt.".into(),
-    };
     AppError::WorkspaceStartFailed(format!(
-        "Chief's workspace could not start. {reason} {next}"
+        "Chief's workspace could not start. {reason} Ask your instance operator to restore it."
     ))
 }
 
 /// Request the project's team workspace under its stable Discovery principal.
 /// Idempotent; the lifecycle owner provisions a `requested` workspace.
-async fn ensure(state: &AppState, project: Uuid) -> AppResult<()> {
+pub(crate) async fn ensure(state: &AppState, project: Uuid) -> AppResult<()> {
     let org: Uuid =
         sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1 AND archived_at IS NULL")
             .bind(project)
@@ -327,7 +347,7 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
                             return Err(AppError::Invalid("Provide an RFC3339 retry time.".into()));
                         }
                     };
-                    sqlx::query("UPDATE team_workspaces SET start_attempt_at=NULL,start_failure_class=$2,start_retry_at=$3,updated_at=now() WHERE project_id=$1")
+                    sqlx::query("UPDATE team_workspaces SET start_attempt_at=NULL,start_failure_class=$2,start_retry_at=$3,wake_requested_at=CASE WHEN phase='suspended' THEN wake_requested_at END,updated_at=now() WHERE project_id=$1")
                         .bind(project).bind(class).bind(retry_at).execute(&mut *tx).await?;
                 }
                 _ => {
@@ -442,7 +462,7 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
             }
             sqlx::query("UPDATE team_workspace_bindings SET state='revoked',revoked_at=now(),revoke_reason='provider_lost' WHERE project_id=$1 AND state='active'")
                 .bind(project).execute(&mut *tx).await?;
-            sqlx::query("UPDATE team_workspaces SET phase='lost',lost_reason=$2,start_attempt_at=NULL,updated_at=now() WHERE project_id=$1")
+            sqlx::query("UPDATE team_workspaces SET phase='lost',lost_reason=$2,start_attempt_at=NULL,wake_requested_at=NULL,updated_at=now() WHERE project_id=$1")
                 .bind(project).bind(text(input, "reason", 200)?).execute(&mut *tx).await?;
             json!({"lost":true,"projectId":project,"generation":generation})
         }
@@ -487,7 +507,7 @@ pub(crate) async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
         .fetch_all(&mut *tx).await?;
     archive_in_tx(&mut tx, &archived).await?;
     tx.commit().await?;
-    let mut environments: Vec<Value> = sqlx::query("SELECT w.project_id,w.org_id,w.phase,w.generation,w.provider_revision,w.applied_provider_revision,w.sandbox_id,w.sandbox_name,GREATEST(0,EXTRACT(EPOCH FROM now()-w.last_activity_at))::bigint AS quiet,(SELECT b.application_revision FROM team_workspace_bindings b WHERE b.project_id=w.project_id AND b.generation=w.generation AND b.state='active') AS application_revision,CASE WHEN p.archived_at IS NULL AND (w.phase IN ('requested','starting','active','lost') OR (w.phase='suspended' AND w.wake_requested_at IS NOT NULL)) THEN 'run' ELSE 'stop' END AS want FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE p.archived_at IS NULL OR w.phase IN ('idle','stopping') ORDER BY w.updated_at")
+    let mut environments: Vec<Value> = sqlx::query("SELECT w.project_id,w.org_id,w.phase,w.generation,w.provider_revision,w.applied_provider_revision,w.sandbox_id,w.sandbox_name,GREATEST(0,EXTRACT(EPOCH FROM now()-w.last_activity_at))::bigint AS quiet,(SELECT b.application_revision FROM team_workspace_bindings b WHERE b.project_id=w.project_id AND b.generation=w.generation AND b.state='active') AS application_revision,CASE WHEN w.phase IN ('requested','lost') THEN w.wake_requested_at END AS resume,CASE WHEN p.archived_at IS NULL AND (w.phase IN ('requested','starting','active','lost') OR (w.phase='suspended' AND w.wake_requested_at IS NOT NULL)) THEN 'run' ELSE 'stop' END AS want FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE p.archived_at IS NULL OR w.phase IN ('idle','stopping') ORDER BY w.updated_at")
         .fetch_all(&state.pool).await?.iter().map(|r| json!({"kind":"workspace",
             "want":r.get::<String,_>("want"),"phase":r.get::<String,_>("phase"),
             "providerRevision":r.get::<i64,_>("provider_revision"),"appliedProviderRevision":r.get::<i64,_>("applied_provider_revision"),
@@ -495,6 +515,7 @@ pub(crate) async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
             "replacing":r.get::<Option<String>,_>("sandbox_id"),
             "projectId":r.get::<Uuid,_>("project_id"),"organizationId":r.get::<Uuid,_>("org_id"),
             "generation":r.get::<i64,_>("generation"),"quietSeconds":r.get::<i64,_>("quiet"),
+            "resumeRequestedAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("resume").map(|at| at.to_rfc3339()),
             "applicationRevision":r.get::<Option<String>,_>("application_revision")})).collect();
     minion::with_model_providers(state, &mut environments).await?;
     Ok(environments)

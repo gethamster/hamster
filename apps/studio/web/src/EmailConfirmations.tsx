@@ -38,7 +38,7 @@ export function EmailConfirmations() {
     const current = generation.current;
     setBusy({ id: email.id, decision });
     try {
-      if (await runAction(() => post(`/api/v1/email-confirmations/${encodeURIComponent(email.id)}`, { digest: email.digest, decision }), { toastId: `email-confirmations:${decision}` }) && current === generation.current) setEmails(items => items.filter(item => item.id !== email.id));
+      if (await runAction(() => post(`/api/v1/email-confirmations/${encodeURIComponent(email.id)}`, { digest: email.digest, decision }), { toastId: `email-confirmations:${decision}` }) === 'ok' && current === generation.current) setEmails(items => items.filter(item => item.id !== email.id));
     } finally { if (current === generation.current) setBusy(null); }
   }
   return <div className="app-shell"><PageShell screenKey="email-confirmations"><PageContent spacing="responsive">

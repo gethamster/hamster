@@ -34,7 +34,7 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
  const [source,setSource]=useState<Source|null>(null);const [error,setError]=useState('');
  const [view,setView]=useState<Provider|null>(null);
  /** Reloads the source on screen. A refusal replaces it; any other failure calls `report`, if given. Resolves false when it failed. */
- const refresh=async(report?:()=>void)=>{try{setSource(await request<Source>(path(orgId,projectId)));return true}catch(e){if(isAccessRefusal(e))setError(userMessage(e));else report?.();return false}};
+ const refresh=async(report?:(failure:unknown)=>void)=>{try{setSource(await request<Source>(path(orgId,projectId)));return true}catch(e){if(isAccessRefusal(e))setError(userMessage(e));else report?.(e);return false}};
  useEffect(()=>{const control=new AbortController();request<Source>(path(orgId,projectId),{signal:control.signal}).then(next=>{setSource(next);setView(next.provider)}).catch(e=>{if(!control.signal.aborted)setError(userMessage(e))});return()=>control.abort()},[orgId,projectId]);
  // GitHub settings load independently, so a failed source status still leaves them usable.
  if(error)return <div className="grid gap-5"><p role="alert" className="text-sm text-destructive">{error}</p><GitHubProject orgId={orgId} projectId={projectId}/></div>;
@@ -44,11 +44,11 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
   <div className={formClass}><Field label="Provider"><PillPicker variant="field" ariaLabel="Source provider settings" value={view} onChange={value=>setView(value as Provider)} options={(['github','our_git'] as const).map(value=>({value,label:providerLabel[value]}))} /></Field></div>
   {view!==active&&source.repositories.length>0&&<p role="note" className="text-sm">Saving {providerLabel[view]} repositories switches the project’s source provider from {providerLabel[active]}.</p>}
   {/* One warning per save: the source's only when the GitHub reload did not already warn. */}
-  {view==='github'?<GitHubProject orgId={orgId} projectId={projectId} onSaved={github=>refresh(async()=>{if(await github)reloadWarning('source settings','source:reload')})}/>:<OurGit org={orgId} project={projectId} source={source} refresh={refresh}/>}
+  {view==='github'?<GitHubProject orgId={orgId} projectId={projectId} onSaved={github=>refresh(async failure=>{if(await github)reloadWarning('source settings','source:reload',failure)})}/>:<OurGit org={orgId} project={projectId} source={source} refresh={refresh}/>}
  </div>;
 }
 
-function OurGit({org,project,source:data,refresh}:{org:string;project:string;source:Source;refresh:(report?:()=>void)=>Promise<boolean>}) {
+function OurGit({org,project,source:data,refresh}:{org:string;project:string;source:Source;refresh:(report?:(failure:unknown)=>void)=>Promise<boolean>}) {
  const [error,setError]=useState('');const [notice,setNotice]=useState('');const [busy,setBusy]=useState(false);const [form,setForm]=useState<'connect'|'create'|null>(null);
  const [name,setName]=useState('');const [branch,setBranch]=useState('main');const [token,setToken]=useState('');const [operation,setOperation]=useState(()=>crypto.randomUUID());
  const [installationAccess,setInstallationAccess]=useState(false);
@@ -64,7 +64,7 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
  const selectionPath=path(org,project)+'/our-git/selection';
  async function choose(repositoryId:string){
   await request(selectionPath,{method:'PUT',body:JSON.stringify({repositoryId})});
-  await refresh(()=>reloadWarning('source settings','source:reload'));
+  await refresh(failure=>reloadWarning('source settings','source:reload',failure));
   setNotice('Repository connected.');
  }
  async function enroll(fullName:string,baseBranch:string,installation:boolean,operationId:string){
@@ -86,7 +86,7 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
    }
   }
   await request(selectionPath,{method:'PUT',body:JSON.stringify({repositoryIds})});
-  await refresh(()=>reloadWarning('source settings','source:reload'));
+  await refresh(failure=>reloadWarning('source settings','source:reload',failure));
   setEditing(false);
  }
  async function connect(){await choose(await enroll(name,branch,installationAccess,operation));setToken('');setForm(null);setOperation(crypto.randomUUID());}

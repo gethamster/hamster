@@ -7,12 +7,13 @@ pub(crate) use permits::{
 };
 pub(crate) mod router_providers;
 mod routes;
+pub(crate) mod sessions;
 #[cfg(test)]
 pub(crate) mod smoke;
 pub mod vertex;
 use crate::{
     AppState,
-    error::{AppError, AppResult},
+    error::{AppError, AppResult, ModelRefusal},
 };
 pub use routes::router;
 use serde_json::{Value, json};
@@ -40,17 +41,14 @@ pub(crate) fn denied(check: &'static str) -> AppError {
     tracing::warn!(check, "hosted model admission denied");
     AppError::Forbidden
 }
-/// No active default hosted model connection: an operator step, not a permission
-/// failure. A 4xx keeps it final, and the agent relays the text as written.
+/// No active default hosted model connection: an administrator's step, not a permission
+/// failure. A 4xx keeps it final, and its code reaches the person as its sentence.
 pub(crate) fn no_hosted_connection(provider: &str) -> AppError {
     tracing::warn!(
         provider,
         "hosted model admission denied: no active default connection"
     );
-    AppError::Conflict(
-        "This organization has no hosted model turned on. Ask your Supabuild administrator to turn one on."
-            .into(),
-    )
+    ModelRefusal::HostedModelNotTurnedOn.into()
 }
 fn hash(value: &str) -> String {
     hex::encode(Sha256::digest(value.as_bytes()))

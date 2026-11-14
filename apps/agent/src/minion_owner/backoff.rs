@@ -10,11 +10,26 @@ use std::{
 
 const FIRST: Duration = Duration::from_secs(5);
 const CAP: Duration = Duration::from_secs(30 * 60);
+/// The longest delay before a lost environment is brought up again. A boot takes
+/// minutes, so a longer delay only leaves the person waiting on a healthy node.
+const LOSS_CAP: Duration = Duration::from_secs(5 * 60);
+/// Consecutive failed attempts, and consecutive counted losses with no healthy
+/// answer between them, after which the owner stops trying by itself. The failed
+/// attempts reach the 30 minute cap on the ninth, so this is about an hour.
+pub(super) const MAX_FAILURES: u32 = 10;
+pub(super) const MAX_LOSSES: u32 = 8;
 
 pub(super) struct Backoff {
     subjects: HashMap<String, (u32, Instant)>,
     /// Subjects whose failure retrying cannot fix, with the desired state they failed in.
-    parked: HashMap<String, String>,
+    /// The signal in force when the person last asked for a retry is in the key's value.
+    parked: HashMap<String, (String, String)>,
+    /// The latest `resumeRequestedAt` Studio reported per subject (see `observe`).
+    asked: HashMap<String, String>,
+    /// Consecutive counted losses per subject. A successful attempt does not clear
+    /// them, because a boot that is reported lost minutes later is a success of the
+    /// attempt that started it; only a healthy answer from the agent does.
+    losses: HashMap<String, u32>,
     /// The longest delay between two attempts.
     cap: Duration,
 }
@@ -94,9 +109,29 @@ pub(super) fn waiting(error: &anyhow::Error) -> Option<Duration> {
     waiting_with(error, jitter())
 }
 
+/// What the owner reports for a sandbox that exists and waits for a node.
+pub(super) const NO_CAPACITY: &str = "sandbox has no schedulable capacity";
+
+/// How soon a sandbox that waits for a node is looked at again. The provider is
+/// adding a node, which takes about a minute, so the wait is steady, not doubled:
+/// a doubled wait slept through the node's arrival (edwin-org-3, 2026-11-13: ready
+/// 20 s into a 60 s wait). CAPACITY_WINDOW in `mod.rs` bounds a serving sandbox.
+/// ponytail: one lookup per waiting sandbox every 5 s; lengthen it if a cluster
+/// that stays full makes these lookups a load on Access.
+const CAPACITY_POLL: Duration = Duration::from_secs(5);
+
+fn awaiting_capacity(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.to_string().contains(NO_CAPACITY))
+}
+
 fn waiting_with(error: &anyhow::Error, unit: f64) -> Option<Duration> {
     if let Some(waiting) = error.downcast_ref::<Waiting>() {
         return Some(waiting.delay);
+    }
+    if awaiting_capacity(error) {
+        return Some(CAPACITY_POLL);
     }
     crate::openshell::rpc::rate_limited(error)
         .then(|| RATE_LIMITED.mul_f64(0.5 + 0.5 * unit.clamp(0.0, 1.0)))
@@ -108,6 +143,8 @@ impl Backoff {
         Self {
             subjects: HashMap::new(),
             parked: HashMap::new(),
+            asked: HashMap::new(),
+            losses: HashMap::new(),
             cap,
         }
     }
@@ -133,13 +170,76 @@ impl Backoff {
     pub(super) fn parked(&self, subject: &str, state: &str) -> bool {
         self.parked
             .get(subject)
-            .is_some_and(|parked| parked == state)
+            .is_some_and(|(parked, _)| parked == state)
     }
 
-    /// Stops retrying the subject until its desired state changes.
+    /// Notes the retry request Studio reports for the subject: the time of the
+    /// person's last retry or message, or empty. An older Studio reports none.
+    pub(super) fn observe(&mut self, subject: &str, asked: &str) {
+        if self.asked.get(subject).is_none_or(|seen| seen != asked) {
+            self.asked.insert(subject.to_owned(), asked.to_owned());
+        }
+    }
+
+    /// Stops retrying the subject until its desired state changes or the person asks
+    /// again: a retry request newer than the one seen now resumes it.
     pub(super) fn park(&mut self, subject: &str, state: &str) {
+        let asked = self.asked.get(subject).cloned().unwrap_or_default();
+        self.park_asked(subject, state, asked);
+    }
+
+    /// Parks after a loss, which clears Studio's retry request: the next one is new.
+    pub(super) fn park_after_loss(&mut self, subject: &str, state: &str) {
+        self.park_asked(subject, state, String::new());
+    }
+
+    fn park_asked(&mut self, subject: &str, state: &str, asked: String) {
         self.subjects.remove(subject);
-        self.parked.insert(subject.to_owned(), state.to_owned());
+        self.parked
+            .insert(subject.to_owned(), (state.to_owned(), asked));
+    }
+
+    /// A desired state other than the one the subject was parked in, or a new retry
+    /// request from the person, starts it over with a full set of attempts.
+    pub(super) fn resume_if_changed(&mut self, subject: &str, state: &str) {
+        let asked = self.asked.get(subject).map_or("", String::as_str);
+        if self
+            .parked
+            .get(subject)
+            .is_some_and(|(parked, then)| parked != state || then != asked)
+        {
+            self.parked.remove(subject);
+            self.losses.remove(subject);
+            self.subjects.remove(subject);
+        }
+    }
+
+    /// Whether the subject has failed `MAX_FAILURES` attempts in a row.
+    pub(super) fn exhausted(&self, subject: &str) -> bool {
+        self.subjects
+            .get(subject)
+            .is_some_and(|(failures, _)| *failures >= MAX_FAILURES)
+    }
+
+    /// Records a counted loss and returns the losses in a row and the delay before
+    /// the environment is brought up again: 5s doubling to 5 minutes, jittered.
+    pub(super) fn lost(&mut self, subject: &str, now: Instant) -> (u32, Duration) {
+        self.lost_with(subject, now, jitter())
+    }
+
+    fn lost_with(&mut self, subject: &str, now: Instant, unit: f64) -> (u32, Duration) {
+        let streak = self.losses.get(subject).copied().unwrap_or(0) + 1;
+        self.losses.insert(subject.to_owned(), streak);
+        let full = FIRST
+            .saturating_mul(1u32 << (streak - 1).min(16))
+            .min(LOSS_CAP);
+        let delay = full.mul_f64(0.5 + 0.5 * unit.clamp(0.0, 1.0));
+        (streak, self.wait(subject, now, delay))
+    }
+
+    /// The agent answered: the losses before it are history.
+    pub(super) fn recovered(&mut self, subject: &str) {
+        self.losses.remove(subject);
     }
 
     /// Records a failure and returns the delay before the next attempt:
@@ -218,6 +318,16 @@ mod tests {
         // The next real failure is the second, not the ninth.
         assert_eq!(backoff.failed_with("p", now, 1.0), Duration::from_secs(10));
         assert!(super::waiting(&anyhow::anyhow!("sandbox command exited 74: ")).is_none());
+        // A sandbox that waits for a node is looked at again at a steady pace.
+        let capacity = crate::openshell::rpc::status_error(
+            "OpenShell workspace placement returned",
+            &tonic::Status::resource_exhausted(NO_CAPACITY),
+        );
+        assert_eq!(failure_class(&capacity), "capacity");
+        for _ in 0..6 {
+            let delay = super::waiting(&capacity).unwrap();
+            assert_eq!(backoff.wait("p", now, delay), CAPACITY_POLL);
+        }
     }
 
     /// Foundry, 2026-11-11: an owner restart spent the tenant's 120 calls in 20 s.
@@ -312,6 +422,85 @@ mod tests {
         assert!(!backoff.parked("other", "requested:3"));
         backoff.succeeded("t");
         assert!(!backoff.parked("t", "requested:3"));
+    }
+
+    /// A thread restarted every 3 minutes for 6 hours: each boot was a successful
+    /// attempt, so the failure backoff reset and the next boot started at once.
+    #[test]
+    fn consecutive_losses_back_off_and_park_and_a_new_state_resumes() {
+        let mut backoff = Backoff::default();
+        let now = Instant::now();
+        let delays: Vec<_> = (0..MAX_LOSSES)
+            .map(|_| backoff.lost_with("t", now, 1.0))
+            .collect();
+        let secs: Vec<_> = delays.iter().map(|(_, d)| d.as_secs()).collect();
+        assert_eq!(secs, [5, 10, 20, 40, 80, 160, 300, 300]);
+        assert_eq!(delays[7].0, MAX_LOSSES);
+        // A successful attempt in between does not forget the losses.
+        backoff.succeeded("t");
+        assert_eq!(backoff.lost_with("t", now, 1.0).0, MAX_LOSSES + 1);
+        backoff.park("t", "lost:4");
+        backoff.resume_if_changed("t", "lost:4");
+        assert!(backoff.parked("t", "lost:4"), "the same state stays parked");
+        backoff.resume_if_changed("t", "requested:4");
+        assert!(!backoff.parked("t", "lost:4"));
+        assert_eq!(
+            backoff.lost_with("t", now, 1.0).0,
+            1,
+            "a new state starts over"
+        );
+        // A healthy answer ends the streak.
+        backoff.recovered("t");
+        assert_eq!(backoff.lost_with("t", now, 1.0).0, 1);
+    }
+
+    /// A person's retry or message reaches the owner as a new `resumeRequestedAt`.
+    #[test]
+    fn a_parked_subject_resumes_when_the_person_asks_again() {
+        let mut backoff = Backoff::default();
+        let now = Instant::now();
+        for _ in 0..MAX_LOSSES {
+            backoff.lost_with("t", now, 1.0);
+        }
+        // Studio cleared its request when it recorded the loss, so none is reported.
+        backoff.observe("t", "");
+        backoff.park_after_loss("t", "lost:4");
+        backoff.resume_if_changed("t", "lost:4");
+        assert!(backoff.parked("t", "lost:4"), "still parked, no request");
+        backoff.observe("t", "2026-11-14T01:00:00Z");
+        backoff.resume_if_changed("t", "lost:4");
+        assert!(!backoff.parked("t", "lost:4"), "the request resumes it");
+        assert_eq!(
+            backoff.lost_with("t", now, 1.0).0,
+            1,
+            "with a full set of tries"
+        );
+        // A park after failed attempts keeps the request that led to it: the same one
+        // does not resume it, a newer one does.
+        backoff.park("t", "requested:4");
+        backoff.observe("t", "2026-11-14T01:00:00Z");
+        backoff.resume_if_changed("t", "requested:4");
+        assert!(backoff.parked("t", "requested:4"));
+        backoff.observe("t", "2026-11-14T02:00:00Z");
+        backoff.resume_if_changed("t", "requested:4");
+        assert!(!backoff.parked("t", "requested:4"));
+        // An older Studio reports nothing, so only a state change resumes.
+        backoff.observe("old", "");
+        backoff.park("old", "lost:1");
+        backoff.resume_if_changed("old", "lost:1");
+        assert!(backoff.parked("old", "lost:1"));
+    }
+
+    #[test]
+    fn failed_attempts_are_exhausted_after_the_bound() {
+        let mut backoff = Backoff::default();
+        let now = Instant::now();
+        for _ in 0..MAX_FAILURES - 1 {
+            backoff.failed_with("t", now, 1.0);
+        }
+        assert!(!backoff.exhausted("t"));
+        backoff.failed_with("t", now, 1.0);
+        assert!(backoff.exhausted("t"));
     }
 
     #[test]

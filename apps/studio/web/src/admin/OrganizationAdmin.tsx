@@ -61,7 +61,7 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     catch (failure) {
       if (!mounted.current) return false;
       if (isAccessRefusal(failure)) { setData(null); setError(userMessage(failure)); setRetryable(false); }
-      else reloadWarning('organization settings', ADMIN_RELOAD_TOAST);
+      else reloadWarning('organization settings', ADMIN_RELOAD_TOAST, failure);
       return false;
     }
   }
@@ -69,8 +69,8 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     setBusy(true);
     setError('');
     try {
-      if (!await runAction(() => request(path, { method, body: JSON.stringify(body) }), { toastId, onFormError: message => { if (mounted.current) setError(message); },
-        describe: failure => userMessage(failure, 'The change could not be saved. Refresh the page.') })) return false;
+      if (await runAction(() => request(path, { method, body: JSON.stringify(body) }), { toastId, onFormError: message => { if (mounted.current) setError(message); },
+        describe: failure => userMessage(failure, 'The change could not be saved. Refresh the page.') }) !== 'ok') return false;
       await refreshSession();
       if (!mounted.current) return false;
       // The change was saved, so the caller still closes its form.

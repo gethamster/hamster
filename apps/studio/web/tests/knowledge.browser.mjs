@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
-import { toastWith } from './toasts.mjs';
+import { noToast, toastGone, toastWith } from './toasts.mjs';
 
 const server = await createServer({root:fileURLToPath(new URL('..',import.meta.url)),server:{host:'127.0.0.1',port:0}});
 await server.listen();
@@ -49,9 +49,14 @@ await page.route('**/api/v1/projects/*/knowledge/**',async route=>{
   return reply(route,{revision,types:['decision','proposal','reference','term'],total:found.length,nextOffset:offset+4<found.length?offset+4:null,[query?'results':'documents']:slice});
 });
 const change={id:id(90),termId:id(6),operation:'create',origin:'agent',summary:{preferred:'Project',definition:'The shared meaning of a project.'},evidenceCount:0,at:'2026-11-11T00:00:00Z',by:'System vocabulary'};
-await page.route(url=>url.pathname.startsWith('/api/v1/projects/')&&url.pathname.includes('/vocabulary'),route=>{
+// `feedGate`: while set, a read of the vocabulary feed waits for it, so a test can hold it.
+let feedGate=null;
+const gate=()=>{let open;const promise=new Promise(resolve=>{open=resolve;});return {promise,open};};
+await page.route(url=>url.pathname.startsWith('/api/v1/projects/')&&url.pathname.includes('/vocabulary'),async route=>{
   const url=new URL(route.request().url());
+  if(route.request().method()==='POST'&&actionStatus===503)return reply(route,{error:'The change may have been saved. Refresh the page before trying again.'},503);
   if(route.request().method()==='POST')return actionStatus===200?reply(route,{}):reply(route,{error:'This term changed since you opened it. Refresh the page.'},actionStatus);
+  if(url.pathname.endsWith('/changes')&&feedGate)await feedGate.promise;
   if(feedStatus!==200)return reply(route,feedStatus===403?{error:'You don’t have access to this. Ask an organization admin for access.'}:{},feedStatus);
   if(url.pathname.endsWith('/changes'))return reply(route,{changes:[change],canEdit:true});
   return reply(route,{paused:false,capture:true,lastRunAt:null,held:[],runs:[]});
@@ -239,6 +244,31 @@ try{
   await page.getByRole('button',{name:'Close vocabulary changes',exact:true}).click();
   await page.getByRole('button',{name:'Vocabulary changed',exact:true}).click();
   await feedItem.waitFor();
+  // An action whose outcome is not known says so above the feed, never in a toast; the next action clears it.
+  // The earlier steps' toasts expire first, so any toast seen is this action's.
+  await toastGone(page,'',{timeout:6000});
+  actionStatus=503;
+  await notATerm.click();
+  await feed.locator('.uncertain-line[role="alert"]').filter({hasText:'The change may have been saved.'}).waitFor();
+  await noToast(page,'an action whose outcome is not known shows inline, not in a toast');
+  // A feed read sent before an unknown outcome and answered after it leaves the line; the next read sent after it clears it.
+  const vocabularyUncertain=feed.locator('.uncertain-line[role="alert"]').filter({hasText:'The change may have been saved.'});
+  actionStatus=200;feedGate=gate();
+  const heldRead=page.waitForRequest(request=>request.url().endsWith('/vocabulary/changes')&&request.method()==='GET');
+  await notATerm.click();
+  await heldRead;
+  actionStatus=503;
+  await notATerm.click();
+  await vocabularyUncertain.waitFor();
+  const heldAnswer=page.waitForResponse(response=>response.url().endsWith('/vocabulary/changes')&&response.status()===200);
+  feedGate.open();feedGate=null;
+  await heldAnswer;await painted();
+  assert.equal(await vocabularyUncertain.count(),1,'a feed read sent before the outcome leaves its line');
+  const toggleKnowledge=()=>page.evaluate(()=>document.querySelector('[data-fixture="toggle-active"]').click());
+  const laterRead=page.waitForResponse(response=>response.url().endsWith('/vocabulary/changes')&&response.status()===200);
+  await toggleKnowledge();await painted();await toggleKnowledge();
+  await laterRead;
+  await vocabularyUncertain.waitFor({state:'detached'});
   // An action that fails toasts and leaves no inline alert.
   actionStatus=409;
   await notATerm.click();
@@ -250,6 +280,15 @@ try{
   const correctAlert=feed.getByRole('alert').filter({hasText:'This term changed since you opened it. Refresh the page.'});
   await correctAlert.waitFor();
   assert.equal(await feed.locator('form.vocabulary-correct').getAttribute('aria-describedby'),await correctAlert.getAttribute('id'));
+  // A correction whose outcome is not known is said at its form too, as on main: no toast and no line above the feed.
+  actionStatus=503;
+  await feed.getByRole('button',{name:'Save correction',exact:true}).click();
+  const correctUncertain=feed.locator('form.vocabulary-correct').getByRole('alert').filter({hasText:'The change may have been saved.'});
+  await correctUncertain.waitFor();
+  assert.equal(await feed.locator('form.vocabulary-correct').getAttribute('aria-describedby'),await correctUncertain.getAttribute('id'));
+  assert.equal(await feed.locator('.uncertain-line').count(),0,'a correction’s unknown outcome is not shown above the feed');
+  assert.equal(await toastWith(page,'The change may have been saved.').count(),0,'a correction’s unknown outcome does not toast');
+  actionStatus=409;
   await feed.getByRole('button',{name:'Cancel',exact:true}).click();
   // A successful action dismisses the earlier action failure.
   await notATerm.click();

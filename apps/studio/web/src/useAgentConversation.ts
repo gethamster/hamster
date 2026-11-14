@@ -3,9 +3,11 @@ import { request, consumeNdjson } from "./api";
 import { agentMessages, appendAgentEvent, mergeAgentHistory, eventKey, agentStreamStart, STOPPED_TURN, type AgentStreamCursor, type AgentMessage } from "./agent-events";
 import { singleFlight } from "./single-flight.mjs";
 import { isAccessRefusal, userMessage } from "./api-errors.mjs";
+import { agentFailureReason } from "./agent-delivery.mjs";
 
 /** The thread's agent conversation. `failedTurn` is the sentence of a turn that failed on the live
- * stream, until the next turn starts. A refused read or stream (401, 403, 404) replaces the
+ * stream (a coded refusal's sentence, else the fixed line; never the event's `message`),
+ * until the next turn starts. A refused read or stream (401, 403, 404) replaces the
  * messages with `refusal` and stops reading. Any other failed read or stream shows nothing: the
  * 3 s read retries, and the messages already shown stay. */
 export function useAgentConversation(id?:string){
@@ -52,7 +54,7 @@ export function useAgentConversation(id?:string){
       nextIndex++;
       if(!streamCursor||streamCursor.sessionId!==sessionId||nextIndex>streamCursor.nextIndex)streamCursor={sessionId,nextIndex};
       const next=appendAgentEvent(events,event);if(next!==events){events=next;publish();}
-      if(["turn.failed","session.failed"].includes(event.type))setFailedTurn(event.data?.message||STOPPED_TURN);
+      if(["turn.failed","session.failed"].includes(event.type))setFailedTurn(agentFailureReason(event)??STOPPED_TURN);
       else if(event.type==="turn.started")setFailedTurn("");
      },controller.signal).catch(failed).finally(()=>{streaming=false;});
     }

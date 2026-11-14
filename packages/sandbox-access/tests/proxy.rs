@@ -186,6 +186,21 @@ pub(crate) struct ServerState {
     /// by `{gateway}/{method}`.
     #[allow(dead_code)]
     pub(crate) provider_refusals: Arc<std::sync::Mutex<std::collections::HashMap<String, u32>>>,
+    /// Every operator provider update request, in order.
+    #[allow(dead_code)]
+    pub(crate) provider_updates: Arc<
+        std::sync::Mutex<Vec<system_sandbox_access::proto::openshell::v1::UpdateProviderRequest>>,
+    >,
+    /// Every operator credential retrieval: provider and minimum remaining lifetime in seconds.
+    #[allow(dead_code)]
+    pub(crate) credential_reads: Arc<std::sync::Mutex<Vec<(String, i64)>>>,
+    /// The expiry a retrieval renews a short credential to. Without one, a credential
+    /// short of the requested lifetime is refused, as when the upstream token is shared.
+    #[allow(dead_code)]
+    pub(crate) credential_renewal: Arc<std::sync::Mutex<Option<prost_types::Timestamp>>>,
+    /// Lints profiles as a gateway that silently drops `stable_placeholder`.
+    #[allow(dead_code)]
+    pub(crate) stable_placeholder_unsupported: Arc<AtomicBool>,
 }
 pub(crate) struct Fixture {
     pub(crate) app: App,
@@ -333,6 +348,10 @@ pub(crate) async fn fixture() -> Fixture {
         profile_import_status: Default::default(),
         provider_writes: Default::default(),
         provider_refusals: Default::default(),
+        provider_updates: Default::default(),
+        credential_reads: Default::default(),
+        credential_renewal: Default::default(),
+        stable_placeholder_unsupported: Default::default(),
     };
     let routes = Router::new()
         .route("/.well-known/openid-configuration", get(|State(s):State<ServerState>| async move { Json(json!({"issuer":s.issuer,"jwks_uri":format!("{}/keys",s.issuer),"token_endpoint":format!("{}/token",s.issuer),"introspection_endpoint":format!("{}/introspect",s.issuer)})) }))
@@ -688,6 +707,10 @@ async fn upstream(
             | "UpdateProvider"
             | "DeleteProvider"
             | "ConfigureProviderRefresh"
+            | "GetProvider"
+            | "GetProviderCredentials"
+            | "LintProviderProfiles"
+            | "UpdateProviderProfiles"
     );
     let admin = admin || (operator_lookup && authenticated.0 && no_bearer);
     let claims = if admin {
@@ -1309,27 +1332,87 @@ async fn upstream(
                 )
             }
             "CreateProvider" | "UpdateProvider" => {
-                let (provider, workspace) = if method == "CreateProvider" {
+                let (provider, workspace, expirations, cleared) = if method == "CreateProvider" {
                     let request =
                         v::CreateProviderRequest::decode(&body[5..]).expect("provider create");
-                    (request.provider, request.workspace_scope)
+                    (
+                        request.provider,
+                        request.workspace_scope,
+                        Default::default(),
+                        Vec::new(),
+                    )
                 } else {
                     let request =
                         v::UpdateProviderRequest::decode(&body[5..]).expect("provider update");
-                    (request.provider, request.workspace_scope)
+                    state
+                        .provider_updates
+                        .lock()
+                        .expect("fixture provider updates")
+                        .push(request.clone());
+                    (
+                        request.provider,
+                        request.workspace_scope,
+                        request.credential_expiration_times,
+                        request.clear_credential_expiration_keys,
+                    )
                 };
                 let provider = provider.expect("provider");
                 let name = provider.metadata.clone().expect("provider name").name;
                 let key = format!("{}/{}/{}", gateway.0, selected_workspace(workspace), name);
-                {
+                let stored = {
                     let mut providers = state.providers.lock().await;
                     // A provider is created once per gateway and workspace,
                     // then only updated until it is deleted.
-                    if method == "CreateProvider" && providers.contains_key(&key) {
-                        return grpc(Vec::new(), 6);
-                    }
-                    providers.insert(key, provider.clone());
-                }
+                    let stored = if method == "CreateProvider" {
+                        if providers.contains_key(&key) {
+                            return grpc(Vec::new(), 6);
+                        }
+                        let mut created = provider.clone();
+                        created
+                            .metadata
+                            .get_or_insert_with(Default::default)
+                            .resource_version = 1;
+                        created
+                    } else {
+                        // Like the gateway, an update merges into the stored record:
+                        // an empty value removes a credential, omitted ones are kept,
+                        // and a stale resource version is refused.
+                        let Some(existing) = providers.get(&key) else {
+                            return grpc(Vec::new(), 5);
+                        };
+                        let current = existing
+                            .metadata
+                            .as_ref()
+                            .map_or(0, |metadata| metadata.resource_version);
+                        let expected = provider
+                            .metadata
+                            .as_ref()
+                            .map_or(0, |metadata| metadata.resource_version);
+                        if expected != 0 && expected != current {
+                            return grpc(Vec::new(), 10);
+                        }
+                        let mut merged = existing.clone();
+                        for (credential, value) in &provider.credentials {
+                            if value.is_empty() {
+                                merged.credentials.remove(credential);
+                            } else {
+                                merged.credentials.insert(credential.clone(), value.clone());
+                            }
+                        }
+                        merged.config.extend(provider.config.clone());
+                        for credential in &cleared {
+                            merged.credential_expiration_times.remove(credential);
+                        }
+                        merged.credential_expiration_times.extend(expirations);
+                        merged
+                            .metadata
+                            .get_or_insert_with(Default::default)
+                            .resource_version = current + 1;
+                        merged
+                    };
+                    providers.insert(key, stored.clone());
+                    stored
+                };
                 state
                     .provider_writes
                     .lock()
@@ -1337,8 +1420,151 @@ async fn upstream(
                     .push((method.clone(), name, provider.credentials.clone()));
                 grpc(
                     v::ProviderResponse {
-                        provider: Some(provider),
+                        provider: Some(stored),
                         ..Default::default()
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "GetProvider" => {
+                let request = v::GetProviderRequest::decode(&body[5..]).expect("provider lookup");
+                let key = format!(
+                    "{}/{}/{}",
+                    gateway.0,
+                    selected_workspace(request.workspace_scope),
+                    request.name
+                );
+                match state.providers.lock().await.get(&key).cloned() {
+                    Some(provider) => grpc(
+                        v::ProviderResponse {
+                            provider: Some(provider),
+                            ..Default::default()
+                        }
+                        .encode_to_vec(),
+                        0,
+                    ),
+                    None => grpc(Vec::new(), 5),
+                }
+            }
+            "GetProviderCredentials" => {
+                let request = v::GetProviderCredentialsRequest::decode(&body[5..])
+                    .expect("credential retrieval");
+                let lifetime = request
+                    .minimum_remaining_lifetime
+                    .map_or(300, |lifetime| lifetime.seconds);
+                state
+                    .credential_reads
+                    .lock()
+                    .expect("fixture credential reads")
+                    .push((request.name.clone(), lifetime));
+                let key = format!(
+                    "{}/{}/{}",
+                    gateway.0,
+                    selected_workspace(request.workspace_scope),
+                    request.name
+                );
+                let mut providers = state.providers.lock().await;
+                let Some(provider) = providers.get_mut(&key) else {
+                    return grpc(Vec::new(), 5);
+                };
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("fixture clock")
+                    .as_secs() as i64;
+                let short =
+                    |expiries: &std::collections::HashMap<String, prost_types::Timestamp>| {
+                        request.credential_keys.iter().any(|credential| {
+                            expiries
+                                .get(credential)
+                                .is_some_and(|expiry| expiry.seconds < now + lifetime)
+                        })
+                    };
+                // Like the gateway, a short credential is refreshed once and stored, or refused.
+                if short(&provider.credential_expiration_times) {
+                    if let Some(renewed) = *state
+                        .credential_renewal
+                        .lock()
+                        .expect("fixture credential renewal")
+                    {
+                        for credential in &request.credential_keys {
+                            provider
+                                .credential_expiration_times
+                                .insert(credential.clone(), renewed);
+                        }
+                        provider
+                            .metadata
+                            .get_or_insert_with(Default::default)
+                            .resource_version += 1;
+                    }
+                    if short(&provider.credential_expiration_times) {
+                        return grpc(Vec::new(), 9);
+                    }
+                }
+                grpc(
+                    v::GetProviderCredentialsResponse {
+                        credentials: request
+                            .credential_keys
+                            .iter()
+                            .map(|credential| {
+                                (
+                                    credential.clone(),
+                                    v::ProviderCredentialValue {
+                                        value: "synthetic-credential".into(),
+                                        expiration_time: provider
+                                            .credential_expiration_times
+                                            .get(credential)
+                                            .copied(),
+                                    },
+                                )
+                            })
+                            .collect(),
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "LintProviderProfiles" => {
+                v::LintProviderProfilesRequest::decode(&body[5..]).expect("profile lint");
+                grpc(
+                    v::LintProviderProfilesResponse {
+                        diagnostics: Vec::new(),
+                        valid: true,
+                        supports_stable_placeholder: !state
+                            .stable_placeholder_unsupported
+                            .load(Ordering::SeqCst),
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "UpdateProviderProfiles" => {
+                let request =
+                    v::UpdateProviderProfilesRequest::decode(&body[5..]).expect("profile update");
+                let key = format!(
+                    "{}/{}/{}",
+                    gateway.0,
+                    selected_workspace(request.workspace_scope),
+                    request.id
+                );
+                let mut profiles = state.profiles.lock().await;
+                let Some(existing) = profiles.get(&key) else {
+                    return grpc(Vec::new(), 5);
+                };
+                if request.expected_resource_version != existing.resource_version {
+                    return grpc(Vec::new(), 10);
+                }
+                let mut profile = request
+                    .profile
+                    .and_then(|item| item.profile)
+                    .expect("updated profile");
+                profile.resource_version = existing.resource_version + 1;
+                profiles.insert(key, profile.clone());
+                grpc(
+                    v::UpdateProviderProfilesResponse {
+                        diagnostics: Vec::new(),
+                        profile: Some(profile),
+                        updated: true,
                     }
                     .encode_to_vec(),
                     0,

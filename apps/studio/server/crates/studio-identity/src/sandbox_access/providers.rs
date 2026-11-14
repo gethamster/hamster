@@ -60,8 +60,7 @@ impl SandboxAccess {
             body["requestId"] = json!(operation);
         }
         let data = wire::encode(request_name, &body).map_err(|_| Error::NotConfigured)?;
-        let identity = system_identity::ServiceClient::load(&self.identity_file)
-            .map_err(|_| Error::NotConfigured)?;
+        let identity = super::service_identity(&self.identity_file)?;
         let mut request = Request::new(data);
         for (key, value) in [
             (
@@ -171,8 +170,13 @@ impl SandboxAccess {
         let id = resolved.profile["id"]
             .as_str()
             .ok_or(Error::NotConfigured)?;
-        self.ensure_stored_profile(resolved, &format!("{id}:current-recipe"), actor, organization)
-            .await
+        self.ensure_stored_profile(
+            resolved,
+            &format!("{id}:current-recipe"),
+            actor,
+            organization,
+        )
+        .await
     }
 
     /// Update the repository's environment alias while leaving its credential in place.

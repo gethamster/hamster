@@ -18,7 +18,9 @@ mod smoke;
 #[path = "vertex/tests.rs"]
 mod tests;
 
-pub use studio_core::model_access_vertex_config::{Binding, Config, MODEL, PROVIDER, from_env};
+pub use studio_core::model_access_vertex_config::{
+    Binding, Config, MODEL, PROVIDER, from_env, supports_model,
+};
 
 /// Authorize the configured VM model through the same organization-admin operation as other connections.
 /// Active denotes an authorized binding, not an assertion of successful credential lookup or inference.
@@ -74,54 +76,80 @@ async fn selected(
         org,
     )
     .await?;
-    let row=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR SHARE")
-        .bind(org).bind(&cfg.admission.tenant).bind(PROVIDER).fetch_optional(&mut *conn).await?.ok_or_else(|| super::no_hosted_connection(PROVIDER))?;
+    let row=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR UPDATE")
+        .bind(org).bind(&cfg.admission.tenant).bind(PROVIDER).fetch_optional(&mut *conn).await?;
+    let Some(row) = row else {
+        return Err(nothing_selected(conn, cfg, org).await?);
+    };
     // Where the broker lists only the derived connection, any other selected row is refused
     // first, whatever its binding: a hand-enrolled row has none.
     if cfg.derived_connection_only {
-        derived_selected(conn, cfg, org, row.get("id")).await?;
+        derived_selected(cfg, org, row.get("id"))?;
     }
-    if row.get::<Option<Value>, _>("provider_binding") != Some(cfg.binding.value()?) {
+    let stored: Binding = serde_json::from_value(
+        row.get::<Option<Value>, _>("provider_binding")
+            .ok_or_else(|| super::denied("vertex: connection has no binding"))?,
+    )
+    .map_err(|_| super::denied("vertex: connection binding is invalid"))?;
+    stored.validate()?;
+    let expected = Binding {
+        model_id: cfg.binding.model_id.clone(),
+        ..stored.clone()
+    };
+    if expected != cfg.binding {
         return Err(super::denied(
-            "vertex: connection binding differs from configured model",
+            "vertex: connection binding differs from configured identity",
         ));
     }
+    let row = if stored.model_id != cfg.binding.model_id {
+        // The installation owns this default. Keep its existing connection identity
+        // when an updated configuration selects another supported Gemini model.
+        sqlx::query("UPDATE model_connections SET provider_binding=$2,updated_at=now() WHERE id=$1 AND ownership='platform' RETURNING *")
+            .bind(row.get::<Uuid, _>("id"))
+            .bind(cfg.binding.value()?)
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(AppError::Forbidden)?
+    } else {
+        row
+    };
     connections::authorized(state, conn, &row).await?;
     Ok(row)
 }
+/// No Vertex connection is selected. Where the broker serves only the derived connection and
+/// that is not active (revoked, or never added because another row exists), only the
+/// operator's replacement procedure helps; otherwise nothing is selected.
+async fn nothing_selected(conn: &mut PgConnection, cfg: &Config, org: Uuid) -> AppResult<AppError> {
+    if cfg.derived_connection_only && !derived_active(conn, cfg, org).await? {
+        tracing::error!(%org, "no Vertex connection is selected and the derived platform connection is not active");
+        return Ok(connections::operator_refusal());
+    }
+    Ok(super::no_hosted_connection(PROVIDER))
+}
 /// The installation's broker lists only the derived platform connection, so a permit for any
-/// other connection would be refused there. Refuse it here instead, with a sentence for the
-/// person who can act. The normal path (the derived row selected) runs no query.
-async fn derived_selected(
-    conn: &mut PgConnection,
-    cfg: &Config,
-    org: Uuid,
-    selected: Uuid,
-) -> AppResult<()> {
+/// other connection would be refused there. Refuse it here instead: whether or not the
+/// derived row is active, Studio cannot use the selected one. The selection is only reachable
+/// by an operator's change to an existing installation or by hand, so the refusal names the
+/// operator.
+fn derived_selected(cfg: &Config, org: Uuid, selected: Uuid) -> AppResult<()> {
     let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
     if selected == derived {
         return Ok(());
     }
     tracing::error!(%org, %selected, %derived, "selected Vertex connection is not the derived platform connection");
-    // An administrator can select an active connection again; any other state needs the
-    // operator's replacement procedure.
-    let selectable: bool = sqlx::query_scalar(
+    Err(connections::operator_refusal())
+}
+/// Whether the organization's derived platform connection exists and is active.
+async fn derived_active(conn: &mut PgConnection, cfg: &Config, org: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM model_connections WHERE id=$1 AND org_id=$2 AND tenant_id=$3 AND provider=$4 AND state='active')",
     )
-    .bind(derived)
+    .bind(connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER))
     .bind(org)
     .bind(&cfg.admission.tenant)
     .bind(PROVIDER)
     .fetch_one(&mut *conn)
-    .await?;
-    Err(if selectable {
-        AppError::Conflict(
-            "This organization’s selected AI model connection doesn’t work on this instance. Ask an administrator to select the platform connection again."
-                .into(),
-        )
-    } else {
-        connections::operator_refusal()
-    })
+    .await?)
 }
 /// With `platform_connection: "derived"`, no client adds a Vertex connection: the platform
 /// provides the organization's one connection.

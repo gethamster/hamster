@@ -38,7 +38,8 @@ pub const OPENROUTER_KEY_ENV: &str = "OPENROUTER_API_KEY";
 pub const OPENROUTER_DEFAULT_MODEL: &str = "openai/gpt-oss-120b";
 pub const TUARA_KEY_ENV: &str = "TUARA_API_KEY";
 pub const TUARA_DEFAULT_MODEL: &str = "google/gemini-4-argon";
-pub const VERTEX_MODEL: &str = "gemini-4-argon";
+pub const VERTEX_MODEL: &str = "gemini-4-hydrogen";
+pub const VERTEX_MODELS: [&str; 3] = [VERTEX_MODEL, "gemini-4-carbon", "gemini-4-argon"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExecutionConfig {
@@ -69,8 +70,8 @@ impl ExecutionConfig {
         };
         let model_id = model_id.unwrap_or(default_model);
         anyhow::ensure!(
-            provider != ModelProvider::Vertex || model_id == VERTEX_MODEL,
-            "Vertex requires its qualified Gemini model"
+            provider != ModelProvider::Vertex || VERTEX_MODELS.contains(&model_id),
+            "Choose Gemini 4 Hydrogen, Carbon, or Argon for Vertex."
         );
         anyhow::ensure!(
             valid_model_id(model_id, provider),
@@ -107,7 +108,8 @@ impl ExecutionConfig {
                 || config.profile == ExecutionProfile::Local
                 || read_env("SYSTEM_AGENT_SANDBOX_BACKEND")?.as_deref() == Some("openshell")
                 || (crate::minion::active()
-                    && read_env("SYSTEM_AGENT_MODEL_BROKER_RELAY")?.as_deref() == Some("1")),
+                    && (read_env("SYSTEM_AGENT_MODEL_BROKER_RELAY")?.as_deref() == Some("1")
+                        || read_env("GOOGLE_VERTEX_AI_TOKEN")?.is_some())),
             "Vertex requires the OpenShell sandbox backend"
         );
         let window = read_env("SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS")?;
@@ -335,10 +337,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vertex_uses_the_native_pinned_google_model_without_a_key_environment() {
+    fn vertex_uses_the_native_google_model_without_a_key_environment() {
         let config = ExecutionConfig::parse("studio", "vertex", None).unwrap();
         assert_eq!(config.provider, ModelProvider::Vertex);
-        assert_eq!(config.model_id, "gemini-4-argon");
+        assert_eq!(config.model_id, "gemini-4-hydrogen");
         let adam::AgentModel::Static(adam::StaticModel::Instance(instance)) =
             config.definition("supervisor", false).model
         else {
@@ -349,6 +351,10 @@ mod tests {
         assert_eq!(instance.api_key_env, None);
         assert_eq!(instance.base_url, None);
         assert!(ExecutionConfig::parse("local", "vertex", None).is_ok());
+        for model in VERTEX_MODELS {
+            let selected = ExecutionConfig::parse("studio", "vertex", Some(model)).unwrap();
+            assert_eq!(selected.model_id, model);
+        }
         for model in [
             "google/gemini-4-argon",
             "gemini-4-argon?key=private",

@@ -21,6 +21,7 @@ require = transport.require
 # The broker's Pod is ready when the /readyz read starts, so its port-forward prints its
 # port within seconds; this bounds a kubectl that never does, well inside the setup deadline.
 BROKER_READYZ_SECONDS = 30
+VERTEX_MODELS = ('gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-4-argon')
 KNOWLEDGE = {'endpoint': 'SYSTEM_KNOWLEDGE_S3_ENDPOINT', 'bucket': 'SYSTEM_KNOWLEDGE_S3_BUCKET',
              'access_key': 'SYSTEM_KNOWLEDGE_S3_ACCESS_KEY', 'secret_key': 'SYSTEM_KNOWLEDGE_S3_SECRET_KEY',
              'region': 'SYSTEM_KNOWLEDGE_S3_REGION'}
@@ -61,7 +62,7 @@ def validate(config, context, protected, expires):
                 and set(vertex['binding']) == {'project_id', 'location', 'model_id', 'service_account'}, 'Invalid Vertex configuration')
         binding = vertex['binding']
         require(re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]', binding['project_id'])
-                and binding['location'] == 'global' and binding['model_id'] == 'gemini-4-argon'
+                and binding['location'] == 'global' and binding['model_id'] in VERTEX_MODELS
                 and re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]@' + re.escape(binding['project_id']) + r'\.iam\.gserviceaccount\.com', binding['service_account']),
                 'Invalid existing Vertex identity')
         policy = vertex['policy']
@@ -263,7 +264,7 @@ def prepare(context, config, enrollment, protected, expires, directory, *, sre_r
     while any(pod.get('metadata', {}).get('deletionTimestamp') for pod in cluster.get('pods').get('items', [])):
         require(time.time() < deadline, 'Old tenant pods did not terminate before setup deadline')
         time.sleep(2)
-    broker_receipt = enroll_broker(context, config, cluster, directory, deadline, sre_root, organization) if config.get('vertex') else None
+    broker_receipt = write_broker_entry(context, config, cluster, directory, deadline, sre_root, organization) if config.get('vertex') else None
     installed, _ = cluster.verify_release()
     require(original == installed, 'Tenant release changed during setup')
     return {'tenant_id': tenant, 'namespace_uid': context['identity']['installation_id'], 'release_id': context['release_id'],
@@ -273,7 +274,7 @@ def prepare(context, config, enrollment, protected, expires, directory, *, sre_r
             'network_policies': network_policies}
 
 
-def enroll_broker(context, config, cluster, directory, deadline, sre_root, organization):
+def write_broker_entry(context, config, cluster, directory, deadline, sre_root, organization):
     """Reuse the pinned SRE materializer, then name the connection Studio derives for the
     installation's configured organization, as a production tenant's entry does."""
     materializer = load_materializer(sre_root)
@@ -313,10 +314,11 @@ def enroll_broker(context, config, cluster, directory, deadline, sre_root, organ
     parsed = json.loads(values['config.json'])
     binding = config['vertex']['binding']
     require(parsed['google_email'] == binding['service_account'], 'Broker Google identity differs from the existing Vertex binding')
+    # Built here, not by oss-sre's helper, so the script works with any oss-sre revision that has the materializer.
     connection = dict(id=model_connection_id(context['identity']['tenant_id'], organization), revision=1, verified=True, federation=None,
-                      google={k: binding[k] for k in ('project_id', 'location')}, models=[binding['model_id']])
+                      google={k: binding[k] for k in ('project_id', 'location')}, models=list(VERTEX_MODELS))
     entry = next(item for item in parsed['tenants'] if item['tenant_id'] == tenant)
-    require(entry['connections'] in ([], [connection]), 'Existing broker connection differs from enrolled operation')
+    require(entry['connections'] in ([], [connection]), 'Existing broker connection differs from the connection Studio derives')
     entry['connections'] = [connection]
     values['config.json'] = json.dumps(parsed, sort_keys=True, separators=(',', ':')).encode()
     encoded = {key: base64.b64encode(value).decode() for key, value in values.items()}
@@ -358,7 +360,7 @@ def enroll_broker(context, config, cluster, directory, deadline, sre_root, organ
             body = None
     finally:
         transport.stop(forward)
-    require(body is not None, 'Model broker did not answer /readyz within 10 seconds')
+    require(body is not None, 'Model broker did not answer /readyz')
     try:
         ready = json.loads(body)
     except ValueError:

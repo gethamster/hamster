@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
 import { chromium } from 'playwright';
-import { activeLabel, createActivityFixture, elapse, evidence, settle as settleFrames, staleSuffix, threadId, threadSnapshot, title } from './thread-activity-fixture.mjs';
+import { activeLabel, createActivityFixture, elapse, evidence, settle as settleFrames, staleSuffix, threadId, threadSnapshot, title, until } from './thread-activity-fixture.mjs';
+import { noToast } from './toasts.mjs';
 
 const fixture = await createActivityFixture();
 let browser;
@@ -9,12 +9,6 @@ const errors = [];
 let version = 0;
 let generation = 0;
 const snapshot = options => threadSnapshot({ generation, version: ++version, ...options });
-
-async function until(predicate, message, timeout = 12000) {
-  const deadline = Date.now() + timeout;
-  while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
-  assert.ok(predicate(), message);
-}
 
 try {
   browser = await chromium.launch({
@@ -168,8 +162,17 @@ try {
     const before = fixture.reads.detail;
     fixture.fail(status);
     await until(() => fixture.reads.detail > before, `App attempts the ${status} detail refresh`);
-    await expectActivity(false, activeLabel + staleSuffix);
-    console.log(`PASS refresh failure ${status}: retained label gains stale suffix and both marks disappear.`);
+    if ([401, 403, 404].includes(status)) {
+      // A refusal replaces the thread with the server's sentence (thread-outcomes.browser.mjs covers its way back).
+      await page.locator('.detail-pane').getByRole('alert').filter({ hasText: `Activity refresh failed (${status})` }).waitFor();
+      assert.equal(await surface('conversation').count(), 0, `${status}: the refusal replaces the thread`);
+      console.log(`PASS refresh refusal ${status}: the sentence replaces the thread.`);
+    } else {
+      await expectActivity(false, activeLabel + staleSuffix);
+      console.log(`PASS refresh failure ${status}: retained label gains stale suffix and both marks disappear.`);
+    }
+    // A poll the person did not start says nothing more: no toast.
+    await noToast(page, `No toast after the ${status} detail poll`);
     await refresh({});
     await expectActivity(true, activeLabel);
     console.log(`PASS recovery after ${status}: a fresh successful read restores both active marks.`);
