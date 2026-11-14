@@ -811,7 +811,7 @@ async fn dispatch_reply(
             None => crate::team_work::workspace::route(state, conversation.id).await?,
         };
     }
-    let receipt = json_response(
+    let receipt = match json_response(
         clients
             .conversation_request(
                 reqwest::Method::POST,
@@ -824,7 +824,25 @@ async fn dispatch_reply(
             .send()
             .await,
     )
-    .await?;
+    .await
+    {
+        // The session ended, so it can no longer take the answer. Release this send's locks,
+        // then continue as a message does, in a new session seeded with the transcript.
+        Err(AppError::AgentSessionEnded) => {
+            drop(tx);
+            return answer_in_new_session(
+                state,
+                conversation.id,
+                execution_actor,
+                row,
+                operation,
+                &delivery,
+                &sent,
+            )
+            .await;
+        }
+        other => other?,
+    };
     if receipt["sessionId"].as_str() != Some(session) {
         return Err(AppError::Unavailable(
             "The harness did not confirm the owning input session.".into(),
@@ -837,6 +855,66 @@ async fn dispatch_reply(
     tx.commit().await?;
     Ok(
         json!({"id":row.get::<Uuid,_>("id"),"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":operation,"state":"submitted","receipt":receipt}),
+    )
+}
+
+/// Sends the answers `sent` carried as one ordinary message, through the path that continues
+/// an ended session in a new one. Each line names its question, which the new session's
+/// transcript seed does not hold.
+async fn answer_in_new_session(
+    state: &AppState,
+    conversation: Uuid,
+    actor: Uuid,
+    row: &PgRow,
+    operation: &str,
+    delivery: &str,
+    sent: &[Uuid],
+) -> AppResult<Value> {
+    let answers = sqlx::query("SELECT native_request,reply_value FROM intelligence_native_inputs WHERE id=ANY($1) ORDER BY created_at,id")
+        .bind(sent)
+        .fetch_all(&state.pool)
+        .await?;
+    let text = answers
+        .iter()
+        .map(|answer| {
+            answer_line(
+                &answer.get("native_request"),
+                &answer
+                    .get::<Option<Value>, _>("reply_value")
+                    .unwrap_or_default(),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let receipt = conversations::send(state, actor, conversation, delivery, &text).await?;
+    sqlx::query("UPDATE intelligence_native_inputs SET state=CASE WHEN state='resolved' THEN state ELSE 'submitted' END,replied_at=coalesce(replied_at,now()) WHERE id=ANY($1)")
+        .bind(sent)
+        .execute(&state.pool)
+        .await?;
+    Ok(
+        json!({"id":row.get::<Uuid,_>("id"),"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":operation,"state":"submitted","receipt":receipt}),
+    )
+}
+
+/// `Answer to "<question>": <answer>`, the answer being the chosen option's label and any text.
+fn answer_line(request: &Value, value: &Value) -> String {
+    let option = value["optionId"].as_str().map(|id| {
+        request["options"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|option| option["id"] == id)
+            .and_then(|option| option["label"].as_str())
+            .unwrap_or(id)
+    });
+    let answer = [option, value["text"].as_str()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(": ");
+    format!(
+        "Answer to \"{}\": {answer}",
+        request["prompt"].as_str().unwrap_or_default()
     )
 }
 
@@ -872,6 +950,9 @@ async fn current_question_review(
         .bind(context.policy_revision).fetch_one(&mut *conn).await?)
 }
 
+#[cfg(test)]
+#[path = "ended_session_answer_smoke.rs"]
+mod ended_session_answer_smoke;
 #[cfg(test)]
 #[path = "runtime_limits_smoke.rs"]
 pub(crate) mod runtime_limit_smoke;

@@ -662,7 +662,7 @@ pub(crate) async fn continue_team_session(
         "team-limit:{:x}",
         <sha2::Sha256 as sha2::Digest>::digest(request_id.as_bytes())
     );
-    let receipt = json_response(
+    let receipt = match json_response(
         Clients::configured(conversation.org)?
             .conversation_request(
                 reqwest::Method::POST,
@@ -675,7 +675,18 @@ pub(crate) async fn continue_team_session(
             .send()
             .await,
     )
-    .await?;
+    .await
+    {
+        // The session ended, so it can take no approval. Keep its transcript and end it as a
+        // message does: the thread's next delivery continues in a new session seeded with it.
+        Err(AppError::AgentSessionEnded) => {
+            transcripts::sync(state, &conversation, actor).await?;
+            transcripts::end(&state.pool, conversation.id, session, transcripts::SESSION_ENDED)
+                .await?;
+            return Err(AppError::Conflict("The delivery session ended.".into()));
+        }
+        other => other?,
+    };
     if receipt["sessionId"].as_str() != Some(session) {
         return Err(AppError::Unavailable(
             "The harness did not confirm the delivery session.".into(),
