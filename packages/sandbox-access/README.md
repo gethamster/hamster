@@ -256,8 +256,11 @@ or an Access without the normal runtime, with 400
 `owner_policies_outside_operator_templates`. A stored set Access can no longer
 read or validate (a later parser refuses a policy, or the normal runtime was
 removed) adds nothing: the tenant is served with the operator's policies alone,
-as with no set, Access warns once per process naming the tenant, and the next
-good assignment replaces the stored set.
+as with no set, and the next good assignment replaces the stored set. Access
+warns once per tenant per process, with the tenant and only the reason's class:
+`record_unreadable` (with the I/O error kind), `record_unparsable` or
+`record_invalid`, never the record's text. A good assignment does not re-arm the
+warning, so a later bad set for the same tenant is not logged again until restart.
 
 Provider credentials and refresh material remain in the original gateway.
 Studio's `SYSTEM_SANDBOX_RUNTIME_MODE=dual` publishes the corresponding normal

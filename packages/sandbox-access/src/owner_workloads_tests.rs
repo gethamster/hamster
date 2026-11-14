@@ -598,10 +598,14 @@ impl Logs {
     }
 }
 
+/// Text placed in bad records that must never reach the log.
+const MARKER: &str = "MARKER_7f3c";
+
 /// A stored record Access can no longer accept adds nothing and refuses nothing:
 /// the tenant is served exactly as with no record, a warning names the tenant
-/// once, and the provisioner's next good assignment applies again.
-async fn a_bad_record_leaves_the_operators_policies(record: &[u8]) {
+/// and the reason's `class` once, never the record's text, and the provisioner's
+/// next good assignment applies again.
+async fn a_bad_record_leaves_the_operators_policies(record: &[u8], class: &str) {
     let mut fixture = with_owner().await;
     with_normal_runtime(&mut fixture);
     let (logs, _guard) = Logs::capture();
@@ -617,22 +621,28 @@ async fn a_bad_record_leaves_the_operators_policies(record: &[u8]) {
         }
         assert!(!admits(&fixture, "tenant-a", "thread-minion", &release));
     }
+    let warnings = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|line| line.contains("stored owner policies refused"))
+            .map(str::to_owned)
+            .collect()
+    };
     let text = logs.text();
-    let warnings: Vec<_> = text
-        .lines()
-        .filter(|line| line.contains("stored owner policies refused"))
-        .collect();
-    assert_eq!(warnings.len(), 1, "{text}");
-    let warning = warnings[0];
+    let warned = warnings(&text);
+    assert_eq!(warned.len(), 1, "{text}");
+    let warning = &warned[0];
     assert!(
         warning.contains("WARN") && warning.contains("tenant=tenant-a"),
         "{warning}"
     );
-    // The reason, never the policy text.
+    // The reason's class, never the record's text.
     assert!(
-        !warning.contains("registry.npmjs.org") && !warning.contains("version"),
+        !warning.contains(MARKER)
+            && !warning.contains("registry.npmjs.org")
+            && !warning.contains("version"),
         "{warning}"
     );
+    assert!(warning.contains(&format!("reason={class}")), "{warning}");
 
     let provisioner = crate::provision::local_provisioner_tests::google_token(&fixture).await;
     let policies = release_policies(&[release.as_str()], &[OPERATOR_POLICY]);
@@ -649,19 +659,44 @@ async fn a_bad_record_leaves_the_operators_policies(record: &[u8]) {
         StatusCode::OK
     );
     assert!(admits(&fixture, "tenant-a", "thread-minion", &release));
+    // The warning stays once per tenant per process: a good assignment does not
+    // re-arm it.
+    std::fs::write(policies_file(&fixture), record).expect("stored record");
+    assert!(!admits(&fixture, "tenant-a", "thread-minion", &release));
+    assert_eq!(warnings(&logs.text()).len(), 1);
 }
 
 #[tokio::test]
 async fn a_stored_record_that_no_longer_validates_leaves_the_operators_policies() {
     // Valid when stored except for one policy a later parser refuses.
     let record = serde_json::json!({"standard": {
-        "thread-minion": [release_policy("registry.npmjs.org"), "version: 2\n"],
+        "thread-minion": [
+            release_policy("registry.npmjs.org"),
+            format!("version: 1\n{MARKER}: {{}}\n"),
+        ],
         "team-workspace": [OPERATOR_POLICY],
     }});
-    a_bad_record_leaves_the_operators_policies(&serde_json::to_vec(&record).expect("record")).await;
+    a_bad_record_leaves_the_operators_policies(
+        &serde_json::to_vec(&record).expect("record"),
+        "record_invalid",
+    )
+    .await;
 }
 
 #[tokio::test]
-async fn an_unreadable_stored_record_leaves_the_operators_policies() {
-    a_bad_record_leaves_the_operators_policies(b"{\"standard\": ").await;
+async fn an_unparsable_stored_record_leaves_the_operators_policies() {
+    // Truncated, a policy of the wrong type, and an unknown key: a parser's
+    // message would quote the last two.
+    let wrong_type = serde_json::json!({"standard": {
+        "thread-minion": format!("version: 1\n# {MARKER}\n"),
+        "team-workspace": [OPERATOR_POLICY],
+    }});
+    let unknown_key = serde_json::json!({MARKER: [OPERATOR_POLICY]});
+    for record in [
+        b"{\"standard\": ".to_vec(),
+        serde_json::to_vec(&wrong_type).expect("record"),
+        serde_json::to_vec(&unknown_key).expect("record"),
+    ] {
+        a_bad_record_leaves_the_operators_policies(&record, "record_unparsable").await;
+    }
 }

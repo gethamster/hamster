@@ -127,22 +127,40 @@ impl App {
                 )
             })?);
         }
-        let policies = self.store.owner_policies(tenant).and_then(|policies| {
-            policies
-                .map(|policies| app.config.with_owner_policies(&policies))
-                .transpose()
-        });
-        match policies {
-            Ok(Some(config)) => app.config = Arc::new(config),
-            Ok(None) => {}
-            Err(reason) => {
-                if self.store.first_owner_policies_refusal(tenant) {
-                    tracing::warn!(
-                        %tenant,
-                        %reason,
-                        "stored owner policies refused; the operator's policies alone apply"
-                    );
+        // Only a fixed class of the reason is logged: a parser's message can quote
+        // the record (a wrong-typed policy, an unknown key).
+        let refusal = match self.store.owner_policies(tenant) {
+            Ok(None) => None,
+            Ok(Some(policies)) => match app.config.with_owner_policies(&policies) {
+                Ok(config) => {
+                    app.config = Arc::new(config);
+                    None
                 }
+                Err(_) => Some(("record_invalid", None)),
+            },
+            Err(error) if error.is::<serde_json::Error>() => Some(("record_unparsable", None)),
+            Err(error) => Some((
+                "record_unreadable",
+                error
+                    .downcast_ref::<std::io::Error>()
+                    .map(std::io::Error::kind),
+            )),
+        };
+        if let Some((reason, io_error)) = refusal
+            && self.store.first_owner_policies_refusal(tenant)
+        {
+            match io_error {
+                Some(io_error) => tracing::warn!(
+                    %tenant,
+                    %reason,
+                    ?io_error,
+                    "stored owner policies refused; the operator's policies alone apply"
+                ),
+                None => tracing::warn!(
+                    %tenant,
+                    %reason,
+                    "stored owner policies refused; the operator's policies alone apply"
+                ),
             }
         }
         Ok(app)
