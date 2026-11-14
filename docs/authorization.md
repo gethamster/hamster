@@ -190,16 +190,20 @@ above. A new thread that waits only for a kept slot first retires the suspended
 completed thread whose retention runs from longest ago (`retire_reason`
 `capacity`), ending its retention early; unfinished, failed, running or waking
 threads are never retired for room.
-Studio also suspends a completed or failed thread its runtime left running
-(`idle_one`): once 70 minutes have passed since both its completion and its last
-preview use, or once a hold reaches 60 minutes, which Studio starts itself for such
-a thread in use without one, and never within 70 minutes of its generation's last
-code checkpoint. It names the draft checkpoint the thread holds and
-never invents one: a completed thread with none is skipped once, and if it is still
-running a period later Studio asks the lifecycle owner to retire it (`retire_reason`
-`no_checkpoint`), revokes its binding and stops its previews; its phase stays the
-owner's. A failed thread with none is left running for `team.retry`, with no skip,
-retire or hold.
+Studio also asks the lifecycle owner to stop, keeping its disk, any thread that is
+not stopped and that its runtime left running (`idle_one`): once 70 minutes have
+passed since its last completion, preview use, delivery and activation, or once a
+hold reaches 60 minutes, which Studio starts itself for such a thread in use without
+one; never within 70 minutes of its generation's last code change, and never while
+its coding may still be writing. It names the draft checkpoint the thread holds and
+never invents one: a thread with none is stopped without one, and the stop revokes
+its binding as an idle-disk suspension.
+A member's `team.retry` of failed work asks for the same stop at once when the
+thread's environment is active, unless its coding may still be writing
+(`restart_for_retry`): the retried delivery waits until the sandbox has stopped, then
+wakes the same sandbox with its disk under the next generation and a new agent
+process, so state the failed process held does not fail the new session too. The
+retry needs no permission beyond `execute` on the thread, and only a retry asks.
 Studio serves no preview traffic.
 Delivery has no walkthrough step: it takes no screenshots of its own, and Studio
 no longer has a `team.screenshot` operation, so an agent of an earlier

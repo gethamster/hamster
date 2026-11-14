@@ -1976,6 +1976,11 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
     .await??;
     tokio::spawn({
         let (state, pool) = (state.clone(), pool.clone());
+        async move { idle_disk::retry_restarts(&state, &pool, (org, project, actor, grant)).await }
+    })
+    .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
         async move { idle_disk::coding_safety(&state, &pool, (org, project, actor, grant)).await }
     })
     .await??;
