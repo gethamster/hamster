@@ -30,9 +30,15 @@ impl std::error::Error for Refused {}
 /// The authority refused the request itself (a 4xx): its final word on that request.
 /// No answer, a timeout or a 5xx says nothing about the request: the authority is down.
 pub(crate) fn is_refusal(error: &anyhow::Error) -> bool {
+    refusal(error).is_some()
+}
+
+/// The status of the authority's refusal (a 4xx), when `error` is one.
+pub(crate) fn refusal(error: &anyhow::Error) -> Option<reqwest::StatusCode> {
     error
         .downcast_ref::<Refused>()
-        .is_some_and(|refused| refused.0.is_client_error())
+        .map(|refused| refused.0)
+        .filter(reqwest::StatusCode::is_client_error)
 }
 
 /// What a configuration says about one authority: its endpoint, its trust bundle and its

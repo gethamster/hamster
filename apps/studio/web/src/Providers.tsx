@@ -96,7 +96,7 @@ export function Providers() {
     const outcome=failedReadOutcome(failure,{shown:shown.current,started});
     if(outcome==='refused')refuse(failure);
     else if(outcome==='in-place')setLoadError(userMessage(failure));
-    else if(outcome==='toast')reloadWarning('providers','providers:reload');
+    else if(outcome==='toast')reloadWarning('providers','providers:reload',failure);
   }
   // The reload after a successful change: its failure is not the change's failure.
   async function reload() {await refresh().catch(failure=>{if(mounted.current)readFailed(failure,true);});}

@@ -83,6 +83,8 @@ impl Billing {
             .await?;
         Ok(())
     }
+    /// Stores this call's receipt, then sends what is pending. An error means the receipt
+    /// could not be stored; one that fails to deliver stays pending for the next round.
     pub async fn receipt(&self, lease: &Lease, usage: (u64, u64)) -> anyhow::Result<()> {
         let units = usage
             .0
@@ -97,7 +99,11 @@ impl Billing {
             })
             .await
             .context("conflicting inference receipt")?;
-        self.flush(Instant::now() + crate::reload::ROUND).await
+        // The outbox logs a refusal against the receipt it refused, which can be an earlier
+        // call's, so the flush's outcome is not this call's.
+        self.deliver_pending(Instant::now() + crate::reload::ROUND)
+            .await;
+        Ok(())
     }
     /// Sends this tenant's pending receipts; a receipt that names another tenant stays.
     async fn flush(&self, until: Instant) -> anyhow::Result<()> {
@@ -120,10 +126,24 @@ impl Billing {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{contract::Lease, tests::Logs};
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
-        matchers::{method, path},
+        matchers::{body_partial_json, method, path},
     };
+
+    /// Tenant "one"'s billing, delivering to `server` from the outbox at `directory`.
+    fn billing(server: &MockServer, directory: &std::path::Path) -> Billing {
+        Billing {
+            authority: Authority {
+                client: reqwest::Client::new(),
+                base: server.uri(),
+                token: zeroize::Zeroizing::new("local-fixture".into()),
+            },
+            outbox: Arc::new(Outbox::open(directory.to_path_buf(), Settled::Archive).unwrap()),
+            tenant: "one".to_owned(),
+        }
+    }
 
     /// A receipt the authority cannot take stays pending and is delivered once later. A
     /// receipt in the directory that names another tenant is never sent by this one.
@@ -131,17 +151,7 @@ mod tests {
     async fn failed_receipt_delivery_is_durable_and_acknowledged_once() {
         let server = MockServer::start().await;
         let directory = tempfile::tempdir().unwrap();
-        let billing = Billing {
-            authority: Authority {
-                client: reqwest::Client::new(),
-                base: server.uri(),
-                token: zeroize::Zeroizing::new("local-fixture".into()),
-            },
-            outbox: Arc::new(
-                Outbox::open(directory.path().to_path_buf(), Settled::Archive).unwrap(),
-            ),
-            tenant: "one".to_owned(),
-        };
+        let billing = billing(&server, directory.path());
         let later = || Instant::now() + std::time::Duration::from_secs(60);
         // Archived receipts must not consume the pending-delivery batch.
         for n in 0..1001 {
@@ -176,5 +186,101 @@ mod tests {
         assert!(pending.with_extension("settled").exists());
         assert!(foreign.exists());
         server.verify().await;
+    }
+
+    /// A refused receipt is logged against the call it belongs to. A receipt an earlier
+    /// call left refused is not reported as the call now writing its own, and that call's
+    /// receipt, once stored, is not an accounting failure of its call.
+    #[tokio::test]
+    async fn a_refused_receipt_is_logged_against_its_own_call() {
+        let server = MockServer::start().await;
+        let directory = tempfile::tempdir().unwrap();
+        let billing = billing(&server, directory.path());
+        let (earlier, current) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        Mock::given(method("POST"))
+            .and(path("/api/internal/billing/usage"))
+            .and(body_partial_json(json!({"eventId":earlier})))
+            .respond_with(ResponseTemplate::new(422))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/internal/billing/usage"))
+            .and(body_partial_json(json!({"eventId":current})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"recorded":true})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let refused = directory.path().join(format!("{earlier}.json"));
+        std::fs::write(
+            &refused,
+            serde_json::to_vec(&json!({"resourceId":"one","eventId":earlier,"units":3})).unwrap(),
+        )
+        .unwrap();
+        let lease: Lease = serde_json::from_value(json!({
+            "tenant_id":"one","call_id":current,"lease_id":uuid::Uuid::new_v4(),
+            "organization_id":uuid::Uuid::new_v4(),"actor_id":uuid::Uuid::new_v4(),
+            "conversation_id":uuid::Uuid::new_v4(),"session_id":"session","invocation_id":null,
+            "provider":"openai.responses","model_id":"gpt-test",
+            "connection_id":uuid::Uuid::new_v4(),"connection_revision":1,
+            "budget_kind":"bounded_calls","deadline_unix_ms":0,"max_input_bytes":1024,
+            "max_output_bytes":4096,"max_output_tokens":12,
+        }))
+        .unwrap();
+        let logs = Logs::capture();
+        billing.receipt(&lease, (2, 3)).await.unwrap();
+        let lines = logs.lines("The authority refused a receipt");
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        assert!(
+            lines[0].contains(&earlier.to_string()) && !lines[0].contains(&current.to_string()),
+            "{lines:#?}"
+        );
+        assert!(refused.exists(), "a refused receipt stays pending");
+        assert!(directory.path().join(format!("{current}.settled")).exists());
+        server.verify().await;
+    }
+
+    /// A receipt the authority keeps refusing is logged when it is first refused, not in
+    /// every round that tries it again, and once more when the authority takes it.
+    #[tokio::test]
+    async fn a_receipt_refused_round_after_round_is_logged_once() {
+        let server = MockServer::start().await;
+        let directory = tempfile::tempdir().unwrap();
+        let billing = billing(&server, directory.path());
+        let id = uuid::Uuid::new_v4();
+        std::fs::write(
+            directory.path().join(format!("{id}.json")),
+            serde_json::to_vec(&json!({"resourceId":"one","eventId":id,"units":3})).unwrap(),
+        )
+        .unwrap();
+        let refusing = Mock::given(method("POST"))
+            .and(path("/api/internal/billing/usage"))
+            .respond_with(ResponseTemplate::new(422))
+            .expect(3)
+            .mount_as_scoped(&server)
+            .await;
+        let logs = Logs::capture();
+        let later = || Instant::now() + std::time::Duration::from_secs(60);
+        for _ in 0..3 {
+            assert!(billing.flush(later()).await.is_err());
+        }
+        drop(refusing);
+        let refused = logs.lines("The authority refused a receipt");
+        assert_eq!(refused.len(), 1, "{refused:#?}");
+        assert!(
+            refused[0].contains(&id.to_string()) && refused[0].contains("422"),
+            "{refused:#?}"
+        );
+        Mock::given(method("POST"))
+            .and(path("/api/internal/billing/usage"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"recorded":true})))
+            .mount(&server)
+            .await;
+        billing.flush(later()).await.unwrap();
+        assert_eq!(logs.lines("The authority refused a receipt").len(), 1);
+        assert_eq!(
+            logs.lines("The authority accepted a receipt it had refused")
+                .len(),
+            1
+        );
     }
 }

@@ -1005,7 +1005,7 @@ mod tests {
         let started = std::time::Instant::now();
         let unfinished = drain.finish(Duration::from_secs(20)).await;
         assert_eq!(
-            unfinished, 0,
+            unfinished.model_calls, 0,
             "the request in hand was carried to its answer"
         );
         assert!(
