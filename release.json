@@ -8,7 +8,8 @@
   "variables_argument": "variables",
   "source_paths": [
     ".cargo",
-    ".dagger",
+    ".dagger/pyproject.toml",
+    ".dagger/src",
     "Cargo.lock",
     "Cargo.toml",
     "LICENSE",

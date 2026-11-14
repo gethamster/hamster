@@ -16,7 +16,8 @@
     "secret_versions_argument": "secret-versions"
   },
   "source_paths": [
-    ".dagger",
+    ".dagger/pyproject.toml",
+    ".dagger/src",
     ".dockerignore",
     "LICENSE",
     "apps/agent/extensions/sandbox-network-profile",

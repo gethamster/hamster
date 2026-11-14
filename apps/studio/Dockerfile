@@ -15,11 +15,15 @@ WORKDIR /src/apps/studio/server
 COPY packages/github-authority /src/packages/github-authority
 COPY packages/identity /src/packages/identity
 COPY packages/provider-library /src/packages/provider-library
-COPY packages/sandbox-credential-relay /src/packages/sandbox-credential-relay
+COPY packages/sandbox-credential-relay/Cargo.toml packages/sandbox-credential-relay/build.rs /src/packages/sandbox-credential-relay/
+COPY packages/sandbox-credential-relay/src /src/packages/sandbox-credential-relay/src
+COPY packages/sandbox-credential-relay/proto /src/packages/sandbox-credential-relay/proto
 COPY packages/product-inventory /src/packages/product-inventory
-# Studio's tests use system-sandbox-access (a dev-dependency); Cargo still reads its
-# manifest and path dependencies when it resolves the locked release build.
-COPY packages/sandbox-access /src/packages/sandbox-access
+# Cargo resolves this dev-dependency's manifest and targets without compiling it.
+# provider-library's build script also reads its protocol definitions.
+COPY packages/sandbox-access/Cargo.toml packages/sandbox-access/build.rs /src/packages/sandbox-access/
+COPY packages/sandbox-access/src/lib.rs /src/packages/sandbox-access/src/lib.rs
+COPY packages/sandbox-access/proto /src/packages/sandbox-access/proto
 COPY packages/platform-telemetry /src/packages/platform-telemetry
 COPY apps/agent/extensions/sandbox-network-profile /src/apps/agent/extensions/sandbox-network-profile
 COPY apps/agent/extensions/sandbox-placement-policy /src/apps/agent/extensions/sandbox-placement-policy
