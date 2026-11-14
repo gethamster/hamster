@@ -1229,7 +1229,8 @@ pub(crate) async fn native(
             operation,
             &args,
         )
-        .await;
+        .await
+        .map_err(busy);
     }
     if operation == "team.delivery_screenshot" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
@@ -1548,8 +1549,20 @@ pub(crate) async fn stop_native(
     status(state, context.actor_id, context.organization_id, thread).await
 }
 
-/// Queue Chief's scoped adjustment through the same admission as a client message.
+/// Queue Chief's scoped adjustment through the same admission as a client message
+/// (`admit_native_message`). A thread row it waited too long for once it held its
+/// organization's authorization row is `THREAD_BUSY` (`busy`).
 pub(crate) async fn message_native(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+) -> AppResult<Value> {
+    admit_native_message(state, context, args)
+        .await
+        .map_err(busy)
+}
+
+async fn admit_native_message(
     state: &AppState,
     context: &ExecutionContext,
     args: &Value,
@@ -1577,6 +1590,7 @@ pub(crate) async fn message_native(
     }
     let mut tx = state.pool.begin().await?;
     crate::intelligence::knowledge::guard(state, &mut tx, context, thread, "comment", true).await?;
+    bound_waits(&mut tx).await?;
     let scoped: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND org_id=$2 AND project_id=$3 AND kind='thread')")
         .bind(thread).bind(context.organization_id).bind(context.project_id)
         .fetch_one(&mut *tx).await?;
@@ -2066,7 +2080,7 @@ pub(crate) const THREAD_BUSY: &str = "This thread is busy with another update, s
 /// and delivery, so an unbounded wait here for either would never end and would stop every
 /// guarded change in the organization. The wait for the organization row itself stays
 /// unbounded: the transaction holds nothing then.
-async fn bound_waits(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> AppResult<()> {
+pub(crate) async fn bound_waits(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> AppResult<()> {
     sqlx::query("SET LOCAL lock_timeout = '5s'")
         .execute(&mut **tx)
         .await?;
@@ -2074,7 +2088,7 @@ async fn bound_waits(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> AppResul
 }
 
 /// A bounded wait that ran out (`55P03`), or the deadlock victim (`40P01`), is `THREAD_BUSY`.
-fn busy(error: AppError) -> AppError {
+pub(crate) fn busy(error: AppError) -> AppError {
     match &error {
         AppError::Database(sqlx::Error::Database(db))
             if matches!(db.code().as_deref(), Some("55P03" | "40P01")) =>

@@ -2019,6 +2019,33 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
             })
             .await,
         ),
+        (
+            "preview_meets_a_sending_dispatch",
+            tokio::spawn({
+                let (state, pool) = (state.clone(), pool.clone());
+                async move { idle_disk::preview_meets_a_sending_dispatch(&state, &pool, scope).await }
+            })
+            .await,
+        ),
+        (
+            "source_meets_a_sending_dispatch",
+            tokio::spawn({
+                let (state, pool) = (state.clone(), pool.clone());
+                async move { idle_disk::source_meets_a_sending_dispatch(&state, &pool, scope).await }
+            })
+            .await,
+        ),
+        (
+            "chief_message_and_dispatch_meet_on_the_work_row",
+            tokio::spawn({
+                let (state, pool) = (state.clone(), pool.clone());
+                async move {
+                    idle_disk::chief_message_and_dispatch_meet_on_the_work_row(&state, &pool, scope)
+                        .await
+                }
+            })
+            .await,
+        ),
     ];
     let failed: Vec<String> = busy
         .iter()
