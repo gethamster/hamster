@@ -6,7 +6,7 @@ import { navigateReleases } from "./release-changes";
 import { displayTitle } from "./display-title.mjs";
 import { memberName } from "./member-name.mjs";
 import { PanelContentHeader } from "./components/PanelContentHeader";
-import { threadPullRequest, workRecoveryNotice, workSummaryText, workspaceLine } from "./work-summary-text.mjs";
+import { pausedDeliveries, threadPullRequest, workRecoveryNotice, workSummaryText, workspaceLine } from "./work-summary-text.mjs";
 import type { KnowledgeProposal, TeamWorkAttention, TeamWorkStatus } from "./thread-shapes";
 import "./lifecycle-panel.css";
 /** Why the work is waiting, derived by Studio from stored state. */
@@ -34,7 +34,7 @@ export function TeamWorkSummary({ work, projectId, proposals = [], members = [],
   const pullRequest = threadPullRequest(work);
   const detail = work?.state ? summary.detail : null;
   const waiting = work?.attention?.waitingFor && !shownElsewhere(work.attention.waitingFor) ? work.attention.waitingFor.message : null;
-  const exhausted = work?.deliveries?.filter(delivery => delivery.state === "exhausted") ?? [];
+  const exhausted = pausedDeliveries(work);
   const questions = work?.questions ?? [];
   if (!work?.state && !notice && proposals.length === 0) return null;
   if (!notice && !workspace && !sourceChanges.length && !pullRequest && !detail && !waiting && !work?.scopeBinding

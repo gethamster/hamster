@@ -60,6 +60,18 @@ export function workRecoveryNotice(work) {
 }
 
 /**
+ * Deliveries that ran out of attempts, for the panel's "paused" lines. A failed thread's
+ * continuation held for a retry after a recovery (`replacement_continuation`) was never tried,
+ * so it is not paused: the failure's own line offers the retry.
+ * @template {{ state: string, attempts: number }} D
+ * @param {{ deliveries?: D[] } | null | undefined} work
+ * @returns {D[]}
+ */
+export function pausedDeliveries(work) {
+  return work?.deliveries?.filter(delivery => delivery.state === 'exhausted' && delivery.attempts > 0) ?? [];
+}
+
+/**
  * The Releases → Changes links from a thread to its changes, one per repository: the
  * mirror of the change's "Open thread" link. A change exists from the moment the thread
  * asks for approval, so the link does not wait for the approval.
