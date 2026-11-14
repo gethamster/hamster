@@ -164,9 +164,11 @@ never reached the agent (such as System's recovery notices after a lost environm
 sends the undelivered ones as they are. The retried delivery is not always the record
 that changes.
 
-Work starts through Chief: there is no way to create a thread, and knowledge is
-read-only here. Knowledge changes (drafting, publishing, proposing decisions) go
-through Chief. A person's accept, reject or retire decision is recorded with
+Work starts through Chief: there is no way to create a thread. A whole new document or
+rule the person gives is published directly with `create knowledge/<document path>`, as a
+proposal when it is a decision; Chief drafts or checks what the person asks it to and
+changes existing knowledge. Both paths need the person's edit permission. A person's
+accept, reject or retire decision is recorded only when they ask for it, with
 `update knowledge/<documentId>/decision`, under the person's own approve permission; the
 `update` description says so. A question about what already exists is answered with
 `search` and `read`; the contract and the `create` description route new research, a
@@ -470,7 +472,9 @@ instructions a Studio-configured routine is given.
   `authorization` and `events`). Studio signs a `webhook.test` event with a secret it
   generates and requires a 2xx answer instead of the challenge. The `authorization` value is
   sent as the `Authorization` header with every event and, like the subscriber secret, is
-  stored as given. These subscriptions do not expire, end with the connection, move to the
+  stored as given. A grok.com automation address with a pasted `whsec_` secret is signed
+  with that secret and gets no `Authorization` header. A Claude routine's fire address gets
+  the event as `{"text": "<event JSON>"}`. These subscriptions do not expire, end with the connection, move to the
   new grant when its token is replaced. The connection's own agent can set, read and remove
   the same webhook through the MCP (`update webhook?url=<url>` with the `Authorization`
   value as body, `read webhook`, `update webhook/removal`; operations `webhook.save`, `webhook.get`,
@@ -481,7 +485,7 @@ instructions a Studio-configured routine is given.
   such subscription has one, and `none` when there is none. `member` applies the same rule
   to all of the person's live connections in the organization. A subscription to other
   events does not establish message delivery. While `connection` is not `receiving`,
-  `read help` also returns a `suggestion`: one yes-or-no question the agent asks the person
+  `read help` (and `read source` once setup is finished) also returns a `suggestion`: one yes-or-no question the agent asks the person
   once per conversation, and the steps after a yes. `read /` returns the same `suggestion`
   and a `messageDeliveryNextStep` (`action` and `routes`). It always returns
   `pendingMessages`, including zero. The offer does not wait for setup: `read /` writes
