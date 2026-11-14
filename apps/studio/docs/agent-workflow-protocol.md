@@ -332,7 +332,7 @@ session has used 10M input or 1M output tokens. At that point the thread is `blo
 progress says where the agent stopped.
 
 When the access of the member who started a thread lapses while its work runs, the thread
-is `blocked` with that reason as its progress and a System continuation blocked on
+is `blocked` with a generic authority line as its progress and a System continuation blocked on
 authority. Once their access is back, a member retries that delivery and the agent
 continues; nothing resumes on its own. When their connection itself ended (revoked,
 expired, or its home project archived), no retry can continue the thread: its progress says

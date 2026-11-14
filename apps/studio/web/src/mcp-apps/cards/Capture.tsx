@@ -119,7 +119,7 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
       return <>
         <div className="mcp-apps-stack-tight">
           <h2 className="mcp-apps-title" dir="auto">{card.title || "Capture finished"}</h2>
-          <p className="mcp-apps-muted">Chief finished. Open Studio to see whether it saved a proposal.</p>
+          <p className="mcp-apps-muted">Chief finished. Open Studio to see whether it saved a document.</p>
         </div>
         {!full && <Actions actions={[studioAction(card.studioUrl)]} />}
       </>;

@@ -1119,8 +1119,8 @@ fn discovery_notice(change: &str, data: &Value) -> (String, bool) {
             };
             let check = match saved {
                 0 => "",
-                1 => " Check it in Studio before asking again.",
-                _ => " Check them in Studio before asking again.",
+                1 => " Ask where it stands before asking again.",
+                _ => " Ask where they stand before asking again.",
             };
             match words(&data["error"]["message"]).filter(|_| written) {
                 Some(message) => (
@@ -1716,11 +1716,11 @@ mod tests {
         for (status, summary) in [
             (
                 ended,
-                "Chief saved 1 document for your Discovery ask, then the ask stopped. Check it in Studio before asking again.",
+                "Chief saved 1 document for your Discovery ask, then the ask stopped. Ask where it stands before asking again.",
             ),
             (
                 early,
-                "Chief saved 1 document for your Discovery ask, then the ask stopped: “boom.” Check it in Studio before asking again.",
+                "Chief saved 1 document for your Discovery ask, then the ask stopped: “boom.” Ask where it stands before asking again.",
             ),
         ] {
             let mut saved = invocation_payload("failed", &status);
