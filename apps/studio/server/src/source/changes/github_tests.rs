@@ -103,7 +103,7 @@ async fn working_thread(
         .bind(thread).execute(pool).await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
         .bind(conversation).bind(org).bind(project).bind(thread).bind(actor).execute(pool).await?;
-    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,'merge-conversation')")
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,'merge-'||$3::text)")
         .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).execute(pool).await?;
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'fixture','Merge',now()+interval '1 hour')")
         .bind(grant).bind(actor).bind(org).bind(project).execute(pool).await?;
