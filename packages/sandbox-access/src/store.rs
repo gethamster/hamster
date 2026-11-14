@@ -165,6 +165,17 @@ pub struct OwnerImages {
     pub standard: Option<BTreeMap<String, String>>,
 }
 
+/// A tenant's own standard-runtime owner policies: its release's policy per owner
+/// template, set by the provisioner. Access accepts them for that tenant in
+/// addition to the operator's; absent, only the operator's are accepted.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerPolicies {
+    /// One or two policy documents (YAML) per owner template: the release's, and
+    /// the one the owner runs until it rolls to it.
+    pub standard: BTreeMap<String, Vec<String>>,
+}
+
 /// The lock that every change of the durable store holds.
 ///
 /// Inside one process it is a mutex. Across processes it is an exclusive lock on
@@ -646,6 +657,30 @@ impl Store {
             &serde_json::to_vec(images)?,
         )
     }
+    fn owner_policies_path(&self, tenant: &str) -> anyhow::Result<PathBuf> {
+        self.validate_tenant(tenant)?;
+        Ok(self.root.join(format!(
+            "owner-policies-{}.json",
+            hex::encode(Sha256::digest(tenant.as_bytes()))
+        )))
+    }
+    /// The tenant's own owner policies; None means only the operator's apply.
+    pub fn owner_policies(&self, tenant: &str) -> anyhow::Result<Option<OwnerPolicies>> {
+        match fs::read(self.owner_policies_path(tenant)?) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+    /// Persist an enrolled tenant's owner policies. The caller validated them and
+    /// holds the mutation lock.
+    pub fn set_owner_policies(&self, tenant: &str, policies: &OwnerPolicies) -> anyhow::Result<()> {
+        ensure!(self.binding(tenant)?.is_some(), "workspace is not enrolled");
+        atomic_write(
+            &self.owner_policies_path(tenant)?,
+            &serde_json::to_vec(policies)?,
+        )
+    }
     fn github_path(&self, tenant: &str) -> anyhow::Result<PathBuf> {
         self.validate_tenant(tenant)?;
         Ok(self.root.join(format!(
@@ -742,6 +777,7 @@ impl Store {
         }
         for path in [
             self.owner_images_path(tenant)?,
+            self.owner_policies_path(tenant)?,
             self.github_path(tenant)?,
             self.tenant_app_path(tenant)?,
         ] {

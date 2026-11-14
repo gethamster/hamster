@@ -256,10 +256,7 @@ impl Engine<'_> {
                 json!({"status":"held","reason":"waiting for a manual update or the configured nightly time"}),
             ));
         }
-        let (prior_phase, prior_night) = (
-            settings.status.phase.clone(),
-            settings.last_night.replace(night),
-        );
+        let prior_night = settings.last_night.replace(night);
         settings.status.request_id = None;
         settings.status.error = None;
         settings.status.phase = "checking".into();
@@ -279,8 +276,9 @@ impl Engine<'_> {
             }
             Err(error) => {
                 if waiting(&error) {
-                    // Nothing was stopped, so a nightly update may try again tonight.
-                    settings.status.phase = prior_phase;
+                    // Nothing was installed or stopped: the release stays checked, and a
+                    // nightly update may try again tonight.
+                    settings.status.phase = "checked".into();
                     settings.last_night = prior_night;
                 } else {
                     settings.status.phase = if self.state.path("journal.json")?.exists() {

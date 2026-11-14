@@ -556,7 +556,31 @@ impl SystemMcp {
                 .await
                 .unwrap_or_else(|error| tools::settle(&call, Err(error)))
                 {
-                    Ok(body) => tools::result(body, false),
+                    Ok(body) => {
+                        let finished = call.operation() == source::READINESS_OPERATION
+                            && tools::setup_finished(&body);
+                        let mut result = tools::result(body, false);
+                        // Agents follow setup to its end on `read source`, past `read /`'s
+                        // offer, so a finished setup makes the offer again.
+                        if finished {
+                            match crate::system_mcp::events::settings::help(
+                                &self.state,
+                                &access.grant,
+                            )
+                            .await
+                            {
+                                Ok(help) => tools::with_finished_setup_offer(
+                                    &mut result,
+                                    &help["suggestion"],
+                                ),
+                                Err(error) => tracing::warn!(
+                                    ?error,
+                                    "System MCP read source could not read event help"
+                                ),
+                            }
+                        }
+                        result
+                    }
                     Err(refused) => tools::result(refused, true),
                 }
             }

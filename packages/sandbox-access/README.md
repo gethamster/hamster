@@ -234,13 +234,26 @@ delivery thread images of the release track the tenant follows:
 `PUT /v1/tenants/{tenant}/workspace/owner-images` with
 `{"docker": {"thread-minion": ..., "team-workspace": ...}, "standard": {...}}`
 (`standard` exactly when the normal runtime is configured). Every image must be
-digest-pinned and directly inside that repository; templates, sizes and policies
-stay the operator's. Access stores them beside the tenant's binding, converges the
+digest-pinned and directly inside that repository; templates and sizes stay the
+operator's, and a tenant's release may add its standard policies (below). Access
+stores them beside the tenant's binding, converges the
 tenant's owner templates to them, and returns `{"tenant_id", "owner_workloads"}`.
 From then on that tenant's placements, owner refresh, enrollment, snapshots, start
 images and dependency preparation use its images; other tenants keep theirs or the
 operator images. Existing sandboxes keep their image. Removing the tenant removes
 its images. Without the repository setting, assignment is refused.
+
+The provisioner also gives an enrolled tenant its release's standard owner
+policies: `PUT /v1/tenants/{tenant}/workspace/owner-policies` with
+`{"standard": {"thread-minion": [<policy yaml>, ...], "team-workspace": [...]}}`,
+one or two policies per owner template (the release's, and the one the owner
+runs until it rolls). Access accepts that tenant's normal-runtime placements with
+them as well as with the operator's policies, which stay accepted, and returns
+`{"tenant_id", "owner_policies"}`. Each assignment replaces the tenant's previous
+set; other tenants are unaffected, and removing the tenant removes it. A policy
+that does not parse is refused with 400 `owner_policy_unreadable`; other shapes,
+or an Access without the normal runtime, with 400
+`owner_policies_outside_operator_templates`.
 
 Provider credentials and refresh material remain in the original gateway.
 Studio's `SYSTEM_SANDBOX_RUNTIME_MODE=dual` publishes the corresponding normal
@@ -249,6 +262,31 @@ process profiles with reference markers. The normal gateway uses the private
 the original gateway's operator-authenticated `GetProviderCredentials` API.
 The relay stores only scoped opaque references and tombstones. It does not hold
 refresh tokens or run another refresh loop; unsupported exports fail closed.
+For hosted Vertex, sandbox-access copies the original gateway's token expiry
+onto the normal record each minute, renewing it first when 15 minutes or less
+remain; the normal profile has a stable placeholder, so a running sandbox
+follows each renewal. While the shared upstream token has not rotated, the
+original gateway refuses that renewal yet moves its held expiry by seconds;
+such a move is not copied, nor is an expiry that has passed (as the placeholder
+an enrollment sets) or, while a renewal fails, one that moved back or has less
+than the relay's 300 seconds left. So the mirror's own writes make a running
+sandbox fetch once per real renewal, not each minute before it, plus once
+more ahead of it: while the renewal is refused, the first pass that finds the
+normal record's expiry more than 8 and at most 11 minutes away writes that same
+expiry back, once per expiry, if the original gateway holds as long. A
+sandbox's supervisor otherwise fetches again on its own 300 seconds before
+expiry (`expiry - min(remaining / 5, 300 s)`, set at each install), when the
+relay refuses the token and the shared token has not yet rotated, and that
+failed fetch revokes all of its credentials; the earlier fetch succeeds and
+moves its next deadline to 94–132 seconds before expiry, after the rotation.
+Other updates to the provider can still make it fetch. That refusal
+("credential cannot meet the requested remaining lifetime") is logged when it
+starts and when it
+clears, and as an error once after 30 refused passes in a row, twice the
+15-minute window: the gateway gives the same answer when the credential has no
+refresh state, which never clears. Every other failure, a renewal reply without
+an expiry included, is logged each pass, and as an error once after five
+failed passes in a row.
 
 The service also creates the workspace's `system-agent`
 workload template from the operator-configured, digest-pinned `sandbox_image`,

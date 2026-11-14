@@ -65,8 +65,8 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   question.
 - **Ask Chief only for new work the person asks for.** `create discovery` starts a Chief
   turn that can use the web and write knowledge, so use it only when the person asks
-  for new research, a knowledge change their edit permission allows or new delivery. When the person already has the
-  whole new document, `create knowledge/<document path>` publishes it directly and at once. There is no way to create a thread;
+  for new research, a knowledge change their edit permission allows or new delivery. When the person dictates a whole
+  new document or rule, `create knowledge/<document path>` publishes it without Chief. There is no way to create a thread;
   to start delivery, `create discovery` with the request in `body`.
 - **Set up what the work needs before delivery.** Setup is finished when `read source` shows
   `sourceReady` and `codingSubscription` both true; until then `read /` starts with
@@ -184,7 +184,7 @@ Every path in this file acts in the home project. To act in another covered proj
 ## discovery
 
 Discovery asks go to Chief, your team's agent. Chief researches across the workspace, drafts and
-publishes proposed knowledge as the person who asked, and starts delivery threads. Each ask is a conversation you
+publishes knowledge (decisions as proposals) as the person who asked, and starts delivery threads. Each ask is a conversation you
 own, named by its `invocationId`.
 
 | Verb | Path | Body | What it does |
@@ -199,7 +199,8 @@ own, named by its `invocationId`.
 | update | `discovery/<invocationId>/cancellation` | none | The cancel call for the ask. Today it stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (`conflict`), because a running ask can't be cancelled yet. |
 
 An ask is a Supabuild record, returned as the tool result's content:
-`{invocationId, createdAt, status, result?, published?, error?, inputRequests?, progress?, pollAfterMs?}`.
+`{invocationId, createdAt, status, result?, published?, error?, inputRequests?, progress?, pollAfterMs?}`;
+`createdAt` is when its latest message was delivered.
 These are fields of the ask, not MCP protocol states: the tool call itself always completes,
 and you continue with another call. The ask's `status` is one of:
 
@@ -207,9 +208,9 @@ and you continue with another call. The ask's `status` is one of:
   per document at the turn's latest revision of it, each with `documentId`, `revision` and
   `studioUrl`; it is empty when the turn published nothing.
 - `failed`: `error.recovery` says what to do. `published` lists what the turn published before
-  it failed, as for `completed`: Chief saved each document it lists, and Studio shows where it
-  stands, including whether it still needs a decision. Do not ask again with a new key: check
-  them in Studio first.
+  it failed, as for `completed`: Chief saved each document it lists, and `read knowledge/<documentId>`
+  shows where it stands, including whether it still needs a decision. Do not ask again with a new key:
+  read them, tell the person, and offer to continue.
 - `input_required`: `inputRequests` holds the agent's questions by `requestId`, each with any
   `options`. Questions routed to a teammate also give the asker `outreach` with
   `respondentId`, `routeId`, `routeAvailable`, `notificationConfigured`, and `guidance`.
@@ -253,7 +254,7 @@ doing the work.
 |---|---|---|---|
 | read | `features/<documentId>` | none | Reads a feature or scope with its current knowledge context, recorded related threads and bound-baseline differences, relevant choices, questions, freshness and detail references. No agent turn or work mutation. Unlinked project questions are labeled separately; limits and unavailable Source data are explicit. A baseline difference does not prove implementation differs or authorize steering. |
 | read | `threads` | none | Lists the project's delivery threads, most recently updated first, each as a summary with a `studioUrl`: its title, `stage` and `state` (as `read threads/<threadId>` gives its `attention`), its discussions and artifacts, and its `lastMessage`. Read one thread for the rest. |
-| read | `threads/<threadId>` | none | The thread's `title` (as `read threads` lists it), state, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents. `attention.waitingFor` says what the thread needs and whether a person must act; `recovery` describes the latest time the thread's environment was lost and replaced (`lostReason`, the lost and new sandbox), together with the earlier losses its recovery notice also covers (`replaces`), as that notice states them: `filesLost` when a lost sandbox had no code checkpoint, the latest checkpoint restored (with `restoreLostAt`, the loss it recovered from), and the worst capture window; `studioUrl` opens it for them. `pullRequest` is the GitHub pull request its delivery opened when you administer the organization, else the one its summary links in one of the project's repositories; `screenshots` is its walkthrough, the images its agent chose to show the change, each with an `index`, the agent's `caption` and an optional `side` (before or after); an app preview the person can open now has a `url`. `sourceChange` is the thread's source change when you can read it (its Our Git branch or submission, or the GitHub pull request its delivery opened): its `id`, `state`, `blockers`, whether you may submit it for review (`canReview`) or approve and merge it (`canApprove`), its files with line counts, and `studioUrl`, where the person can also review it; the text after the status names the next step from it, and the `changes` paths take that step. A completed thread's result also holds its newest walkthrough after the status text, each image after a text block with its caption: show them to the person. `sourceChanges` lists the changes across all repositories in the Thread. |
+| read | `threads/<threadId>` | none | The thread's `title` (as `read threads` lists it), state, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents. `attention.waitingFor` says what the thread needs and whether a person must act; `recovery` describes the latest time the thread's environment was lost and replaced (`lostReason`, the lost and new sandbox), together with the earlier losses its recovery notice also covers (`replaces`), as that notice states them: `filesLost` when a lost sandbox had no code checkpoint, the latest checkpoint restored (with `restoreLostAt`, the loss it recovered from), and the worst capture window; `studioUrl` opens it for them. `pullRequest` is the GitHub pull request its delivery opened, else the one its summary links in one of the project's repositories; `screenshots` is its walkthrough, the images its agent chose to show the change, each with an `index`, the agent's `caption` and an optional `side` (before or after); an app preview the person can open now has a `url`. `sourceChange` is the thread's source change when you can read it (its Our Git branch or submission, or the GitHub pull request its delivery opened): its `id`, `state`, `blockers`, whether you may submit it for review (`canReview`) or approve and merge it (`canApprove`), its files with line counts, and `studioUrl`, where the person can also review it; the text after the status names the next step from it, and the `changes` paths take that step. A completed thread's result also holds its newest walkthrough after the status text, each image after a text block with its caption: show them to the person. `sourceChanges` lists the changes across all repositories in the Thread. |
 | read | `threads/<threadId>/questions` | none | Only the thread's `questions`. Each question reports `pending`, `answered` or `withdrawn`; stopped work retains unanswered questions as withdrawn history, with no input required. |
 | read | `threads/<threadId>/deliveries` | none | Only the thread's `deliveries`. |
 | message | `threads/<threadId>?key=<key>` | required: guidance for the thread's agent | Steers the thread: its agent continues the same work with your message, including while clarification questions remain pending. Steering does not answer or withdraw those questions. Finished, failed or blocked work takes no message (`conflict`): follow the refusal's `recovery`, which names a retry only when the thread has a delivery to retry. |
@@ -368,7 +369,7 @@ lists the ones in use. Each document has a `standing`: `accepted` is current
 guidance, `proposed` awaits a person's decision, `historical` is rejected or superseded, and
 `reference` is background. Every read is at one published `revision`; omit `?revision=` for
 the current one. Add a new document with `create knowledge/<document path>`: its exact
-content is published as written, as a proposal when it is a decision. Change or remove an
+content is published as written, as a proposal when it is a decision. A rule or decision the person dictates whole is saved this way, without Chief; when they also say to accept it and may approve, accept it in the same turn with `update knowledge/<documentId>/decision`. Change or remove an
 existing document with `create discovery`. Chief changes it as the person, under their own edit permission, so a person who cannot edit this project's knowledge cannot change or propose it through Chief either. When they cannot, do not ask Chief: tell them they cannot edit knowledge here, and that in an active project an Editor or a Content steward can. A person's accept, reject or retire decision on a knowledge document is recorded with update knowledge/<documentId>/decision?key=<key>&revision=<revision> and the decision as body: it runs under their own approve permission and adapts to the document's standing.
 
 | Verb | Path | Body | What it does |
@@ -650,8 +651,9 @@ uses the client's subscription challenge. Stop after successful repair. Do not a
 another delivery path; replacement needs the person's separate consent if repair cannot work.
 
 Start every new conversation with `read /`, not only when the connection is new.
-When this connection is not receiving teammate messages, `read /` and `read help` return a
-`suggestion`: ask its yes-or-no question once per conversation, then follow the answer.
+When this connection is not receiving teammate messages, `read /`, `read help` and, once
+setup is finished, `read source` return a `suggestion`: ask its yes-or-no question once per
+conversation, then follow the answer.
 Do not repeat an offer already made, or nag after a no. When delivery is `failing`,
 explain once that a last delivery error exists and offer repair; never quote the error,
 credentials or endpoint addresses. Without working message delivery, teammates' messages
