@@ -397,4 +397,6 @@ The Discovery workspace and delivery thread images use the same `system-agent`
 executable. Its prepared binding selects the corresponding isolated authored
 role: `workspace` uses Discovery and `thread` uses Delivery. For offline
 compilation or inspection, set `SYSTEM_AGENT_ROLE=delivery`; runtime selection
-rejects a role that conflicts with the prepared binding.
+rejects a role that conflicts with the prepared binding. In Settings → Models, the
+Discovery row sets the workspace's model and the Delivery row the thread's; each
+falls back to the Default row.

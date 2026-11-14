@@ -12,7 +12,7 @@ The CLI entrypoint is in `apps/cli`, with its orchestration library in
 `cargo install --locked --path packages/system --bin system`.
 Studio (`apps/studio`) owns shared product state and authorization; the native
 agent (`apps/agent`) calls those APIs. Adam is the agent SDK; Releases and Signals are upstream services with their own
-state. System runs its native Discovery and Delivery roles through Adam and OpenShell. The older Horde Run integration remains separate and still has callers. The six component directories and
+state. System runs its native Discovery and Delivery roles through Adam and OpenShell; Settings → Models sets each role's model, and both fall back to the Default row ([Connections](model-studio-admission.md#connections)). The older Horde Run integration remains separate and still has callers. The six component directories and
 `distribution` declare how the services are composed; they do not grant access
 to another component's database.
 

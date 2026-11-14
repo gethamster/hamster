@@ -90,14 +90,7 @@ async fn resolve(
     // Only the admitted callback's canonical specialist identity can select a role;
     // Studio derives it again from its verified native claims.
     let scope = client.broker_scope();
-    let role = match scope["specialist"].as_str() {
-        Some("researcher" | "product-author" | "architect" | "planner" | "knowledge-curator") => {
-            "discovery"
-        }
-        Some("delivery-steward") => "delivery",
-        _ if crate::minion::thread_minion() => "delivery",
-        _ => "system",
-    };
+    let role = role(scope["specialist"].as_str(), crate::minion::thread_minion());
     let response: Response = serde_json::from_value(
         client
             .execute("model.selection", json!({"role":role,"model":packaged}))
@@ -141,6 +134,19 @@ async fn resolve(
         };
     }
     Ok(selected(model, config.context_window_tokens, &fallback))
+}
+
+/// The Settings role this agent's work names. Studio decides the role again and ignores
+/// this value: a thread's work is Delivery and Chief's work is Discovery.
+fn role(specialist: Option<&str>, thread_minion: bool) -> &'static str {
+    match specialist {
+        Some("researcher" | "product-author" | "architect" | "planner" | "knowledge-curator") => {
+            "discovery"
+        }
+        Some("delivery-steward") => "delivery",
+        _ if thread_minion => "delivery",
+        _ => "discovery",
+    }
 }
 
 /// A Settings choice changes the model, never the agent's own options such as its cache TTL.
@@ -258,6 +264,12 @@ mod advertised_window_tests {
             reasoning: None,
             model_options: None,
         }
+    }
+
+    #[test]
+    fn chief_names_discovery_and_a_thread_names_delivery() {
+        assert_eq!(role(None, false), "discovery");
+        assert_eq!(role(None, true), "delivery");
     }
 
     #[test]
