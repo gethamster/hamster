@@ -10,7 +10,7 @@ use crate::{
     github::{
         GitHubApp,
         app::Repository,
-        repositories::{Reachable, reachable},
+        repositories::{Reachable, UnreachableAccount, reachable},
     },
     source::github::{MAX_PROJECT_REPOSITORIES, Selected, save},
 };
@@ -143,7 +143,7 @@ async fn execute_with(
                 (*installation, String::new(), repo)
             });
         let candidates: Vec<_> = available.iter().cloned().chain(kept).collect();
-        let chosen = resolve(&picks, &candidates, must_link)?;
+        let chosen = resolve(&picks, &candidates, must_link, unreachable)?;
         save(
             state,
             grant.actor_id,
@@ -362,9 +362,9 @@ async fn readiness_as(
         }
         if answer.unavailable {
             result["githubUnavailable"] = json!(true);
-            missing.push(json!(format!(
-                "GitHub source availability could not be checked."
-            )));
+            missing.push(json!(
+                "GitHub source availability could not be checked.".to_string()
+            ));
         }
         if !missing.is_empty() {
             result["sourceReady"] = json!(false);
@@ -488,6 +488,7 @@ fn resolve(
     picks: &[(String, Option<String>)],
     available: &[(i64, String, Repository)],
     must_link: bool,
+    unreachable: &[UnreachableAccount],
 ) -> AppResult<Vec<Selected>> {
     picks
         .iter()
@@ -496,10 +497,10 @@ fn resolve(
                 .iter()
                 .find(|(_, _, repo)| repo.full_name.eq_ignore_ascii_case(name))
                 .ok_or_else(|| match must_link {
-                    true => AppError::SourceGitHubReach("This member has not authorized GitHub.".into()),
-                    false => AppError::SourceGitHubReach(format!(
-                        "{name} isn't one you could push to when you last authorized GitHub. Pick one from read source/repositories."
-                    )),
+                    true => {
+                        AppError::SourceGitHubReach("This member has not authorized GitHub.".into())
+                    }
+                    false => unlisted(name, unreachable),
                 })?;
             Ok(Selected {
                 installation_id: *installation,
@@ -508,6 +509,38 @@ fn resolve(
             })
         })
         .collect()
+}
+
+/// Why `name` is not among the repositories just listed. Only a listing of its owner's
+/// account shows it is outside the member's last authorization; when GitHub did not list
+/// that account, it may hold it, and a new authorization lists that account no differently.
+fn unlisted(name: &str, unreachable: &[UnreachableAccount]) -> AppError {
+    let owner = name.split('/').next().unwrap_or_default();
+    let unanswered: Vec<&UnreachableAccount> = unreachable
+        .iter()
+        .filter(|account| {
+            account.reason != "installation_not_connected"
+                && account.account.eq_ignore_ascii_case(owner)
+        })
+        .collect();
+    if unanswered.is_empty() {
+        return AppError::SourceGitHubReach(format!(
+            "{name} isn't one you could push to when you last authorized GitHub. Pick one from read source/repositories."
+        ));
+    }
+    let accounts = unanswered
+        .iter()
+        .map(|account| account.account.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    match unanswered.iter().any(|account| account.retryable) {
+        true => AppError::Unavailable(format!(
+            "GitHub did not list the repositories of {accounts} just now, so {name} could not be checked."
+        )),
+        false => AppError::Invalid(format!(
+            "GitHub did not list the repositories of {accounts}, so {name} could not be checked. unreachableAccounts in read source/repositories gives each account's next step."
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -627,12 +660,12 @@ mod tests {
             (7, "acme".to_owned(), repo(1, "acme/web")),
             (7, "acme".to_owned(), repo(2, "Acme/API")),
         ];
-        let chosen = resolve(&picks[..2], &available, false).unwrap();
+        let chosen = resolve(&picks[..2], &available, false, &[]).unwrap();
         assert_eq!(chosen[0].repository_id, 1);
         assert_eq!(chosen[0].base_branch.as_deref(), Some("release/1"));
         assert_eq!(chosen[1].repository_id, 2);
         assert!(
-            resolve(&picks, &available, false).is_err(),
+            resolve(&picks, &available, false, &[]).is_err(),
             "acme/docs isn't among them"
         );
     }
@@ -640,7 +673,7 @@ mod tests {
     #[test]
     fn a_member_with_nothing_listed_is_told_to_connect_github() {
         let picks = parse("acme/web\n").unwrap();
-        let refused = resolve(&picks, &[], true).err();
+        let refused = resolve(&picks, &[], true, &[]).err();
         assert!(
             matches!(&refused, Some(AppError::SourceGitHubReach(message)) if message == "This member has not authorized GitHub."),
             "{refused:?}"
@@ -734,7 +767,7 @@ mod tests {
             parse("").is_err(),
             "Bot selections must never clear every repository"
         );
-        let refused = resolve(&[("acme/missing".into(), None)], &[], false).err();
+        let refused = resolve(&[("acme/missing".into(), None)], &[], false, &[]).err();
         assert!(
             matches!(&refused, Some(AppError::SourceGitHubReach(message)) if message == "acme/missing isn't one you could push to when you last authorized GitHub. Pick one from read source/repositories.")
         );
@@ -756,7 +789,7 @@ mod tests {
 
     #[test]
     fn rejected_selection_refresh_prefers_device_code_with_redirect_fallback() {
-        let result = selection_refusal(Err(resolve(&[("acme/two".into(), None)], &[], true)
+        let result = selection_refusal(Err(resolve(&[("acme/two".into(), None)], &[], true, &[])
             .err()
             .unwrap()));
         assert_eq!(
@@ -787,13 +820,69 @@ mod tests {
 
     #[test]
     fn stale_repository_reach_keeps_authorization_refresh() {
-        let error = resolve(&[("acme/missing".into(), None)], &[], false)
+        let error = resolve(&[("acme/missing".into(), None)], &[], false, &[])
             .err()
             .unwrap();
         let result = selection_refusal(Err(error));
         assert_eq!(result["error"]["status"], 400);
         assert_eq!(
             result["error"]["refreshStep"]["path"],
+            "github/installations"
+        );
+    }
+
+    #[test]
+    fn an_account_github_did_not_list_needs_no_new_authorization() {
+        let account = |reason, retryable| UnreachableAccount {
+            installation_id: 7,
+            account: "acme".into(),
+            reason,
+            retryable,
+        };
+        let refusal = |unreachable: &[UnreachableAccount]| {
+            let error = resolve(&[("acme/two".into(), None)], &[], false, unreachable)
+                .err()
+                .unwrap();
+            selection_refusal(Err(error))
+        };
+        // GitHub did not answer for the account: call again.
+        let busy = refusal(&[account("github_unavailable", true)]);
+        assert_eq!(busy["error"]["status"], 503, "{busy}");
+        assert_eq!(busy["error"]["retryable"], true, "{busy}");
+        assert!(busy["error"].get("refreshStep").is_none(), "{busy}");
+        // GitHub refused the account: the listing gives its next step.
+        let refused = refusal(&[account("github_access_refused", false)]);
+        assert_eq!(refused["error"]["status"], 400, "{refused}");
+        assert!(refused["error"].get("refreshStep").is_none(), "{refused}");
+        // The owner's account listed without it; another account's failure does not count.
+        let error = resolve(
+            &[("acme/two".into(), None)],
+            &[],
+            false,
+            &[UnreachableAccount {
+                installation_id: 8,
+                account: "elsewhere".into(),
+                reason: "github_unavailable",
+                retryable: true,
+            }],
+        )
+        .err()
+        .unwrap();
+        assert!(
+            matches!(&error, AppError::SourceGitHubReach(message) if message == "acme/two isn't one you could push to when you last authorized GitHub. Pick one from read source/repositories."),
+            "{error:?}"
+        );
+        let stale = selection_refusal(Err(error));
+        assert_eq!(stale["error"]["status"], 400, "{stale}");
+        assert_eq!(
+            stale["error"]["refreshStep"]["path"],
+            "github/installations"
+        );
+        assert!(!stale.to_string().contains("elsewhere"), "{stale}");
+        // A disconnected installation still asks to authorize again.
+        let disconnected = refusal(&[account("installation_not_connected", false)]);
+        assert_eq!(
+            disconnected["error"]["refreshStep"]["path"],
             "github/installations"
         );
     }

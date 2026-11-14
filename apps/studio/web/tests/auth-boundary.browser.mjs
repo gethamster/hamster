@@ -108,6 +108,16 @@ try {
     await failed.page.getByRole('button', { name: 'Try again', exact: true }).waitFor();
     console.log('PASS account-check failures keep authentication unconfirmed');
   } finally { await failed.context.close(); }
+  const refused = await fixture(route => route.fulfill({ json: session }), {
+    hash: '?identityError=accessDenied',
+    authConfig: { ...config, providers: [{ id: 'hamster', name: 'Hamster', kind: 'identity' }] },
+  });
+  try {
+    await refused.page.getByRole('alert').filter({ hasText: 'This account doesn’t have access to this instance.' }).waitFor();
+    await refused.page.getByRole('button', { name: 'Use another Hamster account', exact: true }).waitFor();
+    assert.equal(await refused.page.getByRole('heading', { name: 'Workspace for Member' }).count(), 0);
+    console.log('PASS a refused provider sign-in remains visible with an existing session');
+  } finally { await refused.context.close(); }
   const hostedConfig = { ...config, identityMode: 'hosted', mode: 'dashboard', setupAvailable: true, signupAvailable: false, setupTokenRequired: true };
   const setupToken = 'first-owner-token';
   for (const hash of ['', `#setup=${setupToken}`]) {

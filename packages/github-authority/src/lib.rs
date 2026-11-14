@@ -202,23 +202,34 @@ pub struct TestClock(std::sync::Arc<std::sync::Mutex<std::time::Instant>>);
 #[cfg(any(test, feature = "test-util"))]
 impl Default for TestClock {
     fn default() -> Self {
-        Self(std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now())))
+        Self(std::sync::Arc::new(std::sync::Mutex::new(
+            std::time::Instant::now(),
+        )))
     }
 }
 
 #[cfg(any(test, feature = "test-util"))]
 impl TestClock {
     pub fn now(&self) -> std::time::Instant {
-        *self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn advance(&self, duration: Duration) {
-        let mut now = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut now = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         *now += duration;
     }
 
     pub fn reset(&self) {
-        *self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = std::time::Instant::now();
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = std::time::Instant::now();
     }
 }
 
@@ -244,7 +255,10 @@ struct HeldDevice {
 
 pub enum DeviceLink {
     NotHeld,
-    Pending { state: wire::DeviceState, interval: u64 },
+    Pending {
+        state: wire::DeviceState,
+        interval: u64,
+    },
     Linked(UserToken, wire::Linked),
 }
 
@@ -262,7 +276,11 @@ struct DevicePoll<'a> {
 
 impl Drop for DevicePoll<'_> {
     fn drop(&mut self) {
-        let mut held = self.flows.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut held = self
+            .flows
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(device) = held.get_mut(self.handle) {
             device.in_flight = false;
             #[cfg(not(any(test, feature = "test-util")))]
@@ -286,7 +304,10 @@ impl DeviceFlows {
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn reset_clock(&self) {
-        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
         if let Some(clock) = &self.1 {
             clock.reset();
         }
@@ -331,58 +352,97 @@ impl DeviceFlows {
 
     /// The holder alone decides whether a request may reach GitHub. Older
     /// Studios can ignore interval metadata without causing early redemption.
-    pub async fn link(&self, app: &App, handle: &str, owner: &str, member: Uuid) -> Result<DeviceLink> {
+    pub async fn link(
+        &self,
+        app: &App,
+        handle: &str,
+        owner: &str,
+        member: Uuid,
+    ) -> Result<DeviceLink> {
         let code = {
-            let mut held = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut held = self
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             #[cfg(not(any(test, feature = "test-util")))]
-            let Some(device) = held.get_mut(handle).filter(|device|
-                device.owner == owner && device.member == member
+            let Some(device) = held.get_mut(handle).filter(|device| {
+                device.owner == owner
+                    && device.member == member
                     && device.app_id == app.identity().app_id
                     && device.expires > std::time::Instant::now()
-            ) else {
+            }) else {
                 return Ok(DeviceLink::NotHeld);
             };
             #[cfg(any(test, feature = "test-util"))]
-            let Some(device) = held.get_mut(handle).filter(|device|
-                device.owner == owner && device.member == member
+            let Some(device) = held.get_mut(handle).filter(|device| {
+                device.owner == owner
+                    && device.member == member
                     && device.app_id == app.identity().app_id
                     && device.expires > self.now()
-            ) else {
+            }) else {
                 return Ok(DeviceLink::NotHeld);
             };
             #[cfg(not(any(test, feature = "test-util")))]
             if device.in_flight || device.next_poll > std::time::Instant::now() {
-                return Ok(DeviceLink::Pending { state: wire::DeviceState::Pending, interval: device.interval });
+                return Ok(DeviceLink::Pending {
+                    state: wire::DeviceState::Pending,
+                    interval: device.interval,
+                });
             }
             #[cfg(any(test, feature = "test-util"))]
             if device.in_flight || device.next_poll > self.now() {
-                return Ok(DeviceLink::Pending { state: wire::DeviceState::Pending, interval: device.interval });
+                return Ok(DeviceLink::Pending {
+                    state: wire::DeviceState::Pending,
+                    interval: device.interval,
+                });
             }
             device.in_flight = true;
             device.device_code.clone()
         };
-        let _poll = DevicePoll { flows: self, handle };
+        let _poll = DevicePoll {
+            flows: self,
+            handle,
+        };
         let reply = app.device_link(&code).await?;
         let interval = {
-            let mut held = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            let Some(device) = held.get_mut(handle) else { return Ok(DeviceLink::NotHeld); };
+            let mut held = self
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let Some(device) = held.get_mut(handle) else {
+                return Ok(DeviceLink::NotHeld);
+            };
             if matches!(reply, DeviceReply::SlowDown) {
                 device.interval = device.interval.saturating_add(5);
             }
             device.interval
         };
         match reply {
-            DeviceReply::Pending => Ok(DeviceLink::Pending { state: wire::DeviceState::Pending, interval }),
+            DeviceReply::Pending => Ok(DeviceLink::Pending {
+                state: wire::DeviceState::Pending,
+                interval,
+            }),
             DeviceReply::SlowDown => {
-                tracing::info!(oauth_code = "slow_down", interval, "GitHub device authorization answered");
-                Ok(DeviceLink::Pending { state: wire::DeviceState::SlowDown, interval })
+                tracing::info!(
+                    oauth_code = "slow_down",
+                    interval,
+                    "GitHub device authorization answered"
+                );
+                Ok(DeviceLink::Pending {
+                    state: wire::DeviceState::SlowDown,
+                    interval,
+                })
             }
             DeviceReply::Refused(oauth_code) => {
                 tracing::info!(oauth_code, interval, "GitHub device authorization answered");
                 Err(Error::Reauthenticate)
             }
             DeviceReply::Linked(token, linked) => {
-                tracing::info!(oauth_code = "success", interval, "GitHub device authorization answered");
+                tracing::info!(
+                    oauth_code = "success",
+                    interval,
+                    "GitHub device authorization answered"
+                );
                 Ok(DeviceLink::Linked(token, linked))
             }
         }
@@ -394,9 +454,13 @@ impl DeviceFlows {
         let now = std::time::Instant::now();
         #[cfg(any(test, feature = "test-util"))]
         let now = self.now();
-        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
-            .filter(|(_, device)| device.owner == owner && device.app_id == app_id && device.expires > now)
+            .filter(|(_, device)| {
+                device.owner == owner && device.app_id == app_id && device.expires > now
+            })
             .map(|(handle, _)| handle.clone())
             .collect()
     }
@@ -1185,12 +1249,14 @@ impl App {
             None => {}
             Some("authorization_pending") => return Ok(DeviceReply::Pending),
             Some("slow_down") => return Ok(DeviceReply::SlowDown),
-            Some(code) => return Ok(DeviceReply::Refused(match code {
-                "expired_token" => "expired_token",
-                "access_denied" => "access_denied",
-                "incorrect_device_code" => "incorrect_device_code",
-                _ => "unexpected_error",
-            })),
+            Some(code) => {
+                return Ok(DeviceReply::Refused(match code {
+                    "expired_token" => "expired_token",
+                    "access_denied" => "access_denied",
+                    "incorrect_device_code" => "incorrect_device_code",
+                    _ => "unexpected_error",
+                }));
+            }
         }
         let token: UserToken = serde_json::from_value(value).map_err(|_| Error::Unavailable)?;
         let (token, linked) = self.linked(token, None).await?;

@@ -249,6 +249,14 @@ process profiles with reference markers. The normal gateway uses the private
 the original gateway's operator-authenticated `GetProviderCredentials` API.
 The relay stores only scoped opaque references and tombstones. It does not hold
 refresh tokens or run another refresh loop; unsupported exports fail closed.
+For hosted Vertex, sandbox-access copies the original gateway's token expiry
+onto the normal record each minute, renewing it first when 15 minutes or less
+remain; the normal profile has a stable placeholder, so a running sandbox
+follows each renewal. While the shared upstream token has not rotated, the
+original gateway refuses that renewal yet moves its held expiry by seconds;
+such a move is not copied, so a running sandbox fetches once per real renewal,
+not each minute before it. The refusal is logged when it starts and when it
+clears.
 
 The service also creates the workspace's `system-agent`
 workload template from the operator-configured, digest-pinned `sandbox_image`,

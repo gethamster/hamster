@@ -57,7 +57,7 @@ const FULL_HEIGHT = 640;
 /** A card's width: the inline default the hosts give it. */
 const CARD_WIDTH = 360;
 // Claude Duet shows no mark of its own (only its "Claude Duet" wordmark), so it carries Claude's.
-const BOT_GLYPHS = { "Grok Bot": GrokGlyph, Claude: ClaudeGlyph, "Claude Duet": ClaudeGlyph, ChatGPT: OpenAIGlyph };
+const BOT_GLYPHS = { "Grok Bot": GrokGlyph, Grok: GrokGlyph, Claude: ClaudeGlyph, "Claude Duet": ClaudeGlyph, ChatGPT: OpenAIGlyph };
 /** Where a bot is used, in bots.json's order: the switch offers each after "Our journey". */
 const PLATFORMS = BOTS.platforms;
 /** The bot a platform id names. */

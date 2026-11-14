@@ -27,6 +27,8 @@ mod stream_token;
 mod templates;
 mod thread_image;
 
+pub use hosted_vertex::follow_hosted_vertex_renewals;
+
 #[cfg(any(test, feature = "test-util"))]
 extern crate self as system_sandbox_access;
 #[cfg(any(test, feature = "test-util"))]
