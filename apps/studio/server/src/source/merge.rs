@@ -165,7 +165,12 @@ async fn reconcile_submission(
             .bind(id)
             .execute(&mut **tx)
             .await?;
-        crate::team_work::end_merged_in_tx(tx, project).await?;
+        crate::team_work::end_merged_in_tx(
+            tx,
+            project,
+            crate::team_work::MergedChange::Submission(thread),
+        )
+        .await?;
     } else {
         if actual != base {
             hold(tx, id).await?;

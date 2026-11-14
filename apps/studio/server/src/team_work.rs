@@ -786,23 +786,44 @@ async fn stop_in_tx(
     end_in_tx(tx, thread, &lead).await
 }
 
-/// Ends the work of the project's threads whose change Studio has just merged
-/// (`CHANGE_MERGED`) while they still work, as a stop ends it. A merged change reads as
-/// Merged (`attention.rs`), and its thread must not keep running checks or fix rounds on a
-/// branch that already merged. Its callers record the merge in `tx` and are the only check:
-/// whoever may merge the change ends the work that made it, which is no member's stop.
-/// Nothing here reaches the environment; its owner retires it once the bindings are revoked.
+/// The change whose merge Studio has just recorded, by what names the one thread that made it.
+pub(crate) enum MergedChange<'a> {
+    /// An Our Git submission's thread.
+    Submission(Uuid),
+    /// A GitHub pull request's head branch in the repository itself (`delivery_branch`).
+    PullRequest(&'a str),
+}
+
+/// Ends the work of the thread whose change Studio has just merged while it still works, as
+/// a stop ends it: its thread must not keep running checks or fix rounds on a branch that
+/// already merged, and it reads as its merged change (`attention.rs`). Only that thread: a
+/// thread whose earlier change merged and which now works on a follow-up is another merge's
+/// business. An Our Git thread working in several repositories ends once each one's latest
+/// submission is merged (`CHANGE_MERGED`; its retry clause can't hold against a merge just
+/// recorded). A pull request's merge was recorded in this transaction, so nothing else is
+/// asked of it. Its callers record the merge in `tx` and are the only check: whoever may
+/// merge the change ends the work that made it, which is no member's stop. Nothing here
+/// reaches the environment; its owner retires it once the bindings are revoked.
 pub(crate) async fn end_merged_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     project: Uuid,
+    change: MergedChange<'_>,
 ) -> AppResult<()> {
-    let working = format!("w.state NOT IN {ENDED} AND {CHANGE_MERGED} ORDER BY w.thread_id");
-    let threads: Vec<Uuid> = sqlx::query_scalar(&format!(
-        "SELECT w.thread_id FROM team_work w WHERE w.project_id=$1 AND {working}"
-    ))
-    .bind(project)
-    .fetch_all(&mut **tx)
-    .await?;
+    let (threads, merged) = match change {
+        MergedChange::Submission(thread) => (vec![thread], CHANGE_MERGED),
+        MergedChange::PullRequest(branch) => {
+            let working: Vec<Uuid> = sqlx::query_scalar(&format!(
+                "SELECT thread_id FROM team_work WHERE project_id=$1 AND state NOT IN {ENDED} ORDER BY thread_id"
+            ))
+            .bind(project)
+            .fetch_all(&mut **tx)
+            .await?;
+            let own = working
+                .into_iter()
+                .filter(|thread| delivery_branch(branch, *thread));
+            (own.collect(), "true")
+        }
+    };
     if threads.is_empty() {
         return Ok(());
     }
@@ -812,9 +833,10 @@ pub(crate) async fn end_merged_in_tx(
         .fetch_all(&mut **tx)
         .await?;
     let threads: Vec<Uuid> = sqlx::query_scalar(&format!(
-        "SELECT w.thread_id FROM team_work w WHERE w.thread_id=ANY($1) AND {working} FOR UPDATE OF w"
+        "SELECT w.thread_id FROM team_work w WHERE w.thread_id=ANY($1) AND w.project_id=$2 AND w.state NOT IN {ENDED} AND {merged} ORDER BY w.thread_id FOR UPDATE OF w"
     ))
     .bind(&threads)
+    .bind(project)
     .fetch_all(&mut **tx)
     .await?;
     for thread in threads {

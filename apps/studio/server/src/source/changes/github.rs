@@ -676,12 +676,12 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
         }
         finish(
             &mut tx,
+            project_id,
             input.operation_id,
             current["merge_commit_sha"].as_str(),
             own_head_ref(&current, repository),
         )
         .await?;
-        crate::team_work::end_merged_in_tx(&mut tx, project_id).await?;
         tx.commit().await?;
         record_merge(state, project_id, repository, app, token, &current).await?;
         return Ok(project(&current, repository, true));
@@ -722,12 +722,12 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
     }
     finish(
         &mut tx,
+        project_id,
         input.operation_id,
         merged["sha"].as_str(),
         own_head_ref(&current, repository),
     )
     .await?;
-    crate::team_work::end_merged_in_tx(&mut tx, project_id).await?;
     crate::authz::Authorization::bump_in_tx(&mut tx,org,actor,project_id,"source.approve",json!({"provider":"github","operationId":input.operation_id,"headSha":input.head_sha,"actor":format!("{}[bot]",app.slug)})).await?;
     tx.commit().await?;
     let result = read_pr(app, repository, number, token).await?;
@@ -795,15 +795,34 @@ fn own_head_ref<'a>(pull: &'a Value, repository: &Repository) -> Option<&'a str>
 
 /// Records the merge with the pull request's head branch, which names its delivery thread
 /// (`team_work::delivery_branch`): a thread's attention reads it to tell that the thread's
-/// pull request is merged (`team_work/attention.rs`). `updated_at` stays the time of the
-/// merge when an approval is replayed, because attention compares it with later retries.
+/// pull request is merged (`team_work/attention.rs`), and the merge ends that thread's
+/// work if it still runs (`team_work::end_merged_in_tx`). A replayed approval ends nothing:
+/// its merge was recorded before, and the thread may since work on a follow-up. `updated_at`
+/// stays the time of the merge when an approval is replayed, because attention compares it
+/// with later retries.
 async fn finish(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Uuid,
     id: Uuid,
     sha: Option<&str>,
     head_ref: Option<&str>,
 ) -> AppResult<()> {
+    let stage: String =
+        sqlx::query_scalar("SELECT stage FROM source_review_operations WHERE id=$1")
+            .bind(id)
+            .fetch_one(&mut **tx)
+            .await?;
     sqlx::query("UPDATE source_review_operations SET stage='merged',merge_sha=$2,head_ref=COALESCE($3,head_ref),updated_at=CASE WHEN stage='merged' THEN updated_at ELSE now() END WHERE id=$1").bind(id).bind(sha).bind(head_ref).execute(&mut **tx).await?;
+    if stage != "merged"
+        && let Some(branch) = head_ref
+    {
+        crate::team_work::end_merged_in_tx(
+            tx,
+            project,
+            crate::team_work::MergedChange::PullRequest(branch),
+        )
+        .await?;
+    }
     Ok(())
 }
 
