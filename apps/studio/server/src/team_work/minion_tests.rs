@@ -77,7 +77,8 @@ async fn postgres_thread_minion_generations_suspension_and_code_checkpoints() ->
     }
     let scratch = studio_db::test_util::TestSchema::create("team_minion", 8).await?;
     let pool = scratch.pool();
-    let result = exercise(&pool, url, &runtime).await;
+    // Boxed: polled inline, this test's future overflows the default test thread stack.
+    let result = Box::pin(exercise(&pool, url, &runtime)).await;
     server.abort();
     scratch.drop().await?;
     result
@@ -2014,8 +2015,8 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         async move { stopped_thread(&state, &pool, org, project, actor, grant).await }
     })
     .await??;
-    archived::archived_threads(&state, pool, org, actor, grant).await?;
-    archived_workspace(&state, pool, org, project, chief, actor).await?;
+    Box::pin(archived::archived_threads(&state, pool, org, actor, grant)).await?;
+    Box::pin(archived_workspace(&state, pool, org, project, chief, actor)).await?;
     Ok(())
 }
 
