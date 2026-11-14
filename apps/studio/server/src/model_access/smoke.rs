@@ -1422,7 +1422,8 @@ async fn postgres_a_request_too_large_for_one_call_names_what_helps() -> anyhow:
             .unwrap_err();
         assert_refused(error, "model_request_too_large").await;
         // Above the per-call ceiling with the documented 4 MiB conversation window: the
-        // request no longer reads as the conversation's used allowance.
+        // request never fits, so it is `model_request_too_large`, not the conversation's used
+        // allowance.
         let error = permits::reserve(&state, &blueprint(), &request(&scope, "d", 3_145_728))
             .await
             .unwrap_err();
