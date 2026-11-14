@@ -33,8 +33,8 @@ binding. Changing an existing password requires the current password. Passwords,
 passkeys, MFA, and recovery belong to the dedicated identity service; Studio's
 retired native-password endpoints are not used.
 
-Password recovery accepts the account’s email address or username within the
-instance’s identity organization. Accounts connected through Hamster can use
+Password sign-in, account-selected passkey sign-in, and password recovery resolve
+the account’s email address or username within the instance’s identity organization. Accounts connected through Hamster can use
 their email even when the instance assigns an internal username. Recovery sends
 a link only when exactly one account matches.
 
