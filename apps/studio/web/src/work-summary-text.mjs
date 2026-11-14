@@ -70,3 +70,12 @@ export function threadChangeLinks(projectId, work) {
     href: `#releases?${new URLSearchParams({ project: projectId, change: change.id })}`,
   }));
 }
+
+/**
+ * The thread's own pull request, or null without one. The server sends `pullRequest` as an
+ * address alone, and only an https one (`source/changes/github.rs` `address`,
+ * `team_work/completion.rs` `pull_requests`).
+ */
+export function threadPullRequest(work) {
+  return work?.pullRequest ? { label: 'Pull request', href: work.pullRequest } : null;
+}
