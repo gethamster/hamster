@@ -4,7 +4,7 @@ import refusals from "./model-refusals.json" with { type: "json" };
 
 /** Studio's sentence for each model refusal a person can act on, by its code. Studio's tests
  * check that it matches Studio's own refusals and the agent's allow-list. */
-export const MODEL_REFUSALS = Object.freeze({ ...refusals.sentences });
+const MODEL_REFUSALS = Object.freeze({ ...refusals.sentences });
 
 /** Every sentence of Studio's own, today's and an earlier Studio's. An agent from before
  * agent-harness level 2 sends Studio's sentence as a failed turn's `message` without a code,
