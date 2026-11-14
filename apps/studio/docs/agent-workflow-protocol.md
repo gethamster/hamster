@@ -254,7 +254,11 @@ An ask does not stay `working` forever. It fails with `error.reason` and
 Studio could not deliver it or the agent never confirmed it within an hour
 (`not_delivered`; retry with the same key and body), or after an hour with no
 recorded activity (`stalled`). If a stalled ask later finishes,
-`read discovery/<invocationId>` shows the answer.
+`read discovery/<invocationId>` shows the answer. A new ask that found Chief's workspace
+starting reads `working` while Studio keeps it and sends it once the workspace is up; do not
+ask again. It fails instead when the workspace could not start (`workspace_start_failed`),
+did not start within an hour (`not_sent`), when Chief never confirmed it (`unconfirmed`), or
+when the connection lost its access first (`not_delivered`); it is never sent after that.
 
 ## Knowledge: published OKF Markdown
 
