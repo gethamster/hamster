@@ -48,6 +48,29 @@ const PASS: Duration = Duration::from_secs(60);
 /// with the same message when the credential has no refresh state at all
 /// (oss-openshell `grpc/provider_credentials.rs:245-247`), which never clears.
 const REFUSED_PASSES: u32 = (2 * RENEW_WHEN.as_secs() / PASS.as_secs()) as u32;
+/// A running sandbox's supervisor fetches its environment again at a deadline it sets on
+/// each install: `expiry - min(remaining / 5, 300 s)` (oss-openshell at dc8262187,
+/// `crates/openshell-supervisor/src/provider_readiness.rs:26,138-145`). Installed when the
+/// previous renewal was copied, about an hour ahead, that is 300 seconds before expiry:
+/// just when the relay stops serving the token, as it asks the primary for 300 seconds
+/// (`packages/sandbox-credential-relay/src/lib.rs:31-33`, the same as `RENEWAL_MOVES`),
+/// and before the shared upstream token rotates, observed 269 to 295 seconds before
+/// expiry. That fetch fails and revokes all of the sandbox's credentials until it rotates.
+/// So while a renewal is refused, the standard record is written once per expiry, with its
+/// own unchanged expiry, when more than `NUDGE_UNTIL` and at most `NUDGE_FROM` of it is
+/// left: the write changes the record's resource version, and with it the revision every
+/// running sandbox polls (`crates/openshell-server/src/grpc/policy.rs:3359-3411` at
+/// v0.1.6-system.6). The supervisor polls every 10 seconds, so the fetch it makes has
+/// 470 to 660 seconds left, more than the relay asks, and the deadline it then sets is
+/// `remaining / 5`, 94 to 132 seconds before expiry: after the rotation. A change to the
+/// supervisor's lead, the relay's minimum or the rotation point must revisit these.
+///
+/// The least life left at the write: the relay's minimum, plus three passes for the
+/// supervisor's poll, a late pass and the seconds the primary's held copy moves.
+const NUDGE_UNTIL: Duration = Duration::from_secs(RENEWAL_MOVES.as_secs() + 3 * PASS.as_secs());
+/// The most life left at the write: three passes after `NUDGE_UNTIL`, so a pass that is
+/// late or skipped twice still makes it. `NUDGE_FROM / 5` stays under the rotation's lead.
+const NUDGE_FROM: Duration = Duration::from_secs(NUDGE_UNTIL.as_secs() + 3 * PASS.as_secs());
 
 pub(crate) async fn ensure(
     app: &App,
@@ -294,19 +317,9 @@ pub(crate) async fn mirror(app: &App, binding: &Binding) -> Result<(), Missed> {
     let mut primary = admin_client_for(app, Runtime::Docker)
         .await
         .map_err(|error| Missed::api("connect_primary", &error))?;
-    let record = match primary
-        .get_provider(GetProviderRequest {
-            workspace_scope: workspace.clone(),
-            name: PROVIDER.into(),
-        })
-        .await
-    {
-        Ok(reply) => reply.into_inner().provider,
-        Err(status) if status.code() == tonic::Code::NotFound => return Ok(()),
-        Err(status) => return Err(Missed::status("read_primary", &status)),
-    };
-    let Some(mut expiry) =
-        record.and_then(|record| record.credential_expiration_times.get(KEY).copied())
+    let Some(mut expiry) = read_record(&mut primary, &workspace, "read_primary")
+        .await?
+        .and_then(|record| record.credential_expiration_times.get(KEY).copied())
     else {
         return Ok(());
     };
@@ -345,17 +358,7 @@ pub(crate) async fn mirror(app: &App, binding: &Binding) -> Result<(), Missed> {
     let mut standard = admin_client_for(app, Runtime::Standard)
         .await
         .map_err(|error| Missed::api("connect_standard", &error))?;
-    let record = match standard
-        .get_provider(GetProviderRequest {
-            workspace_scope: workspace.clone(),
-            name: PROVIDER.into(),
-        })
-        .await
-    {
-        Ok(reply) => reply.into_inner().provider,
-        Err(status) if status.code() == tonic::Code::NotFound => None,
-        Err(status) => return Err(Missed::status("read_standard", &status)),
-    };
+    let record = read_record(&mut standard, &workspace, "read_standard").await?;
     if let Some(record) = record {
         if record.r#type != PROVIDER || record.profile_workspace != binding.workspace_id {
             return Err(Missed {
@@ -395,26 +398,7 @@ pub(crate) async fn mirror(app: &App, binding: &Binding) -> Result<(), Missed> {
                 Some(held) => *held != expiry,
             };
         if copy {
-            let resource_version = record
-                .metadata
-                .map_or(0, |metadata| metadata.resource_version);
-            standard
-                .update_provider(UpdateProviderRequest {
-                    provider: Some(Provider {
-                        metadata: Some(ObjectMeta {
-                            name: PROVIDER.into(),
-                            resource_version,
-                            ..Default::default()
-                        }),
-                        ..Default::default()
-                    }),
-                    workspace_scope: workspace,
-                    credential_expiration_times: [(KEY.to_owned(), expiry)].into(),
-                    clear_credential_expiration_keys: Vec::new(),
-                    request_id: uuid::Uuid::new_v4().to_string(),
-                })
-                .await
-                .map_err(|status| Missed::status("write_standard", &status))?;
+            write_expiry(&mut standard, workspace, &record, expiry).await?;
         }
     }
     match unrenewed {
@@ -425,6 +409,95 @@ pub(crate) async fn mirror(app: &App, binding: &Binding) -> Result<(), Missed> {
         }),
         None => Ok(()),
     }
+}
+
+/// Write `expiry` onto the standard record as read, refused if the record changed since.
+async fn write_expiry(
+    standard: &mut OpenShellClient<Channel>,
+    workspace: Option<WorkspaceSelector>,
+    record: &Provider,
+    expiry: Timestamp,
+) -> Result<(), Missed> {
+    let resource_version = record
+        .metadata
+        .as_ref()
+        .map_or(0, |metadata| metadata.resource_version);
+    standard
+        .update_provider(UpdateProviderRequest {
+            provider: Some(Provider {
+                metadata: Some(ObjectMeta {
+                    name: PROVIDER.into(),
+                    resource_version,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            workspace_scope: workspace,
+            credential_expiration_times: [(KEY.to_owned(), expiry)].into(),
+            clear_credential_expiration_keys: Vec::new(),
+            request_id: uuid::Uuid::new_v4().to_string(),
+        })
+        .await
+        .map(drop)
+        .map_err(|status| Missed::status("write_standard", &status))
+}
+
+/// Read a gateway's record of the provider; `None` when it has none.
+async fn read_record(
+    gateway: &mut OpenShellClient<Channel>,
+    workspace: &Option<WorkspaceSelector>,
+    step: &'static str,
+) -> Result<Option<Provider>, Missed> {
+    match gateway
+        .get_provider(GetProviderRequest {
+            workspace_scope: workspace.clone(),
+            name: PROVIDER.into(),
+        })
+        .await
+    {
+        Ok(reply) => Ok(reply.into_inner().provider),
+        Err(status) if status.code() == tonic::Code::NotFound => Ok(None),
+        Err(status) => Err(Missed::status(step, &status)),
+    }
+}
+
+/// After a pass whose renewal was refused, write the standard record's own expiry back
+/// unchanged, once per expiry, while it has more than `NUDGE_UNTIL` and at most
+/// `NUDGE_FROM` left, so every running sandbox fetches before its deadline falls inside
+/// the relay's minimum, and say whether it wrote. `nudged` holds the expiry each tenant
+/// was last written for. The primary serves that fetch from the token it holds, so it
+/// must hold as long.
+async fn nudge(
+    app: &App,
+    binding: &Binding,
+    nudged: &mut HashMap<String, i64>,
+) -> Result<bool, Missed> {
+    let workspace = scope(&binding.workspace_id);
+    let mut standard = admin_client_for(app, Runtime::Standard)
+        .await
+        .map_err(|error| Missed::api("connect_standard", &error))?;
+    let Some(record) = read_record(&mut standard, &workspace, "read_standard").await? else {
+        return Ok(false);
+    };
+    let Some(held) = record.credential_expiration_times.get(KEY).copied() else {
+        return Ok(false);
+    };
+    if !nudge_due(&held) || nudged.get(&binding.tenant_id) == Some(&held.seconds) {
+        return Ok(false);
+    }
+    let mut primary = admin_client_for(app, Runtime::Docker)
+        .await
+        .map_err(|error| Missed::api("connect_primary", &error))?;
+    let serves = read_record(&mut primary, &workspace, "read_primary")
+        .await?
+        .and_then(|record| record.credential_expiration_times.get(KEY).copied())
+        .is_some_and(|expiry| expiry.seconds > now() + NUDGE_UNTIL.as_secs() as i64);
+    if !serves {
+        return Ok(false);
+    }
+    write_expiry(&mut standard, workspace, &record, held).await?;
+    nudged.insert(binding.tenant_id.clone(), held.seconds);
+    Ok(true)
 }
 
 fn now() -> i64 {
@@ -440,6 +513,11 @@ fn due(expiry: &Timestamp) -> bool {
 
 fn live(expiry: &Timestamp) -> bool {
     expiry.seconds > now()
+}
+
+fn nudge_due(expiry: &Timestamp) -> bool {
+    let left = expiry.seconds - now();
+    left > NUDGE_UNTIL.as_secs() as i64 && left <= NUDGE_FROM.as_secs() as i64
 }
 
 /// How a missed pass is logged.
@@ -494,8 +572,11 @@ pub async fn follow_hosted_vertex_renewals(app: App) {
     let mut interval = tokio::time::interval(PASS);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut reports = Reports::default();
+    // The standard expiry each tenant's sandboxes were last made to fetch for; see `nudge`.
+    let mut nudged = HashMap::new();
     loop {
         interval.tick().await;
+        nudged.retain(|_, expiry: &mut i64| *expiry > now());
         let tenants = match app.store.principals() {
             Ok(tenants) => tenants,
             Err(_) => {
@@ -526,26 +607,44 @@ pub async fn follow_hosted_vertex_renewals(app: App) {
                         );
                     }
                 }
-                Err(missed) => match reports.report(tenant, &missed) {
-                    Report::Quiet => {}
-                    Report::Warn => tracing::warn!(
-                        tenant,
-                        step = missed.step,
-                        code = %missed.code,
-                        "hosted Vertex expiry mirror incomplete"
-                    ),
-                    Report::Error => tracing::error!(
-                        tenant,
-                        step = missed.step,
-                        code = %missed.code,
-                        passes = if missed.refused {
-                            REFUSED_PASSES
-                        } else {
-                            FAILING_PASSES
-                        },
-                        "hosted Vertex expiry mirror failing; the tenant's sandboxes lose the model token when it expires"
-                    ),
-                },
+                Err(missed) => {
+                    match reports.report(tenant, &missed) {
+                        Report::Quiet => {}
+                        Report::Warn => tracing::warn!(
+                            tenant,
+                            step = missed.step,
+                            code = %missed.code,
+                            "hosted Vertex expiry mirror incomplete"
+                        ),
+                        Report::Error => tracing::error!(
+                            tenant,
+                            step = missed.step,
+                            code = %missed.code,
+                            passes = if missed.refused {
+                                REFUSED_PASSES
+                            } else {
+                                FAILING_PASSES
+                            },
+                            "hosted Vertex expiry mirror failing; the tenant's sandboxes lose the model token when it expires"
+                        ),
+                    }
+                    // Only a refusal shows the primary answering and holding the token.
+                    if missed.refused {
+                        match nudge(&app, &binding, &mut nudged).await {
+                            Ok(false) => {}
+                            Ok(true) => tracing::info!(
+                                tenant,
+                                "hosted Vertex sandboxes made to fetch before the relay minimum"
+                            ),
+                            Err(missed) => tracing::warn!(
+                                tenant,
+                                step = missed.step,
+                                code = %missed.code,
+                                "hosted Vertex early fetch not made"
+                            ),
+                        }
+                    }
+                }
             }
         }
     }
@@ -1296,6 +1395,169 @@ mod tests {
                 "held {held:?}"
             );
             assert!(writes(&fixture).is_empty());
+        }
+    }
+
+    /// The follower's pass over a tenant whose renewal is refused ten minutes before its
+    /// token expires writes the standard record's own expiry back unchanged: every running
+    /// sandbox fetches while the relay still serves the token, and sets its next deadline
+    /// after the shared token rotates.
+    #[tokio::test]
+    async fn follower_makes_sandboxes_fetch_before_the_relay_minimum() {
+        let (fixture, app, binding) = enrolled().await;
+        let expiry = in_minutes(10);
+        hold(&fixture, &binding, "docker", expiry).await;
+        hold(&fixture, &binding, "standard", expiry).await;
+        let read = version(&record(&fixture, &binding, "standard").await);
+        // Its first pass starts at once.
+        let follower = tokio::spawn(super::follow_hosted_vertex_renewals(app));
+        for _ in 0..100 {
+            if !writes(&fixture).is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        follower.abort();
+        assert_eq!(
+            *fixture
+                .state
+                .credential_reads
+                .lock()
+                .expect("valid test fixture"),
+            [("hosted-vertex".to_owned(), 20 * 60)],
+            "one refused renewal"
+        );
+        assert_eq!(writes(&fixture), ["UpdateProvider"]);
+        let updates = fixture
+            .state
+            .provider_updates
+            .lock()
+            .expect("valid test fixture")
+            .clone();
+        assert_eq!(
+            updates[0].credential_expiration_times,
+            std::collections::HashMap::from([(super::KEY.to_owned(), expiry)])
+        );
+        let standard = record(&fixture, &binding, "standard").await;
+        assert_eq!(standard.credential_expiration_times[super::KEY], expiry);
+        assert_eq!(version(&standard), read + 1);
+    }
+
+    /// Holds `expiry` on both gateways, runs a refused pass, then the nudge after it, and
+    /// returns whether the nudge wrote.
+    async fn refused_pass_then_nudge(
+        fixture: &crate::test_fixture::Fixture,
+        app: &crate::App,
+        binding: &crate::store::Binding,
+        nudged: &mut std::collections::HashMap<String, i64>,
+        expiry: prost_types::Timestamp,
+    ) -> bool {
+        hold(fixture, binding, "docker", expiry).await;
+        hold(fixture, binding, "standard", expiry).await;
+        let missed = super::mirror(app, binding).await.expect_err("refused");
+        assert!(missed.refused);
+        super::nudge(app, binding, nudged)
+            .await
+            .expect("valid test fixture")
+    }
+
+    /// Once per expiry, the nudge writes the same expiry at about ten minutes left, not
+    /// at fourteen, when the deadline it causes would fall before the rotation, nor at
+    /// five, when the fetch it causes would be refused.
+    #[tokio::test]
+    async fn nudge_writes_the_same_expiry_once_ten_minutes_before_it() {
+        let (fixture, app, binding) = enrolled().await;
+        let mut nudged = std::collections::HashMap::new();
+        let early = in_minutes(14);
+        assert!(!refused_pass_then_nudge(&fixture, &app, &binding, &mut nudged, early).await);
+        assert!(writes(&fixture).is_empty());
+        let expiry = in_minutes(10);
+        let read = version(&record(&fixture, &binding, "standard").await);
+        assert!(refused_pass_then_nudge(&fixture, &app, &binding, &mut nudged, expiry).await);
+        assert_eq!(writes(&fixture), ["UpdateProvider"]);
+        let sent = fixture
+            .state
+            .provider_updates
+            .lock()
+            .expect("valid test fixture")[0]
+            .credential_expiration_times
+            .clone();
+        assert_eq!(
+            sent,
+            std::collections::HashMap::from([(super::KEY.to_owned(), expiry)])
+        );
+        let standard = record(&fixture, &binding, "standard").await;
+        assert_eq!(standard.credential_expiration_times[super::KEY], expiry);
+        assert_eq!(version(&standard), read + 1);
+        // Not twice for the same expiry.
+        assert!(!refused_pass_then_nudge(&fixture, &app, &binding, &mut nudged, expiry).await);
+        assert_eq!(writes(&fixture), ["UpdateProvider"]);
+        // Not with five minutes left, even for an expiry not yet written for.
+        let late = in_minutes(5);
+        let mut fresh = std::collections::HashMap::new();
+        assert!(!refused_pass_then_nudge(&fixture, &app, &binding, &mut fresh, late).await);
+        assert_eq!(writes(&fixture), ["UpdateProvider"]);
+        // Again for the next expiry.
+        let next = prost_types::Timestamp {
+            seconds: expiry.seconds + 30,
+            nanos: 0,
+        };
+        assert!(refused_pass_then_nudge(&fixture, &app, &binding, &mut nudged, next).await);
+        assert_eq!(writes(&fixture), ["UpdateProvider", "UpdateProvider"]);
+        assert_eq!(
+            record(&fixture, &binding, "standard")
+                .await
+                .credential_expiration_times[super::KEY],
+            next
+        );
+    }
+
+    /// No nudge for a standard record with no expiry, a past one or the enrollment
+    /// placeholder, nor while the primary holds too little for the relay to serve.
+    #[tokio::test]
+    async fn nudge_skips_an_expiry_a_sandbox_could_not_fetch() {
+        for (held, primary) in [
+            (None, in_minutes(10)),
+            (Some(in_minutes(-30)), in_minutes(10)),
+            (Some(placeholder()), in_minutes(10)),
+            (Some(in_minutes(10)), in_minutes(5)),
+        ] {
+            let (fixture, app, binding) = enrolled().await;
+            hold(&fixture, &binding, "docker", primary).await;
+            if let Some(held) = held {
+                hold(&fixture, &binding, "standard", held).await;
+            }
+            let mut nudged = std::collections::HashMap::new();
+            assert!(
+                !super::nudge(&app, &binding, &mut nudged)
+                    .await
+                    .expect("valid test fixture"),
+                "held {held:?}, primary {primary:?}"
+            );
+            assert!(writes(&fixture).is_empty());
+            assert!(nudged.is_empty());
+        }
+    }
+
+    /// For every life left at which a pass can nudge, and every supervisor poll delay up to
+    /// its 10 seconds, the fetch has more than the relay's minimum left, and the deadline
+    /// it then sets (oss-openshell `provider_readiness.rs:138-145`) falls after the
+    /// earliest rotation observed, 269 seconds before expiry, and before expiry.
+    #[test]
+    fn nudge_window_lands_between_the_relay_minimum_and_the_rotation() {
+        let relay = super::RENEWAL_MOVES.as_secs();
+        assert_eq!(
+            (super::NUDGE_UNTIL.as_secs(), super::NUDGE_FROM.as_secs()),
+            (480, 660)
+        );
+        for left in super::NUDGE_UNTIL.as_secs() + 1..=super::NUDGE_FROM.as_secs() {
+            for poll in 0..=10 {
+                let fetched = left - poll;
+                assert!(fetched >= relay + 150, "{left}s left, {poll}s poll");
+                let lead = (fetched / 5).min(300);
+                assert!((90..=140).contains(&lead), "{left}s left, {poll}s poll");
+                assert!(lead + 120 < 269, "{left}s left, {poll}s poll");
+            }
         }
     }
 
