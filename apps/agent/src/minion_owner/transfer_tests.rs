@@ -418,23 +418,24 @@ async fn owner_transfer_quiesces_and_exports_in_one_source_rpc() {
         )
         .await
         .unwrap();
-    let calls = calls.lock().unwrap();
-    assert_eq!(calls.len(), 4);
-    let source = calls.iter().find(|call| call.1 == "source").unwrap();
-    assert_eq!(source.0, "standard");
-    assert_eq!(source.2, source_export_command());
-    let import = calls
-        .iter()
-        .find(|call| call.2.get(3).map(String::as_str) == Some("import"))
-        .unwrap();
-    assert_eq!((import.0.as_str(), import.1.as_str()), ("docker", "target"));
-    assert_eq!(import.3, ARCHIVE);
-    let export = calls
-        .iter()
-        .find(|call| call.1 == "target" && call.2.get(1).map(String::as_str) == Some("export"))
-        .unwrap();
-    assert_eq!(export.0, "docker");
-    drop(calls);
+    {
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 4);
+        let source = calls.iter().find(|call| call.1 == "source").unwrap();
+        assert_eq!(source.0, "standard");
+        assert_eq!(source.2, source_export_command());
+        let import = calls
+            .iter()
+            .find(|call| call.2.get(3).map(String::as_str) == Some("import"))
+            .unwrap();
+        assert_eq!((import.0.as_str(), import.1.as_str()), ("docker", "target"));
+        assert_eq!(import.3, ARCHIVE);
+        let export = calls
+            .iter()
+            .find(|call| call.1 == "target" && call.2.get(1).map(String::as_str) == Some("export"))
+            .unwrap();
+        assert_eq!(export.0, "docker");
+    }
     let config = crate::openshell::config::Config::transport(
         format!("http://{address}"),
         "tenant".into(),
