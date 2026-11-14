@@ -161,7 +161,6 @@ async fn postgres_attachments_upload_link_render_and_reach_the_agent() -> anyhow
         let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
         sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
             .bind(org).bind(outsider).execute(&mut *tx).await?;
-        state.authz.grant_invited_member_in_tx(&mut tx, org, outsider).await?;
         tx.commit().await?;
         let harness = Harness::default();
         let (runtime, _server) = harness.serve().await?;
