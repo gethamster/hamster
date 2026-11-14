@@ -916,7 +916,14 @@ async fn signup_fixture_with_policy(hosted: bool, allow_local: bool) -> anyhow::
                         users.push(json!({"id":id,"email":body["email"]["email"],"name":body["profile"]["givenName"],"password":body.get("password").is_some()}));
                         json!({"userId":id,"emailCode":"fixture-email-code"})
                     }
-                    ("POST", "/v2/users") => json!({"result":*users}),
+                    ("POST", "/v2/users") => {
+                        let login = body.pointer("/queries/0/orQuery/queries/0/userNameQuery/userName").and_then(Value::as_str);
+                        let result: Vec<_> = users.iter().filter(|user| login.is_none_or(|login| {
+                            user["email"].as_str().is_some_and(|email| email.eq_ignore_ascii_case(login))
+                                || user["username"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(login))
+                        })).cloned().collect();
+                        json!({"result":result})
+                    }
                     ("POST", "/v2/sessions") => {
                         let checks = &body["checks"];
                         let user = users.iter().find(|user| {
@@ -1072,4 +1079,255 @@ async fn security_settings_read_only_the_subject_factors() -> anyhow::Result<()>
     );
     server.abort();
     Ok(())
+}
+
+#[tokio::test]
+async fn recovery_finds_email_and_username_only_when_one_account_matches() -> anyhow::Result<()> {
+    let resets = Arc::new(tokio::sync::Mutex::new(Vec::<(String, Value)>::new()));
+    let recorded = resets.clone();
+    let app = Router::new().fallback(move |request: axum::extract::Request| {
+        let recorded = recorded.clone();
+        async move {
+            let path = request.uri().path().to_owned();
+            let bytes = axum::body::to_bytes(request.into_body(), 16384).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            if path == "/v2/users" {
+                let login = body["queries"][0]["orQuery"]["queries"][0]["userNameQuery"]["userName"]
+                    .as_str().unwrap();
+                assert_eq!(body, json!({
+                    "queries": [
+                        {"orQuery": {"queries": [
+                            {"userNameQuery": {"userName": login, "method": "TEXT_QUERY_METHOD_EQUALS_IGNORE_CASE"}},
+                            {"emailQuery": {"emailAddress": login, "method": "TEXT_QUERY_METHOD_EQUALS_IGNORE_CASE"}}
+                        ]}},
+                        {"organizationIdQuery": {"organizationId": "fixture-org"}}
+                    ], "query": {"limit": 2}
+                }));
+                let users = [
+                    ("owner", "internal-owner", "owner@example.test", "fixture-org", true),
+                    ("legacy", "legacy-handle", "legacy@example.test", "fixture-org", true),
+                    ("unverified", "internal-unverified", "unverified@example.test", "fixture-org", false),
+                    ("foreign", "internal-foreign", "foreign@example.test", "other-org", true),
+                    ("ambiguous-1", "first", "ambiguous@example.test", "fixture-org", true),
+                    ("ambiguous-2", "second", "ambiguous@example.test", "fixture-org", true),
+                    ("collision-1", "collision@example.test", "separate@example.test", "fixture-org", true),
+                    ("collision-2", "another", "collision@example.test", "fixture-org", true),
+                ];
+                let matches: Vec<_> = users.iter()
+                    .filter(|(_, username, email, org, _)| *org == "fixture-org"
+                        && (username.eq_ignore_ascii_case(login) || email.eq_ignore_ascii_case(login)))
+                    .map(|(id, username, email, _, verified)| json!({
+                        "userId": id, "username": username,
+                        "human": {"email": {"email": email, "isVerified": verified}}
+                    }))
+                    .take(2)
+                    .collect();
+                return Json(json!({"result": matches}));
+            }
+            assert!(path.ends_with("/password_reset"));
+            recorded.lock().await.push((path, body));
+            Json(json!({}))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let mut credential = tempfile::NamedTempFile::new()?;
+    writeln!(credential, "disposable-provider-fixture-service-token")?;
+    let z = ZitadelClient::new(IdentityConfig {
+        api_url: origin.clone(),
+        issuer: origin,
+        service_token_file: credential.path().into(),
+        service_key_file: None,
+        client_id: "fixture-client".into(),
+        client_secret_file: None,
+        org_id: "fixture-org".into(),
+        project_id: String::new(),
+        hosted: true,
+        bootstrap_subject: None,
+        setup_token_file: None,
+    })?;
+    for login in [
+        "OWNER@example.test",
+        "legacy-handle",
+        "unverified@example.test",
+        "unknown@example.test",
+        "foreign@example.test",
+        "ambiguous@example.test",
+        "collision@example.test",
+    ] {
+        z.request_password_reset(login, "https://instance.example.test")
+            .await?;
+    }
+    let expected_body = json!({"sendLink": {
+        "urlTemplate": "https://instance.example.test/#reset={{.UserID}}:{{.Code}}"
+    }});
+    assert_eq!(
+        *resets.lock().await,
+        ["owner", "legacy", "unverified"].map(|id| {
+            (
+                format!("/v2/users/{id}/password_reset"),
+                expected_body.clone(),
+            )
+        })
+    );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn password_sign_in_resolves_an_opaque_subject_and_rejects_ambiguous_accounts()
+-> anyhow::Result<()> {
+    let sessions = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+    let recorded = sessions.clone();
+    let app = Router::new().fallback(move |request: axum::extract::Request| {
+        let recorded = recorded.clone();
+        async move {
+            let path = request.uri().path().to_owned();
+            let bytes = axum::body::to_bytes(request.into_body(), 16384)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            if path == "/v2/users" {
+                let login =
+                    body["queries"][0]["orQuery"]["queries"][0]["userNameQuery"]["userName"]
+                        .as_str()
+                        .unwrap();
+                assert_eq!(
+                    body["queries"][1],
+                    json!({"organizationIdQuery":{"organizationId":"fixture-org"}})
+                );
+                let result = match login {
+                    "member@example.test" | "internal-member" => {
+                        json!([{"userId":"platform-opaque-member"}])
+                    }
+                    "ambiguous@example.test" => json!([{"userId":"first"},{"userId":"second"}]),
+                    _ => json!([]),
+                };
+                return (StatusCode::OK, Json(json!({"result":result})));
+            }
+            assert_eq!(path, "/v2/sessions");
+            assert_eq!(
+                body["checks"]["user"],
+                json!({"userId":"platform-opaque-member"})
+            );
+            recorded.lock().await.push(body.clone());
+            if body["checks"]["password"]["password"] != "fixture-current-password" {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"message":"Password invalid"})),
+                );
+            }
+            (
+                StatusCode::OK,
+                Json(json!({"sessionId":"fixture-session","sessionToken":"fixture-proof"})),
+            )
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let mut credential = tempfile::NamedTempFile::new()?;
+    writeln!(credential, "disposable-provider-fixture-service-token")?;
+    let z = ZitadelClient::new(IdentityConfig {
+        api_url: origin.clone(),
+        issuer: origin,
+        service_token_file: credential.path().into(),
+        service_key_file: None,
+        client_id: "fixture-client".into(),
+        client_secret_file: None,
+        org_id: "fixture-org".into(),
+        project_id: String::new(),
+        hosted: true,
+        bootstrap_subject: None,
+        setup_token_file: None,
+    })?;
+    for login in ["member@example.test", "internal-member"] {
+        assert_eq!(
+            z.authenticate_password(login, "fixture-current-password")
+                .await?["sessionId"],
+            "fixture-session"
+        );
+    }
+    for login in ["unknown@example.test", "ambiguous@example.test"] {
+        assert!(
+            matches!(z.authenticate_password(login,"fixture-current-password").await,
+            Err(AppError::Invalid(message)) if message == "The email or password is incorrect.")
+        );
+    }
+    assert_eq!(
+        sessions.lock().await.len(),
+        2,
+        "unknown or ambiguous accounts must not start a session"
+    );
+    assert!(
+        matches!(z.authenticate_password("member@example.test","wrong-password").await,
+        Err(AppError::Invalid(message)) if message == "The email or password is incorrect.")
+    );
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires STUDIO_PASSWORD_TEST_CONFIG from an isolated loopback identity installation"]
+async fn real_identity_reset_sign_out_and_email_sign_in_resolve_the_same_subject()
+-> anyhow::Result<()> {
+    let path = std::env::var("STUDIO_PASSWORD_TEST_CONFIG")?;
+    let configured: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    let value = |key: &str| {
+        configured[key]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| anyhow::anyhow!("test identity setting missing"))
+    };
+    let api_url = value("STUDIO_ZITADEL_API_URL")?;
+    let issuer = value("STUDIO_OIDC_ISSUER")?;
+    for origin in [&api_url, &issuer] {
+        let url = url::Url::parse(origin)?;
+        anyhow::ensure!(
+            url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost")),
+            "real identity test requires disposable loopback service"
+        );
+    }
+    let z = ZitadelClient::new(IdentityConfig {
+        api_url,
+        issuer,
+        service_token_file: PathBuf::new(),
+        service_key_file: Some(value("STUDIO_ZITADEL_SERVICE_KEY_FILE")?.into()),
+        client_id: value("STUDIO_OIDC_CLIENT_ID")?,
+        client_secret_file: None,
+        org_id: value("STUDIO_ZITADEL_ORG_ID")?,
+        project_id: value("STUDIO_ZITADEL_PROJECT_ID")?,
+        hosted: false,
+        bootstrap_subject: None,
+        setup_token_file: None,
+    })?;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let subject = format!("platform-{suffix}");
+    let email = format!("reset-{suffix}@example.test");
+    let password = format!("Fixture-reset-{suffix}");
+    z.request(HttpMethod::POST,"/v2/users/human",Some(json!({
+        "userId":subject,"username":format!("internal-{suffix}"),"organization":{"orgId":z.config.org_id},
+        "profile":{"givenName":"Reset","familyName":"Fixture"},"email":{"email":email,"isVerified":true}
+    }))).await?;
+    let result: anyhow::Result<()> = async {
+        let reset = z.request(HttpMethod::POST,&format!("/v2/users/{subject}/password_reset"),Some(json!({"returnCode":{}}))).await?;
+        z.request(HttpMethod::POST,&format!("/v2/users/{subject}/password"),Some(json!({
+            "newPassword":{"password":password,"changeRequired":false},"verificationCode":value_string(&reset,"/verificationCode")?
+        }))).await?;
+        let recovered = z.request(HttpMethod::POST,"/v2/sessions",Some(json!({
+            "checks":{"user":{"userId":subject},"password":{"password":password}},"lifetime":"300s"
+        }))).await?;
+        z.request(HttpMethod::DELETE,&format!("/v2/sessions/{}",value_string(&recovered,"/sessionId")?),None).await?;
+        let signed_in = z.authenticate_password(&email,&password).await?;
+        let session_id = value_string(&signed_in,"/sessionId")?;
+        let session = z.get_session(session_id).await?;
+        assert_eq!(session["session"]["factors"]["user"]["id"],subject);
+        assert_ne!(signed_in["sessionId"],recovered["sessionId"]);
+        z.request(HttpMethod::DELETE,&format!("/v2/sessions/{session_id}"),None).await?;
+        Ok(())
+    }.await;
+    z.request(HttpMethod::DELETE, &format!("/v2/users/{subject}"), None)
+        .await?;
+    result
 }

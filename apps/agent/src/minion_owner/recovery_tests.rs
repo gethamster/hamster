@@ -408,6 +408,13 @@ impl Placement for Scripted {
             sandbox.id == admitted.sandbox_id,
             "admitted sandbox identity changed"
         );
+        // Access's readiness wait settles on a sandbox no node takes yet.
+        if sandbox.unschedulable {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell readiness wait returned",
+                &tonic::Status::resource_exhausted(backoff::NO_CAPACITY),
+            ));
+        }
         ensure!(
             sandbox.phase == Phase::Ready,
             "OpenShell sandbox failed readiness"
@@ -954,6 +961,127 @@ async fn workspace_capacity_refusal_retains_identity_without_create_or_start_chu
         Some(SANDBOX)
     );
     assert!(h.placement.calls().is_empty());
+}
+
+/// Test Instance 2, 14 Nov 2026: a delivery thread's new sandbox waited about 5 s
+/// while the scheduler made room for it. The owner restarted it, the provisioning
+/// sandbox refused the stop, and the owner deleted it and created another, eight
+/// times, 85 s and eight disks, before one was placed at once.
+#[tokio::test]
+async fn thread_capacity_refusal_retains_identity_without_delete_or_create_churn() {
+    let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("activate", 409)]).await;
+    let mut first = desired("run", "requested");
+    first["generation"] = json!(0);
+    let id = format!("{NAME}-id");
+    *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
+    *h.placement.unschedulable.lock().unwrap() = true;
+    // The launch's readiness wait settles on the brief wait for a node, and a
+    // provisioning sandbox refuses a stop.
+    *h.placement.stop_transition.lock().unwrap() = Some((
+        id.clone(),
+        Phase::Provisioning,
+        tonic::Code::FailedPrecondition,
+    ));
+    for _ in 0..2 {
+        let error = h.owner.converge(&first).await.unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<tonic::Status>().unwrap().code(),
+            tonic::Code::ResourceExhausted
+        );
+    }
+    assert_eq!(h.placement.calls(), [format!("create {NAME}")]);
+    // A node takes it: the same sandbox is waited on until it is ready.
+    *h.placement.unschedulable.lock().unwrap() = false;
+    let _ = h.owner.converge(&first).await;
+    assert_eq!(
+        h.placement.calls(),
+        [format!("create {NAME}"), format!("start {NAME}")],
+        "no stop, no delete, no second create"
+    );
+    let record = &h.owner.store.records[THREAD];
+    assert_eq!(record.name, NAME);
+    assert_eq!(record.sandbox_id.as_deref(), Some(id.as_str()));
+    assert!(record.replaced.is_empty());
+    let activations = h.sent("activate").await;
+    assert_eq!(activations.len(), 1, "it boots once ready");
+    assert_eq!(activations[0]["sandboxId"], id);
+}
+
+/// The wait is bounded: a launch past its capacity or startup window is replaced
+/// as before.
+#[tokio::test]
+async fn a_launch_past_its_window_is_still_replaced() {
+    for unschedulable in [true, false] {
+        let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("activate", 409)]).await;
+        let mut first = desired("run", "requested");
+        first["generation"] = json!(0);
+        let id = format!("{NAME}-id");
+        *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
+        *h.placement.unschedulable.lock().unwrap() = true;
+        assert!(h.owner.converge(&first).await.is_err());
+        h.owner
+            .store
+            .update(THREAD, |r| Record {
+                sandbox_id: Some(id.clone()),
+                ..r
+            })
+            .unwrap();
+        *h.placement.unschedulable.lock().unwrap() = unschedulable;
+        let (since, window) = if unschedulable {
+            (&mut h.owner.unschedulable_since, CAPACITY_WINDOW)
+        } else {
+            (&mut h.owner.starting_since, STARTUP_WINDOW)
+        };
+        since.insert(
+            THREAD.into(),
+            Instant::now() - window - Duration::from_secs(1),
+        );
+        *h.placement.stop_transition.lock().unwrap() = Some((
+            id.clone(),
+            Phase::Provisioning,
+            tonic::Code::FailedPrecondition,
+        ));
+        let _ = h.owner.converge(&first).await;
+        assert_eq!(
+            h.placement.calls(),
+            [
+                format!("create {NAME}"),
+                format!("stop {NAME}"),
+                format!("delete {NAME}"),
+                "create tm-thread1-1".into()
+            ],
+            "unschedulable: {unschedulable}"
+        );
+        let record = &h.owner.store.records[THREAD];
+        assert_eq!(record.name, "tm-thread1-1");
+        assert_eq!(record.replaced.len(), 1, "unschedulable: {unschedulable}");
+    }
+}
+
+/// A launch whose resumed wait failed is taken over by the restart path: its first
+/// boot gets the whole startup window, not what the failed wait left of it.
+#[tokio::test]
+async fn a_failed_launch_wait_leaves_no_window_for_the_first_boot() {
+    let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("activate", 409)]).await;
+    let mut first = desired("run", "requested");
+    first["generation"] = json!(0);
+    *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
+    assert!(h.owner.converge(&first).await.is_err());
+    // The resumed wait ends with the sandbox failed.
+    *h.placement.start_fails.lock().unwrap() = true;
+    assert!(h.owner.converge(&first).await.is_err());
+    assert!(
+        h.owner.starting_since.contains_key(THREAD),
+        "the launch waited"
+    );
+    // The restart path takes it over and boots it.
+    *h.placement.start_fails.lock().unwrap() = false;
+    let _ = h.owner.converge(&first).await;
+    assert_eq!(h.sent("activate").await.len(), 1, "the first boot began");
+    assert!(
+        !h.owner.starting_since.contains_key(THREAD),
+        "no startup window is left from the launch"
+    );
 }
 
 /// edwin-org-3, 2026-11-13: a new workspace waited 87 s for a node. When it was
@@ -3591,7 +3719,7 @@ async fn an_agent_that_never_answers_does_not_delay_other_environments() {
     let mut h = Harness::thread(None, vec![lifecycle("lost", 200)]).await;
     // Nothing listens: the fixed readiness wait for this port lasts minutes.
     h.owner
-        .await_ready("thread-stuck", free_port(), booted("thread-stuck"));
+        .await_ready("thread-stuck", free_port(), booted("thread-stuck"), None);
     let started = Instant::now();
     assert!(
         h.owner
@@ -3627,7 +3755,8 @@ async fn an_agent_that_stopped_is_reported_lost_with_its_cause_at_once() {
             .into(),
     );
     let started = tokio::time::Instant::now();
-    h.owner.await_ready(THREAD, free_port(), booted(THREAD));
+    h.owner
+        .await_ready(THREAD, free_port(), booted(THREAD), None);
     tokio::time::timeout(boot::READY_WITHIN / 5, async {
         while !h.owner.booting[THREAD].probe.is_finished() {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -3670,11 +3799,59 @@ async fn a_long_loss_reason_is_cut_to_what_studio_accepts() {
 #[tokio::test]
 async fn a_changed_desired_state_ends_the_readiness_wait() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
-    h.owner.await_ready(THREAD, free_port(), booted(THREAD));
+    h.owner
+        .await_ready(THREAD, free_port(), booted(THREAD), None);
     let mut lost = starting(THREAD);
     lost["phase"] = json!("lost");
     assert!(!h.owner.awaiting_boot(&lost, THREAD));
     assert!(h.owner.booting.is_empty());
+}
+
+/// 14 Nov 2026: a release stopped an owner while a thread's first boot was under way,
+/// and the stop waited for nothing. A stop now waits for the readiness wait a boot
+/// holds, and ends when that wait ends.
+#[tokio::test]
+async fn a_stop_waits_for_the_readiness_wait_it_holds() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let hold = h.owner.drain.hold_boot();
+    h.owner
+        .await_ready(THREAD, free_port(), booted(THREAD), Some(hold));
+    let finishing = tokio::spawn({
+        let drain = h.owner.drain.clone();
+        async move { drain.finish(drain::BOUND).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!finishing.is_finished(), "the readiness wait is held");
+    h.owner.unforward(THREAD).await;
+    let unfinished = tokio::time::timeout(Duration::from_secs(5), finishing)
+        .await
+        .expect("a cancelled wait releases the stop")
+        .unwrap();
+    assert_eq!(unfinished.boots, 0);
+}
+
+#[tokio::test]
+async fn a_stopping_owner_starts_no_generation() {
+    let mut h = Harness::thread(Some(Phase::Stopped), vec![]).await;
+    h.owner.drain.finish(Duration::ZERO).await;
+    for phase in ["lost", "requested", "suspended"] {
+        h.owner.converge(&desired("run", phase)).await.unwrap();
+    }
+    for phase in ["requested", "lost", "suspended"] {
+        let mut env = active_workspace();
+        env["phase"] = json!(phase);
+        h.owner.converge(&env).await.unwrap();
+    }
+    assert!(h.sent("activate").await.is_empty());
+    assert!(h.sent("workspace_activate").await.is_empty());
+    assert!(h.placement.calls().is_empty());
+    let journal = std::fs::read_to_string(h._root.path().join("owner-journal.jsonl")).unwrap();
+    let deferred = journal
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["event"] == "start_deferred")
+        .count();
+    assert_eq!(deferred, 6);
 }
 
 #[tokio::test]
@@ -3700,7 +3877,7 @@ async fn an_answering_agent_is_reported_ready_before_a_later_pass() {
         })
         .unwrap();
     h.owner
-        .await_ready(THREAD, agent.address().port(), booted(THREAD));
+        .await_ready(THREAD, agent.address().port(), booted(THREAD), None);
     *h.placement.serving.lock().unwrap() = Some(served(BINDING_4, 4));
     tokio::time::timeout(Duration::from_secs(5), async {
         while !h.owner.booting[THREAD].probe.is_finished() {
@@ -3800,7 +3977,8 @@ async fn a_ready_boot_is_published_while_another_workspace_stop_is_blocked() {
             .unwrap()
             .insert("tw-slow".into(), ("slow-sandbox".into(), Phase::Ready));
         *h.placement.stop_gate.lock().unwrap() = Some(Arc::new(tokio::sync::Notify::new()));
-        h.owner.await_ready(&key, agent.address().port(), ready);
+        h.owner
+            .await_ready(&key, agent.address().port(), ready, None);
         let authority = Authority::default();
         let converging = h.placement.stop(&authority, "tw-slow", "slow-sandbox");
         tokio::pin!(converging);
@@ -3853,7 +4031,7 @@ async fn a_new_generation_cancels_the_previous_readiness_publication() {
         .unwrap();
     *h.placement.serving.lock().unwrap() = Some(served(BINDING_4, 4));
     h.owner
-        .await_ready(THREAD, agent.address().port(), booted(THREAD));
+        .await_ready(THREAD, agent.address().port(), booted(THREAD), None);
     let probe = h.owner.booting[THREAD].probe.abort_handle();
     let reservation = h.owner.booting[THREAD].reservation.clone().unwrap();
     let mut newer = starting(THREAD);
@@ -3873,7 +4051,8 @@ async fn a_new_generation_cancels_the_previous_readiness_publication() {
 #[tokio::test]
 async fn an_acknowledged_generation_keeps_its_pending_publication() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
-    h.owner.await_ready(THREAD, free_port(), booted(THREAD));
+    h.owner
+        .await_ready(THREAD, free_port(), booted(THREAD), None);
     let mut active = starting(THREAD);
     active["phase"] = json!("active");
     assert!(h.owner.awaiting_boot(&active, THREAD));
@@ -3938,7 +4117,7 @@ async fn an_agent_serving_an_earlier_generations_boot_is_reported_lost_not_ready
         };
         *h.placement.serving.lock().unwrap() = Some(served(BINDING_3, 3));
         h.owner
-            .await_ready(&key, agent.address().port(), generation);
+            .await_ready(&key, agent.address().port(), generation, None);
         tokio::time::timeout(Duration::from_secs(5), async {
             while !h.owner.booting[&key].probe.is_finished() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -4035,6 +4214,34 @@ async fn activated_workspace(h: &mut Harness) -> (String, Value) {
     let env = json!({"kind":"workspace","projectId":"project-1","want":"run",
         "phase":"starting","generation":4,"sandboxId":SANDBOX,"organizationId":"org-1"});
     (key, env)
+}
+
+/// A boot that fails, or that the gateway declines and keeps for a later pass, holds
+/// no stop of the owner.
+#[tokio::test]
+async fn a_failed_boot_releases_the_drain() {
+    for declined in [false, true] {
+        let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+        activated_workspace(&mut h).await;
+        if declined {
+            *h.placement.uploads_declined.lock().unwrap() = vec![rate_limited()];
+        } else {
+            *h.placement.upload_denied.lock().unwrap() = true;
+        }
+        assert!(
+            h.owner
+                .boot_workspace("project-1", SANDBOX, 4)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            h.owner.refused_boots.is_empty(),
+            !declined,
+            "declined: {declined}"
+        );
+        let unfinished = h.owner.drain.finish(Duration::ZERO).await;
+        assert_eq!(unfinished.boots, 0, "declined: {declined}");
+    }
 }
 
 /// The gateway's rate limit on one of the boot's calls.
@@ -4202,14 +4409,16 @@ async fn a_boot_that_never_answers_is_replaced_but_a_refused_boot_is_not() {
 #[tokio::test]
 async fn a_waiting_subject_is_never_booted_twice() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
-    h.owner.await_ready(THREAD, free_port(), booted(THREAD));
+    h.owner
+        .await_ready(THREAD, free_port(), booted(THREAD), None);
     // While System holds the generation as starting, every pass skips the subject.
     for _ in 0..3 {
         assert!(h.owner.awaiting_boot(&starting(THREAD), THREAD));
     }
     // A second wait for the same subject replaces, and ends, the first.
     let first = h.owner.booting[THREAD].probe.abort_handle();
-    h.owner.await_ready(THREAD, free_port(), booted(THREAD));
+    h.owner
+        .await_ready(THREAD, free_port(), booted(THREAD), None);
     tokio::time::timeout(Duration::from_secs(5), async {
         while !first.is_finished() {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -4228,7 +4437,7 @@ async fn a_waiting_subject_is_never_booted_twice() {
 async fn ending_the_owner_ends_its_readiness_waits() {
     let h = Harness::thread(Some(Phase::Ready), vec![]).await;
     let Harness { mut owner, .. } = h;
-    owner.await_ready(THREAD, free_port(), booted(THREAD));
+    owner.await_ready(THREAD, free_port(), booted(THREAD), None);
     let probe = owner.booting[THREAD].probe.abort_handle();
     drop(owner);
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -4345,7 +4554,7 @@ async fn a_served_binding_that_cannot_be_read_escalates_through_failing_commands
         .mount(&agent)
         .await;
     h.owner
-        .await_ready(THREAD, agent.address().port(), booted(THREAD));
+        .await_ready(THREAD, agent.address().port(), booted(THREAD), None);
     settle_when_probed(&mut h, THREAD).await;
     assert!(h.sent("lost").await.is_empty(), "within the window");
     assert!(h.owner.awaiting_boot(&starting(THREAD), THREAD));

@@ -62,6 +62,15 @@ fn health_routes<S: Clone + Send + Sync + 'static>(
                 ..system_service_lifecycle::version::Version::of("studio", None)
             },
         ))
+        .layer(axum::middleware::map_response(no_store_response))
+}
+
+async fn no_store_response(mut response: axum::response::Response) -> axum::response::Response {
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
 }
 
 /// Readiness: this Studio can serve, because its database answers. The schema was
@@ -70,14 +79,14 @@ fn health_routes<S: Clone + Send + Sync + 'static>(
 ///
 /// A pool whose connections are all in use by requests is busy, not away: taking a
 /// loaded Studio out of service would turn slow answers into none.
-async fn ready(pool: sqlx::PgPool) -> axum::http::StatusCode {
-    use axum::http::StatusCode;
+async fn ready(pool: sqlx::PgPool) -> axum::response::Response {
+    use axum::{http::StatusCode, response::IntoResponse};
     let ping = async {
         let mut connection = pool.acquire().await?;
         sqlx::Connection::ping(&mut *connection).await
     };
     let busy = || pool.size() > 0 && pool.num_idle() == 0;
-    match tokio::time::timeout(std::time::Duration::from_secs(2), ping).await {
+    let status = match tokio::time::timeout(std::time::Duration::from_secs(2), ping).await {
         Ok(Ok(())) => StatusCode::NO_CONTENT,
         Ok(Err(sqlx::Error::PoolTimedOut)) | Err(_) if busy() => StatusCode::NO_CONTENT,
         Ok(Err(error)) => {
@@ -88,7 +97,8 @@ async fn ready(pool: sqlx::PgPool) -> axum::http::StatusCode {
             tracing::warn!("Studio is not ready: the database did not answer in time");
             StatusCode::SERVICE_UNAVAILABLE
         }
-    }
+    };
+    no_store_response(status.into_response()).await
 }
 
 #[cfg(test)]
@@ -101,10 +111,22 @@ mod readiness_tests {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy(&format!("postgres://studio@127.0.0.1:{port}/studio"))
             .unwrap();
+        let response = super::ready(pool).await;
         assert_eq!(
-            super::ready(pool).await,
+            response.status(),
             axum::http::StatusCode::SERVICE_UNAVAILABLE
         );
+        assert_eq!(response.headers()["cache-control"], "no-store");
+    }
+
+    #[tokio::test]
+    async fn readiness_success_and_failure_responses_disable_caching() {
+        use axum::{http::StatusCode, response::IntoResponse};
+        for status in [StatusCode::NO_CONTENT, StatusCode::SERVICE_UNAVAILABLE] {
+            let response = super::no_store_response(status.into_response()).await;
+            assert_eq!(response.status(), status);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+        }
     }
 }
 
@@ -303,6 +325,7 @@ mod health_tests {
         for (path, expected) in [
             ("/health", StatusCode::OK),
             ("/healthz", StatusCode::NO_CONTENT),
+            ("/version", StatusCode::OK),
         ] {
             let response = router
                 .clone()
@@ -315,6 +338,7 @@ mod health_tests {
                 .await
                 .expect("health response");
             assert_eq!(response.status(), expected, "health route {path}");
+            assert_eq!(response.headers()["cache-control"], "no-store", "{path}");
         }
     }
 }

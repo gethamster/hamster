@@ -33,6 +33,11 @@ binding. Changing an existing password requires the current password. Passwords,
 passkeys, MFA, and recovery belong to the dedicated identity service; Studio's
 retired native-password endpoints are not used.
 
+Password sign-in, account-selected passkey sign-in, and password recovery resolve
+the account’s email address or username within the instance’s identity organization. Accounts connected through Hamster can use
+their email even when the instance assigns an internal username. Recovery sends
+a link only when exactly one account matches.
+
 Use **Settings → Security → Connect Hamster** (or another configured provider)
 to add that sign-in method to an existing account. Connection requires a recent
 local sign-in and successful authentication with the external provider. Matching

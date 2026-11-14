@@ -795,7 +795,7 @@ async fn postgres_typed_refusal_survives_live_lease_renewal_and_history() -> any
             "type":"turn.failed",
             "data":{
                 "code":"MODEL_CALL_FAILED",
-                "message":"The hosted model is not enrolled for this instance. Ask your instance operator to enroll it.",
+                "message":crate::error::ModelRefusal::HostedModelNotEnrolled.sentence(),
                 "details":{"personFacingReason":"hosted_model_not_enrolled","retryable":false}
             },
             "meta":{"id":"evt-refusal"}

@@ -3,7 +3,7 @@ use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
     io::Write,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
@@ -165,6 +165,17 @@ pub struct OwnerImages {
     pub standard: Option<BTreeMap<String, String>>,
 }
 
+/// A tenant's own standard-runtime owner policies: its release's policy per owner
+/// template, set by the provisioner. Access accepts them for that tenant in
+/// addition to the operator's; absent, only the operator's are accepted.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerPolicies {
+    /// One or two policy documents (YAML) per owner template: the release's, and
+    /// the one the owner runs until it rolls to it.
+    pub standard: BTreeMap<String, Vec<String>>,
+}
+
 /// The lock that every change of the durable store holds.
 ///
 /// Inside one process it is a mutex. Across processes it is an exclusive lock on
@@ -256,6 +267,8 @@ pub struct Store {
     profile: crate::config::DeploymentProfile,
     instance_id: Option<String>,
     pub mutation: Arc<Mutation>,
+    /// Tenants whose stored owner policies this process has refused and warned of.
+    refused_owner_policies: Arc<std::sync::Mutex<BTreeSet<String>>>,
 }
 impl Store {
     fn route_path(&self, tenant: &str, sandbox: &str) -> anyhow::Result<PathBuf> {
@@ -469,6 +482,7 @@ impl Store {
             profile,
             instance_id: instance_id.map(str::to_owned),
             mutation: Arc::new(Mutation::new(root)),
+            refused_owner_policies: Default::default(),
         };
         // Another instance may serve from this directory while this one starts; the
         // rewrite below is a change of the store like any other.
@@ -646,6 +660,38 @@ impl Store {
             &serde_json::to_vec(images)?,
         )
     }
+    fn owner_policies_path(&self, tenant: &str) -> anyhow::Result<PathBuf> {
+        self.validate_tenant(tenant)?;
+        Ok(self.root.join(format!(
+            "owner-policies-{}.json",
+            hex::encode(Sha256::digest(tenant.as_bytes()))
+        )))
+    }
+    /// The tenant's own owner policies; None means only the operator's apply.
+    pub fn owner_policies(&self, tenant: &str) -> anyhow::Result<Option<OwnerPolicies>> {
+        match fs::read(self.owner_policies_path(tenant)?) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+    /// Persist an enrolled tenant's owner policies. The caller validated them and
+    /// holds the mutation lock.
+    pub fn set_owner_policies(&self, tenant: &str, policies: &OwnerPolicies) -> anyhow::Result<()> {
+        ensure!(self.binding(tenant)?.is_some(), "workspace is not enrolled");
+        atomic_write(
+            &self.owner_policies_path(tenant)?,
+            &serde_json::to_vec(policies)?,
+        )
+    }
+    /// Whether this is the first refusal of the tenant's stored owner policies in
+    /// this process, so its warning is logged once.
+    pub(crate) fn first_owner_policies_refusal(&self, tenant: &str) -> bool {
+        self.refused_owner_policies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(tenant.to_owned())
+    }
     fn github_path(&self, tenant: &str) -> anyhow::Result<PathBuf> {
         self.validate_tenant(tenant)?;
         Ok(self.root.join(format!(
@@ -742,6 +788,7 @@ impl Store {
         }
         for path in [
             self.owner_images_path(tenant)?,
+            self.owner_policies_path(tenant)?,
             self.github_path(tenant)?,
             self.tenant_app_path(tenant)?,
         ] {

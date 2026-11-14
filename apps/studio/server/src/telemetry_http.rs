@@ -100,6 +100,9 @@ pub async fn observe(request: Request, next: Next) -> Response {
         return next.run(request).await;
     }
     let exporter = exporter();
+    let context = crate::system_mcp::telemetry::Trace::new("inbound", "http");
+    context.inherit(request.headers());
+    let (trace, span, parent) = context.context();
     let counted = request
         .extensions()
         .get::<axum::extract::MatchedPath>()
@@ -118,7 +121,7 @@ pub async fn observe(request: Request, next: Next) -> Response {
         .get::<axum::extract::MatchedPath>()
         .map(|p| p.as_str().to_string())
         .unwrap_or_else(|| "unmatched".into());
-    let mut response = next.run(request).await;
+    let mut response = context.scope(next.run(request)).await;
     let elapsed = started.elapsed();
     if counted {
         crate::platform_telemetry::request(response.status(), elapsed);
@@ -127,10 +130,11 @@ pub async fn observe(request: Request, next: Next) -> Response {
     if let Ok(value) = format!("studio;dur={:.2}", elapsed.as_secs_f64() * 1000.0).parse() {
         response.headers_mut().append("server-timing", value);
     }
+    if let Ok(value) = format!("00-{trace}-{span}-01").parse() {
+        response.headers_mut().insert("traceparent", value);
+    }
     if let Some(exporter) = exporter {
-        let trace = Uuid::new_v4().simple().to_string();
-        let span = Uuid::new_v4().simple().to_string();
-        let body = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"studio"}}]},"scopeSpans":[{"scope":{"name":"system.studio"},"spans":[{"traceId":trace,"spanId":&span[..16],"name":"studio.http.request","kind":2,"startTimeUnixNano":timestamp.to_string(),"endTimeUnixNano":(timestamp+elapsed.as_nanos()).to_string(),"attributes":[{"key":"http.request.method","value":{"stringValue":method}},{"key":"http.route","value":{"stringValue":route}},{"key":"http.response.status_code","value":{"intValue":response.status().as_u16().to_string()}}],"status":{"code":if response.status().is_server_error(){2}else{1}}}]}]}]});
+        let body = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"studio"}}]},"scopeSpans":[{"scope":{"name":"system.studio"},"spans":[{"traceId":trace,"spanId":span,"parentSpanId":parent.unwrap_or_default(),"name":"studio.http.request","kind":2,"startTimeUnixNano":timestamp.to_string(),"endTimeUnixNano":(timestamp+elapsed.as_nanos()).to_string(),"attributes":[{"key":"http.request.method","value":{"stringValue":method}},{"key":"http.route","value":{"stringValue":route}},{"key":"http.response.status_code","value":{"intValue":response.status().as_u16().to_string()}}],"status":{"code":if response.status().is_server_error(){2}else{1}}}]}]}]});
         if exporter.try_send(body).is_err() {
             tracing::warn!("Studio telemetry queue full; sample dropped");
         }
@@ -526,6 +530,122 @@ pub(crate) fn broker_inference(
 #[cfg(test)]
 mod native_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn http_requests_keep_the_callers_trace_and_scope_application_work() {
+        use tower::ServiceExt;
+        let app = axum::Router::new()
+            .route(
+                "/version",
+                axum::routing::get(|| async {
+                    axum::Json(crate::system_mcp::telemetry::current_context())
+                }),
+            )
+            .layer(axum::middleware::from_fn(observe));
+        let response = app
+            .oneshot(
+                axum::http::Request::get("/version")
+                    .header(
+                        "traceparent",
+                        "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+                    )
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let returned = response.headers()["traceparent"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let fields: Vec<_> = returned.split('-').collect();
+        assert_eq!(fields[1], "0123456789abcdef0123456789abcdef");
+        assert_ne!(fields[2], "0123456789abcdef");
+        let bytes = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body[0], fields[1]);
+        assert_eq!(body[1], fields[2]);
+    }
+
+    #[tokio::test]
+    async fn malformed_http_trace_context_starts_a_fresh_trace() {
+        use tower::ServiceExt;
+        for parent in [
+            "00-00000000000000000000000000000000-0123456789abcdef-01",
+            "00-0123456789abcdef0123456789abcdef-0000000000000000-01",
+            "00-0123456789abcdef0123456789abcdef-0123456789abcdef-zz",
+            "untrusted-header",
+        ] {
+            let app = axum::Router::new()
+                .route("/", axum::routing::get(|| async { "ok" }))
+                .layer(axum::middleware::from_fn(observe));
+            let response = app
+                .oneshot(
+                    axum::http::Request::get("/")
+                        .header("traceparent", parent)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let fields: Vec<_> = response.headers()["traceparent"]
+                .to_str()
+                .unwrap()
+                .split('-')
+                .collect();
+            assert_ne!(fields[1], "0123456789abcdef0123456789abcdef");
+            assert_ne!(fields[1], "00000000000000000000000000000000");
+            assert_eq!(fields[1].len(), 32);
+            assert_eq!(fields[2].len(), 16);
+        }
+    }
+
+    #[tokio::test]
+    async fn duplicate_traceparents_are_ignored_by_http_and_mcp() {
+        use tower::ServiceExt;
+        let parent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
+        for duplicate in [
+            parent,
+            "00-fedcba9876543210fedcba9876543210-fedcba9876543210-01",
+        ] {
+            let app = axum::Router::new()
+                .route(
+                    "/version",
+                    axum::routing::get(|| async {
+                        axum::Json(crate::system_mcp::telemetry::current_context())
+                    }),
+                )
+                .layer(axum::middleware::from_fn(
+                    crate::system_mcp::telemetry::observe,
+                ))
+                .layer(axum::middleware::from_fn(observe));
+            let response = app
+                .oneshot(
+                    axum::http::Request::get("/version")
+                        .header("traceparent", parent)
+                        .header("traceparent", duplicate)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let returned = response.headers()["traceparent"]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let trace = returned.split('-').nth(1).unwrap();
+            assert_ne!(trace, "0123456789abcdef0123456789abcdef");
+            assert_ne!(trace, "fedcba9876543210fedcba9876543210");
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            let context: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(context[0], trace);
+        }
+    }
+
     #[tokio::test]
     async fn http_timing_is_available_without_an_exporter() {
         use tower::ServiceExt;

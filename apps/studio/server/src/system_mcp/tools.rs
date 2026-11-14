@@ -1445,6 +1445,8 @@ pub fn settle(call: &Call, outcome: Result<Value, AppError>) -> Result<Value, Va
             // (read, then retry) would contradict the message.
             let own = match &error {
                 AppError::ConflictWithRecovery { recovery, .. } => Some(recovery.clone()),
+                // An answer the ended session never received: a new ask carries it.
+                AppError::AnswerSessionEnded => Some(ANSWER_SESSION_ENDED.into()),
                 _ => None,
             };
             let (status, message) = failure(error);
@@ -1455,6 +1457,10 @@ pub fn settle(call: &Call, outcome: Result<Value, AppError>) -> Result<Value, Va
         }
     }
 }
+
+/// Recovery for an answer whose ask's session ended: the message the refusal tells a person
+/// to send is, for a client, a new ask.
+const ANSWER_SESSION_ENDED: &str = "Send it as a new ask: create discovery?key=<new key> with the question and your answer in body.";
 
 /// The operation id of a change route's `?key=`, which Source takes as a UUID (a submission's
 /// own id, a pull request's review operation, a rejection's record): the same member,

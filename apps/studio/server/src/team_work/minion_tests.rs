@@ -8,6 +8,8 @@ use sqlx::PgPool;
 mod archived;
 #[path = "minion_tests/diagnostic.rs"]
 mod diagnostic;
+#[path = "minion_tests/failed_recovery.rs"]
+mod failed_recovery;
 #[path = "minion_tests/idle_disk.rs"]
 mod idle_disk;
 #[path = "minion_tests/model.rs"]
@@ -1522,7 +1524,7 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         .err()
         .unwrap();
     assert!(
-        parked_error.to_string().contains("operator"),
+        parked_error.to_string().contains("people who run"),
         "{parked_error}"
     );
     let ws = lifecycle_action(&state, &json!({"action":"workspace_activate","projectId":project,"generation":1,"sandboxId":"ws-a","sandboxName":"tw-a","routeUrl":"http://127.0.0.1:18820/sandboxes/tw-a/"})).await?;
@@ -1654,7 +1656,7 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         .err()
         .unwrap();
     assert!(
-        parked_lost.to_string().contains("operator"),
+        parked_lost.to_string().contains("people who run"),
         "{parked_lost}"
     );
     assert_eq!(
@@ -1974,6 +1976,88 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
     .await??;
     tokio::spawn({
         let (state, pool) = (state.clone(), pool.clone());
+        async move { idle_disk::retry_restarts(&state, &pool, (org, project, actor, grant)).await }
+    })
+    .await??;
+    // A person's request meeting a sending dispatch. Each runs even when one before it
+    // failed, so one run reports every path.
+    let scope = (org, project, actor, grant);
+    let busy = [
+        (
+            "retry_meets_a_sending_dispatch",
+            tokio::spawn({
+                let (state, pool) = (state.clone(), pool.clone());
+                async move { idle_disk::retry_meets_a_sending_dispatch(&state, &pool, scope).await }
+            })
+            .await,
+        ),
+        (
+            "retry_of_a_delivery_a_dispatch_holds",
+            tokio::spawn({
+                let (state, pool) = (state.clone(), pool.clone());
+                async move {
+                    idle_disk::retry_of_a_delivery_a_dispatch_holds(&state, &pool, scope).await
+                }
+            })
+            .await,
+        ),
+        (
+            "follow_up_meets_a_sending_dispatch",
+            tokio::spawn({
+                let (state, pool) = (state.clone(), pool.clone());
+                async move { idle_disk::follow_up_meets_a_sending_dispatch(&state, &pool, scope).await }
+            })
+            .await,
+        ),
+        (
+            "retry_and_dispatch_meet_on_the_work_row",
+            tokio::spawn({
+                let (state, pool) = (state.clone(), pool.clone());
+                async move {
+                    idle_disk::retry_and_dispatch_meet_on_the_work_row(&state, &pool, scope).await
+                }
+            })
+            .await,
+        ),
+        (
+            "preview_meets_a_sending_dispatch",
+            tokio::spawn({
+                let (state, pool) = (state.clone(), pool.clone());
+                async move { idle_disk::preview_meets_a_sending_dispatch(&state, &pool, scope).await }
+            })
+            .await,
+        ),
+        (
+            "source_meets_a_sending_dispatch",
+            tokio::spawn({
+                let (state, pool) = (state.clone(), pool.clone());
+                async move { idle_disk::source_meets_a_sending_dispatch(&state, &pool, scope).await }
+            })
+            .await,
+        ),
+        (
+            "chief_message_and_dispatch_meet_on_the_work_row",
+            tokio::spawn({
+                let (state, pool) = (state.clone(), pool.clone());
+                async move {
+                    idle_disk::chief_message_and_dispatch_meet_on_the_work_row(&state, &pool, scope)
+                        .await
+                }
+            })
+            .await,
+        ),
+    ];
+    let failed: Vec<String> = busy
+        .iter()
+        .filter_map(|(name, outcome)| match outcome {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(format!("{name}: {error:#}")),
+            Err(error) => Some(format!("{name}: {error}")),
+        })
+        .collect();
+    anyhow::ensure!(failed.is_empty(), "busy paths:\n{}", failed.join("\n"));
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
         async move { idle_disk::coding_safety(&state, &pool, (org, project, actor, grant)).await }
     })
     .await??;
@@ -2007,6 +2091,13 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
     tokio::spawn({
         let (state, pool) = (state.clone(), pool.clone());
         async move { retried_continuation(&state, &pool, org, project, actor, grant).await }
+    })
+    .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
+        async move {
+            failed_recovery::held_until_retry(&state, &pool, (org, project, actor, grant)).await
+        }
     })
     .await??;
     tokio::spawn({

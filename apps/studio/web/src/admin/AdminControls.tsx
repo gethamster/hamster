@@ -36,5 +36,5 @@ export const formValue = (form: FormData, key: string) => String(form.get(key) |
 export const ADMIN_RELOAD_TOAST = 'admin:reload';
 /** A saved change's reload failed, so the screen may be out of date. `subject` names what was not loaded; `failure`'s
  * server sentence is the description (`apps/studio/AGENTS.md`). */
-export const reloadWarning = (subject: string, id: string, failure?: unknown) =>
-  toast.warning(`Changes saved, but the latest ${subject} could not be loaded. Refresh the page.`, { id, description: failure === undefined ? undefined : userMessage(failure) });
+export const reloadWarning = (subject: string, id: string, failure: unknown) =>
+  toast.warning(`Changes saved, but the latest ${subject} could not be loaded. Refresh the page.`, { id, description: userMessage(failure) });

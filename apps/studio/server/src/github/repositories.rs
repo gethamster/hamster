@@ -199,9 +199,7 @@ pub(crate) struct Reachable {
 
 impl Reachable {
     pub(crate) fn repositories_unavailable(&self) -> bool {
-        self.unreachable
-            .iter()
-            .any(|account| account.reason != "installation_not_connected")
+        self.unreachable.iter().any(UnreachableAccount::unanswered)
     }
 }
 
@@ -210,6 +208,14 @@ pub(crate) struct UnreachableAccount {
     pub account: String,
     pub reason: &'static str,
     pub retryable: bool,
+}
+
+impl UnreachableAccount {
+    /// GitHub or the key holder left this account unanswered, rather than answering that its
+    /// installation is not connected.
+    pub(crate) fn unanswered(&self) -> bool {
+        self.reason != "installation_not_connected"
+    }
 }
 
 /// Local consent and the key holder's record are separate. An unanswered holder is unknown,

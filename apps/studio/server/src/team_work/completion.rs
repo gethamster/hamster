@@ -70,6 +70,7 @@ pub(super) async fn complete(
     binding: &minion::Binding,
     args: &Value,
     lifecycle: &str,
+    owner: AppResult<agent_access::RoleRechecked>,
 ) -> AppResult<()> {
     if matches!(lifecycle, "failed" | "stopped") {
         return Err(AppError::Conflict(format!(
@@ -171,7 +172,9 @@ pub(super) async fn complete(
     if live.generation != binding.generation {
         return Err(AppError::Forbidden);
     }
-    super::thread_grant(state, binding.grant, binding.thread).await?;
+    // The owner's role was re-read before this transaction (`native`): a role sync here
+    // would wait on the organization row this transaction holds.
+    super::rechecked_thread_grant(state, &owner?, binding.thread).await?;
     state
         .authz
         .check(
