@@ -208,7 +208,7 @@ network_policies:
       - path: /usr/local/bin/node
       - path: /sandbox/.nvm/versions/node/*/bin/node
       - path: /usr/local/toolchains/bun/bun
-      - path: /sandbox/.corepack/v1/pnpm/*/bin/pnpm-native
+      - path: /sandbox/.corepack/v1/pnpm/*/pnpm-native
     endpoints:
       - host: registry.npmjs.org
         port: 443

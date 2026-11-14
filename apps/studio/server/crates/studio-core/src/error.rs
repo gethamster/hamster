@@ -139,9 +139,9 @@ macro_rules! model_refusals {
     };
 }
 
-// Who can act is named by the ontology's phrase for the operator, "the people who run this
-// Studio installation" (`system_mcp/ontology.md`), and the product by the name the web app
-// shows. An organization administrator is not named: no screen lets them act on these.
+// Who can act is the operator, "the people who run this … installation" as
+// `system_mcp/ontology.md` names them, with the product by the name the web app shows.
+// An organization administrator is not named: no screen lets them act on these.
 model_refusals! {
     HostedModelNotEnrolled: "hosted_model_not_enrolled", false,
         "The hosted model isn’t enrolled on this installation. Ask the people who run this Studio installation to enroll it.";

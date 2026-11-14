@@ -112,12 +112,21 @@ impl Trace {
         CURRENT.scope(self.clone(), future).await
     }
 
-    fn inherit(&self, header: &str) {
+    pub(crate) fn inherit(&self, headers: &axum::http::HeaderMap) {
+        let mut values = headers.get_all("traceparent").iter();
+        let Some(header) = values.next().and_then(|value| value.to_str().ok()) else {
+            return;
+        };
+        if values.next().is_some() {
+            return;
+        }
         let fields = header.split('-').collect::<Vec<_>>();
         if fields.len() == 4
             && fields[0] == "00"
             && fields[1].len() == 32
             && fields[2].len() == 16
+            && fields[3].len() == 2
+            && fields[3].bytes().all(|b| b.is_ascii_hexdigit())
             && fields[1..3]
                 .iter()
                 .all(|s| s.bytes().all(|b| b.is_ascii_hexdigit()) && s.bytes().any(|b| b != b'0'))
@@ -126,6 +135,15 @@ impl Trace {
             state.trace_id = fields[1].to_ascii_lowercase();
             state.parent_span_id = Some(fields[2].to_ascii_lowercase());
         }
+    }
+
+    pub(crate) fn context(&self) -> (String, String, Option<String>) {
+        let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        (
+            state.trace_id.clone(),
+            state.span_id.clone(),
+            state.parent_span_id.clone(),
+        )
     }
 
     pub(crate) fn attribute(&self, key: &'static str, value: Value) {
@@ -370,13 +388,7 @@ impl Trace {
 pub(crate) async fn observe(mut request: Request, next: Next) -> Response {
     let trace = Trace::new("inbound", "http");
     let mut waiting = PendingResponse(Some(trace.clone()));
-    if let Some(parent) = request
-        .headers()
-        .get("traceparent")
-        .and_then(|v| v.to_str().ok())
-    {
-        trace.inherit(parent);
-    }
+    trace.inherit(request.headers());
     if let Some(version) = request
         .headers()
         .get("mcp-protocol-version")

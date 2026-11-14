@@ -42,7 +42,8 @@
   "artifacts": "dist-native",
   "source_paths": [
     ".cargo",
-    ".dagger",
+    ".dagger/pyproject.toml",
+    ".dagger/src",
     "Cargo.lock",
     "Cargo.toml",
     "LICENSE",

@@ -164,9 +164,11 @@ never reached the agent (such as System's recovery notices after a lost environm
 sends the undelivered ones as they are. The retried delivery is not always the record
 that changes.
 
-Work starts through Chief: there is no way to create a thread, and knowledge is
-read-only here. Knowledge changes (drafting, publishing, proposing decisions) go
-through Chief. A person's accept, reject or retire decision is recorded with
+Work starts through Chief: there is no way to create a thread. A whole new document or
+rule the person gives is published directly with `create knowledge/<document path>`, as a
+proposal when it is a decision; Chief drafts or checks what the person asks it to and
+changes existing knowledge. Both paths need the person's edit permission. A person's
+accept, reject or retire decision is recorded only when they ask for it, with
 `update knowledge/<documentId>/decision`, under the person's own approve permission; the
 `update` description says so. A question about what already exists is answered with
 `search` and `read`; the contract and the `create` description route new research, a
@@ -330,7 +332,7 @@ session has used 10M input or 1M output tokens. At that point the thread is `blo
 progress says where the agent stopped.
 
 When the access of the member who started a thread lapses while its work runs, the thread
-is `blocked` with that reason as its progress and a System continuation blocked on
+is `blocked` with a generic authority line as its progress and a System continuation blocked on
 authority. Once their access is back, a member retries that delivery and the agent
 continues; nothing resumes on its own. When their connection itself ended (revoked,
 expired, or its home project archived), no retry can continue the thread: its progress says
@@ -470,7 +472,9 @@ instructions a Studio-configured routine is given.
   `authorization` and `events`). Studio signs a `webhook.test` event with a secret it
   generates and requires a 2xx answer instead of the challenge. The `authorization` value is
   sent as the `Authorization` header with every event and, like the subscriber secret, is
-  stored as given. These subscriptions do not expire, end with the connection, move to the
+  stored as given. A grok.com automation address with a pasted `whsec_` secret is signed
+  with that secret and gets no `Authorization` header. A Claude routine's fire address gets
+  the event as `{"text": "<event JSON>"}`. These subscriptions do not expire, end with the connection, move to the
   new grant when its token is replaced. The connection's own agent can set, read and remove
   the same webhook through the MCP (`update webhook?url=<url>` with the `Authorization`
   value as body, `read webhook`, `update webhook/removal`; operations `webhook.save`, `webhook.get`,
@@ -481,7 +485,7 @@ instructions a Studio-configured routine is given.
   such subscription has one, and `none` when there is none. `member` applies the same rule
   to all of the person's live connections in the organization. A subscription to other
   events does not establish message delivery. While `connection` is not `receiving`,
-  `read help` also returns a `suggestion`: one yes-or-no question the agent asks the person
+  `read help` (and `read source` once setup is finished) also returns a `suggestion`: one yes-or-no question the agent asks the person
   once per conversation, and the steps after a yes. `read /` returns the same `suggestion`
   and a `messageDeliveryNextStep` (`action` and `routes`). It always returns
   `pendingMessages`, including zero. The offer does not wait for setup: `read /` writes

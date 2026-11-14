@@ -315,18 +315,32 @@ fn a_block_fails_a_manual_install_with_its_reason() -> Result<()> {
     Ok(())
 }
 #[test]
-fn a_wait_keeps_the_automatic_phase_and_retries_on_the_next_poll() -> Result<()> {
+fn a_wait_shows_the_automatic_update_as_checked_and_retries_on_the_next_poll() -> Result<()> {
     let mut fixture = Fixture::new();
     fixture.config.settings_updates_enabled = true;
     desired(&fixture);
     queue(&fixture, Action::Automatic {})?;
     fixture.engine().poll()?;
     assert_eq!(status(&fixture)?.phase, "saved");
+    // As after an earlier poll that completed an update.
+    let engine = fixture.engine();
+    let mut settings = engine
+        .state
+        .read::<Value>("settings.json")?
+        .expect("settings");
+    settings["status"]["phase"] = json!("ready");
+    engine.state.write("settings.json", &settings)?;
+    let acknowledged = engine.state.read::<Value>("acknowledged.json")?;
     *fixture.host.hold.borrow_mut() = wait();
-    fixture.engine().poll()?;
+    assert_eq!(fixture.engine().poll()?["status"], "held");
     let waiting = status(&fixture)?;
-    assert_eq!(waiting.phase, "saved");
+    assert_eq!(waiting.phase, "checked", "not \"Update completed.\"");
     assert_eq!(waiting.error.as_deref(), Some(WAIT));
+    assert_eq!(
+        fixture.engine().state.read::<Value>("acknowledged.json")?,
+        acknowledged,
+        "a wait is not recorded as applied"
+    );
     assert!(fixture.host.calls.borrow().is_empty());
     *fixture.host.hold.borrow_mut() = None;
     fixture.engine().poll()?;
@@ -353,7 +367,7 @@ fn a_nightly_wait_retries_the_same_night_and_a_block_uses_it() -> Result<()> {
         *fixture.host.hold.borrow_mut() = hold;
         fixture.engine().poll()?;
         let held = status(&fixture)?;
-        assert_eq!(held.phase == "failed", !retried);
+        assert_eq!(held.phase, if retried { "checked" } else { "failed" });
         assert!(fixture.host.calls.borrow().is_empty());
         *fixture.host.hold.borrow_mut() = None;
         fixture.engine().poll()?;
