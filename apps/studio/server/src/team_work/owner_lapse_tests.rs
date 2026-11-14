@@ -666,18 +666,49 @@ async fn drop_roles(f: &Fixture, roles: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A stand-in identity provider for tenant role sync, as the role-sync admission test
-/// serves one: the admin's grant reads as an administrator's, and the owner's as a member's,
-/// or, when `owner_refused`, the owner's grant read is refused, as a rejected service
-/// credential is. Role sync is on for the fixture's organization.
-async fn role_provider(
-    f: &Fixture,
-    owner_refused: bool,
-) -> anyhow::Result<(
+/// How the stand-in identity provider answers the grant read of `OWNER_SUBJECT`.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum OwnerRole {
+    /// Refused, as a rejected service credential is.
+    Refused,
+    /// A tenant member.
+    Member,
+    /// No grant: removed from the tenant.
+    Absent,
+}
+
+/// The subject whose grant read answers as `OwnerRole`; any other reads as an administrator.
+pub(super) const OWNER_SUBJECT: &str = "owner-subject";
+
+/// What keeps a stand-in identity provider serving: its environment, which restores the
+/// settings on drop, its service token file and its server task.
+pub(super) type RoleProvider = (
     crate::integrations::conversations::fake_harness::Environment,
     tempfile::NamedTempFile,
     tokio::task::JoinHandle<std::io::Result<()>>,
-)> {
+);
+
+/// A stand-in identity provider for tenant role sync, as the role-sync admission test
+/// serves one: the admin's grant reads as an administrator's and the owner's as `owner`.
+/// Role sync is on for the fixture's organization.
+async fn role_provider(f: &Fixture, owner: OwnerRole) -> anyhow::Result<RoleProvider> {
+    serve_roles(
+        &f.pool,
+        f.org,
+        &[(f.admin, "admin-subject"), (f.owner, OWNER_SUBJECT)],
+        owner,
+    )
+    .await
+}
+
+/// Serves tenant roles for `people` (user, subject) at a stand-in identity provider, with
+/// role sync on and `org` as the bootstrap organization.
+pub(super) async fn serve_roles(
+    pool: &PgPool,
+    org: Uuid,
+    people: &[(Uuid, &str)],
+    owner: OwnerRole,
+) -> anyhow::Result<RoleProvider> {
     use axum::{Json, http::StatusCode, routing::post};
     let provider = axum::Router::new().route(
         "/management/v1/users/grants/_search",
@@ -686,16 +717,16 @@ async fn role_provider(
                 .as_str()
                 .unwrap_or_default()
                 .to_owned();
-            if subject == "owner-subject" && owner_refused {
-                return (
-                    StatusCode::UNAUTHORIZED,
-                    Json(json!({"message":"rejected"})),
-                );
-            }
-            let role = if subject == "owner-subject" {
-                "tenant_member"
-            } else {
-                "tenant_admin"
+            let role = match (subject == OWNER_SUBJECT, owner) {
+                (true, OwnerRole::Refused) => {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({"message":"rejected"})),
+                    );
+                }
+                (true, OwnerRole::Absent) => return (StatusCode::OK, Json(json!({"result":[]}))),
+                (true, OwnerRole::Member) => "tenant_member",
+                (false, _) => "tenant_admin",
             };
             (
                 StatusCode::OK,
@@ -711,15 +742,15 @@ async fn role_provider(
     let served = tokio::spawn(async move { axum::serve(listener, provider).await });
     let mut token = tempfile::NamedTempFile::new()?;
     std::io::Write::write_all(&mut token, b"disposable-provider-fixture-service-token")?;
-    for (user, subject) in [(f.admin, "admin-subject"), (f.owner, "owner-subject")] {
+    for (user, subject) in people {
         sqlx::query(
             "INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,$3,$4)",
         )
         .bind(Uuid::new_v4())
-        .bind(user)
+        .bind(*user)
         .bind(&origin)
-        .bind(subject)
-        .execute(&f.pool)
+        .bind(*subject)
+        .execute(pool)
         .await?;
     }
     let environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
@@ -736,7 +767,7 @@ async fn role_provider(
     // SAFETY: database tests run one per process; `environment` restores these on drop.
     unsafe {
         std::env::set_var("STUDIO_IDENTITY_ROLE_SYNC", "true");
-        std::env::set_var("STUDIO_BOOTSTRAP_ORGANIZATION_ID", f.org.to_string());
+        std::env::set_var("STUDIO_BOOTSTRAP_ORGANIZATION_ID", org.to_string());
         std::env::set_var("STUDIO_OIDC_ISSUER", &origin);
         std::env::set_var("STUDIO_ZITADEL_API_URL", &origin);
         std::env::set_var("STUDIO_ZITADEL_SERVICE_TOKEN_FILE", token.path());
@@ -794,7 +825,9 @@ async fn owner_state_case(state_of: OwnerState) -> anyhow::Result<()> {
                     .execute(&pool)
                     .await?;
             }
-            OwnerState::RecheckRefused => _provider = Some(role_provider(&f, true).await?),
+            OwnerState::RecheckRefused => {
+                _provider = Some(role_provider(&f, OwnerRole::Refused).await?)
+            }
         }
         let (status, sentence) = match state_of {
             OwnerState::Inactive => (axum::http::StatusCode::CONFLICT, OWNER_INACTIVE),
@@ -1212,22 +1245,37 @@ enum Actor {
     MemberAnswer,
 }
 
-/// How one actor's request ended within `REQUEST_BOUND`, and the database sessions that
-/// were waiting or holding a transaction open 3 seconds into it.
+/// How one actor's request ended within `REQUEST_BOUND`, the database sessions that were
+/// waiting or holding a transaction open 3 seconds into it, and what the thread kept:
+/// deliveries and retries the request queued, whether it answered the question, the
+/// owner's `tenant_identity` grants, and whether a role revocation was audited.
 struct Outcome {
     actor: Actor,
     hung: bool,
     answer: String,
+    result: Option<AppResult<Value>>,
     sessions: Vec<String>,
+    kept: (i64, i64, bool, i64, bool),
 }
+
+/// Every shape a person or client acts on the owner's thread in.
+const ACTORS: [Actor; 7] = [
+    Actor::OwnerComposer,
+    Actor::OwnerClient,
+    Actor::MemberComposer,
+    Actor::MemberClient,
+    Actor::MemberRetry,
+    Actor::OwnerRetry,
+    Actor::MemberAnswer,
+];
 
 /// Longer than any lock bound a request sets (5 seconds) and the identity read.
 const REQUEST_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Sessions in this database that wait for a lock or hold a transaction open.
-const BLOCKED_SESSIONS: &str = "SELECT pid,COALESCE(state,''),COALESCE(wait_event_type,''),COALESCE(wait_event,''),left(regexp_replace(query,'\\s+',' ','g'),120),pg_blocking_pids(pid) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND (state='idle in transaction' OR wait_event_type='Lock') ORDER BY pid";
+pub(super) const BLOCKED_SESSIONS: &str = "SELECT pid,COALESCE(state,''),COALESCE(wait_event_type,''),COALESCE(wait_event,''),left(regexp_replace(query,'\\s+',' ','g'),120),pg_blocking_pids(pid) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND (state='idle in transaction' OR wait_event_type='Lock') ORDER BY pid";
 
-async fn role_sync_case(pool: PgPool, actor: Actor) -> anyhow::Result<Outcome> {
+async fn role_sync_case(pool: PgPool, actor: Actor, role: OwnerRole) -> anyhow::Result<Outcome> {
     let f = Fixture::new(&pool).await?;
     let member = member_grant(&f).await?;
     let owner = agent_access::active_grant(&f.state, f.grant, member.project_id).await?;
@@ -1248,7 +1296,13 @@ async fn role_sync_case(pool: PgPool, actor: Actor) -> anyhow::Result<Outcome> {
             .bind(question).bind(f.admin).execute(&pool).await?;
     }
     // From here every recheck reads the identity provider: no owner was read in this process.
-    let _provider = role_provider(&f, false).await?;
+    if matches!(role, OwnerRole::Absent) {
+        // The owner's access comes only from the tenant identity: their invitation grants
+        // are the member roles a tenant sync gives, now marked as the sync's own.
+        sqlx::query("UPDATE authz_grants SET source='tenant_identity' WHERE org_id=$1 AND subject_type='user' AND subject_id=$2 AND source='invitation'")
+            .bind(f.org).bind(f.owner).execute(&pool).await?;
+    }
+    let _provider = role_provider(&f, role).await?;
     let (state, thread) = (f.state.clone(), f.thread);
     let (org, owner_id, admin) = (f.org, f.owner, f.admin);
     let mut request = tokio::spawn(async move {
@@ -1303,9 +1357,9 @@ async fn role_sync_case(pool: PgPool, actor: Actor) -> anyhow::Result<Outcome> {
         &mut request,
     )
     .await;
-    let (hung, answer) = match ended {
-        Ok(Ok(answer)) => (false, format!("{answer:?}")),
-        Ok(Err(panic)) => (false, format!("panicked: {panic}")),
+    let (hung, answer, result) = match ended {
+        Ok(Ok(result)) => (false, format!("{result:?}"), Some(result)),
+        Ok(Err(panic)) => (false, format!("panicked: {panic}"), None),
         Err(_) => {
             // Release the request's transaction and the recheck that waits on it, so the
             // schema can be dropped and the next case starts clean.
@@ -1313,14 +1367,18 @@ async fn role_sync_case(pool: PgPool, actor: Actor) -> anyhow::Result<Outcome> {
                 .execute(&pool)
                 .await?;
             request.abort();
-            (true, format!("no answer within {REQUEST_BOUND:?}"))
+            (true, format!("no answer within {REQUEST_BOUND:?}"), None)
         }
     };
+    let kept: (i64, i64, bool, i64, bool) = sqlx::query_as("SELECT (SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE 'role-sync-%'),(SELECT count(*) FROM team_delivery_retries WHERE thread_id=$1 AND operation_id='role-sync-retry'),EXISTS(SELECT 1 FROM team_questions WHERE id=$2 AND answer_operation='role-sync-answer'),(SELECT count(*) FROM authz_grants WHERE org_id=$3 AND subject_type='user' AND subject_id=$4 AND source='tenant_identity'),EXISTS(SELECT 1 FROM audit_events WHERE org_id=$3 AND action='identity.role.revoked')")
+        .bind(thread).bind(question).bind(org).bind(owner_id).fetch_one(&pool).await?;
     Ok(Outcome {
         actor,
         hung,
         answer,
+        result,
         sessions,
+        kept,
     })
 }
 
@@ -1332,17 +1390,9 @@ async fn role_sync_case(pool: PgPool, actor: Actor) -> anyhow::Result<Outcome> {
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schemas"]
 async fn postgres_an_owner_role_recheck_never_waits_on_its_own_request() -> anyhow::Result<()> {
     let mut outcomes = Vec::new();
-    for actor in [
-        Actor::OwnerComposer,
-        Actor::OwnerClient,
-        Actor::MemberComposer,
-        Actor::MemberClient,
-        Actor::MemberRetry,
-        Actor::OwnerRetry,
-        Actor::MemberAnswer,
-    ] {
+    for actor in ACTORS {
         let schema = studio_db::test_util::TestSchema::create("team_role_sync", 8).await?;
-        let outcome = role_sync_case(schema.pool(), actor).await;
+        let outcome = role_sync_case(schema.pool(), actor, OwnerRole::Member).await;
         schema.drop().await?;
         outcomes.push(outcome?);
     }
@@ -1372,6 +1422,79 @@ async fn postgres_an_owner_role_recheck_never_waits_on_its_own_request() -> anyh
         hung.join(", ")
     );
     Ok(())
+}
+
+/// With tenant role sync on, an owner the identity provider no longer grants is refused in
+/// every shape, and the revocation commits during the request, before its transaction: the
+/// owner's access comes only from `tenant_identity` grants, which the pre-check removes.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schemas"]
+async fn postgres_a_removed_owner_is_refused_in_every_shape() -> anyhow::Result<()> {
+    let mut failures = Vec::new();
+    for actor in ACTORS {
+        let schema = studio_db::test_util::TestSchema::create("team_role_removed", 8).await?;
+        let outcome = role_sync_case(schema.pool(), actor, OwnerRole::Absent).await;
+        schema.drop().await?;
+        let outcome = outcome?;
+        eprintln!(
+            "ROLE-REMOVED {actor:?}: hung={} answer={} kept={:?}",
+            outcome.hung, outcome.answer, outcome.kept
+        );
+        let member = matches!(
+            actor,
+            Actor::MemberComposer | Actor::MemberClient | Actor::MemberRetry | Actor::MemberAnswer
+        );
+        let refused = match &outcome.result {
+            Some(Err(AppError::Conflict(reason))) => !member || reason == OWNER_ACCESS_LAPSED,
+            Some(Err(_)) => !member,
+            _ => false,
+        };
+        // Nothing queued, retried or answered; the owner's tenant grants are gone and the
+        // revocation's audit row stands although the request was refused.
+        if outcome.hung || !refused || outcome.kept != (0, 0, false, 0, true) {
+            failures.push(format!("{actor:?}"));
+        }
+    }
+    anyhow::ensure!(
+        failures.is_empty(),
+        "a removed owner was not refused cleanly: {}",
+        failures.join(", ")
+    );
+    Ok(())
+}
+
+/// The owner pre-check waits like any other request behind a role sync that holds the
+/// bootstrap organization row (sign-in's, `auth/identity.rs`), and then goes on: no deadlock
+/// and no busy refusal, because the request holds nothing while it waits.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_owner_recheck_waits_out_a_concurrent_role_sync() -> anyhow::Result<()> {
+    probe("team_role_sync_wait", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let member = member_grant(&f).await?;
+        let _provider = role_provider(&f, OwnerRole::Member).await?;
+        let mut sync = pool.begin().await?;
+        sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
+            .bind(f.org)
+            .execute(&mut *sync)
+            .await?;
+        let mut request = tokio::spawn({
+            let state = f.state.clone();
+            let message = json!({"threadId":f.thread,"message":"Also cover the empty cart.","operationId":"role-sync-wait"});
+            async move { external(&state, &member, "team.message", &message).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert!(!request.is_finished(), "the request waits for the role sync");
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        sync.commit().await?;
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(7), &mut request).await;
+        assert!(
+            matches!(answer, Ok(Ok(Ok(_)))),
+            "the request goes on once the sync commits: {answer:?}"
+        );
+        Ok(())
+    })
+    .await
 }
 
 /// Running work parked on a session token limit whose session has ended (the agent restarted

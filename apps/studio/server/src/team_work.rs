@@ -88,14 +88,55 @@ async fn authorize(state: &AppState, grant: &Grant, thread: Uuid, action: &str) 
 }
 /// A thread's grant acting in the thread's own project: the connection that started it may
 /// have another home project.
+///
+/// Re-reads the owner's tenant role: never call while this request holds an organization
+/// row; use `rechecked_thread_grant` there.
 pub(crate) async fn thread_grant(state: &AppState, grant: Uuid, thread: Uuid) -> AppResult<Grant> {
-    let project: Uuid =
-        sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1 AND kind='thread'")
-            .bind(thread)
-            .fetch_optional(&state.pool)
-            .await?
-            .ok_or(AppError::NotFound)?;
-    agent_access::active_grant(state, grant, project).await
+    agent_access::active_grant(state, grant, thread_project(state, thread).await?).await
+}
+/// `thread_grant` for an owner whose role `recheck_member` re-read before the transaction:
+/// it never reads the tenant role.
+pub(crate) async fn rechecked_thread_grant(
+    state: &AppState,
+    rechecked: &agent_access::RoleRechecked,
+    thread: Uuid,
+) -> AppResult<Grant> {
+    agent_access::rechecked_grant(state, rechecked, thread_project(state, thread).await?).await
+}
+async fn thread_project(state: &AppState, thread: Uuid) -> AppResult<Uuid> {
+    sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1 AND kind='thread'")
+        .bind(thread)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(AppError::NotFound)
+}
+/// The thread owner's role, rechecked before the request's transaction (`owner_can_run`).
+pub(crate) struct OwnerRecheck {
+    grant: Option<Uuid>,
+    rechecked: AppResult<agent_access::RoleRechecked>,
+}
+/// Re-reads the thread owner's tenant role before the request opens its transaction: the
+/// role sync may lock the bootstrap organization row, which that transaction would hold.
+/// It never refuses by itself; `owner_can_run` reports what it found at its usual point.
+async fn recheck_owner(state: &AppState, thread: Uuid) -> OwnerRecheck {
+    let grant = sqlx::query_scalar::<_, Uuid>("SELECT grant_id FROM team_work WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_optional(&state.pool)
+        .await;
+    match grant {
+        Ok(Some(grant)) => OwnerRecheck {
+            grant: Some(grant),
+            rechecked: agent_access::recheck_member(state, grant).await,
+        },
+        Ok(None) => OwnerRecheck {
+            grant: None,
+            rechecked: Err(AppError::Forbidden),
+        },
+        Err(error) => OwnerRecheck {
+            grant: None,
+            rechecked: Err(error.into()),
+        },
+    }
 }
 /// A thread outside the grant's project is not found.
 pub(crate) async fn in_project(state: &AppState, grant: &Grant, thread: Uuid) -> AppResult<()> {
@@ -481,6 +522,13 @@ async fn admit_external(
         .await;
         return Ok(status);
     }
+    // The owner's role is re-read before the transaction, which holds the organization row
+    // a role sync takes (`owner_can_run`).
+    let mut owner = if matches!(operation, "team.message" | "team.retry" | "team.answer") {
+        Some(recheck_owner(state, thread).await)
+    } else {
+        None
+    };
     let op = text(args, "operationId", 128)?;
     crate::integrations::operations::validate_operation(op)?;
     // Conversation creation owns a separate transaction. Never invoke it while
@@ -556,6 +604,7 @@ async fn admit_external(
             thread,
             op,
             message,
+            owner.take().ok_or(AppError::Forbidden)?,
         )
         .await?;
     } else if operation == "team.retry" {
@@ -642,7 +691,13 @@ async fn admit_external(
             // Delivery re-checks both on every attempt, so a block that is still real recurs.
             // Work that cannot be retried says so first, whatever the owner's state; a refusal
             // here drops this transaction, so nothing above is kept.
-            owner_can_run(state, work.get("grant_id"), thread).await?;
+            owner_can_run(
+                state,
+                owner.take().ok_or(AppError::Forbidden)?,
+                work.get("grant_id"),
+                thread,
+            )
+            .await?;
             sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id) VALUES($1,$2,$3,$4,$5)")
                 .bind(thread).bind(grant.actor_id).bind(op).bind(delivery).bind(grant.id).execute(&mut *tx).await?;
             // The block's reason no longer holds once its delivery is queued again: the work
@@ -696,7 +751,13 @@ async fn admit_external(
             // The starter's account or access state is for a caller who may execute the
             // thread (ac3036061); a respondent who may only comment reads the generic line.
             if !record_only
-                && let Err(refused) = owner_can_run(state, work.get("grant_id"), thread).await
+                && let Err(refused) = owner_can_run(
+                    state,
+                    owner.take().ok_or(AppError::Forbidden)?,
+                    work.get("grant_id"),
+                    thread,
+                )
+                .await
             {
                 let detailed = matches!(&refused, AppError::Conflict(reason)
                     if reason == OWNER_INACTIVE || reason == OWNER_ACCESS_LAPSED);
@@ -966,6 +1027,7 @@ async fn admit_composer_message(
     files: bool,
     op: &str,
 ) -> AppResult<bool> {
+    let owner = recheck_owner(state, thread).await;
     let mut tx = state.pool.begin().await?;
     // The organization's authorization lock comes before the thread's, as for a client.
     // A member who may not execute still reaches Chief when the agent takes nothing.
@@ -1015,7 +1077,7 @@ async fn admit_composer_message(
     }
     // The owner's lapsed connection or access is the thread's state, not this member's
     // sign-in (`owner_can_run`).
-    queue_follow_up(state, &mut tx, actor, org, None, thread, op, message).await?;
+    queue_follow_up(state, &mut tx, actor, org, None, thread, op, message, owner).await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -1087,6 +1149,7 @@ async fn queue_follow_up(
     thread: Uuid,
     op: &str,
     message: &str,
+    owner: OwnerRecheck,
 ) -> AppResult<()> {
     state
         .authz
@@ -1104,7 +1167,7 @@ async fn queue_follow_up(
     if let Some(untaken) = wake_for_follow_up(tx, thread).await? {
         return Err(untaken);
     }
-    owner_can_run(state, owner_id, thread).await?;
+    owner_can_run(state, owner, owner_id, thread).await?;
     sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,origin_actor_id,origin_grant_id,operation_id) VALUES($1,$2,$3,$4,$5,$6)")
         .bind(Uuid::new_v4()).bind(thread).bind(message).bind(actor).bind(origin_grant).bind(op).execute(&mut **tx).await?;
     Ok(())
@@ -1245,6 +1308,16 @@ pub(crate) async fn native(
         binding.as_ref().ok_or(AppError::Forbidden)?;
         return code_checkpoint::read_for_restore(state, &current, thread, &args).await;
     }
+    // The owner's role is re-read before the transaction, which holds the organization row
+    // a role sync takes (`completion::complete`).
+    let owner = if operation == "team.complete" {
+        Some(match binding.as_ref() {
+            Some(binding) => agent_access::recheck_member(state, binding.grant).await,
+            None => Err(AppError::Forbidden),
+        })
+    } else {
+        None
+    };
     let mut tx = state.pool.begin().await?;
     state
         .authz
@@ -1269,6 +1342,7 @@ pub(crate) async fn native(
             binding.as_ref().ok_or(AppError::Forbidden)?,
             &args,
             &lifecycle,
+            owner.unwrap_or(Err(AppError::Forbidden)),
         )
         .await?;
     } else if operation == "team.suspend" {
@@ -1588,6 +1662,7 @@ async fn admit_native_message(
         }
         authorize(state, &grant, thread, "execute").await?;
     }
+    let owner = recheck_owner(state, thread).await;
     let mut tx = state.pool.begin().await?;
     crate::intelligence::knowledge::guard(state, &mut tx, context, thread, "comment", true).await?;
     bound_waits(&mut tx).await?;
@@ -1613,6 +1688,7 @@ async fn admit_native_message(
         thread,
         &operation,
         message,
+        owner,
     )
     .await?;
     tx.commit().await?;
@@ -2173,12 +2249,14 @@ async fn record_owner_lapse(
 /// reaches the caller as it is: it is read again and refused for the lapse found, or
 /// answered as unavailable when every part of it holds on the second read (the identity
 /// provider refused the owner's role check, or their state changed between the reads).
-async fn owner_can_run(state: &AppState, grant: Uuid, thread: Uuid) -> AppResult<()> {
-    let refused = match thread_grant(state, grant, thread).await {
-        Ok(owner) => match authorize(state, &owner, thread, "execute").await {
-            Ok(()) => return Ok(()),
-            Err(error) => error,
-        },
+async fn owner_can_run(
+    state: &AppState,
+    owner: OwnerRecheck,
+    grant: Uuid,
+    thread: Uuid,
+) -> AppResult<()> {
+    let refused = match owner_may_execute(state, owner, grant, thread).await {
+        Ok(()) => return Ok(()),
         Err(error) => error,
     };
     Err(match refused {
@@ -2186,6 +2264,27 @@ async fn owner_can_run(state: &AppState, grant: Uuid, thread: Uuid) -> AppResult
         error @ (AppError::Database(_) | AppError::Internal(_)) => error,
         _ => owner_refusal(state, grant, thread).await?,
     })
+}
+
+/// The owner check itself, from committed rows only: the owner's role was re-read before
+/// the request's transaction (`recheck_owner`), so nothing here can sync it and wait on the
+/// organization row that transaction holds. A recheck for another grant than the work's
+/// (work that appeared after it) is unconfirmed.
+async fn owner_may_execute(
+    state: &AppState,
+    owner: OwnerRecheck,
+    grant: Uuid,
+    thread: Uuid,
+) -> AppResult<()> {
+    if owner.grant != Some(grant) {
+        return Err(AppError::Unavailable(OWNER_UNCONFIRMED.into()));
+    }
+    let owner = rechecked_thread_grant(state, &owner.rechecked?, thread).await?;
+    in_project(state, &owner, thread).await?;
+    state
+        .authz
+        .check(owner.actor_id, owner.org_id, thread, "execute")
+        .await
 }
 
 /// Why the owner check refused, read again from the owner's connection, account and access.

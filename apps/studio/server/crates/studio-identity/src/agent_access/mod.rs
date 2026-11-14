@@ -357,6 +357,10 @@ async fn connection(state: &AppState, id: Uuid) -> AppResult<Grant> {
 
 /// Re-read the grant and live Studio policy for its home project: the project a path without
 /// a `projects/<project>` prefix means. A cached token is never authority.
+///
+/// Re-reads the tenant role, which may lock the bootstrap organization row on another
+/// connection. Never call while this request holds an organization row: use
+/// `recheck_member` before the transaction and `rechecked_grant` inside it.
 pub async fn home_grant(state: &AppState, id: Uuid) -> AppResult<Grant> {
     let grant = connection(state, id).await?;
     crate::auth::tenant_roles::recheck_agent(state, grant.actor_id).await?;
@@ -370,25 +374,84 @@ pub async fn home_grant(state: &AppState, id: Uuid) -> AppResult<Grant> {
 /// Re-read the grant and live Studio policy for one project. The grant returned acts in
 /// `project`, which the connection must cover: its home project, or one the member added.
 /// A project it does not cover is `Forbidden`, whatever the member's own access to it.
+///
+/// Re-reads the tenant role, which may lock the bootstrap organization row on another
+/// connection. Never call while this request holds an organization row: use
+/// `recheck_member` before the transaction and `rechecked_grant` inside it.
 pub async fn active_grant(state: &AppState, id: Uuid, project: Uuid) -> AppResult<Grant> {
+    let grant = covered(state, id, project).await?;
+    crate::auth::tenant_roles::recheck_agent(state, grant.actor_id).await?;
+    state
+        .authz
+        .check(grant.actor_id, grant.org_id, project, "read")
+        .await?;
+    Ok(grant)
+}
+
+/// The live connection acting in `project`, which it must cover. No policy or role is read.
+async fn covered(state: &AppState, id: Uuid, project: Uuid) -> AppResult<Grant> {
     let home = connection(state, id).await?;
     if home.project_id != project && !covers(&state.pool, id, project).await? {
         return Err(AppError::Forbidden);
     }
-    crate::auth::tenant_roles::recheck_agent(state, home.actor_id).await?;
-    state
-        .authz
-        .check(home.actor_id, home.org_id, project, "read")
-        .await?;
     Ok(Grant {
         project_id: project,
         ..home
     })
 }
 
+/// The member behind a connection, whose tenant role was re-read and applied in this
+/// request before it opened a transaction. Only `recheck_member` makes one.
+pub struct RoleRechecked {
+    grant: Uuid,
+    actor: Uuid,
+    at: std::time::Instant,
+}
+
+/// Re-reads the tenant role of the member behind connection `id` and commits any change,
+/// so a decision read afterwards sees it. Call it before the request opens a transaction:
+/// the role sync may lock the bootstrap organization row on another connection.
+pub async fn recheck_member(state: &AppState, id: Uuid) -> AppResult<RoleRechecked> {
+    let actor = connection(state, id).await?.actor_id;
+    crate::auth::tenant_roles::recheck_agent(state, actor).await?;
+    Ok(RoleRechecked {
+        grant: id,
+        actor,
+        at: std::time::Instant::now(),
+    })
+}
+
+/// `active_grant` for a member whose role `recheck_member` re-read: it reads the connection
+/// and live Studio policy only, never the tenant role, so it is safe inside a transaction
+/// that holds an organization row. A recheck taken `AGENT_RECHECK` or more ago is refused.
+pub async fn rechecked_grant(
+    state: &AppState,
+    rechecked: &RoleRechecked,
+    project: Uuid,
+) -> AppResult<Grant> {
+    if rechecked.at.elapsed() >= crate::auth::tenant_roles::AGENT_RECHECK {
+        return Err(AppError::Unavailable(
+            "Tenant role check is unavailable.".into(),
+        ));
+    }
+    let grant = covered(state, rechecked.grant, project).await?;
+    if grant.actor_id != rechecked.actor {
+        return Err(AppError::Forbidden);
+    }
+    state
+        .authz
+        .check(grant.actor_id, grant.org_id, project, "read")
+        .await?;
+    Ok(grant)
+}
+
 /// The grant acting in a conversation's own project. A session keeps the project it started
 /// in as its scope, whichever project its connection treats as home; a conversation without
 /// a project acts in the home project.
+///
+/// Re-reads the tenant role, which may lock the bootstrap organization row on another
+/// connection. Never call while this request holds an organization row: use
+/// `recheck_member` before the transaction and `rechecked_grant` inside it.
 pub async fn conversation_grant(
     state: &AppState,
     id: Uuid,
@@ -618,6 +681,26 @@ mod tests {
     };
     use axum::{body::to_bytes, http::StatusCode, response::IntoResponse};
     use system_identity::Error;
+
+    /// A role recheck a minute old no longer vouches for the member inside a transaction:
+    /// the refusal is the existing unavailable one, before any read.
+    #[tokio::test]
+    async fn a_role_recheck_a_minute_old_is_refused() -> anyhow::Result<()> {
+        let pool = sqlx::PgPool::connect_lazy("postgres://unused@127.0.0.1:1/unused")?;
+        let state = crate::auth::identity_tests::state(pool).await?;
+        let stale = super::RoleRechecked {
+            grant: uuid::Uuid::new_v4(),
+            actor: uuid::Uuid::new_v4(),
+            at: std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(61))
+                .expect("a clock past one minute"),
+        };
+        assert!(matches!(
+            super::rechecked_grant(&state, &stale, uuid::Uuid::new_v4()).await,
+            Err(AppError::Unavailable(message)) if message == "Tenant role check is unavailable."
+        ));
+        Ok(())
+    }
 
     #[test]
     fn peer_identity_refusal_reasons_match_typed_errors() {
