@@ -202,7 +202,7 @@ process, so state the failed process held does not fail the new session too. The
 retry needs no permission beyond `execute` on the thread, and only a retry asks.
 Studio serves no preview traffic.
 Delivery has no walkthrough step: it takes no screenshots of its own, and Studio
-does not permit `team.screenshot` to a delivery agent, so an agent of an earlier
+no longer has a `team.screenshot` operation, so an agent of an earlier
 release loses its `thread_screenshot` and `walkthrough_base` tools. When the
 request asks for screenshots, the coding session captures them and lists them in
 its report, and `delivery_run` sends each with `team.delivery_screenshot`, which

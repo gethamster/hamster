@@ -3,6 +3,8 @@ export type LoginConfig = {
   mode: 'off' | 'dashboard' | 'tenant';
   identityMode?: 'local' | 'hosted' | null;
   issuer?: string;
+  instance?: { name: string; origin: string };
+  methods?: { password: boolean; passkey: boolean };
   loginToken: string;
   setupAvailable: boolean;
   signupAvailable: boolean;
@@ -36,6 +38,8 @@ export function loadConfiguration(): Promise<LoginConfig> {
     if (typeof value.configured !== 'boolean' || typeof value.loginToken !== 'string' || !Array.isArray(value.providers)
       || !['off', 'dashboard', 'tenant'].includes(value.mode) || typeof value.setupAvailable !== 'boolean'
       || typeof value.signupAvailable !== 'boolean'
+      || (value.instance !== undefined && (typeof value.instance?.name !== 'string' || typeof value.instance?.origin !== 'string'))
+      || (value.methods !== undefined && (typeof value.methods?.password !== 'boolean' || typeof value.methods?.passkey !== 'boolean'))
       || value.providers.some((provider: any) => typeof provider?.id !== 'string' || typeof provider?.name !== 'string')) {
       throw new Error('This installation’s identity service needs configuration.');
     }
@@ -49,7 +53,7 @@ export async function send<T = Record<string, any>>(path: string, body: unknown)
   return result;
 }
 export function bindingExpired(error: unknown) {
-  return error instanceof IdentityError && (error.code === 'login_expired' || error.code === 'flow_expired' || error.status === 401 || error.status === 403);
+  return error instanceof IdentityError && (error.code === 'login_expired' || error.code === 'flow_expired' || error.status === 401);
 }
 export function decode(value: string): ArrayBuffer {
   const raw = atob(value.replace(/-/g, '+').replace(/_/g, '/'));

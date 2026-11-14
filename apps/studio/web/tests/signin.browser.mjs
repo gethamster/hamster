@@ -6,7 +6,7 @@ import { chromium } from 'playwright';
 const origin = process.env.STUDIO_SIGNIN_ORIGIN || 'http://127.0.0.1:18765';
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const errors = [];
-async function fixture(conditional = false, hosted = false) {
+async function fixture(conditional = false, hosted = false, options = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   await context.addInitScript(({ conditional }) => {
     window.ceremonies = [];
@@ -23,23 +23,26 @@ async function fixture(conditional = false, hosted = false) {
   const page = await context.newPage();
   page.on('pageerror', error => errors.push(error.message));
   const requests = [];
+  let configFailures = options.configFailures || 0;
   await page.route(url => url.pathname.startsWith('/auth/'), async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
     const body = request.method() === 'POST' ? request.postDataJSON() : undefined;
     requests.push({ path, body });
+    if (path === '/auth/config' && configFailures-- > 0) return route.fulfill({ status: 503, json: {} });
     const response = path === '/auth/session' ? {} : path === '/auth/config'
-      ? { configured: true, mode: 'off', identityMode: hosted ? 'hosted' : 'local', loginToken: 'binding', setupAvailable: !hosted, signupAvailable: !hosted, providers: hosted ? [{ id: 'upstream', name: 'Hamster', kind: 'identity' }] : [] }
+      ? { instance: { name: 'Example workspace', origin }, methods: options.methods || { password: true, passkey: true }, configured: true, mode: 'off', identityMode: hosted ? 'hosted' : 'local', loginToken: 'binding', setupAvailable: !hosted, signupAvailable: !hosted, providers: hosted ? [{ id: 'upstream', name: 'Hamster', kind: 'identity' }] : [] }
       : path === '/auth/passkeys/begin' ? { flowId: 'passkey-flow', expiresIn: 300, publicKey: { challenge: 'AQID', rpId: '127.0.0.1', userVerification: 'required', allowCredentials: [] } }
       : path === '/auth/passkeys/finish' ? { redirectUrl: origin + '/passkey-complete' }
       : path === '/auth/password' && hosted ? { error: 'The email or password is incorrect.' }
       : path === '/auth/password' ? { mfaRequired: true, flowId: 'mfa-flow', expiresIn: 300 }
       : path === '/auth/mfa/finish' ? { redirectUrl: origin + '/password-complete' }
+      : path === '/auth/providers/upstream' ? { redirectUrl: origin + '/provider-complete' }
       : {};
     await route.fulfill({ status: path === '/auth/session' ? 401 : path === '/auth/password' && hosted ? 400 : 200, contentType: 'application/json', body: JSON.stringify(response) });
   });
   await page.route('**/*-complete', route => route.fulfill({ contentType: 'text/html', body: '<main>Complete</main>' }));
-  await page.goto(origin);
-  await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+  await page.goto(origin + (options.path || '/'));
+  await page.getByRole('heading', { name: /^Sign in to / }).waitFor();
   return { context, page, requests };
 }
 try {
@@ -52,7 +55,7 @@ try {
     if (!conditional) await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).click();
     await page.waitForFunction(() => window.ceremonies.length === 1);
     const begin = requests.find(request => request.path === '/auth/passkeys/begin');
-    assert.deepEqual(begin.body, { loginToken: 'binding', authRequest: null });
+    assert.deepEqual(begin.body, { loginToken: 'binding', authRequest: null, returnPath: '/' });
     assert.deepEqual(await page.evaluate(() => window.ceremonies), [{ mediation: conditional ? 'conditional' : 'optional', challenge: [1, 2, 3] }]);
     await page.evaluate(() => window.selectPasskey());
     await page.getByText('Complete', { exact: true }).waitFor();
@@ -134,20 +137,25 @@ try {
     const { context, page, requests } = await fixture(false, true);
     const hamster = page.getByRole('button', { name: 'Continue with Hamster', exact: true });
     const order = await page.evaluate(() => [...document.querySelectorAll('section button, section input')].map(element => element.textContent?.trim() || element.getAttribute('name')).filter(Boolean));
-    assert.deepEqual(order.slice(0, 3), ['Continue with Hamster', 'email', 'password']);
+    assert.deepEqual(order.slice(0, 2), ['email', 'password']);
+    assert.ok(order.indexOf('Sign in') < order.indexOf('Continue with Hamster'));
+    await page.getByRole('heading', { name: 'Sign in to Example workspace', exact: true }).waitFor();
     assert.equal(await hamster.count(), 1);
-    // Hamster is the only filled button; the password submit uses the outline variant.
+    // Direct instance sign-in is primary; Hamster stays secondary.
     const filled = element => element.className.split(' ').includes('bg-primary');
-    assert.equal(await hamster.evaluate(filled), true);
-    assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).evaluate(filled), false);
-    assert.equal(await hamster.evaluate(element => element === document.activeElement), true);
-    await page.keyboard.press('Tab');
+    assert.equal(await hamster.evaluate(filled), false);
+    assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).evaluate(filled), true);
     assert.equal(await page.getByLabel('Email', { exact: true }).evaluate(element => element === document.activeElement), true);
-    if (process.env.STUDIO_SIGNIN_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.STUDIO_SIGNIN_SCREENSHOT_DIR}/signin-hosted.png` });
+    if (process.env.STUDIO_SIGNIN_SCREENSHOT_DIR) {
+      await page.screenshot({ path: `${process.env.STUDIO_SIGNIN_SCREENSHOT_DIR}/signin-hosted.png` });
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.screenshot({ path: `${process.env.STUDIO_SIGNIN_SCREENSHOT_DIR}/signin-hosted-narrow.png` });
+    }
     await page.getByLabel('Email', { exact: true }).fill('person@example.test');
     await page.getByLabel('Password', { exact: true }).fill('wrong-password');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    await page.getByRole('alert').filter({ hasText: 'The email or password is incorrect. If you signed up at Hamster, use Continue with Hamster.' }).waitFor();
+    await page.getByRole('alert').filter({ hasText: 'The email or password is incorrect.' }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).count(), 1);
     assert.equal(requests.some(request => request.path === '/auth/passkeys/begin'), false);
     await context.close();
@@ -159,6 +167,108 @@ try {
     await page.screenshot({ path: `${process.env.STUDIO_SIGNIN_SCREENSHOT_DIR || '/dev/null/x'}/signin.png` }).catch(() => {});
     await context.close();
   }
+  {
+    const { context, page, requests } = await fixture(true, true, { methods: { password: false, passkey: false } });
+    assert.equal(await page.getByLabel('Email', { exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).count(), 1);
+    assert.equal(requests.some(request => request.path === '/auth/passkeys/begin'), false);
+    await context.close();
+  }
+  {
+    const { context, page, requests } = await fixture(false, true, { path: '/projects/example?tab=threads&identityError=accessDenied' });
+    await page.getByRole('alert').filter({ hasText: 'This account doesn’t have access to this instance.' }).waitFor();
+    assert.equal(await page.getByLabel('Email', { exact: true }).count(), 0);
+    if (process.env.STUDIO_SIGNIN_SCREENSHOT_DIR) {
+      await page.screenshot({ path: `${process.env.STUDIO_SIGNIN_SCREENSHOT_DIR}/signin-refused.png` });
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.screenshot({ path: `${process.env.STUDIO_SIGNIN_SCREENSHOT_DIR}/signin-refused-narrow.png` });
+    }
+    await page.getByRole('button', { name: 'Use another Hamster account', exact: true }).click();
+    await page.getByText('Complete', { exact: true }).waitFor();
+    assert.deepEqual(requests.find(request => request.path === '/auth/providers/upstream').body,
+      { loginToken: 'binding', authRequest: null, returnPath: '/projects/example?tab=threads', useAnotherAccount: true });
+    await context.close();
+  }
+  {
+    const { context, page, requests } = await fixture(false, true, { path: '/projects/example?tab=threads&identityError=accessDenied' });
+    await page.getByRole('button', { name: 'Back to sign in', exact: true }).click();
+    await page.getByLabel('Email', { exact: true }).fill('person@example.test');
+    assert.equal(new URL(page.url()).pathname + new URL(page.url()).search, '/projects/example?tab=threads');
+    assert.equal(await page.getByRole('alert').count(), 0);
+    await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).click();
+    await page.getByText('Complete', { exact: true }).waitFor();
+    assert.deepEqual(requests.find(request => request.path === '/auth/providers/upstream').body,
+      { loginToken: 'binding', authRequest: null, returnPath: '/projects/example?tab=threads' });
+    await context.close();
+  }
+  {
+    const returnPath = '/?view=active#settings/projects/example/source';
+    const { context, page, requests } = await fixture(false, false, { path: returnPath });
+    await page.getByLabel('Email', { exact: true }).fill('person@example.test');
+    await page.getByLabel('Password', { exact: true }).fill('fixture-password');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('heading', { name: 'Verify your sign-in', exact: true }).waitFor();
+    assert.equal(requests.find(request => request.path === '/auth/password').body.returnPath, returnPath);
+    await page.getByRole('button', { name: 'Restart sign-in', exact: true }).click();
+    const current = new URL(page.url());
+    assert.equal(current.pathname + current.search + current.hash, returnPath);
+    await context.close();
+  }
+  {
+    const returnPath = '/?view=active#settings/projects/example/source';
+    const { context, page, requests } = await fixture(false, true, {
+      path: '/?view=active&identityError=accessDenied#settings/projects/example/source',
+    });
+    await page.getByRole('button', { name: 'Back to sign in', exact: true }).click();
+    const current = new URL(page.url());
+    assert.equal(current.pathname + current.search + current.hash, returnPath);
+    await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).click();
+    await page.getByText('Complete', { exact: true }).waitFor();
+    assert.equal(requests.find(request => request.path === '/auth/providers/upstream').body.returnPath, returnPath);
+    await context.close();
+  }
+  for (const credential of ['invite', 'reset', 'setup']) {
+    const { context, page, requests } = await fixture();
+    await page.evaluate(key => window.history.replaceState(null, '', `/?view=active#${key}=private-link-code`), credential);
+    await page.getByLabel('Email', { exact: true }).fill('person@example.test');
+    await page.getByLabel('Password', { exact: true }).fill('fixture-password');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('heading', { name: 'Verify your sign-in', exact: true }).waitFor();
+    assert.equal(requests.find(request => request.path === '/auth/password').body.returnPath, '/?view=active');
+    await context.close();
+  }
+  {
+    const { context, page } = await fixture(false, true, { methods: { password: false, passkey: true } });
+    assert.equal(await page.getByLabel('Email', { exact: true }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).count(), 1);
+    assert.equal(await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).count(), 1);
+    await context.close();
+  }
+  {
+    const { context, page } = await fixture(false, false, { methods: { password: false, passkey: false } });
+    await page.getByRole('status').filter({ hasText: 'No sign-in methods are enabled.' }).waitFor();
+    assert.equal(await page.getByLabel('Email', { exact: true }).count(), 0);
+    await context.close();
+  }
+  {
+    const { context, page } = await fixture(false, true, { configFailures: 1 });
+    await page.getByRole('alert').filter({ hasText: 'Could not load sign-in settings.' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).count(), 0);
+    await page.getByRole('button', { name: 'Try again', exact: true }).click();
+    await page.getByLabel('Email', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('alert').count(), 0);
+    await context.close();
+  }
+  for (const [code, message] of [
+    ['cancelled', 'Sign-in was cancelled.'], ['expired', 'Your sign-in expired.'], ['unavailable', 'The sign-in service is unavailable.'],
+  ]) {
+    const { context, page } = await fixture(false, true, { path: `/?identityError=${code}` });
+    await page.getByRole('alert').filter({ hasText: message }).waitFor();
+    assert.equal(await page.getByLabel('Email', { exact: true }).count(), 1);
+    await context.close();
+  }
   assert.deepEqual(errors, []);
-  console.log('PASS: explicit and autofill each use one server challenge/assertion; password interrupts autofill; field attributes and the show/hide toggle hold; MFA, cancellation, and narrow layout remain usable. Provider responses mocked.');
+  console.log('PASS: explicit and autofill each use one server challenge/assertion; password interrupts autofill; field attributes and the show/hide toggle hold; MFA, provider recovery, policy-limited methods, deep-link return paths, and narrow layout remain usable. Provider responses mocked.');
 } finally { await browser.close(); }
