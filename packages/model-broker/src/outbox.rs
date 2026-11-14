@@ -26,9 +26,10 @@ pub(crate) struct Outbox {
     dir: PathBuf,
     settled: Settled,
     /// Held while an entry is written or the outbox is delivered. It holds the names of
-    /// the entries the authority refused (a 4xx) in this process, which a flush tries
-    /// after every other entry. Memory only: after a restart it is empty.
-    delivery: tokio::sync::Mutex<HashSet<OsString>>,
+    /// the entries the authority refused (a 4xx) in this process, with the status of the
+    /// latest refusal, which a flush tries after every other entry. Memory only: after a
+    /// restart it is empty.
+    delivery: tokio::sync::Mutex<HashMap<OsString, reqwest::StatusCode>>,
 }
 
 /// Creates `dir` if needed, private to this user, and returns the directory it resolves
@@ -46,7 +47,7 @@ impl Outbox {
         Self {
             dir,
             settled,
-            delivery: tokio::sync::Mutex::new(HashSet::new()),
+            delivery: tokio::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -96,7 +97,10 @@ impl Outbox {
     /// accepts. An entry `owns` refuses is left pending. An entry the authority refuses
     /// (a 4xx: its word on that receipt) is left pending too, delivery goes on to the
     /// next, and from then on in this process it is tried after every entry not known to
-    /// be refused, so entries known to be refused never hold back the others. Any other
+    /// be refused, so entries known to be refused never hold back the others. A refusal is
+    /// logged against the entry's call when the entry is first refused or its refusal
+    /// status changes, not in every flush that tries it again, and the entry is logged
+    /// again when the authority takes it or it leaves the outbox. Any other
     /// failure (no answer, a timeout, a 5xx) stops delivery there: the authority is down.
     /// Delivery takes no further entry once `until` has passed; a delivery in flight is
     /// never cut short. What is left goes out on the next flush. The error is the first
@@ -123,11 +127,17 @@ impl Outbox {
         }
         // A name whose file is gone is no longer refused.
         let present: HashSet<&OsStr> = pending.iter().filter_map(|path| path.file_name()).collect();
-        known_refused.retain(|name| present.contains(name.as_os_str()));
+        known_refused.retain(|name, _| {
+            let kept = present.contains(name.as_os_str());
+            if !kept {
+                tracing::info!(call_id = %call_id(name), "A receipt the authority refused left the outbox");
+            }
+            kept
+        });
         // Stable: directory order within each group.
         pending.sort_by_key(|path| {
             path.file_name()
-                .is_some_and(|name| known_refused.contains(name))
+                .is_some_and(|name| known_refused.contains_key(name))
         });
         for path in pending.into_iter().take(1000) {
             if Instant::now() >= until {
@@ -139,14 +149,23 @@ impl Outbox {
             }
             let name = path.file_name().map(OsStr::to_owned).unwrap_or_default();
             if let Err(error) = deliver(receipt).await {
-                if !crate::authority::is_refusal(&error) {
+                let Some(status) = crate::authority::refusal(&error) else {
                     return Err(error);
+                };
+                // Once per receipt and refusal, not in every flush that tries it again.
+                if known_refused.insert(name.clone(), status) != Some(status) {
+                    tracing::warn!(
+                        call_id = %call_id(&name),
+                        %status,
+                        "The authority refused a receipt; its call needs reconciliation"
+                    );
                 }
-                known_refused.insert(name);
                 refused.get_or_insert(error);
                 continue;
             }
-            known_refused.remove(&name);
+            if known_refused.remove(&name).is_some() {
+                tracing::info!(call_id = %call_id(&name), "The authority accepted a receipt it had refused");
+            }
             match self.settled {
                 Settled::Archive => std::fs::rename(&path, path.with_extension("settled"))?,
                 Settled::Remove => std::fs::remove_file(&path)?,
@@ -155,6 +174,14 @@ impl Outbox {
         }
         refused.map_or(Ok(()), Err)
     }
+}
+
+/// The call an entry belongs to: its file is `<call id>.json`.
+fn call_id(name: &OsStr) -> std::borrow::Cow<'_, str> {
+    Path::new(name)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
 }
 
 /// The broker's outboxes for the life of the process, by the directory each resolves to.
@@ -427,11 +454,17 @@ mod tests {
                 .contains(&"r1".to_owned())
         );
         assert!(directory.path().join("outbox/r1.settled").exists());
-        assert!(!outbox.delivery.lock().await.contains(OsStr::new("r1.json")));
+        assert!(
+            !outbox
+                .delivery
+                .lock()
+                .await
+                .contains_key(OsStr::new("r1.json"))
+        );
         // A refused receipt whose file is gone is no longer known.
         std::fs::remove_file(directory.path().join("outbox/r2.json")).unwrap();
         flush_refusing(&outbox, &still, 1000).await;
-        let known = outbox.delivery.lock().await.clone();
+        let known: HashSet<OsString> = outbox.delivery.lock().await.keys().cloned().collect();
         assert_eq!(
             known,
             HashSet::from(["r3.json", "r4.json", "r5.json"].map(OsString::from))
@@ -442,7 +475,7 @@ mod tests {
     }
 
     /// Each outbox orders and budgets its own receipts: one full of refused receipts does
-    /// not delay another's delivery in the same round.
+    /// not delay another's delivery running at the same time.
     #[tokio::test(start_paused = true)]
     async fn one_outbox_s_refused_receipts_do_not_delay_another_s() {
         let directory = tempfile::tempdir().unwrap();

@@ -33,6 +33,11 @@ binding. Changing an existing password requires the current password. Passwords,
 passkeys, MFA, and recovery belong to the dedicated identity service; Studio's
 retired native-password endpoints are not used.
 
+Password sign-in, account-selected passkey sign-in, and password recovery resolve
+the account’s email address or username within the instance’s identity organization. Accounts connected through Hamster can use
+their email even when the instance assigns an internal username. Recovery sends
+a link only when exactly one account matches.
+
 Use **Settings → Security → Connect Hamster** (or another configured provider)
 to add that sign-in method to an existing account. Connection requires a recent
 local sign-in and successful authentication with the external provider. Matching
@@ -56,9 +61,13 @@ The instance form sends its current page as `returnPath` with password, passkey,
 and provider requests. Studio validates that destination as a same-origin page
 and retains it in browser-bound provider and MFA flows. Provider cancellation,
 access refusal, and expired attempts return to that page with a recoverable
-sign-in message. A retry creates a fresh provider request.
+sign-in message. A retry creates a fresh provider request. Choosing **Use another
+Hamster account** starts that request with `useAnotherAccount: true`. The upstream
+OIDC authorization uses `prompt=login` so Dashboard opens its credential form
+without reusing the current account. Other Dashboard tabs retain their session.
 
-`GET /auth/config` exposes the instance hostname and origin as `instance`, plus
+`GET /auth/config` exposes the configured `STUDIO_DISPLAY_NAME` and origin as
+`instance`, plus
 policy-derived `methods.password` and `methods.passkey` booleans. The provider
 list includes only enabled external methods. Authentication refusal returns
 HTTP 403 with `code: "access_denied"`; expired browser bindings use
@@ -66,7 +75,9 @@ HTTP 403 with `code: "access_denied"`; expired browser bindings use
 
 ## Configuration
 
-Required: `DATABASE_URL`, canonical `STUDIO_PUBLIC_ORIGIN`. Optional listener and assets: `STUDIO_BIND`, `STUDIO_WEB_DIR`, `STUDIO_INSTALLATION`.
+Required: `DATABASE_URL`, canonical `STUDIO_PUBLIC_ORIGIN`. Optional listener and assets: `STUDIO_BIND`, `STUDIO_WEB_DIR`, `STUDIO_INSTALLATION`, `STUDIO_DISPLAY_NAME`.
+Hosted tenants receive `STUDIO_DISPLAY_NAME` from their registered display name.
+Installations without a display name use “Studio”.
 
 Configure optional Google or Hamster sign-in through the dedicated identity service and Studio’s **Settings → Sign-in**. Register the provider’s exact callback with the upstream authority. Email equality does not link accounts or establish membership. Authenticated sessions remain bound to active membership and current policy.
 

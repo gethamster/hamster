@@ -24,15 +24,9 @@ struct Signals {
     question: Option<(Uuid, String, Uuid)>,
     delivery: Option<Delivery>,
     last_delivery: Option<Uuid>,
-    /// Failed work whose change is merged, with nobody retrying the work after that merge.
-    /// Read only for failed work, the one state it changes, and from stored state alone,
-    /// so the thread list, a thread's detail and its status agree without reading Git or
-    /// GitHub. In each Our Git repository the thread submitted to, its latest submission
-    /// is merged (`source::changes::our_git_change` reads the same rows). A thread with no
-    /// submission is merged when Studio merged a GitHub pull request whose head branch is
-    /// the thread's (`team_work::delivery_branch`, stated again in `SIGNALS`); Studio
-    /// records that branch when it merges (`source/changes/github.rs` `finish`). A pull
-    /// request merged on GitHub itself is recorded nowhere and stays unseen here.
+    /// Failed or stopped work whose change is merged (`team_work::CHANGE_MERGED`). Read only
+    /// for those states, the ones it changes: failed work whose member approved its change
+    /// anyway, and work a merge ended (`team_work::end_merged_in_tx`) or a member stopped.
     change_merged: bool,
     execution: Value,
     serving: bool,
@@ -48,7 +42,9 @@ struct Delivery {
     next_attempt_at: chrono::DateTime<chrono::Utc>,
 }
 
-const SIGNALS: &str = "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
+static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
  (s.claude_saved_at IS NOT NULL OR s.codex_saved_at IS NOT NULL) AS legacy_subscribed,w.org_id,\
  ARRAY(SELECT p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id ORDER BY p.file_id) AS proposals,\
  e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,\
@@ -60,22 +56,22 @@ const SIGNALS: &str = "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
  q.id AS question_id,q.question,q.respondent_id,\
  d.id AS delivery_id,d.state AS delivery_state,d.attempts,d.failure_code,d.next_attempt_at,\
  (SELECT id FROM team_deliveries WHERE thread_id=w.thread_id AND state<>'withdrawn' ORDER BY sequence DESC LIMIT 1) AS last_delivery_id,\
- CASE WHEN w.state='failed' THEN COALESCE(\
- (SELECT bool_and(l.state='merged' AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>l.updated_at)) FROM (SELECT DISTINCT ON (repository_id) state,updated_at FROM source_submissions WHERE thread_id=w.thread_id AND project_id=w.project_id ORDER BY repository_id,created_at DESC,id DESC) l),\
- EXISTS(SELECT 1 FROM source_review_operations o WHERE o.project_id=w.project_id AND o.stage='merged' AND (starts_with(o.head_ref,'system/'||left(w.thread_id::text,8)||'-') OR position(w.thread_id::text in o.head_ref)>0) AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>o.updated_at))) END AS change_merged \
+ CASE WHEN w.state IN ('failed','stopped') THEN {CHANGE_MERGED} END AS change_merged \
  FROM team_work w \
  LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id \
  LEFT JOIN team_delivery_environments e ON e.thread_id=w.thread_id \
  LEFT JOIN agent_conversations c ON c.id=w.conversation_id \
  LEFT JOIN LATERAL (SELECT id,question,respondent_id FROM team_questions WHERE thread_id=w.thread_id AND answer IS NULL AND wait_for_answer ORDER BY id LIMIT 1) q ON true \
  LEFT JOIN LATERAL (SELECT id,state,attempts,failure_code,next_attempt_at FROM team_deliveries WHERE thread_id=w.thread_id AND state NOT IN ('delivered','withdrawn') ORDER BY sequence LIMIT 1) d ON true \
- WHERE w.thread_id=ANY($1)";
+ WHERE w.thread_id=ANY($1)"
+    )
+});
 
 async fn signals(
     conn: &mut sqlx::PgConnection,
     threads: &[Uuid],
 ) -> AppResult<std::collections::HashMap<Uuid, Signals>> {
-    let rows = sqlx::query(SIGNALS)
+    let rows = sqlx::query(&SIGNALS)
         .bind(threads)
         .fetch_all(&mut *conn)
         .await?;
@@ -232,7 +228,7 @@ fn derive_activity(s: &Signals, observed_at: chrono::DateTime<chrono::Utc>) -> V
     let (kind, reason) = if ended(&s.state) {
         (
             "terminal",
-            if s.state == "failed" && s.change_merged {
+            if matches!(s.state.as_str(), "failed" | "stopped") && s.change_merged {
                 "merged"
             } else {
                 s.state.as_str()
@@ -345,15 +341,17 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
     if s.state == "completed" {
         return json!({"stage":"Execution complete","state":"Done","waitingFor":null});
     }
-    if s.state == "stopped" {
-        return json!({"stage":"Execution stopped","state":"Done","waitingFor":null});
-    }
     // A member may approve a change whose session failed (Foundry, 12 November 2026: the
     // agent pushed and validated its change, then its last turn ran out of model budget).
     // The work stays `failed`, which is true of the session; the thread reads as its merged
-    // change and asks nobody for a retry.
-    if s.state == "failed" && s.change_merged {
+    // change and asks nobody for a retry. A merge ends work that still runs as a stop does
+    // (`team_work::end_merged_in_tx`, 14 November 2026: a thread kept running its checks
+    // after its pull request merged), and that work reads as its merged change too.
+    if matches!(s.state.as_str(), "failed" | "stopped") && s.change_merged {
         return json!({"stage":"Merged","state":"Done","waitingFor":null});
+    }
+    if s.state == "stopped" {
+        return json!({"stage":"Execution stopped","state":"Done","waitingFor":null});
     }
     if !s.subscribed {
         return action(
@@ -441,14 +439,8 @@ fn environment(s: &Signals) -> Option<Value> {
         "requested" => "Waiting for the delivery environment to be provisioned.".to_owned(),
         "starting" => "Waiting for the delivery environment to start.".to_owned(),
         "lost" if parked(s).is_some() => parked(s).unwrap_or_default(),
-        "lost" => format!(
-            "The delivery environment stopped serving{}; System is recovering it.",
-            s.lost_reason
-                .as_deref()
-                .filter(|r| !r.is_empty())
-                .map(|r| format!(" ({r})"))
-                .unwrap_or_default()
-        ),
+        // The owner's reason stays in `lostReason` below, never in the sentence a person reads.
+        "lost" => "The delivery environment stopped serving; System is recovering it.".to_owned(),
         "suspended" if s.wake_requested || queued => {
             "Waking the paused delivery environment.".to_owned()
         }

@@ -196,7 +196,9 @@ try {
   await providers.getByText('Disconnect OpenRouter? You cannot undo this.', { exact: true }).waitFor();
   providersFailure = { status: 503, error: 'Provider status is unavailable.' };
   await providers.getByRole('button', { name: 'Disconnect', exact: true }).click();
-  await toastWith(page, 'Changes saved, but the latest providers could not be loaded. Refresh the page.').waitFor();
+  const providersReload = toastWith(page, 'Changes saved, but the latest providers could not be loaded. Refresh the page.');
+  await providersReload.waitFor();
+  assert.equal(await providersReload.locator('[data-description]').innerText(), 'Provider status is unavailable.', 'the reload warning carries the server sentence');
   await providers.getByText('No providers connected', { exact: true }).waitFor();
   assert.equal(await providers.getByRole('button', { name: 'Replace credentials', exact: true }).count(), 0, 'the disconnected provider is gone');
   assert.equal(await toastWith(page, 'Could not refresh provider status.').count(), 0, 'a reload failure is not reported as a failed disconnect');

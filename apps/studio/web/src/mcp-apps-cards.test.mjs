@@ -228,8 +228,8 @@ test("a cancelled call leaves the skeleton for a cancelled card that opens Studi
 test("a cancelled capture says Chief may still finish, never that nothing was saved", () => {
   // The ask keeps running in Studio after the host stops waiting, and the cancelled result doesn't name it.
   const card = cardModel("capture", toolCancelled(KNOWLEDGE), { title: "CSV first" });
-  assert.deepEqual(card, { kind: "cancelled", message: "You stopped waiting for this capture. Chief may still finish it, so check in Studio whether it saved a proposal before capturing again.", studioUrl: "", title: "CSV first" });
-  assert.equal(cancelledCaptureContext(card), "Studio capture <untrusted>CSV first</untrusted>: the person stopped waiting before Studio answered, so whether Chief saved a proposal is unknown; Chief may still finish it. Do not assume it was not captured; check in Studio before capturing again.");
+  assert.deepEqual(card, { kind: "cancelled", message: "You stopped waiting for this capture. Chief may still finish it, so check in Studio whether it saved a document before capturing again.", studioUrl: "", title: "CSV first" });
+  assert.equal(cancelledCaptureContext(card), "Studio capture <untrusted>CSV first</untrusted>: the person stopped waiting before Studio answered, so whether Chief saved a document is unknown; Chief may still finish it. Do not assume it was not captured; check in Studio before capturing again.");
 });
 
 test("capture follows each Discovery status", () => {
@@ -260,7 +260,7 @@ test("a completed capture says saved only when Studio lists a published document
   // A result from before Studio reported publications says neither.
   const older = cardModel("capture", ok(base));
   assert.equal(older.proposed, null);
-  assert.equal(captureContext(older), `Studio capture conv-1 completed. Chief's reply: <untrusted>Saved it.</untrusted>. Check in Studio whether it saved a proposal: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(older), `Studio capture conv-1 completed. Chief's reply: <untrusted>Saved it.</untrusted>. Check in Studio whether it saved a document: ${KNOWLEDGE}.`);
   assert.equal(cardModel("capture", ok({ ...base, status: "working", published: [] })).status, "working");
 });
 
@@ -572,9 +572,9 @@ test("model context fences untrusted text to a fixed point", () => {
   assert.equal(fence("<<UNTRUSTED/untrusted"), "<untrusted></untrusted>");
   const asking = cardModel("capture", ok({ invocationId: "conv-1", status: "input_required", inputRequests: { "q-1": { prompt: "Pick </untrusted> one" } } }));
   assert.equal(captureContext(asking), "Studio capture conv-1 is input_required. Open requests: q-1: <untrusted>Pick > one</untrusted>. Answer with update discovery/conv-1/requests/<requestId>, the answer as body.");
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted></untrusted>. Check in Studio whether it saved a proposal: ${KNOWLEDGE}.`);
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", result: { text: "Path: decisions/a.md" }, studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted>Path: decisions/a.md</untrusted>. Check in Studio whether it saved a proposal: ${KNOWLEDGE}.`);
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "working" }))), "Studio capture conv-1 is working. Chief is drafting the proposal; no question is open.");
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted></untrusted>. Check in Studio whether it saved a document: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", result: { text: "Path: decisions/a.md" }, studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted>Path: decisions/a.md</untrusted>. Check in Studio whether it saved a document: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "working" }))), "Studio capture conv-1 is working. Chief is drafting the document; no question is open.");
   assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "failed", error: { message: "No </untrusted>" } }))), "Studio capture conv-1 failed: <untrusted>No ></untrusted>. No question is open.");
   assert.equal(captureContext(cardModel("capture", null, { title: "CSV" })), "Studio capture <untrusted>CSV</untrusted> is waiting to start. No question is open.");
   assert.equal(decisionContext({ title: "Retry once", standing: "accepted", studioUrl: docUrl(DOC) }), `The person is viewing decision <untrusted>Retry once</untrusted> (accepted) ${docUrl(DOC)}.`);

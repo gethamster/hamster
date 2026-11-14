@@ -386,14 +386,18 @@ async fn can_run(
 /// project, asking for a wake when the sandbox sleeps and recording the use. A thread
 /// the member cannot run, a preview that does not open (see `Openable`: a stopped
 /// thread's, or a completed or failed one's no longer retained), and a thread its
-/// starter can no longer run are all not found.
+/// starter can no longer run are all not found. A thread whose environment a sending
+/// dispatch holds past the bound (`bound_waits`) is `THREAD_BUSY`, a 503 the open page
+/// waits through.
 pub(crate) async fn resolve(
     state: &AppState,
     actor: Uuid,
     thread: Uuid,
     port: u16,
 ) -> AppResult<Value> {
-    locate(state, actor, thread, port, true).await
+    locate(state, actor, thread, port, true)
+        .await
+        .map_err(super::busy)
 }
 
 /// `resolve`, recording a use only when the member `opened` the preview: pointing at
@@ -420,6 +424,7 @@ pub(super) async fn locate(
             AppError::Forbidden => AppError::NotFound,
             other => other,
         })?;
+    super::bound_waits(&mut tx).await?;
     let env: Option<(String, i64, Option<String>)> = sqlx::query_as(
         "SELECT phase,generation,sandbox_name FROM team_delivery_environments WHERE thread_id=$1 FOR UPDATE",
     )
@@ -471,6 +476,8 @@ async fn wake(
     user: CurrentUser,
     Path((thread, port)): Path<(Uuid, u16)>,
 ) -> AppResult<Json<Value>> {
-    let resolved = locate(&state, user.user_id, thread, port, false).await?;
+    let resolved = locate(&state, user.user_id, thread, port, false)
+        .await
+        .map_err(super::busy)?;
     Ok(Json(json!({"ready": resolved["ready"]})))
 }

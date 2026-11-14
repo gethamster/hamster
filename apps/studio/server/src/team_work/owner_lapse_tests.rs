@@ -1,6 +1,6 @@
-//! PostgreSQL contract probe: running work whose owner's access lapses is blocked with its
-//! reason and a continuation a member retries once access returns, as dispatch blocks a
-//! delivery that lost its authority. A connection that ended for good names no retry.
+//! PostgreSQL contract probe: running work whose owner's access lapses is blocked with the
+//! generic authority line and a continuation a member retries once access returns, as dispatch
+//! blocks a delivery that lost its authority. A connection that ended for good says so, no retry.
 use super::*;
 use sqlx::PgPool;
 
@@ -390,6 +390,53 @@ async fn postgres_a_connection_that_ended_names_no_retry() -> anyhow::Result<()>
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_an_owner_who_loses_only_execute_blocks_with_a_retry() -> anyhow::Result<()> {
+    probe("team_owner_execute_lost", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        // Another running thread, read after this one, whose owner left its organization.
+        let behind = Fixture::new(&pool).await?;
+        sqlx::query(
+            "UPDATE team_work SET updated_at=now()-interval '30 seconds' WHERE thread_id=$1",
+        )
+        .bind(behind.thread)
+        .execute(&pool)
+        .await?;
+        behind.member(false).await?;
+        // The owner keeps read through Editor and loses only execute.
+        drop_roles(&f, &["Executor"]).await?;
+        assert!(reconcile_one(&f.state).await?);
+        // Blocked as dispatch blocks a delivery whose authority lapsed, with a retry.
+        let (work, progress, _) = f.work().await?;
+        assert_eq!(
+            (work.as_str(), progress.as_str()),
+            ("blocked", AUTHORITY_BLOCKED)
+        );
+        let continuations = f.continuations().await?;
+        assert_eq!(
+            continuations
+                .iter()
+                .map(|(_, state, failure, text)| (
+                    state.as_str(),
+                    failure.as_deref(),
+                    text.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [("blocked", Some("authority_or_session"), LAPSE_CONTINUATION)]
+        );
+        // The next pass reads the thread behind it.
+        assert!(reconcile_one(&f.state).await?);
+        let (work, progress, _) = behind.work().await?;
+        assert_eq!(
+            (work.as_str(), progress.as_str()),
+            ("blocked", AUTHORITY_BLOCKED)
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
 async fn postgres_a_member_retrying_for_an_inactive_owner_reads_why() -> anyhow::Result<()> {
     probe("team_owner_inactive_retry", |pool| async move {
         let f = Fixture::new(&pool).await?;
@@ -443,6 +490,118 @@ async fn postgres_a_member_retrying_for_an_inactive_owner_reads_why() -> anyhow:
         f.call(&member, "team.retry", retry).await?;
         assert_eq!(f.continuations().await?[0].1, "queued");
         assert_eq!(retries().fetch_one(&pool).await?, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_delivered_delivery_reads_it_cannot_be_retried_for_an_inactive_owner()
+-> anyhow::Result<()> {
+    probe("team_owner_inactive_delivered", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let member = member_grant(&f).await?;
+        let delivered: Uuid = sqlx::query_scalar(
+            "SELECT id FROM team_deliveries WHERE thread_id=$1 AND state='delivered'",
+        )
+        .bind(f.thread)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query("UPDATE users SET active=false WHERE id=$1")
+            .bind(f.owner)
+            .execute(&pool)
+            .await?;
+        reconcile_one(&f.state).await?;
+        // Work that cannot be retried says so first, whatever the owner's state.
+        let refused = f
+            .call(
+                &member,
+                "team.retry",
+                json!({"threadId":f.thread,"deliveryId":delivered,"operationId":"member-retry"}),
+            )
+            .await;
+        match refused {
+            Err(error @ AppError::Conflict(_)) => assert_eq!(
+                error.to_string(),
+                "You can retry only a blocked delivery, a delivery that ran out of attempts, or the latest delivery of failed work."
+            ),
+            other => panic!("{other:?}"),
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_commenter_answering_for_a_lapsed_owner_reads_the_generic_line()
+-> anyhow::Result<()> {
+    probe("team_owner_commenter_answer", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let project: Uuid =
+            sqlx::query_scalar("SELECT project_id FROM team_work WHERE thread_id=$1")
+                .bind(f.thread)
+                .fetch_one(&pool)
+                .await?;
+        // A member who may read and comment, and not execute, with their own client.
+        let commenter = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Commenter')")
+            .bind(commenter)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+            .bind(f.org)
+            .bind(commenter)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$2,'user',$3,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name='Commenter'")
+            .bind(Uuid::new_v4()).bind(f.org).bind(commenter).execute(&pool).await?;
+        let connection = Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Commenter',$5,now()+interval '1 hour')")
+            .bind(connection).bind(commenter).bind(f.org).bind(project).bind(Uuid::new_v4().to_string()).execute(&pool).await?;
+        let respondent = agent_access::home_grant(&f.state, connection).await?;
+        let asked = Uuid::new_v4();
+        sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-commenter','Which format?',$3)")
+            .bind(asked).bind(f.thread).bind(commenter).execute(&pool).await?;
+        // The admin, who may execute the thread, is asked too.
+        let member = member_grant(&f).await?;
+        let admin_asked = f.question().await?;
+        let answer = |question: Uuid, key: &str| {
+            json!({"threadId":f.thread,"questionId":question,"operationId":key,"answer":"CSV"})
+        };
+
+        let refusal = |answered: AppResult<Value>| match answered {
+            Err(error @ AppError::Conflict(_)) => error.to_string(),
+            other => panic!("{other:?}"),
+        };
+        // An inactive account, then lost access: the commenter reads only that the thread
+        // cannot continue, never the starter's state; the admin keeps the detailed reason.
+        sqlx::query("UPDATE users SET active=false WHERE id=$1")
+            .bind(f.owner)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            refusal(f.call(&respondent, "team.answer", answer(asked, "c-1")).await),
+            AUTHORITY_BLOCKED
+        );
+        assert_eq!(
+            refusal(f.call(&member, "team.answer", answer(admin_asked, "a-1")).await),
+            OWNER_INACTIVE
+        );
+        sqlx::query("UPDATE users SET active=true WHERE id=$1")
+            .bind(f.owner)
+            .execute(&pool)
+            .await?;
+        drop_roles(&f, &["Executor"]).await?;
+        assert_eq!(
+            refusal(f.call(&respondent, "team.answer", answer(asked, "c-2")).await),
+            AUTHORITY_BLOCKED
+        );
+        assert_eq!(
+            refusal(f.call(&member, "team.answer", answer(admin_asked, "a-2")).await),
+            OWNER_ACCESS_LAPSED
+        );
         Ok(())
     })
     .await
@@ -507,35 +666,73 @@ async fn drop_roles(f: &Fixture, roles: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A stand-in identity provider for tenant role sync, as the role-sync admission test
-/// serves one: the admin's grant reads as an administrator's, and the owner's grant read
-/// is refused, as a rejected service credential is.
-async fn refusing_provider(
-    f: &Fixture,
-) -> anyhow::Result<(
+/// How the stand-in identity provider answers the grant read of `OWNER_SUBJECT`.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum OwnerRole {
+    /// Refused, as a rejected service credential is.
+    Refused,
+    /// A tenant member.
+    Member,
+    /// No grant: removed from the tenant.
+    Absent,
+}
+
+/// The subject whose grant read answers as `OwnerRole`; any other reads as an administrator.
+pub(super) const OWNER_SUBJECT: &str = "owner-subject";
+
+/// What keeps a stand-in identity provider serving: its environment, which restores the
+/// settings on drop, its service token file and its server task.
+pub(super) type RoleProvider = (
     crate::integrations::conversations::fake_harness::Environment,
     tempfile::NamedTempFile,
     tokio::task::JoinHandle<std::io::Result<()>>,
-)> {
+);
+
+/// A stand-in identity provider for tenant role sync, as the role-sync admission test
+/// serves one: the admin's grant reads as an administrator's and the owner's as `owner`.
+/// Role sync is on for the fixture's organization.
+async fn role_provider(f: &Fixture, owner: OwnerRole) -> anyhow::Result<RoleProvider> {
+    serve_roles(
+        &f.pool,
+        f.org,
+        &[(f.admin, "admin-subject"), (f.owner, OWNER_SUBJECT)],
+        owner,
+    )
+    .await
+}
+
+/// Serves tenant roles for `people` (user, subject) at a stand-in identity provider, with
+/// role sync on and `org` as the bootstrap organization.
+pub(super) async fn serve_roles(
+    pool: &PgPool,
+    org: Uuid,
+    people: &[(Uuid, &str)],
+    owner: OwnerRole,
+) -> anyhow::Result<RoleProvider> {
     use axum::{Json, http::StatusCode, routing::post};
     let provider = axum::Router::new().route(
         "/management/v1/users/grants/_search",
-        post(|Json(body): Json<Value>| async move {
+        post(move |Json(body): Json<Value>| async move {
             let subject = body["queries"][0]["userIdQuery"]["userId"]
                 .as_str()
                 .unwrap_or_default()
                 .to_owned();
-            if subject == "owner-subject" {
-                return (
-                    StatusCode::UNAUTHORIZED,
-                    Json(json!({"message":"rejected"})),
-                );
-            }
+            let role = match (subject == OWNER_SUBJECT, owner) {
+                (true, OwnerRole::Refused) => {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({"message":"rejected"})),
+                    );
+                }
+                (true, OwnerRole::Absent) => return (StatusCode::OK, Json(json!({"result":[]}))),
+                (true, OwnerRole::Member) => "tenant_member",
+                (false, _) => "tenant_admin",
+            };
             (
                 StatusCode::OK,
                 Json(
                     json!({"result":[{"userId":subject,"projectId":"fixture-project",
-                    "state":"USER_GRANT_STATE_ACTIVE","roleKeys":["tenant_admin"]}]}),
+                    "state":"USER_GRANT_STATE_ACTIVE","roleKeys":[role]}]}),
                 ),
             )
         }),
@@ -545,15 +742,15 @@ async fn refusing_provider(
     let served = tokio::spawn(async move { axum::serve(listener, provider).await });
     let mut token = tempfile::NamedTempFile::new()?;
     std::io::Write::write_all(&mut token, b"disposable-provider-fixture-service-token")?;
-    for (user, subject) in [(f.admin, "admin-subject"), (f.owner, "owner-subject")] {
+    for (user, subject) in people {
         sqlx::query(
             "INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,$3,$4)",
         )
         .bind(Uuid::new_v4())
-        .bind(user)
+        .bind(*user)
         .bind(&origin)
-        .bind(subject)
-        .execute(&f.pool)
+        .bind(*subject)
+        .execute(pool)
         .await?;
     }
     let environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
@@ -570,7 +767,7 @@ async fn refusing_provider(
     // SAFETY: database tests run one per process; `environment` restores these on drop.
     unsafe {
         std::env::set_var("STUDIO_IDENTITY_ROLE_SYNC", "true");
-        std::env::set_var("STUDIO_BOOTSTRAP_ORGANIZATION_ID", f.org.to_string());
+        std::env::set_var("STUDIO_BOOTSTRAP_ORGANIZATION_ID", org.to_string());
         std::env::set_var("STUDIO_OIDC_ISSUER", &origin);
         std::env::set_var("STUDIO_ZITADEL_API_URL", &origin);
         std::env::set_var("STUDIO_ZITADEL_SERVICE_TOKEN_FILE", token.path());
@@ -628,7 +825,9 @@ async fn owner_state_case(state_of: OwnerState) -> anyhow::Result<()> {
                     .execute(&pool)
                     .await?;
             }
-            OwnerState::RecheckRefused => _provider = Some(refusing_provider(&f).await?),
+            OwnerState::RecheckRefused => {
+                _provider = Some(role_provider(&f, OwnerRole::Refused).await?)
+            }
         }
         let (status, sentence) = match state_of {
             OwnerState::Inactive => (axum::http::StatusCode::CONFLICT, OWNER_INACTIVE),
@@ -643,11 +842,14 @@ async fn owner_state_case(state_of: OwnerState) -> anyhow::Result<()> {
                 (axum::http::StatusCode::SERVICE_UNAVAILABLE, OWNER_UNCONFIRMED)
             }
         };
-        let delivery: Uuid =
-            sqlx::query_scalar("SELECT id FROM team_deliveries WHERE thread_id=$1")
-                .bind(f.thread)
-                .fetch_one(&pool)
-                .await?;
+        // A delivery that ran out of attempts: a retry would take it, so the owner check is
+        // what refuses it.
+        let delivery: Uuid = sqlx::query_scalar(
+            "UPDATE team_deliveries SET state='exhausted' WHERE thread_id=$1 RETURNING id",
+        )
+        .bind(f.thread)
+        .fetch_one(&pool)
+        .await?;
         // The composer first: a pending question would send its message to Chief.
         let mut answers = vec![(
             "composer",
@@ -915,7 +1117,7 @@ async fn postgres_blocked_work_with_an_owner_who_left_names_the_owner() -> anyho
 /// same line as its "Last progress". Migration 0146 keeps the text only when it is exactly
 /// one of Studio's sentences; otherwise every server read shows the fixed line: the thread's
 /// status, its attention, the `thread.updated` payload and summary, `team.get` and the web
-/// projection (the refusals check's `postgres_refusals_check_hostile_failure_text_on_every_surface`).
+/// projection.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
 async fn postgres_old_failure_text_reads_the_fixed_line_on_every_surface() -> anyhow::Result<()> {
@@ -1021,4 +1223,388 @@ async fn postgres_old_failure_text_reads_the_fixed_line_on_every_surface() -> an
         Ok(())
     })
     .await
+}
+
+/// Who acts on the owner's thread, and how, while tenant role sync is on and the owner's
+/// role was not read in this process for 60 seconds.
+#[derive(Clone, Copy, Debug)]
+enum Actor {
+    /// (a) The owner's own message from Studio's thread composer.
+    OwnerComposer,
+    /// (b) The owner's own client (their bot) sending `team.message`.
+    OwnerClient,
+    /// (c) Another member's message from Studio's thread composer.
+    MemberComposer,
+    /// (c) Another member's client sending `team.message`.
+    MemberClient,
+    /// (d) Another member's client retrying failed work.
+    MemberRetry,
+    /// (d) The owner's own client retrying failed work.
+    OwnerRetry,
+    /// (e) Another member's client answering the thread's question, which queues work.
+    MemberAnswer,
+}
+
+/// How one actor's request ended within `REQUEST_BOUND`, the database sessions that were
+/// waiting or holding a transaction open 3 seconds into it, and what the thread kept:
+/// deliveries and retries the request queued, whether it answered the question, the
+/// owner's `tenant_identity` grants, and whether a role revocation was audited.
+struct Outcome {
+    actor: Actor,
+    hung: bool,
+    answer: String,
+    result: Option<AppResult<Value>>,
+    sessions: Vec<String>,
+    kept: (i64, i64, bool, i64, bool),
+}
+
+/// Every shape a person or client acts on the owner's thread in.
+const ACTORS: [Actor; 7] = [
+    Actor::OwnerComposer,
+    Actor::OwnerClient,
+    Actor::MemberComposer,
+    Actor::MemberClient,
+    Actor::MemberRetry,
+    Actor::OwnerRetry,
+    Actor::MemberAnswer,
+];
+
+/// Longer than any lock bound a request sets (5 seconds) and the identity read.
+const REQUEST_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Sessions in this database that wait for a lock or hold a transaction open.
+pub(super) const BLOCKED_SESSIONS: &str = "SELECT pid,COALESCE(state,''),COALESCE(wait_event_type,''),COALESCE(wait_event,''),left(regexp_replace(query,'\\s+',' ','g'),120),pg_blocking_pids(pid) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND (state='idle in transaction' OR wait_event_type='Lock') ORDER BY pid";
+
+async fn role_sync_case(pool: PgPool, actor: Actor, role: OwnerRole) -> anyhow::Result<Outcome> {
+    let f = Fixture::new(&pool).await?;
+    let member = member_grant(&f).await?;
+    let owner = agent_access::active_grant(&f.state, f.grant, member.project_id).await?;
+    let delivery: Uuid = sqlx::query_scalar("SELECT id FROM team_deliveries WHERE thread_id=$1")
+        .bind(f.thread)
+        .fetch_one(&pool)
+        .await?;
+    if matches!(actor, Actor::MemberRetry | Actor::OwnerRetry) {
+        sqlx::query("UPDATE team_work SET state='failed' WHERE thread_id=$1")
+            .bind(f.thread)
+            .execute(&pool)
+            .await?;
+    }
+    let question = f.question().await?;
+    if !matches!(actor, Actor::MemberAnswer) {
+        // An open question would send a composer message to Chief instead.
+        sqlx::query("UPDATE team_questions SET answer='Earlier',answered_by=$2,answer_operation='earlier',answered_at=now() WHERE id=$1")
+            .bind(question).bind(f.admin).execute(&pool).await?;
+    }
+    // From here every recheck reads the identity provider: no owner was read in this process.
+    if matches!(role, OwnerRole::Absent) {
+        // The owner's access comes only from the tenant identity: their invitation grants
+        // are the member roles a tenant sync gives, now marked as the sync's own.
+        sqlx::query("UPDATE authz_grants SET source='tenant_identity' WHERE org_id=$1 AND subject_type='user' AND subject_id=$2 AND source='invitation'")
+            .bind(f.org).bind(f.owner).execute(&pool).await?;
+    }
+    let _provider = role_provider(&f, role).await?;
+    let (state, thread) = (f.state.clone(), f.thread);
+    let (org, owner_id, admin) = (f.org, f.owner, f.admin);
+    let mut request = tokio::spawn(async move {
+        let message = json!({"threadId":thread,"message":"Also cover the empty cart.","operationId":"role-sync-message"});
+        match actor {
+            Actor::OwnerComposer | Actor::MemberComposer => {
+                let sender = if matches!(actor, Actor::OwnerComposer) {
+                    owner_id
+                } else {
+                    admin
+                };
+                takes_composer_message(
+                    &state,
+                    sender,
+                    org,
+                    thread,
+                    "Also cover the empty cart.",
+                    false,
+                    "role-sync-composer",
+                )
+                .await
+                .map(Value::Bool)
+            }
+            Actor::OwnerClient => external(&state, &owner, "team.message", &message).await,
+            Actor::MemberClient => external(&state, &member, "team.message", &message).await,
+            Actor::MemberRetry | Actor::OwnerRetry => {
+                let caller = if matches!(actor, Actor::OwnerRetry) {
+                    &owner
+                } else {
+                    &member
+                };
+                let retry = json!({"threadId":thread,"deliveryId":delivery,"operationId":"role-sync-retry"});
+                external(&state, caller, "team.retry", &retry).await
+            }
+            Actor::MemberAnswer => {
+                let answer = json!({"threadId":thread,"questionId":question,"operationId":"role-sync-answer","answer":"CSV"});
+                external(&state, &member, "team.answer", &answer).await
+            }
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let sessions: Vec<(i32, String, String, String, String, Vec<i32>)> =
+        sqlx::query_as(BLOCKED_SESSIONS).fetch_all(&pool).await?;
+    let sessions = sessions
+        .into_iter()
+        .map(|(pid, state, kind, event, query, blockers)| {
+            format!("pid {pid} {state} wait={kind}/{event} blocked_by={blockers:?} query={query}")
+        })
+        .collect();
+    let ended = tokio::time::timeout(
+        REQUEST_BOUND - std::time::Duration::from_secs(3),
+        &mut request,
+    )
+    .await;
+    let (hung, answer, result) = match ended {
+        Ok(Ok(result)) => (false, format!("{result:?}"), Some(result)),
+        Ok(Err(panic)) => (false, format!("panicked: {panic}"), None),
+        Err(_) => {
+            // Release the request's transaction and the recheck that waits on it, so the
+            // schema can be dropped and the next case starts clean.
+            sqlx::query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND (state='idle in transaction' OR wait_event_type='Lock')")
+                .execute(&pool)
+                .await?;
+            request.abort();
+            (true, format!("no answer within {REQUEST_BOUND:?}"), None)
+        }
+    };
+    let kept: (i64, i64, bool, i64, bool) = sqlx::query_as("SELECT (SELECT count(*) FROM team_deliveries WHERE thread_id=$1 AND operation_id LIKE 'role-sync-%'),(SELECT count(*) FROM team_delivery_retries WHERE thread_id=$1 AND operation_id='role-sync-retry'),EXISTS(SELECT 1 FROM team_questions WHERE id=$2 AND answer_operation='role-sync-answer'),(SELECT count(*) FROM authz_grants WHERE org_id=$3 AND subject_type='user' AND subject_id=$4 AND source='tenant_identity'),EXISTS(SELECT 1 FROM audit_events WHERE org_id=$3 AND action='identity.role.revoked')")
+        .bind(thread).bind(question).bind(org).bind(owner_id).fetch_one(&pool).await?;
+    Ok(Outcome {
+        actor,
+        hung,
+        answer,
+        result,
+        sessions,
+        kept,
+    })
+}
+
+/// With tenant role sync on, an owner check inside a request that already holds its
+/// organization's authorization row must not wait for that row on another connection
+/// (`tenant_roles::recheck_with` takes it `FOR UPDATE`): nothing would end the wait. Each
+/// actor runs on its own schema with an owner whose role this process never read.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schemas"]
+async fn postgres_an_owner_role_recheck_never_waits_on_its_own_request() -> anyhow::Result<()> {
+    let mut outcomes = Vec::new();
+    for actor in ACTORS {
+        let schema = studio_db::test_util::TestSchema::create("team_role_sync", 8).await?;
+        let outcome = role_sync_case(schema.pool(), actor, OwnerRole::Member).await;
+        schema.drop().await?;
+        outcomes.push(outcome?);
+    }
+    for outcome in &outcomes {
+        eprintln!(
+            "ROLE-SYNC {:?}: {} answer={}",
+            outcome.actor,
+            if outcome.hung {
+                "HANGS"
+            } else {
+                "does not hang"
+            },
+            outcome.answer
+        );
+        for session in &outcome.sessions {
+            eprintln!("ROLE-SYNC {:?}   {session}", outcome.actor);
+        }
+    }
+    let hung: Vec<_> = outcomes
+        .iter()
+        .filter(|outcome| outcome.hung)
+        .map(|outcome| format!("{:?}", outcome.actor))
+        .collect();
+    anyhow::ensure!(
+        hung.is_empty(),
+        "requests that waited on their own organization row: {}",
+        hung.join(", ")
+    );
+    Ok(())
+}
+
+/// With tenant role sync on, an owner the identity provider no longer grants is refused in
+/// every shape, and the revocation commits during the request, before its transaction: the
+/// owner's access comes only from `tenant_identity` grants, which the pre-check removes.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schemas"]
+async fn postgres_a_removed_owner_is_refused_in_every_shape() -> anyhow::Result<()> {
+    let mut failures = Vec::new();
+    for actor in ACTORS {
+        let schema = studio_db::test_util::TestSchema::create("team_role_removed", 8).await?;
+        let outcome = role_sync_case(schema.pool(), actor, OwnerRole::Absent).await;
+        schema.drop().await?;
+        let outcome = outcome?;
+        eprintln!(
+            "ROLE-REMOVED {actor:?}: hung={} answer={} kept={:?}",
+            outcome.hung, outcome.answer, outcome.kept
+        );
+        let member = matches!(
+            actor,
+            Actor::MemberComposer | Actor::MemberClient | Actor::MemberRetry | Actor::MemberAnswer
+        );
+        let refused = match &outcome.result {
+            Some(Err(AppError::Conflict(reason))) => !member || reason == OWNER_ACCESS_LAPSED,
+            Some(Err(_)) => !member,
+            _ => false,
+        };
+        // Nothing queued, retried or answered; the owner's tenant grants are gone and the
+        // revocation's audit row stands although the request was refused.
+        if outcome.hung || !refused || outcome.kept != (0, 0, false, 0, true) {
+            failures.push(format!("{actor:?}"));
+        }
+    }
+    anyhow::ensure!(
+        failures.is_empty(),
+        "a removed owner was not refused cleanly: {}",
+        failures.join(", ")
+    );
+    Ok(())
+}
+
+/// The owner pre-check waits like any other request behind a role sync that holds the
+/// bootstrap organization row (sign-in's, `auth/identity.rs`), and then goes on: no deadlock
+/// and no busy refusal, because the request holds nothing while it waits.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_owner_recheck_waits_out_a_concurrent_role_sync() -> anyhow::Result<()> {
+    probe("team_role_sync_wait", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let member = member_grant(&f).await?;
+        let _provider = role_provider(&f, OwnerRole::Member).await?;
+        let mut sync = pool.begin().await?;
+        sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
+            .bind(f.org)
+            .execute(&mut *sync)
+            .await?;
+        let mut request = tokio::spawn({
+            let state = f.state.clone();
+            let message = json!({"threadId":f.thread,"message":"Also cover the empty cart.","operationId":"role-sync-wait"});
+            async move { external(&state, &member, "team.message", &message).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert!(!request.is_finished(), "the request waits for the role sync");
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        sync.commit().await?;
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(7), &mut request).await;
+        assert!(
+            matches!(answer, Ok(Ok(Ok(_)))),
+            "the request goes on once the sync commits: {answer:?}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// Running work parked on a session token limit whose session has ended (the agent restarted
+/// as another build) is neither blocked nor left to read `ready`: System's approval ends that
+/// session, keeping its transcript, and queues one continuation, which the next dispatch sends
+/// to a new session seeded with the transcript. Both parked histories: a bare turn, and one
+/// that also completed its turn and waits (`turn.completed`, `session.waiting`).
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_an_approval_for_an_ended_session_continues_the_work() -> anyhow::Result<()> {
+    use crate::integrations::conversations::{
+        fake_harness::{Environment, Harness},
+        transcripts,
+    };
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let _environment = Environment::capture();
+    let harness = Harness::default();
+    let (runtime, server) = harness.serve().await?;
+    let result = probe("team_limit_ended_session", |pool| async move {
+        for (case, waiting) in [(0, false), (1, true)] {
+            let f = Fixture::new(&pool).await?;
+            // SAFETY: database tests run one per process; `_environment` restores these on drop.
+            unsafe {
+                std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({f.org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"rev"}}).to_string());
+                std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
+                std::env::set_var("STUDIO_HARNESS_URL", &runtime);
+                std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+            }
+            let conversation: Uuid =
+                sqlx::query_scalar("SELECT conversation_id FROM team_work WHERE thread_id=$1")
+                    .bind(f.thread)
+                    .fetch_one(&pool)
+                    .await?;
+            let parked = format!("parked-{case}");
+            sqlx::query("UPDATE agent_conversations SET runtime_url=$2,execution_tenant='tenant',execution_project='profile',application_revision='rev',harness_session_id=$3 WHERE id=$1")
+                .bind(conversation).bind(&runtime).bind(&parked).execute(&pool).await?;
+            transcripts::bind(&pool, conversation, &parked, None).await?;
+            let id = format!("{parked}:limit:input:100");
+            let limit = json!({"requestId":id,"kind":"session-limit","prompt":"Continue?","action":{"kind":"tool-call","toolName":"session_limit_continuation","callId":id,"input":{"kind":"input","limit":99,"usedTokens":100}},"display":"confirmation","allowFreeform":false,"options":[{"description":"Grant a fresh token budget","id":"continue","label":"Approve","style":"primary"},{"description":"Stop now","id":"stop","label":"Stop","style":"danger"}]});
+            let mut events = vec![
+                json!({"type":"message.received","meta":{"id":format!("{parked}-message")},"data":{"message":"Use the shared Button.","turnId":0}}),
+                json!({"type":"turn.started","meta":{"id":format!("{parked}-turn")},"data":{"sequence":1,"turnId":"parked-turn"}}),
+                json!({"type":"input.requested","meta":{"id":format!("{parked}-limit")},"data":{"requests":[limit]}}),
+            ];
+            if waiting {
+                events.push(json!({"type":"turn.completed","meta":{"id":format!("{parked}-completed")},"data":{"sequence":1,"turnId":"parked-turn"}}));
+                events.push(json!({"type":"session.waiting","meta":{"id":format!("{parked}-waiting")},"data":{}}));
+            }
+            let copied_events = i64::try_from(events.len())?;
+            harness.sessions.lock().unwrap().insert(parked.clone(), events);
+            // The agent restarted as another build: the session refuses the approval.
+            harness.end_sessions();
+            assert!(reconcile_one(&f.state).await?, "case {case}");
+            let (work, progress, _) = f.work().await?;
+            assert_eq!(
+                (work.as_str(), progress.as_str()),
+                ("queued", RUNNING),
+                "case {case}"
+            );
+            let ended: (String, Option<String>) = sqlx::query_as("SELECT state,ended_reason FROM conversation_sessions WHERE conversation_id=$1 AND harness_session_id=$2")
+                .bind(conversation).bind(&parked).fetch_one(&pool).await?;
+            assert_eq!(
+                (ended.0.as_str(), ended.1.as_deref()),
+                ("ended", Some(transcripts::SESSION_ENDED)),
+                "case {case}"
+            );
+            let copied: i64 = sqlx::query_scalar("SELECT count(*) FROM conversation_events WHERE conversation_id=$1")
+                .bind(conversation).fetch_one(&pool).await?;
+            assert_eq!(copied, copied_events, "case {case}: the transcript is kept");
+            let queued = f.continuations().await?;
+            let [(_, state, failure, text)] = queued.as_slice() else {
+                panic!("case {case}: one continuation: {queued:?}");
+            };
+            assert_eq!(
+                (state.as_str(), failure.as_deref(), text.as_str()),
+                ("queued", None, SESSION_ENDED_CONTINUATION),
+                "case {case}"
+            );
+            // Another pass queues no second one and asks for no approval.
+            // (The pass may read another case's thread; only this thread's outcome matters.)
+            let _another_pass = reconcile_one(&f.state).await;
+            assert_eq!(f.continuations().await?, queued, "case {case}");
+
+            // The next dispatch sends the continuation to a new session seeded with the
+            // transcript; the work runs again, and the approval is never asked for again.
+            let created = harness.created.lock().unwrap().len();
+            assert!(dispatch_one(&f.state).await?, "case {case}");
+            assert_eq!(harness.created.lock().unwrap().len(), created + 1, "case {case}");
+            let sent = harness.messages.lock().unwrap().last().cloned().unwrap();
+            assert_eq!(sent["message"], SESSION_ENDED_CONTINUATION, "case {case}");
+            let sent = sent.to_string();
+            assert!(
+                sent.contains("This conversation continues after its earlier agent session ended")
+                    && sent.contains("User: Use the shared Button."),
+                "case {case}: {sent}"
+            );
+            assert!(
+                !harness
+                    .messages
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|message| message.get("inputResponses").is_some()),
+                "case {case}: no approval reached any session"
+            );
+            assert_eq!(f.work().await?.0, "running", "case {case}");
+        }
+        Ok(())
+    })
+    .await;
+    server.abort();
+    result
 }

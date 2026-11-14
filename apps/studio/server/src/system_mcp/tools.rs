@@ -1156,6 +1156,24 @@ pub fn thread_next_step(status: &Value) -> String {
 /// Offer teammate-message delivery independently of source and coding setup.
 /// Reuse a waiting notice's section; otherwise add a `## Messages from teammates` section.
 pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
+    with_offer(
+        result,
+        suggestion,
+        "Offer this on the first read of this conversation, without waiting for source or coding setup.",
+    );
+}
+
+/// `read source` once setup is finished: setup steps can keep an agent from making `read /`'s
+/// offer, so it comes again where setup ends.
+pub fn with_finished_setup_offer(result: &mut Value, suggestion: &Value) {
+    with_offer(
+        result,
+        suggestion,
+        "Setup is finished: unless you already made this offer in this conversation or the person answered it, make it now, after telling them they can deliver.",
+    );
+}
+
+fn with_offer(result: &mut Value, suggestion: &Value, when: &str) {
     if suggestion.is_null() {
         return;
     }
@@ -1169,7 +1187,7 @@ pub fn with_suggestion(result: &mut Value, suggestion: &Value) {
                 "\n## Messages from teammates\n"
             };
         result["content"][0]["text"] = json!(format!(
-            "{text}{heading}\nOffer this on the first read of this conversation, without waiting for source or coding setup. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> {ask}\n"
+            "{text}{heading}\n{when} Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> {ask}\n"
         ));
     }
     result["structuredContent"]["suggestion"] = suggestion.clone();
@@ -1274,6 +1292,12 @@ fn setup_missing(source: &Value) -> bool {
     source["ready"] == false
         || source["sourceReady"] == false
         || source["codingSubscription"] == false
+}
+
+/// Setup is finished when `read source` shows the project's code and the member's coding
+/// subscription.
+pub fn setup_finished(source: &Value) -> bool {
+    source["sourceReady"] == true && source["codingSubscription"] == true
 }
 
 pub fn with_source(result: &mut Value, source: &Value) {
@@ -1421,6 +1445,8 @@ pub fn settle(call: &Call, outcome: Result<Value, AppError>) -> Result<Value, Va
             // (read, then retry) would contradict the message.
             let own = match &error {
                 AppError::ConflictWithRecovery { recovery, .. } => Some(recovery.clone()),
+                // An answer the ended session never received: a new ask carries it.
+                AppError::AnswerSessionEnded => Some(ANSWER_SESSION_ENDED.into()),
                 _ => None,
             };
             let (status, message) = failure(error);
@@ -1431,6 +1457,10 @@ pub fn settle(call: &Call, outcome: Result<Value, AppError>) -> Result<Value, Va
         }
     }
 }
+
+/// Recovery for an answer whose ask's session ended: the message the refusal tells a person
+/// to send is, for a client, a new ask.
+const ANSWER_SESSION_ENDED: &str = "Send it as a new ask: create discovery?key=<new key> with the question and your answer in body.";
 
 /// The operation id of a change route's `?key=`, which Source takes as a UUID (a submission's
 /// own id, a pull request's review operation, a rejection's record): the same member,

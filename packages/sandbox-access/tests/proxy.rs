@@ -1498,7 +1498,16 @@ async fn upstream(
                             .resource_version += 1;
                     }
                     if short(&provider.credential_expiration_times) {
-                        return grpc(Vec::new(), 9);
+                        // The gateway's message (provider_credentials.rs:303-305).
+                        return Response::builder()
+                            .header("content-type", "application/grpc")
+                            .header("grpc-status", "9")
+                            .header(
+                                "grpc-message",
+                                "credential cannot meet the requested remaining lifetime",
+                            )
+                            .body(Body::from(frame(Vec::new())))
+                            .expect("grpc response");
                     }
                 }
                 grpc(

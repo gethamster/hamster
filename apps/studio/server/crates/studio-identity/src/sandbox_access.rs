@@ -27,7 +27,8 @@ fn service_identity(path: &std::path::Path) -> Result<system_identity::ServiceCl
     if let Some((_, client)) = clients.iter().find(|(known, _)| known == path) {
         return Ok(client.clone());
     }
-    let client = system_identity::ServiceClient::load(path).map_err(|_| Error::NotConfigured)?;
+    let client =
+        crate::agent_access::load_service_identity(path).map_err(|_| Error::NotConfigured)?;
     clients.push((path.to_owned(), client.clone()));
     Ok(client)
 }

@@ -16,7 +16,8 @@
   },
   "source_paths": [
     ".cargo",
-    ".dagger",
+    ".dagger/pyproject.toml",
+    ".dagger/src",
     "LICENSE",
     "apps/agent/extensions/model-federation",
     "apps/agent/extensions/service-lifecycle",

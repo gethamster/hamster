@@ -162,7 +162,9 @@ pub(crate) fn result<T>(
             | AppError::LoginExpired,
         ) => ("rejected", "conflict"),
         Err(AppError::TooMany(_)) => ("rejected", "rate_limited"),
-        Err(AppError::NotFound | AppError::AgentSessionEnded) => ("rejected", "not_found"),
+        Err(AppError::NotFound | AppError::AgentSessionEnded | AppError::AnswerSessionEnded) => {
+            ("rejected", "not_found")
+        }
         Err(AppError::Database(_)) => ("platform_error", "database"),
         Err(
             AppError::Unavailable(_) | AppError::AgentSessionStarting | AppError::AgentUnreachable,

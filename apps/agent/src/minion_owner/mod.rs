@@ -592,8 +592,9 @@ impl Owner {
     /// Runs the owner until `stop` resolves (the platform's stop request, see
     /// `drain::stop_requests`). A stop request ends nothing at once: convergence,
     /// tunnels and callbacks keep running while the model relay workers finish the
-    /// hosted calls they have in hand, for at most `drain::BOUND`. Exiting then ends
-    /// what is left, as any exit does.
+    /// hosted calls they have in hand and the boots in progress end, for at most
+    /// `drain::BOUND`; no generation starts meanwhile. Exiting then ends what is
+    /// left, as any exit does.
     async fn serve(mut self, stop: impl Future<Output = ()>) -> Result<()> {
         let drain = self.drain.clone();
         let stopped = async {
@@ -601,7 +602,7 @@ impl Owner {
             let started = Instant::now();
             tracing::warn!(
                 bound_seconds = drain::BOUND.as_secs(),
-                "stop requested: waiting for hosted model calls in progress"
+                "stop requested: waiting for hosted model calls and boots in progress"
             );
             (drain.finish(drain::BOUND).await, started.elapsed())
         };
@@ -610,7 +611,8 @@ impl Owner {
             stopped = stopped => stopped,
         };
         self.store.record(json!({"event": "stopped",
-            "unfinishedModelCalls": unfinished, "waitedMs": waited.as_millis() as u64}));
+            "unfinishedModelCalls": unfinished.model_calls,
+            "unfinishedBoots": unfinished.boots, "waitedMs": waited.as_millis() as u64}));
         Ok(())
     }
 
@@ -928,14 +930,22 @@ impl Owner {
     }
 
     /// Waits for a booted generation's agent off the convergence loop.
-    fn await_ready(&mut self, key: &str, port: u16, ready: Ready) {
-        self.await_ready_after(key, port, ready, Duration::ZERO);
+    fn await_ready(&mut self, key: &str, port: u16, ready: Ready, hold: Option<drain::BootHold>) {
+        self.await_ready_after(key, port, ready, Duration::ZERO, hold);
     }
 
     /// Waits for a booted generation's agent, starting after `delay`. A probe that
     /// fails while the gateway or Access declines the tunnel's connections is marked
-    /// as that refusal, so it never counts against the sandbox.
-    fn await_ready_after(&mut self, key: &str, port: u16, ready: Ready, delay: Duration) {
+    /// as that refusal, so it never counts against the sandbox. `hold` keeps a stop
+    /// of the owner waiting until the probe task ends.
+    fn await_ready_after(
+        &mut self,
+        key: &str,
+        port: u16,
+        ready: Ready,
+        delay: Duration,
+        hold: Option<drain::BootHold>,
+    ) {
         if let Some(previous) = self.booting.remove(key) {
             previous.cancel();
         }
@@ -955,6 +965,8 @@ impl Owner {
         let http = self.http.clone();
         let refused = self.refused.get(key).cloned().unwrap_or_default();
         let probe = tokio::spawn(async move {
+            // Released when the wait ends, the publication included, or is aborted.
+            let _hold = hold;
             tokio::time::sleep(delay).await;
             // An agent that stopped never serves: end the wait with its cause (13 Nov
             // 2026: an agent that exited 16 s into its start was waited on for 148 s).
@@ -1054,7 +1066,7 @@ impl Owner {
             {
                 let delay = self.backoff.retry_in(&subject, Instant::now());
                 let port = record.port;
-                self.await_ready_after(&key, port, ready, delay);
+                self.await_ready_after(&key, port, ready, delay, None);
             }
         }
     }
@@ -1236,7 +1248,23 @@ impl Owner {
         if env["phase"] != "starting" || want(env)? != Want::Run {
             self.refused_boots.remove(&key);
         }
-        match (want(env)?, workspace, text(env, "phase")?) {
+        let (want, phase) = (want(env)?, text(env, "phase")?);
+        // A stopping owner starts no generation: one it began could be cut by the
+        // exit. The next owner starts it from System's unchanged phase.
+        if self.drain.is_stopping()
+            && want == Want::Run
+            && matches!(
+                (workspace, phase),
+                (false, "requested" | "suspended" | "lost")
+                    | (true, "requested" | "lost" | "suspended")
+            )
+        {
+            self.store
+                .record(json!({"event": "start_deferred", "subject": key,
+                "phase": phase, "generation": env["generation"]}));
+            return Ok(());
+        }
+        match (want, workspace, phase) {
             (Want::Retire, false, _) => self.retire(env).await,
             (Want::Run, false, "requested" | "suspended" | "lost") => self.recover(env).await,
             (Want::Run, true, "requested" | "lost") => self.provision_workspace(env).await,
@@ -1339,6 +1367,36 @@ impl Owner {
                 self.presence(&prior).await
             };
             let running = matches!(presence, Presence::Ready);
+            // A launch whose sandbox has never booted waits for it as a workspace's
+            // launch does (`resume_launch`), until its window closes. Restarting it
+            // instead deleted it while it provisioned (Test Instance 2, 14 Nov 2026:
+            // eight sandboxes in 85 s while the scheduler made room for the first).
+            let launching = match presence {
+                Presence::Starting(_) => Some(false),
+                Presence::Unschedulable => Some(true),
+                _ => None,
+            }
+            .filter(|_| prior.generation.is_none());
+            if let Some(unschedulable) = launching {
+                let (_, expired, _) = self.not_serving_window(thread, unschedulable);
+                if !expired {
+                    let authority = self.authority(thread)?;
+                    self.resume_launch(thread, &authority, &prior.name, &sandbox, unschedulable)
+                        .await?;
+                    self.close_windows(thread);
+                    self.unforward(thread).await;
+                    self.store
+                        .record(json!({"event": "launch_resumed", "threadId": thread,
+                        "sandboxId": sandbox, "generation": generation}));
+                    return self.start_thread(thread, &sandbox, generation).await;
+                }
+            }
+            // The paths below take the sandbox over: a window a launch's wait left
+            // open must not shorten the startup window of the boot they begin. An
+            // unanswered lookup takes nothing over and keeps the window.
+            if !matches!(presence, Presence::Unknown(_)) {
+                self.close_windows(thread);
+            }
             match presence {
                 Presence::Ready | Presence::Stopped => {
                     self.unforward(thread).await;
@@ -1533,12 +1591,37 @@ impl Owner {
             sandbox_id: Some(found.id.clone()),
             ..r
         })?;
+        // A new sandbox: no window of an earlier one bounds its wait.
+        self.close_windows(thread);
         self.store.record(
             json!({"event": "thread_launch_reconciled", "threadId": thread,
             "sandboxName": record.name, "sandboxId": found.id,
             "phase": format!("{:?}", found.phase)}),
         );
         Ok(())
+    }
+
+    /// Resumes the wait for a sandbox this owner launched that has not served yet,
+    /// keeping its name and disk: one that waits for a node is looked at again
+    /// (`backoff::no_capacity`), one a node took is waited on until it is ready. A
+    /// provisioning sandbox refuses a stop, and a replacement only queues behind it
+    /// for the same node.
+    async fn resume_launch(
+        &mut self,
+        key: &str,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        unschedulable: bool,
+    ) -> Result<()> {
+        if unschedulable {
+            self.store.update(key, |r| Record {
+                sandbox_id: Some(id.to_owned()),
+                ..r
+            })?;
+            return Err(backoff::no_capacity());
+        }
+        self.placement.start(authority, name, id).await
     }
 
     /// Every provider a thread or workspace environment keeps attached. Creation,
@@ -1644,6 +1727,7 @@ impl Owner {
     }
 
     async fn start_thread(&mut self, thread: &str, sandbox: &str, generation: i64) -> Result<()> {
+        let hold = self.drain.hold_boot();
         let started = std::time::Instant::now();
         let record = self.store.get(thread)?.clone();
         self.forward(thread).await?;
@@ -1684,12 +1768,13 @@ impl Owner {
             binding: binding.binding_id.clone(),
             started,
         };
-        self.boot_and_await(thread, binding, activation, ready, Instant::now())
+        self.boot_and_await(thread, binding, activation, ready, Instant::now(), hold)
             .await
     }
 
-    /// Places an activated generation's boot and waits for its agent off the loop. A
-    /// boot the gateway or Access declined is kept for `resume_refused_boot`.
+    /// Places an activated generation's boot and waits for its agent off the loop,
+    /// holding a stop of the owner until that wait ends (`hold`). A boot the gateway
+    /// or Access declined is kept for `resume_refused_boot`, without the hold.
     async fn boot_and_await(
         &mut self,
         key: &str,
@@ -1697,6 +1782,7 @@ impl Owner {
         activation: Value,
         ready: Ready,
         since: Instant,
+        hold: drain::BootHold,
     ) -> Result<()> {
         if let Err(error) = self.boot(key, &binding, &activation).await {
             // Neither answer is about the sandbox. Studio answers 401 for any token it
@@ -1731,7 +1817,7 @@ impl Owner {
             })?;
         }
         self.start_relay(key, &binding.binding_id, ready.generation())?;
-        self.await_ready(key, record.port, ready);
+        self.await_ready(key, record.port, ready, Some(hold));
         Ok(())
     }
 
@@ -1764,8 +1850,15 @@ impl Owner {
             since,
         } = refused;
         Some(
-            self.boot_and_await(key, binding, activation, ready, since)
-                .await,
+            self.boot_and_await(
+                key,
+                binding,
+                activation,
+                ready,
+                since,
+                self.drain.hold_boot(),
+            )
+            .await,
         )
     }
 
@@ -2054,12 +2147,7 @@ impl Owner {
             };
             running = matches!(presence, Presence::Ready);
             match presence {
-                Presence::Unschedulable => {
-                    return Err(crate::openshell::rpc::status_error(
-                        "OpenShell workspace placement returned",
-                        &tonic::Status::resource_exhausted(backoff::NO_CAPACITY),
-                    ));
-                }
+                Presence::Unschedulable => return Err(backoff::no_capacity()),
                 Presence::Deleting => {
                     let id = record
                         .sandbox_id
@@ -2379,19 +2467,14 @@ impl Owner {
                 }
                 _ => {
                     let found = lookup.context("reconciled sandbox vanished")?;
-                    if found.unschedulable {
-                        self.store.update(&key, |r| Record {
-                            sandbox_id: Some(found.id.clone()),
-                            ..r
-                        })?;
-                        return Err(crate::openshell::rpc::status_error(
-                            "OpenShell workspace placement returned",
-                            &tonic::Status::resource_exhausted(backoff::NO_CAPACITY),
-                        ));
-                    }
-                    self.placement
-                        .start(&authority, &record.name, &found.id)
-                        .await?;
+                    self.resume_launch(
+                        &key,
+                        &authority,
+                        &record.name,
+                        &found.id,
+                        found.unschedulable,
+                    )
+                    .await?;
                     self.store
                         .record(json!({"event": "workspace_launch_reconciled",
                         "projectId": project, "sandboxName": record.name, "sandboxId": found.id}));
@@ -2485,6 +2568,7 @@ impl Owner {
         sandbox: &str,
         generation: i64,
     ) -> Result<()> {
+        let hold = self.drain.hold_boot();
         let key = workspace_key(project);
         let started = std::time::Instant::now();
         let record = self.store.get(&key)?.clone();
@@ -2532,7 +2616,7 @@ impl Owner {
             binding: binding.binding_id.clone(),
             started,
         };
-        self.boot_and_await(&key, binding, activation, ready, Instant::now())
+        self.boot_and_await(&key, binding, activation, ready, Instant::now(), hold)
             .await
     }
 
@@ -2726,6 +2810,25 @@ impl Owner {
         state: &str,
         unschedulable: bool,
     ) {
+        let (opened, expired, name) = self.not_serving_window(key, unschedulable);
+        // Journal the window once; rechecks every five seconds add nothing.
+        if opened {
+            self.store
+                .record(json!({"event": "not_serving", "subject": key,
+                "generation": generation, "state": state}));
+        }
+        if expired {
+            let reason = format!("{state} beyond the {name} window");
+            self.lose(key, record, generation, &reason, Loss::Counted)
+                .await;
+        }
+    }
+
+    /// The not-serving window of `key`'s sandbox, opened now when none is open:
+    /// CAPACITY_WINDOW while it waits for a node, STARTUP_WINDOW once a node took it.
+    /// Returns whether it opened now, whether it expired, and its name. An expired
+    /// window closes, so the next one starts afresh.
+    fn not_serving_window(&mut self, key: &str, unschedulable: bool) -> (bool, bool, &'static str) {
         let (since, window, name) = if unschedulable {
             (&mut self.unschedulable_since, CAPACITY_WINDOW, "capacity")
         } else {
@@ -2740,17 +2843,13 @@ impl Owner {
         if expired {
             since.remove(key);
         }
-        // Journal the window once; rechecks every five seconds add nothing.
-        if opened {
-            self.store
-                .record(json!({"event": "not_serving", "subject": key,
-                "generation": generation, "state": state}));
-        }
-        if expired {
-            let reason = format!("{state} beyond the {name} window");
-            self.lose(key, record, generation, &reason, Loss::Counted)
-                .await;
-        }
+        (opened, expired, name)
+    }
+
+    /// Closes both not-serving windows of `key`: its sandbox is new, or serves.
+    fn close_windows(&mut self, key: &str) {
+        self.starting_since.remove(key);
+        self.unschedulable_since.remove(key);
     }
 
     /// A command the owner runs in a sandbox failed. It gets STARTUP_WINDOW to recover,

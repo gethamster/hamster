@@ -362,9 +362,9 @@ async fn readiness_as(
         }
         if answer.unavailable {
             result["githubUnavailable"] = json!(true);
-            missing.push(json!(format!(
-                "GitHub source availability could not be checked."
-            )));
+            missing.push(json!(
+                "GitHub source availability could not be checked.".to_string()
+            ));
         }
         if !missing.is_empty() {
             result["sourceReady"] = json!(false);
@@ -518,10 +518,7 @@ fn unlisted(name: &str, unreachable: &[UnreachableAccount]) -> AppError {
     let owner = name.split('/').next().unwrap_or_default();
     let unanswered: Vec<&UnreachableAccount> = unreachable
         .iter()
-        .filter(|account| {
-            account.reason != "installation_not_connected"
-                && account.account.eq_ignore_ascii_case(owner)
-        })
+        .filter(|account| account.unanswered() && account.account.eq_ignore_ascii_case(owner))
         .collect();
     if unanswered.is_empty() {
         return AppError::SourceGitHubReach(format!(

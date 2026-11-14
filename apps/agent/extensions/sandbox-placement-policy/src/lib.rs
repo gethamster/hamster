@@ -339,6 +339,29 @@ network_policies:
         assert_eq!(allowed, ["registry.npmjs.org", "registry.yarnpkg.com"]);
     }
 
+    /// pnpm's wrapper runs its native binary from the package root
+    /// (`…/pnpm/<version>/pnpm-native`, the path the thread image's build checks),
+    /// as a child of node; a `bin/` glob matches nothing.
+    #[test]
+    fn shipped_thread_policy_names_where_npm_clients_run() {
+        let policy = SandboxPolicy::parse(include_str!(
+            "../../../../studio/server/examples/thread-minion/policy.yaml"
+        ))
+        .unwrap();
+        let binaries: Vec<_> = policy.network_policies["npm_registry"]
+            .binaries
+            .iter()
+            .map(|binary| binary.path.as_str())
+            .collect();
+        assert!(binaries.contains(&"/usr/local/bin/node"));
+        assert!(binaries.contains(&"/sandbox/.corepack/v1/pnpm/*/pnpm-native"));
+        assert!(
+            !binaries
+                .iter()
+                .any(|path| path.ends_with("/bin/pnpm-native"))
+        );
+    }
+
     /// A model conversation can hold OpenShell's reserved reference text (an agent
     /// reads source that names it). OpenShell then refuses the request, or closes
     /// the websocket, unless every rule for the host opts out, so these rules must

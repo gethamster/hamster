@@ -504,6 +504,20 @@ mod tests {
             .respond_with(ResponseTemplate::new(500))
             .mount(&failing)
             .await;
+        // Studio's answers while its own identity service gives it no answer: a 401
+        // would read as a revoked binding, so Studio answers 503.
+        let unauthorized = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/internal/agent-principals/token"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&unauthorized)
+            .await;
+        let unavailable = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/internal/agent-principals/token"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&unavailable)
+            .await;
         let stale = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/internal/agent-principals/token"))
@@ -567,6 +581,13 @@ mod tests {
                 "Studio refuses the connection",
             ),
             (failing.uri(), &identity.path, 503, "Studio answers 500"),
+            (
+                unauthorized.uri(),
+                &identity.path,
+                403,
+                "Studio answers 401",
+            ),
+            (unavailable.uri(), &identity.path, 503, "Studio answers 503"),
             (
                 revoked.uri(),
                 &identity_down,

@@ -1232,8 +1232,8 @@ async fn postgres_every_vertex_state_names_who_can_act() -> anyhow::Result<()> {
 
 /// With the hosted binding the platform provides the organization's Vertex connection: the
 /// admin create route and the broker-authenticated enroll route add none, and the first
-/// model call adds the derived one. Without the field, and for other providers, both routes
-/// answer as before.
+/// model call adds the derived one. Without the field the Vertex create succeeds, and other
+/// providers get the same answer from both routes with or without it.
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_hosted_binding_refuses_creating_or_enrolling_vertex() -> anyhow::Result<()> {
@@ -1308,7 +1308,7 @@ async fn postgres_hosted_binding_refuses_creating_or_enrolling_vertex() -> anyho
         assert_eq!(permit["connectionId"], json!(derived));
         lapse_unclaimed_permits(&pool).await?;
 
-        // Without the field the same Vertex create succeeds, as before.
+        // Without the field the same Vertex create succeeds.
         let response = post(&standalone_app, &endpoint, create(PROVIDER), None, &cookie, csrf).await;
         assert_eq!(response.status(), StatusCode::OK);
         anyhow::Ok(())
@@ -1321,8 +1321,8 @@ async fn postgres_hosted_binding_refuses_creating_or_enrolling_vertex() -> anyho
 /// With the hosted binding, an administrator's revoke of the derived platform connection is
 /// refused before anything changes: the connection stays active and selected, and model
 /// calls still get permits for it. A customer-owned connection of the same organization is
-/// revoked as before. Without the field, a Vertex connection an administrator created is
-/// revoked as before. A derived connection revoked before this change answers as before.
+/// revoked. Without the field, a Vertex connection an administrator created is revoked. A
+/// derived connection already revoked stays revoked, and its revoke answers 200.
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_hosted_binding_refuses_revoking_the_platform_connection() -> anyhow::Result<()> {
@@ -1407,7 +1407,7 @@ async fn postgres_hosted_binding_refuses_revoking_the_platform_connection() -> a
         assert_eq!(revoke(&standalone_app, created, 1).await.status(), StatusCode::OK);
         assert_eq!(row(created).await?.0, "revoked");
 
-        // A derived connection revoked before this change stays revoked and answers as before.
+        // A derived connection already revoked stays revoked, and its revoke answers 200.
         sqlx::query(
             "UPDATE model_connections SET state='revoked',is_default=false,revision=2 WHERE id=$1",
         )
@@ -1425,7 +1425,7 @@ async fn postgres_hosted_binding_refuses_revoking_the_platform_connection() -> a
 
 /// A Vertex row an operator enrolled by hand through the enroll route has no binding. With
 /// the hosted binding it gets the operator sentence and the log line naming both ids, not
-/// the generic binding refusal; without the field it is refused as before.
+/// the generic binding refusal; without the field it gets the binding refusal.
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_hosted_binding_names_the_operator_for_a_hand_enrolled_row() -> anyhow::Result<()>
@@ -1456,7 +1456,8 @@ async fn postgres_hosted_binding_names_the_operator_for_a_hand_enrolled_row() ->
         let derived =
             connections::platform_connection_id(&standalone.admission.tenant, org, PROVIDER);
         let scope = super::super::smoke::conversation(&state, actor, org).await?;
-        // Enrolled by hand, then selected, as on an instance from before this change.
+        // Enrolled by hand, then selected, as on an instance enrolled before its switch to the
+        // derived Vertex binding.
         let hand = Uuid::new_v4();
         let mut enrollment = super::super::smoke::enrollment(org, hand, "platform");
         enrollment["provider"] = json!(PROVIDER);
@@ -1488,7 +1489,7 @@ async fn postgres_hosted_binding_names_the_operator_for_a_hand_enrolled_row() ->
         assert_eq!(binding, None, "the enroll route records no binding");
         let permits = "SELECT count(*) FROM model_call_permits WHERE org_id=$1";
 
-        // Without the field: the binding refusal, as before.
+        // Without the field: the binding refusal.
         let error = execute(
             &state,
             &standalone,
@@ -1584,7 +1585,7 @@ async fn postgres_native_reservations_are_neither_replaced_nor_topped_up() -> an
 /// On the native path the agent reports its own usage. A report that breaks a limit is
 /// settled `failed` whatever byte count it names, so a native `failed` receipt with zero
 /// output bytes still charges the call, its input and its whole output reservation until
-/// the deadline and no output after it, as before. A native request above the current
+/// the deadline and no output after it. A native request above the current
 /// policy's input limit is refused even inside a window opened under a larger policy.
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]

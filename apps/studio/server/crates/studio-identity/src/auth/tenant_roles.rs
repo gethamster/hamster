@@ -87,7 +87,7 @@ pub(super) async fn synchronize(
 }
 
 /// How long a confirmed tenant role is trusted before an agent call reads it again.
-const AGENT_RECHECK: std::time::Duration = std::time::Duration::from_secs(60);
+pub(crate) const AGENT_RECHECK: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The strongest role any of a person's tenant identities holds.
 fn strongest(roles: impl IntoIterator<Item = CurrentRole>) -> CurrentRole {
