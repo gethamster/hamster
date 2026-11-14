@@ -364,7 +364,7 @@
         ],
         "ranBy": "The instance owner standing in for Lena",
         "blocked": "the hosted instance's model fault, \"Model request denied or unavailable\", when it asked Chief",
-        "note": "one run, on the hosted instance, while its ask route was failing",
+        "note": "one run, on the hosted instance, while its ask route was failing\n\n2026-11-14 hosted, the instance Test Instance 2 (project Hello), build oss-system 8a7df5a61, the instance owner standing in for Lena, in his dot: the ask to Marcus was not exercised; asked \"Ask Chief to say hello.\", the dot said \"Chief couldn't finish the request. It stopped before completing a step and didn't produce an answer or publish anything.\" Chief was failing on hosted instances that night. Captures: chatgpt-dots-run row 6, 10-chief-reply.",
         "departs": "We intend Chief to ask Marcus one question written for him alone while Lena's ask waits for input; the dot first asked whether to ask Chief, and after \"Yes.\" said the request to Chief failed with \"Model request denied or unavailable.\" and that there is no confirmation Marcus was contacted.",
         "recorded": {
           "at": "2026-11-10",
@@ -436,7 +436,7 @@
           }
         ],
         "ranBy": "The instance owner's Grok Bot sign-in, pinned to his own workspace's sign-in, standing in for Lena",
-        "note": "one run, on the hosted instance, while its ask route was failing; it didn't use Studio's ask route: it messaged the Marcus bot, which answered by itself, and no person was involved",
+        "note": "one run, on the hosted instance, while its ask route was failing; it didn't use Studio's ask route: it messaged the Marcus bot, which answered by itself, and no person was involved\n\n2026-11-14 hosted, the instance Test Instance 2 (project Hello), build oss-system 8a7df5a61, the instance owner standing in for Lena, on grok.com (Grok, not Grok Bot): the ask to Marcus was not exercised; asked once \"Ask Chief to say hello.\", Grok said it asked Chief through a Discovery ask, that it \"failed immediately both times (and on a follow-up)\" with \"Chief couldn't finish this request.\", and that this \"may be related to the incomplete setup\". Chief was failing on hosted instances that night. Captures: grok-com-run row 8, 21-chief-reply.",
         "departs": "We intend Chief to ask Marcus one question through a verified route while Lena's ask waits for input; Grok Bot said it \"sent the question straight to your Marcus bot\", a second bot on the instance owner's Grok account made for these runs, and relayed that bot's answer under \"Message from Marcus\", with no Studio ask in the capture.",
         "recorded": {
           "at": "2026-11-10",
