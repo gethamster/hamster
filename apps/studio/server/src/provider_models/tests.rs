@@ -322,9 +322,23 @@ impl Roles {
 
     /// Save the instance's Models row for `role`; Default is the role `system`.
     async fn save(&self, role: &str, model: &str) -> anyhow::Result<()> {
+        self.save_on(role, self.connection, model).await
+    }
+
+    /// Save the instance's Models row for `role` on `connection`.
+    async fn save_on(&self, role: &str, connection: Uuid, model: &str) -> anyhow::Result<()> {
         sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,role,connection_id,model_id,updated_by) VALUES('model-settings-test','instance',$1,$2,$3,$4)")
-            .bind(role).bind(self.connection).bind(model).bind(self.actor).execute(&self.state.pool).await?;
+            .bind(role).bind(connection).bind(model).bind(self.actor).execute(&self.state.pool).await?;
         Ok(())
+    }
+
+    /// Another instance connection of the same provider, revoked after a row was saved on it.
+    async fn revoked(&self) -> anyhow::Result<Uuid> {
+        let connection = Uuid::new_v4();
+        let name = connection.simple().to_string();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'model-settings-test','codex','oauth','codex','instance',$2,'Revoked',$3,$4,'revoked',false)")
+            .bind(connection).bind(self.actor).bind(system_provider_library::connection_name(&name)).bind(system_provider_library::profile_name(&name)).execute(&self.state.pool).await?;
+        Ok(connection)
     }
 
     async fn model(&self, context: &ExecutionContext) -> anyhow::Result<Option<String>> {
@@ -373,6 +387,49 @@ async fn postgres_chief_without_a_discovery_model_uses_the_default_model() -> an
             roles.model(&roles.chief).await?.as_deref(),
             Some("default-model")
         );
+        Ok(())
+    })
+    .await
+}
+
+/// A Discovery row whose connection was revoked after it was saved leaves Chief on the
+/// Default model, what it ran on before Discovery applied to it.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_chief_on_a_revoked_discovery_connection_uses_the_default_model()
+-> anyhow::Result<()> {
+    with_roles("chief_stale_discovery", async |roles| {
+        roles.save("system", "default-model").await?;
+        let revoked = roles.revoked().await?;
+        roles
+            .save_on("discovery", revoked, "discovery-model")
+            .await?;
+        assert_eq!(
+            roles.model(&roles.chief).await?.as_deref(),
+            Some("default-model")
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// When the Default row is unusable too, Chief is refused as before.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_chief_with_discovery_and_default_unusable_is_refused() -> anyhow::Result<()> {
+    with_roles("chief_both_unusable", async |roles| {
+        let revoked = roles.revoked().await?;
+        roles.save_on("system", revoked, "default-model").await?;
+        roles
+            .save_on("discovery", revoked, "discovery-model")
+            .await?;
+        match selection::selected(&roles.state, &roles.chief, None).await {
+            Err(AppError::Unavailable(message)) => assert_eq!(
+                message,
+                "The selected model provider is unavailable. Update Models in Settings."
+            ),
+            other => panic!("{:?}", other.map(|selection| selection.map(|s| s.model_id))),
+        }
         Ok(())
     })
     .await

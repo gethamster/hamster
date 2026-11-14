@@ -148,7 +148,9 @@ row. **Discovery** sets the model of Chief's work in a project: its conversation
 and its background work (Signals analysis, memory and vocabulary dreaming).
 **Delivery** sets the model of a delivery thread's agent. **Default** (the role
 `system`) is what Discovery and Delivery use when they have no choice of their own,
-and what a thread's work outside a thread environment uses. With the hosted model
+what Discovery uses when its saved provider was since switched or revoked (or no
+longer offers its model), and what a thread's work outside a thread environment uses.
+A Delivery choice in that state, or a Default one, refuses the call. With the hosted model
 transport and no `STUDIO_PROVIDER_CREDENTIALS_CONFIG`, no row can be saved.
 Personal role choices inherit the personal System default, then instance
 role and System defaults, then the installation model. Instance choices inherit

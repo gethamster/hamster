@@ -150,7 +150,7 @@ pub(super) async fn for_scope(
             Ok(None)
         };
     }
-    let row=sqlx::query("SELECT d.connection_id,d.model_id,p.tenant_id,p.library_id,p.slot,p.provider_name,p.state,p.selected,p.revision,p.scope,p.owner_user_id FROM provider_model_defaults d JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.role IN ($2,'system') AND (d.scope='instance' OR (d.scope='personal' AND d.owner_user_id=$3 AND $4)) ORDER BY CASE d.scope WHEN 'personal' THEN 0 ELSE 1 END,CASE WHEN d.role=$2 THEN 0 ELSE 1 END LIMIT 1")
+    let row=sqlx::query("SELECT d.role,d.connection_id,d.model_id,p.tenant_id,p.library_id,p.slot,p.provider_name,p.state,p.selected,p.revision,p.scope,p.owner_user_id FROM provider_model_defaults d JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.role IN ($2,'system') AND (d.scope='instance' OR (d.scope='personal' AND d.owner_user_id=$3 AND $4)) ORDER BY CASE d.scope WHEN 'personal' THEN 0 ELSE 1 END,CASE WHEN d.role=$2 THEN 0 ELSE 1 END LIMIT 1")
         .bind(tenant()?).bind(role).bind(context.actor_id).bind(private).fetch_optional(&state.pool).await?;
     let Some(row) = row else { return Ok(None) };
     let allowed = crate::providers::selected(
@@ -168,6 +168,13 @@ pub(super) async fn for_scope(
         || allowed.get(&row.get::<String, _>("slot")) != Some(&name)
         || !model_for_library(&library, &model)
     {
+        // Saved rows are not updated when their provider is switched or revoked, so a stale
+        // Discovery row leaves Chief on Default, what it ran on before Discovery applied to
+        // it. Default's own row still refuses.
+        if role == "discovery" && row.get::<String, _>("role") == "discovery" {
+            tracing::debug!(connection_id = %row.get::<Uuid, _>("connection_id"), "Discovery model row unavailable; using Default");
+            return Box::pin(for_scope(state, context, private, "system")).await;
+        }
         return Err(AppError::Unavailable(
             "The selected model provider is unavailable. Update Models in Settings.".into(),
         ));
