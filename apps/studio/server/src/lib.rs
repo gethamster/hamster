@@ -62,6 +62,15 @@ fn health_routes<S: Clone + Send + Sync + 'static>(
                 ..system_service_lifecycle::version::Version::of("studio", None)
             },
         ))
+        .layer(axum::middleware::map_response(
+            |mut response: axum::response::Response| async move {
+                response.headers_mut().insert(
+                    axum::http::header::CACHE_CONTROL,
+                    axum::http::HeaderValue::from_static("no-store"),
+                );
+                response
+            },
+        ))
 }
 
 /// Readiness: this Studio can serve, because its database answers. The schema was
@@ -129,7 +138,8 @@ fn health_response(
     if let Some(snapshot) = snapshot {
         counters.headers(&snapshot, &mut response);
     }
-    // Tells tenant-manager to delay replacing Studio while a provider sign-in is pending.
+    // Tells tenant-manager and the Mac native updater (`studio_holds_rollout`) to delay
+    // replacing Studio while a provider sign-in is pending.
     if let Some(seconds) = providers::rollout_hold_seconds()
         && let Ok(value) = HeaderValue::from_str(&seconds.to_string())
     {
@@ -302,6 +312,7 @@ mod health_tests {
         for (path, expected) in [
             ("/health", StatusCode::OK),
             ("/healthz", StatusCode::NO_CONTENT),
+            ("/version", StatusCode::OK),
         ] {
             let response = router
                 .clone()
@@ -314,6 +325,7 @@ mod health_tests {
                 .await
                 .expect("health response");
             assert_eq!(response.status(), expected, "health route {path}");
+            assert_eq!(response.headers()["cache-control"], "no-store", "{path}");
         }
     }
 }
