@@ -590,7 +590,7 @@ async fn native_decision(
     stale_context.policy_revision -= 1;
     assert!(matches!(
         execute_native(&w.state, &stale_context, "knowledge.decide", &args).await,
-        Err(AppError::Forbidden)
+        Err(AppError::Conflict(_))
     ));
     let mut no_conversation = owner.clone();
     no_conversation.conversation_id = None;
