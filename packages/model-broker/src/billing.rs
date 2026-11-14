@@ -99,8 +99,8 @@ impl Billing {
             })
             .await
             .context("conflicting inference receipt")?;
-        // A refusal is logged against the receipt it refused (`flush`), which can be an
-        // earlier call's, so the flush's outcome is not this call's.
+        // The outbox logs a refusal against the receipt it refused, which can be an earlier
+        // call's, so the flush's outcome is not this call's.
         self.deliver_pending(Instant::now() + crate::reload::ROUND)
             .await;
         Ok(())
@@ -111,21 +111,11 @@ impl Billing {
             .flush(
                 |receipt| receipt["resourceId"] == self.tenant.as_str(),
                 |receipt| async move {
-                    let sent = self
+                    let _: Value = self
                         .authority
-                        .post::<_, Value>("/api/internal/billing/usage", &receipt)
-                        .await;
-                    // The authority's word on this receipt: it stays pending (`Outbox::flush`).
-                    if let Err(error) = &sent
-                        && crate::authority::is_refusal(error)
-                    {
-                        tracing::warn!(
-                            call_id = %receipt["eventId"],
-                            %error,
-                            "Hosted billing refused an inference receipt; the call needs reconciliation"
-                        );
-                    }
-                    sent.map(drop)
+                        .post("/api/internal/billing/usage", &receipt)
+                        .await?;
+                    Ok(())
                 },
                 until,
             )
@@ -238,7 +228,7 @@ mod tests {
         .unwrap();
         let logs = Logs::capture();
         billing.receipt(&lease, (2, 3)).await.unwrap();
-        let lines = logs.lines("refused an inference receipt");
+        let lines = logs.lines("The authority refused a receipt");
         assert_eq!(lines.len(), 1, "{lines:#?}");
         assert!(
             lines[0].contains(&earlier.to_string()) && !lines[0].contains(&current.to_string()),
@@ -247,5 +237,50 @@ mod tests {
         assert!(refused.exists(), "a refused receipt stays pending");
         assert!(directory.path().join(format!("{current}.settled")).exists());
         server.verify().await;
+    }
+
+    /// A receipt the authority keeps refusing is logged when it is first refused, not in
+    /// every round that tries it again, and once more when the authority takes it.
+    #[tokio::test]
+    async fn a_receipt_refused_round_after_round_is_logged_once() {
+        let server = MockServer::start().await;
+        let directory = tempfile::tempdir().unwrap();
+        let billing = billing(&server, directory.path());
+        let id = uuid::Uuid::new_v4();
+        std::fs::write(
+            directory.path().join(format!("{id}.json")),
+            serde_json::to_vec(&json!({"resourceId":"one","eventId":id,"units":3})).unwrap(),
+        )
+        .unwrap();
+        let refusing = Mock::given(method("POST"))
+            .and(path("/api/internal/billing/usage"))
+            .respond_with(ResponseTemplate::new(422))
+            .expect(3)
+            .mount_as_scoped(&server)
+            .await;
+        let logs = Logs::capture();
+        let later = || Instant::now() + std::time::Duration::from_secs(60);
+        for _ in 0..3 {
+            assert!(billing.flush(later()).await.is_err());
+        }
+        drop(refusing);
+        let refused = logs.lines("The authority refused a receipt");
+        assert_eq!(refused.len(), 1, "{refused:#?}");
+        assert!(
+            refused[0].contains(&id.to_string()) && refused[0].contains("422"),
+            "{refused:#?}"
+        );
+        Mock::given(method("POST"))
+            .and(path("/api/internal/billing/usage"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"recorded":true})))
+            .mount(&server)
+            .await;
+        billing.flush(later()).await.unwrap();
+        assert_eq!(logs.lines("The authority refused a receipt").len(), 1);
+        assert_eq!(
+            logs.lines("The authority accepted a receipt it had refused")
+                .len(),
+            1
+        );
     }
 }
