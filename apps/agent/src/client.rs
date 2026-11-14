@@ -885,10 +885,28 @@ mod capability_result_tests {
             reach(StatusCode::SERVICE_UNAVAILABLE, unreached.body.as_bytes()),
             Reach::Unreached
         );
+        // Studio's own answer when its identity service gave it no answer about the
+        // caller: no handler ran, so the call is sent again. The 401 Studio gave before
+        // was final, and so is an unmarked 503.
+        assert_eq!(
+            reach(
+                StatusCode::SERVICE_UNAVAILABLE,
+                br#"{"error":"The identity service did not answer. Try again.","code":"callee_unreached"}"#,
+            ),
+            Reach::Unreached
+        );
         for (status, body) in [
             (
+                StatusCode::UNAUTHORIZED,
+                &br#"{"error":"Sign in to continue."}"#[..],
+            ),
+            (
                 StatusCode::SERVICE_UNAVAILABLE,
-                &br#"{"error":"System authorization unavailable"}"#[..],
+                br#"{"error":"The identity service did not answer. Try again."}"#,
+            ),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                br#"{"error":"System authorization unavailable"}"#,
             ),
             (StatusCode::GATEWAY_TIMEOUT, b""),
             (StatusCode::FORBIDDEN, br#"{"error":"denied"}"#),
@@ -944,19 +962,24 @@ mod capability_result_tests {
         }
     }
 
-    /// The agent passes on exactly the codes the web app has a sentence for, and exactly the
-    /// earlier sentences it lists (`apps/studio/web/src/model-refusals.json`, which Studio's
-    /// tests check against its own table).
-    #[test]
-    fn the_allow_list_and_the_earlier_sentences_are_the_web_maps() {
-        let web: serde_json::Value = serde_json::from_str(
+    /// The web app's refusal map, `apps/studio/web/src/model-refusals.json`.
+    fn web_refusals() -> serde_json::Value {
+        serde_json::from_str(
             &std::fs::read_to_string(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/../studio/web/src/model-refusals.json"
             ))
             .unwrap(),
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    /// The agent passes on exactly the codes the web app has a sentence for, and exactly the
+    /// earlier sentences it lists (`apps/studio/web/src/model-refusals.json`, which Studio's
+    /// tests check against its own table).
+    #[test]
+    fn the_allow_list_and_the_earlier_sentences_are_the_web_maps() {
+        let web = web_refusals();
         let mut codes: Vec<&str> = web["sentences"]
             .as_object()
             .unwrap()
@@ -993,7 +1016,10 @@ mod capability_result_tests {
     #[test]
     fn only_known_conflict_budget_admission_maps_to_typed_refusal() {
         use adam_harness::{HarnessError, model_call_error::extract_model_call_error_details};
-        let message = "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it.";
+        let web = web_refusals();
+        let message = web["sentences"]["hosted_model_not_enrolled"]
+            .as_str()
+            .unwrap();
         for (capability, status, code, typed) in [
             (
                 "budget.policy",

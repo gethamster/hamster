@@ -1190,7 +1190,10 @@ mod tests {
         let error = HarnessError::from(ModelError::ApiCall {
             provider: "openai.responses".into(),
             status: 409,
-            message: "The hosted model is not enrolled for this instance. Ask your instance operator to enroll it.".into(),
+            message: web_file("src/model-refusals.json")["sentences"]["hosted_model_not_enrolled"]
+                .as_str()
+                .unwrap()
+                .into(),
             body: spoof.to_string(),
             data: Some(spoof),
             retryable: None,

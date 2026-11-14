@@ -182,11 +182,12 @@ async fn connection_era_handshake_names_system_and_its_tools() -> anyhow::Result
     .await?;
     let listed = list["result"]["tools"].as_array().unwrap();
     let names: Vec<_> = listed.iter().map(|tool| tool["name"].clone()).collect();
+    assert_eq!(names, ["create", "read", "update", "search", "message"]);
     assert_eq!(
-        names,
-        ["create", "read", "update", "search", "message"]
+        listed.len(),
+        5,
+        "submit_feedback is create feedback/tools now, unlisted"
     );
-    assert_eq!(listed.len(), 5, "submit_feedback is create feedback/tools now, unlisted");
     for (listed, expected) in listed.iter().zip(tools::definitions()) {
         // The SDK passes every field through: name, title, description, schema and hints.
         for field in [
@@ -418,6 +419,63 @@ async fn postgres_root_fails_closed_when_delivery_help_or_pending_messages_fail(
             let restored = read().await?;
             assert_eq!(restored["result"]["isError"], false, "{table}: {restored}");
             assert!(restored.get("error").is_none(), "{table}: {restored}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The live runs ended setup on `read source` ("Setup is finished … ask what to build") and
+/// never offered updates; the offer came only on `read /`, before setup. When setup is
+/// finished and nothing delivers teammates' messages, `read source` carries the offer for
+/// what the client is: ChatGPT's watch, Grok's automation, and for Codex not ChatGPT's watch.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_finished_setup_offers_updates_for_what_the_client_is() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_setup_finished_offer", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        for (name, letter, redirect, client, asked) in [
+            ("ChatGPT", "c", agent_access::CHATGPT_REDIRECT_URI, "openai", "Do you want me to watch Supabuild for you?"),
+            ("Grok", "g", "https://grok.com/oauth/callback", "grok", "Do you want Supabuild updates?"),
+            ("Codex", "x", "http://127.0.0.1/callback", "codex", "Do you want Supabuild updates in this chat?"),
+        ] {
+            let mut grant = member(&state, name).await?;
+            grant.client_id = format!("dcr_{}", letter.repeat(43));
+            sqlx::query("INSERT INTO agent_oauth_registrations(client_id,name,redirect_uris,expires_at) VALUES($1,$2,$3,now()+interval '1 day')")
+                .bind(&grant.client_id).bind(name).bind(vec![redirect]).execute(&pool).await?;
+            // Setup is finished: the project's Our Git repository and the member's coding
+            // subscription.
+            let connection = uuid::Uuid::new_v4();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'test','our-git','token',$2,'organization',$3,$2,$2,$2,'active')")
+                .bind(connection).bind(format!("our-git-{letter}")).bind(grant.org_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'team/app','main',true)")
+                .bind(connection).bind(grant.project_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())")
+                .bind(grant.actor_id).execute(&pool).await?;
+
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let read = call_as(state.clone(), grant.clone(), Some(guard), "read", json!({"path": "source"})).await?;
+            let result = &read["result"];
+            assert_eq!(result["isError"], false, "{name}: {read}");
+            let structured = &result["structuredContent"];
+            assert!(
+                structured.to_string().contains("Setup is finished."),
+                "{name}: setup is not finished: {read}"
+            );
+            let offer = &structured["suggestion"];
+            let ask = offer["ask"].as_str().unwrap_or_else(|| panic!("{name}: no offer: {read}"));
+            assert!(ask.contains(asked), "{name}: {ask}");
+            assert!(
+                result["content"][0]["text"].as_str().unwrap_or_default().contains(ask),
+                "{name}: {read}"
+            );
+            let help = events::settings::help(&state, &grant).await?;
+            assert_eq!(help["client"], client, "{name}");
+            assert_eq!(offer, &help["suggestion"], "{name}");
+            if client != "openai" {
+                assert!(!offer.to_string().contains("events/subscribe"), "{name}: {offer}");
+            }
         }
         Ok(())
     })
@@ -1125,6 +1183,57 @@ async fn postgres_thread_question_and_delivery_paths_require_thread_read() -> an
     }).await
 }
 
+/// Test Instance 2, 14 November 2026: a delivery stopped because its environment's model
+/// credential expired, and the person's bot read the thread and said Studio gave no reason.
+/// The bot's `read threads/<id>` carries the reason Studio stores for that failed turn, in its
+/// progress, its attention and the text a host reads, to everyone who may read the thread.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_bot_reads_why_a_delivery_lost_its_model_access() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_thread_model_access", |pool| async move {
+        use events::tests::{member, state_for, work};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let reader = viewer(&state, &owner, "Viewer").await?;
+        let (thread, _) = work(&pool, &owner).await?;
+        // The starter's coding subscription is connected, so the attention is the failure's.
+        sqlx::query("INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())")
+            .bind(owner.actor_id).execute(&pool).await?;
+        // What the reconcile pass stores from the failed turn the harness wrote.
+        let progress = crate::team_work::observed_failure(&json!({"events":[
+            {"type":"turn.started"},
+            {"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED","message":"credential_unavailable",
+                "details":{"name":"AI_APICallError","statusCode":500,
+                    "responseBodySnippet":r#"{"error":"credential_unavailable","message":"Credential placeholder could not be resolved"}"#}}},
+            {"type":"session.waiting"}
+        ]}))
+        .expect("a failed turn has a failure line");
+        let sentence = "This installation’s model access was unavailable, so the work stopped.";
+        assert_eq!(progress, format!("Delivery execution failed: {sentence}"));
+        sqlx::query("UPDATE team_work SET state='failed',progress=$2 WHERE thread_id=$1")
+            .bind(thread).bind(&progress).execute(&pool).await?;
+        for grant in [&owner, &reader] {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(
+                state.clone(), grant.clone(), Some(guard), "read",
+                json!({"path":format!("threads/{thread}")}),
+            ).await?;
+            let result = &response["result"];
+            assert_eq!(result["isError"], false, "{result}");
+            let status = &result["structuredContent"];
+            assert_eq!(status["state"], "failed", "{result}");
+            assert_eq!(status["progress"], json!(progress), "{result}");
+            assert_eq!(
+                status["attention"]["waitingFor"]["message"],
+                json!(format!("{progress} An authorized teammate can retry it.")),
+                "{result}"
+            );
+            assert!(result["content"][0]["text"].as_str().is_some_and(|text| text.contains(sentence)), "{result}");
+        }
+        Ok(())
+    }).await
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_an_admin_manages_projects_and_people_through_their_agent() -> anyhow::Result<()> {
@@ -1340,7 +1449,10 @@ async fn tools_call_teaches_the_ontology_without_studio() -> anyhow::Result<()> 
         json!({"path":"discovery/11111111-1111-4111-8111-111111111111"}),
     )
     .await?;
-    assert!(deleted["error"].is_object() || deleted["result"]["isError"] == true, "{deleted}");
+    assert!(
+        deleted["error"].is_object() || deleted["result"]["isError"] == true,
+        "{deleted}"
+    );
 
     let update = call_tool("update", json!({"path":"threads/x","body":"stop"})).await?;
     assert_eq!(update["result"]["isError"], true, "{update}");
@@ -1813,7 +1925,8 @@ async fn covered_projects(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_a_message_names_its_project_by_the_prefix_read_projects_gives() -> anyhow::Result<()> {
+async fn postgres_a_message_names_its_project_by_the_prefix_read_projects_gives()
+-> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_message_prefix", message_prefix).await
 }
 
@@ -1853,7 +1966,10 @@ async fn message_prefix(pool: sqlx::PgPool) -> anyhow::Result<()> {
     };
 
     let read = call(json!({"path":format!("messages/{message}")})).await?;
-    let prefix = read["structuredContent"]["sentIn"]["path"].as_str().unwrap().to_owned();
+    let prefix = read["structuredContent"]["sentIn"]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_eq!(prefix, "projects/api/", "{read}");
     let grantors = json!({"path":format!("{prefix}teammates?grantors=approve")});
 
@@ -1883,10 +1999,21 @@ async fn message_prefix(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?;
     let covered = call(grantors).await?;
     assert_eq!(covered["isError"], false, "{covered}");
-    assert_eq!(covered["structuredContent"]["project"]["path"], "projects/api/", "{covered}");
-    assert_eq!(covered["structuredContent"]["you"]["grant"]["resource"]["id"], json!(api), "{covered}");
+    assert_eq!(
+        covered["structuredContent"]["project"]["path"], "projects/api/",
+        "{covered}"
+    );
+    assert_eq!(
+        covered["structuredContent"]["you"]["grant"]["resource"]["id"],
+        json!(api),
+        "{covered}"
+    );
     let home = call(json!({"path":"teammates?grantors=approve"})).await?;
-    assert_eq!(home["structuredContent"]["you"]["grant"]["resource"]["id"], json!(owner.project_id), "{home}");
+    assert_eq!(
+        home["structuredContent"]["you"]["grant"]["resource"]["id"],
+        json!(owner.project_id),
+        "{home}"
+    );
     Ok(())
 }
 
@@ -2198,6 +2325,92 @@ async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .fetch_one(&pool)
     .await?;
     assert_eq!(audited, 6, "each decision call is audited");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops an isolated schema"]
+async fn postgres_a_dictated_rule_is_accepted_without_chief() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_dictated_rule", dictated_rule_is_accepted).await
+}
+
+/// "Make it a team rule: every cutover step names its rollback before it runs. Accept it."
+/// The bot publishes the rule itself and records her decision: no Chief turn, one document.
+async fn dictated_rule_is_accepted(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{member, state_for};
+    let state = state_for(pool.clone()).await?;
+    let lena = member(&state, "Lena").await?;
+    let call = |name: &'static str, arguments: Value| {
+        let (state, grant) = (state.clone(), lena.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), name, arguments).await?;
+            anyhow::Ok(response["result"].clone())
+        }
+    };
+    let path = "decision/cutover-rollback.md";
+    let content = "---\ntype: decision\ntitle: Every cutover step names its rollback\nsupabuild:\n  status: proposed\n---\n# Every cutover step names its rollback\n\nEvery cutover step names its rollback before it runs.\n";
+    // The whole request, as a connected bot makes it: publish, read, accept.
+    let request = |turn: &'static str| {
+        let call = &call;
+        async move {
+            let created = call(
+                "create",
+                json!({"path":format!("knowledge/{path}?key=rule-{turn}"),"body":content}),
+            )
+            .await?;
+            if created["isError"] == true {
+                return anyhow::Ok((created, Value::Null));
+            }
+            let document = created["structuredContent"]["documentId"].as_str().unwrap();
+            let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
+            let revision = read["structuredContent"]["revision"].as_str().unwrap();
+            let decided = call(
+                "update",
+                json!({"path":format!("knowledge/{document}/decision?key=accept-{turn}&revision={revision}"),"body":"accept"}),
+            )
+            .await?;
+            anyhow::Ok((created, decided))
+        }
+    };
+
+    let (created, decided) = request("1").await?;
+    assert_eq!(created["isError"], false, "{created}");
+    assert_eq!(decided["isError"], false, "{decided}");
+    let document = created["structuredContent"]["documentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
+    let read = &read["structuredContent"];
+    assert_eq!(read["document"]["standing"], "accepted", "{read}");
+    let receipt = &read["receipts"][0];
+    assert_eq!(receipt["action"], "accept", "{read}");
+    assert_eq!(receipt["actor"], "Lena", "{read}");
+    assert_eq!(receipt["channel"], "mcp-app", "{read}");
+
+    // Asked again in a new turn: the published path is refused, so no second document.
+    let (again, _) = request("2").await?;
+    assert_eq!(again["isError"], true, "{again}");
+    assert_eq!(
+        again["structuredContent"]["error"]["code"], "conflict",
+        "{again}"
+    );
+    let listed = call("read", json!({"path":"knowledge"})).await?;
+    let documents = listed["structuredContent"]["documents"].as_array().unwrap();
+    assert_eq!(
+        documents.iter().filter(|d| d["path"] == path).count(),
+        1,
+        "{listed}"
+    );
+
+    let chief: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'grantId'=$1 AND data->>'operation' LIKE 'chief.%'",
+    )
+    .bind(lena.id.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(chief, 0, "no Chief turn or capture started");
     Ok(())
 }
 

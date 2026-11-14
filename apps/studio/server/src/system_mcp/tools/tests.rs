@@ -89,7 +89,7 @@ async fn postgres_failed_chief_workspace_route_is_an_honest_mcp_refusal() -> any
         assert_eq!(error["status"], 424, "{response}");
         assert_eq!(error["retryable"], false, "{response}");
         let message = error["message"].as_str().unwrap();
-        assert!(message.contains("could not start") && message.contains("operator"), "{message}");
+        assert!(message.contains("could not start") && message.contains("people who run"), "{message}");
         assert!(!message.contains("Retry your message"), "{message}");
         assert!(error["recovery"].as_str().unwrap().contains("not queued"), "{response}");
 
@@ -1999,6 +1999,7 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
             (crate::team_work::CONNECTION_ENDED, "conflict", false),
             (crate::team_work::OWNER_ACCESS_LAPSED, "conflict", false),
             (crate::team_work::OWNER_UNCONFIRMED, "unavailable", true),
+            (crate::team_work::THREAD_BUSY, "unavailable", true),
         ] {
             let error = if code == "conflict" {
                 AppError::Conflict(refused.into())

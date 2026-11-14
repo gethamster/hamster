@@ -36,6 +36,16 @@ pub const OWNER_TEMPLATES: [&str; 2] = [THREAD_TEMPLATE, "team-workspace"];
 /// The per-thread placement whose resources and policy project placements inherit.
 pub const THREAD_TEMPLATE: &str = "thread-minion";
 
+/// The reason a tenant owner policy is refused when it does not parse or
+/// validate, so its caller can tell it from a record of the wrong shape.
+#[derive(Debug)]
+pub struct UnreadableOwnerPolicy;
+impl std::fmt::Display for UnreadableOwnerPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("tenant owner policy does not parse or validate")
+    }
+}
+
 /// One operator-pinned workload template (image and resources) and the exact
 /// native policy the lifecycle owner must place it with.
 #[derive(Clone, Debug, Deserialize)]
@@ -127,8 +137,10 @@ pub struct Config {
     /// Hosted operator ceiling for tenant owner images: a registry repository
     /// (`host/project/repository`). With it, the provisioner may give an enrolled
     /// tenant its own digest-pinned owner images from that repository (its release
-    /// track's delivery thread images); templates, sizes and policies stay the
-    /// operator's. Absent, every tenant uses the configured owner images.
+    /// track's delivery thread images); templates and sizes stay the operator's,
+    /// and a tenant's release may add its standard policies
+    /// ([`Config::with_owner_policies`]). Absent, every tenant uses the configured
+    /// owner images.
     #[serde(default)]
     pub owner_image_repository: Option<String>,
     /// Authentication for read-only export of the pinned thread image.
@@ -393,6 +405,46 @@ impl Config {
                 }
             }
             _ => anyhow::bail!("tenant owner images must match the configured runtimes"),
+        }
+        Ok(config)
+    }
+    /// This configuration with one tenant's own standard owner policies accepted
+    /// beside the operator's, never in their place. Refused unless the normal
+    /// runtime is configured and the policies name exactly the owner templates,
+    /// one or two each; a policy that does not parse or validate is refused as
+    /// [`UnreadableOwnerPolicy`].
+    pub fn with_owner_policies(
+        &self,
+        policies: &crate::store::OwnerPolicies,
+    ) -> anyhow::Result<Self> {
+        let mut config = self.clone();
+        let runtime = config
+            .standard_runtime
+            .as_mut()
+            .context("tenant owner policies need the normal runtime")?;
+        let mut required = OWNER_TEMPLATES.map(str::to_owned).to_vec();
+        required.sort_unstable();
+        ensure!(
+            policies.standard.keys().cloned().collect::<Vec<_>>() == required,
+            "tenant owner policies must name exactly the owner templates"
+        );
+        for (template, texts) in &policies.standard {
+            ensure!(
+                (1..=2).contains(&texts.len()),
+                "tenant owner policies hold one or two policies per template"
+            );
+            for text in texts {
+                let bytes = system_sandbox_placement_policy::SandboxPolicy::parse(text)
+                    .context(UnreadableOwnerPolicy)?
+                    .canonical();
+                crate::policy::validate_owner_policy(
+                    &bytes,
+                    system_provider_library::ExecutionScope::Process,
+                    None,
+                )
+                .context(UnreadableOwnerPolicy)?;
+                runtime.owner_policies.push((template.clone(), bytes));
+            }
         }
         Ok(config)
     }
@@ -1084,6 +1136,89 @@ mod standalone_tests {
             .is_err()
         );
         assert!(serde_json::from_str::<DeploymentProfile>("\"caller-selected\"").is_err());
+    }
+}
+
+#[cfg(test)]
+mod owner_policy_tests {
+    use super::*;
+    use crate::store::OwnerPolicies;
+
+    const RELEASE: &str = "version: 1\nnetwork_policies:\n  npm_registry:\n    name: npm_registry\n    binaries:\n      - path: /usr/local/bin/node\n    endpoints:\n      - host: registry.npmjs.org\n        port: 443\n        protocol: rest\n        access: read-only\n        enforcement: enforce\n";
+
+    fn policies(thread: &[&str]) -> OwnerPolicies {
+        OwnerPolicies {
+            standard: [
+                ("thread-minion", thread),
+                ("team-workspace", [RELEASE].as_slice()),
+            ]
+            .into_iter()
+            .map(|(template, texts)| {
+                (
+                    template.to_owned(),
+                    texts.iter().map(|text| (*text).to_owned()).collect(),
+                )
+            })
+            .collect(),
+        }
+    }
+
+    fn canonical(text: &str) -> Vec<u8> {
+        system_sandbox_placement_policy::SandboxPolicy::parse(text)
+            .expect("policy")
+            .canonical()
+    }
+
+    #[tokio::test]
+    async fn tenant_policies_are_appended_to_the_operators_never_in_their_place() {
+        let fixture = crate::test_fixture::fixture().await;
+        let mut config = fixture.app.config.as_ref().clone();
+        // Without the normal runtime there is nothing to add them to.
+        assert!(config.with_owner_policies(&policies(&[RELEASE])).is_err());
+        config.standard_runtime = Some(crate::runtime::StandardRuntime {
+            gateway_endpoint: fixture.standard_endpoint.clone(),
+            sandbox_image: config.sandbox_image.clone(),
+            sandbox_resource_profile: config.sandbox_resource_profile,
+            owner_placements: config.owner_placements.clone(),
+            owner_policies: config.owner_policies.clone(),
+        });
+        let operator = config.owner_policies.clone();
+        let applied = RELEASE.replace("registry.npmjs.org", "registry.yarnpkg.com");
+        let tenant = config
+            .with_owner_policies(&policies(&[RELEASE, applied.as_str()]))
+            .expect("tenant policies");
+        let mut expected = operator.clone();
+        expected.extend([
+            ("team-workspace".to_owned(), canonical(RELEASE)),
+            ("thread-minion".to_owned(), canonical(RELEASE)),
+            ("thread-minion".to_owned(), canonical(&applied)),
+        ]);
+        assert_eq!(
+            tenant
+                .standard_runtime
+                .as_ref()
+                .expect("normal runtime")
+                .owner_policies,
+            expected
+        );
+        // The Docker runtime and the configuration it came from are unchanged.
+        assert_eq!(tenant.owner_policies, operator);
+        assert_eq!(
+            config
+                .standard_runtime
+                .as_ref()
+                .expect("normal runtime")
+                .owner_policies,
+            operator
+        );
+        let unreadable = config
+            .with_owner_policies(&policies(&["version: 1\nnetwork_middlewares: {}\n"]))
+            .expect_err("unknown policy field");
+        assert!(unreadable.downcast_ref::<UnreadableOwnerPolicy>().is_some());
+        let shape = config
+            .with_owner_policies(&policies(&[RELEASE, RELEASE, RELEASE]))
+            .expect_err("three policies");
+        assert!(shape.downcast_ref::<UnreadableOwnerPolicy>().is_none());
     }
 }
 

@@ -437,6 +437,45 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         native(&state, &delivery, "team.question", changed_judgment).await,
         Err(AppError::Conflict(_))
     ));
+    // Ended work refuses a progress report exactly as it refuses a new question, so a
+    // session that should not be running cannot change what a person reads.
+    let reported = json!({"progress":"The coding session finished. Running its checks."});
+    native(&state, &delivery, "team.progress", reported.clone()).await?;
+    let progress = || {
+        sqlx::query_scalar::<_, String>("SELECT progress FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(pool)
+    };
+    for lifecycle in ["failed", "completed", "stopped"] {
+        sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")
+            .bind(thread)
+            .bind(lifecycle)
+            .execute(pool)
+            .await?;
+        let question = json!({"operationId":format!("ended-{lifecycle}"),"respondentId":owner,
+            "question":"Still there?"});
+        let refusals = [
+            native(&state, &delivery, "team.question", question).await,
+            native(
+                &state,
+                &delivery,
+                "team.progress",
+                json!({"progress":"The coding session is working."}),
+            )
+            .await,
+        ];
+        for refused in refusals {
+            match refused {
+                Err(error @ AppError::Conflict(_)) => assert_eq!(
+                    axum::response::IntoResponse::into_response(error).status(),
+                    axum::http::StatusCode::CONFLICT,
+                    "{lifecycle}"
+                ),
+                other => panic!("{lifecycle}: {other:?}"),
+            }
+        }
+        assert_eq!(progress().await?, reported["progress"], "{lifecycle}");
+    }
     sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
         .bind(thread)
         .execute(pool)

@@ -87,6 +87,11 @@ pub enum AppError {
     /// give the message to (a restart or a release); the message was not delivered.
     #[error("The agent did not receive the message. Retry with the same operation ID.")]
     AgentUnreachable,
+    /// The identity service gave no answer about the caller, so no handler ran. The
+    /// answer carries the code of a call that was not received, and a service caller
+    /// sends the same call again.
+    #[error("The identity service did not answer. Try again.")]
+    IdentityUnanswered,
     #[error("{0}")]
     Unavailable(String),
     #[error("{0}")]
@@ -139,9 +144,9 @@ macro_rules! model_refusals {
     };
 }
 
-// Who can act is named by the ontology's phrase for the operator, "the people who run this
-// Studio installation" (`system_mcp/ontology.md`), and the product by the name the web app
-// shows. An organization administrator is not named: no screen lets them act on these.
+// Who can act is the operator, "the people who run this … installation" as
+// `system_mcp/ontology.md` names them, with the product by the name the web app shows.
+// An organization administrator is not named: no screen lets them act on these.
 model_refusals! {
     HostedModelNotEnrolled: "hosted_model_not_enrolled", false,
         "The hosted model isn’t enrolled on this installation. Ask the people who run this Studio installation to enroll it.";
@@ -193,6 +198,18 @@ impl ModelRefusal {
         "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
     ];
 
+    /// A model call refused inside the agent's environment because the model credential it
+    /// holds expired or could not be resolved. The environment's network supervisor answers
+    /// such a call with a 500 whose body's `error` is this code (OpenShell's
+    /// `reject_credential_resolution`), and the agent's model client passes that `error` on as
+    /// the failed turn's `message`, with no `personFacingReason`. Only the code is matched; the
+    /// person reads Studio's sentence, which names the reason only: the next step is the failed
+    /// thread's retry line, as for every other reason.
+    pub const MODEL_ACCESS_UNAVAILABLE: (&'static str, &'static str) = (
+        "credential_unavailable",
+        "This installation’s model access was unavailable, so the work stopped.",
+    );
+
     /// The refusal Studio answers with `code`.
     pub fn from_code(code: &str) -> Option<Self> {
         Self::ALL
@@ -202,9 +219,10 @@ impl ModelRefusal {
     }
 
     /// The sentence for a failed turn's event (`turn.failed`, `session.failed`): a failed model
-    /// call whose `details.personFacingReason` is one of these codes, or (from an earlier agent)
-    /// whose `message` is exactly one of Studio's own sentences. Any other text the agent wrote,
-    /// a provider's upstream message included, is never returned.
+    /// call whose `details.personFacingReason` is one of these codes, whose `message` is exactly
+    /// [`Self::MODEL_ACCESS_UNAVAILABLE`]'s code, or (from an earlier agent) whose `message` is
+    /// exactly one of Studio's own sentences. Any other text the agent wrote, a provider's
+    /// upstream message included, is never returned.
     pub fn failed_turn_sentence(data: &serde_json::Value) -> Option<&'static str> {
         if !matches!(
             data["code"].as_str(),
@@ -219,6 +237,10 @@ impl ModelRefusal {
             return Some(refusal.sentence());
         }
         let message = data["message"].as_str()?;
+        let (code, sentence) = Self::MODEL_ACCESS_UNAVAILABLE;
+        if message == code {
+            return Some(sentence);
+        }
         Self::ALL
             .iter()
             .map(|refusal| refusal.sentence())
@@ -249,7 +271,7 @@ impl AppError {
                 (StatusCode::CONFLICT, self.to_string())
             }
             Self::AgentSessionEnded => (StatusCode::GONE, self.to_string()),
-            Self::AgentSessionStarting | Self::AgentUnreachable => {
+            Self::AgentSessionStarting | Self::AgentUnreachable | Self::IdentityUnanswered => {
                 (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
             }
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.clone()),
@@ -285,6 +307,9 @@ impl AppError {
         if matches!(self, Self::AgentUnreachable) {
             body["code"] = json!("agent_unreachable");
             body["retryable"] = json!(true);
+        }
+        if matches!(self, Self::IdentityUnanswered) {
+            body["code"] = json!(system_service_lifecycle::wait::UNREACHED_CODE);
         }
         if matches!(self, Self::AgentSessionEnded) {
             body["code"] = json!("agent_session_ended");

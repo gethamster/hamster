@@ -332,6 +332,9 @@ impl ThreadKey {
                 "blocked" => out.push("blocked"),
                 "completed" => out.push("completed"),
                 "failed" => out.push("failed"),
+                // A merge ends work that still runs (`team_work::end_merged_in_tx`): the
+                // change's own event says so, and no member stopped anything.
+                "stopped" if now.source == "merged" && before.source != "merged" => {}
                 "stopped" => out.push("stopped"),
                 _ => {}
             }
@@ -1119,8 +1122,8 @@ fn discovery_notice(change: &str, data: &Value) -> (String, bool) {
             };
             let check = match saved {
                 0 => "",
-                1 => " Check it in Studio before asking again.",
-                _ => " Check them in Studio before asking again.",
+                1 => " Ask where it stands before asking again.",
+                _ => " Ask where they stand before asking again.",
             };
             match words(&data["error"]["message"]).filter(|_| written) {
                 Some(message) => (
@@ -1562,6 +1565,30 @@ fn punctuate(line: String) -> String {
 mod tests {
     use super::*;
 
+    /// Grok Run, 14 November 2026: a merge ends the work of a thread that still runs its
+    /// checks (`team_work::end_merged_in_tx`). The person hears that the change merged, not
+    /// that a member stopped the thread; a member's stop is still a stop.
+    #[test]
+    fn a_merge_that_ends_running_work_is_one_merged_event() {
+        let key = |state: &str, change: &str| {
+            ThreadKey::of(&json!({"state":state,"sourceChange":{"id":"github:9:7","state":change}}))
+        };
+        let working = key("running", "open");
+        assert_eq!(
+            ThreadKey::changes(Some(&working), &key("stopped", "merged")),
+            vec!["merged"]
+        );
+        assert_eq!(
+            ThreadKey::changes(Some(&working), &key("stopped", "open")),
+            vec!["stopped"]
+        );
+        let merged = key("running", "merged");
+        assert_eq!(
+            ThreadKey::changes(Some(&merged), &key("stopped", "merged")),
+            vec!["stopped"]
+        );
+    }
+
     #[test]
     fn progress_is_a_change_only_while_working() {
         let running = |text: &str| {
@@ -1716,11 +1743,11 @@ mod tests {
         for (status, summary) in [
             (
                 ended,
-                "Chief saved 1 document for your Discovery ask, then the ask stopped. Check it in Studio before asking again.",
+                "Chief saved 1 document for your Discovery ask, then the ask stopped. Ask where it stands before asking again.",
             ),
             (
                 early,
-                "Chief saved 1 document for your Discovery ask, then the ask stopped: “boom.” Check it in Studio before asking again.",
+                "Chief saved 1 document for your Discovery ask, then the ask stopped: “boom.” Ask where it stands before asking again.",
             ),
         ] {
             let mut saved = invocation_payload("failed", &status);

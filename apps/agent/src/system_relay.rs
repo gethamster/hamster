@@ -17,6 +17,9 @@ use uuid::Uuid;
 
 const LIMIT: usize = 2 * 1024 * 1024;
 const SOURCE_AUTHORIZE: &str = "/_source/authorize";
+/// About two minutes: longer than the identity outages seen in production.
+const UNANSWERED_RETRIES: u32 = 40;
+const UNANSWERED_PAUSE: Duration = Duration::from_secs(3);
 
 /// Where the in-sandbox agent reaches Studio's tools: this relay on guest loopback.
 pub(crate) fn url() -> String {
@@ -61,7 +64,7 @@ pub(crate) struct SourceAccess {
 pub(crate) async fn authorize_source(input: &SourceRemote) -> anyhow::Result<SourceAccess> {
     let client = crate::client_transport::scoped()?;
     let endpoint = format!("{}{}", url().trim_end_matches('/'), SOURCE_AUTHORIZE);
-    let mut retries = 0;
+    let (mut retries, mut unanswered) = (0, 0);
     let response = loop {
         match client
             .post(&endpoint)
@@ -74,6 +77,15 @@ pub(crate) async fn authorize_source(input: &SourceRemote) -> anyhow::Result<Sou
             Err(error) if error.is_connect() && retries < 20 => {
                 retries += 1;
                 tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            // The relay answers 503 while Studio or its identity service gives no answer.
+            // A push must wait that out; a refusal (403) still ends at once.
+            Ok(response)
+                if response.status() == StatusCode::SERVICE_UNAVAILABLE
+                    && unanswered < UNANSWERED_RETRIES =>
+            {
+                unanswered += 1;
+                tokio::time::sleep(UNANSWERED_PAUSE).await;
             }
             result => break result?.error_for_status()?,
         }
@@ -202,10 +214,20 @@ async fn source_access(
             serde_json::to_value(input).map_err(|_| StatusCode::BAD_REQUEST)?,
         )
         .await
-        .map_err(|_| StatusCode::FORBIDDEN)?;
+        .map_err(|error| source_refusal(&error))?;
     serde_json::from_value(result)
         .map(Json)
         .map_err(|_| StatusCode::BAD_GATEWAY)
+}
+
+/// Studio decided nothing when it gave no answer, so Git may ask again. Every other
+/// failure is a refusal.
+fn source_refusal(error: &anyhow::Error) -> StatusCode {
+    if crate::source_checkout::transient(error) {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::FORBIDDEN
+    }
 }
 
 async fn request(
@@ -344,6 +366,27 @@ pub fn main() -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_an_unanswered_source_check_may_be_asked_again() {
+        let error = |status: u16| -> anyhow::Error {
+            crate::client::CapabilityError {
+                capability: "team.source.authorize_remote".into(),
+                status: reqwest::StatusCode::from_u16(status).unwrap(),
+                message: String::new(),
+                code: None,
+                retryable: None,
+            }
+            .into()
+        };
+        for status in [502, 503, 504] {
+            assert_eq!(super::source_refusal(&error(status)), 503, "{status}");
+        }
+        for status in [401, 403, 404, 500] {
+            assert_eq!(super::source_refusal(&error(status)), 403, "{status}");
+        }
+        assert_eq!(super::source_refusal(&anyhow::anyhow!("no session")), 403);
+    }
+
     use super::*;
     use axum::body::{Body, to_bytes};
     use tower::ServiceExt;

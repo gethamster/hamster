@@ -50,6 +50,19 @@ fn ended(state: &str) -> bool {
     matches!(state, "failed" | "completed" | "stopped")
 }
 
+/// Whether the change of thread `w` (a `team_work` row) is merged, with nobody retrying the
+/// work after that merge, from stored state alone, so the thread list, a thread's detail,
+/// its status and the end of its work on a merge (`end_merged_in_tx`) agree without
+/// reading Git or GitHub. In each Our Git repository the thread submitted to, its latest
+/// submission is merged (`source::changes::our_git_change` reads the same rows). A thread
+/// with no submission is merged when Studio merged a GitHub pull request whose head branch
+/// is the thread's (`delivery_branch`, stated again here); Studio records that branch when
+/// it merges (`source/changes/github.rs` `finish`). A pull request merged on GitHub itself
+/// is recorded nowhere and stays unseen here.
+pub(crate) const CHANGE_MERGED: &str = "COALESCE(\
+ (SELECT bool_and(l.state='merged' AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>l.updated_at)) FROM (SELECT DISTINCT ON (repository_id) state,updated_at FROM source_submissions WHERE thread_id=w.thread_id AND project_id=w.project_id ORDER BY repository_id,created_at DESC,id DESC) l),\
+ EXISTS(SELECT 1 FROM source_review_operations o WHERE o.project_id=w.project_id AND o.stage='merged' AND (starts_with(o.head_ref,'system/'||left(w.thread_id::text,8)||'-') OR position(w.thread_id::text in o.head_ref)>0) AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>o.updated_at)))";
+
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     crate::workspace::payload_id(args, key)
 }
@@ -274,15 +287,14 @@ pub(crate) async fn status_with(
 }
 /// How long `team.get` waits for the thread's source change, as Releases waits for a branch.
 const CHANGE_READ: std::time::Duration = std::time::Duration::from_secs(12);
-/// Set on a `team.get` status whose source change could not be read this time.
+/// Set on a `team.get` status whose source change or pull request could not be read this time.
 pub(crate) const CHANGE_UNAVAILABLE: &str = "sourceChangeUnavailable";
 /// Whether a pull request's head `branch` is `thread`'s own. The delivery agent names it
 /// `system/<first 8 characters of the thread id>-<slug>` (apps/agent/delivery/session.md);
 /// a branch naming the whole thread id is its own too. Another thread's pull request linked
 /// in its summary isn't. Both the source-change card (which offers Approve and merge) and
-/// the walkthrough on the pull request decide by this one rule. A thread's attention states
-/// it again in SQL, over the head branches Studio recorded when it merged
-/// (`attention.rs` `SIGNALS`); keep the two the same.
+/// the walkthrough on the pull request decide by this one rule. `CHANGE_MERGED` states it
+/// again in SQL, over the head branches Studio recorded when it merged; keep the two the same.
 pub(crate) fn delivery_branch(branch: &str, thread: Uuid) -> bool {
     let id = thread.to_string();
     branch.starts_with(&format!("system/{}-", &id[..8])) || branch.contains(&id)
@@ -313,44 +325,60 @@ pub(crate) async fn add_source_changes(
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect::<Vec<_>>();
+    // A member who doesn't administer the organization reads no change on GitHub, only the
+    // address of the thread's own pull request.
     let read = tokio::time::timeout(
         CHANGE_READ,
         crate::source::thread_changes(state, actor, org, project, thread, &pull_requests),
     )
     .await;
-    let changes = match read {
-        Ok(Ok(changes)) => changes,
+    let (changes, addresses) = match read {
+        Ok(Ok((changes, addresses))) => (
+            changes.unwrap_or_else(|error| {
+                tracing::warn!(%thread, %error, "Thread Source changes could not be read");
+                status[CHANGE_UNAVAILABLE] = json!(true);
+                Vec::new()
+            }),
+            addresses.unwrap_or_else(|error| {
+                tracing::warn!(%thread, %error, "Thread pull requests could not be read");
+                status[CHANGE_UNAVAILABLE] = json!(true);
+                Vec::new()
+            }),
+        ),
         Ok(Err(error)) => {
             tracing::warn!(%thread, %error, "Thread Source changes could not be read");
             status[CHANGE_UNAVAILABLE] = json!(true);
-            Vec::new()
+            (Vec::new(), Vec::new())
         }
         Err(_) => {
             tracing::warn!(%thread, "Reading Thread Source changes timed out");
             status[CHANGE_UNAVAILABLE] = json!(true);
-            Vec::new()
+            (Vec::new(), Vec::new())
         }
     };
     let submissions = submitters(state, thread).await.unwrap_or_else(|error| {
         tracing::warn!(%thread, %error, "Thread Source change attribution could not be read");
         Vec::new()
     });
-    show_changes(status, changes, &submissions);
+    show_changes(status, changes, &addresses, &submissions);
 }
 
 /// Puts the thread's `changes` on its `status`, each named by who submitted and approved it.
 /// The thread's `pullRequest` is the one pull request GitHub just returned on the thread's own
-/// delivery branch (`delivery_branch`), whether or not a summary links it: the card's Open
-/// pull request and the "Pull request:" in its words open the change the status shows, never
-/// another pull request a summary links. Without one, the summary's link stays.
+/// delivery branch (`delivery_branch`), whether or not a summary links it: a GitHub change's,
+/// or one of `addresses`, the addresses alone a member who reads no change on GitHub gets. The
+/// card's Open pull request and the "Pull request:" in its words open the change the status
+/// shows, never another pull request a summary links. Without one, the summary's link stays.
 fn show_changes(
     status: &mut Value,
     changes: Vec<crate::source::ThreadChange>,
+    addresses: &[String],
     submissions: &[Submitter],
 ) {
     let mut pull_requests = changes
         .iter()
-        .filter_map(|change| change.pull_request.as_deref());
+        .filter_map(|change| change.pull_request.as_deref())
+        .chain(addresses.iter().map(String::as_str));
     if let (Some(url), None) = (pull_requests.next(), pull_requests.next()) {
         status["pullRequest"] = json!(url);
     }
@@ -414,7 +442,20 @@ fn attribute(changes: &mut [Value], submissions: &[Submitter]) {
     }
 }
 
+/// A connected client's thread operation (`admit_external`). A thread row it waited too long
+/// for once it held its organization's authorization row is `THREAD_BUSY` (`busy`).
 pub(crate) async fn external(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    args: &Value,
+) -> AppResult<Value> {
+    admit_external(state, grant, operation, args)
+        .await
+        .map_err(busy)
+}
+
+async fn admit_external(
     state: &AppState,
     grant: &Grant,
     operation: &str,
@@ -483,6 +524,7 @@ pub(crate) async fn external(
         .authz
         .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, permission)
         .await?;
+    bound_waits(&mut tx).await?;
     sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
         .bind(thread)
         .fetch_one(&mut *tx)
@@ -548,11 +590,6 @@ pub(crate) async fn external(
                     }
                 )));
             }
-            // Reconciling an authority block is exactly these checks: the retrying member
-            // may execute the thread, and the owner's grant is active and still authorized.
-            // Delivery re-checks both on every attempt, so a block that is still real recurs.
-            // Work that cannot be retried says so first, whatever the owner's state.
-            owner_can_run(state, work.get("grant_id"), thread).await?;
             let changed = if lifecycle == "failed" {
                 // A failed session is terminal. End it so the next delivery goes to a new
                 // session, which is seeded with the thread's earlier turns.
@@ -600,6 +637,12 @@ pub(crate) async fn external(
                     "You can retry only a blocked delivery, a delivery that ran out of attempts, or the latest delivery of failed work.".into(),
                 ));
             }
+            // Reconciling an authority block is exactly these checks: the retrying member
+            // may execute the thread, and the owner's grant is active and still authorized.
+            // Delivery re-checks both on every attempt, so a block that is still real recurs.
+            // Work that cannot be retried says so first, whatever the owner's state; a refusal
+            // here drops this transaction, so nothing above is kept.
+            owner_can_run(state, work.get("grant_id"), thread).await?;
             sqlx::query("INSERT INTO team_delivery_retries(thread_id,actor_id,operation_id,delivery_id,grant_id) VALUES($1,$2,$3,$4,$5)")
                 .bind(thread).bind(grant.actor_id).bind(op).bind(delivery).bind(grant.id).execute(&mut *tx).await?;
             // The block's reason no longer holds once its delivery is queued again: the work
@@ -609,6 +652,9 @@ pub(crate) async fn external(
                 .execute(&mut *tx)
                 .await?;
             minion::request_resume(&mut tx, thread).await?;
+            if lifecycle == "failed" {
+                minion::restart_for_retry(&mut tx, thread).await?;
+            }
         }
     } else if operation == "team.answer" {
         let question = id(args, "questionId")?;
@@ -647,8 +693,27 @@ pub(crate) async fn external(
             }
             // The owner's state matters only when this answer queues work under their
             // authority, so finished work and a late answer say what they say for any owner.
-            if !record_only {
-                owner_can_run(state, work.get("grant_id"), thread).await?;
+            // The starter's account or access state is for a caller who may execute the
+            // thread (ac3036061); a respondent who may only comment reads the generic line.
+            if !record_only
+                && let Err(refused) = owner_can_run(state, work.get("grant_id"), thread).await
+            {
+                let detailed = matches!(&refused, AppError::Conflict(reason)
+                    if reason == OWNER_INACTIVE || reason == OWNER_ACCESS_LAPSED);
+                if !detailed {
+                    return Err(refused);
+                }
+                return Err(
+                    match state
+                        .authz
+                        .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
+                        .await
+                    {
+                        Ok(()) => refused,
+                        Err(AppError::Forbidden) => AppError::Conflict(AUTHORITY_BLOCKED.into()),
+                        Err(error) => error,
+                    },
+                );
             }
             sqlx::query("UPDATE team_questions SET answer=$2,answered_by=$3,answer_operation=$4,answered_at=now() WHERE id=$1").bind(question).bind(answer).bind(grant.actor_id).bind(op).execute(&mut *tx).await?;
             if record_only {
@@ -731,11 +796,7 @@ pub(crate) async fn member_stop(
     Ok(())
 }
 
-/// Ends delivery work for good at a member's request. Its work becomes `stopped`,
-/// every delivery not yet sent is withdrawn (`failure_code='stopped'`), coding
-/// sessions are closed, and the environment's bindings are revoked, so the
-/// runtime's calls are refused at once and the lifecycle owner retires the
-/// environment (`minion::desired`). Delivered messages, progress and results stay.
+/// Ends delivery work for good at a member's request, as `end_in_tx` ends it.
 /// Stopping stopped work changes nothing; completed work has nothing left to stop.
 /// Progress names the member by display name, as knowledge receipts name their `actor`
 /// (`knowledge_files/acceptance.rs`); their id stays in the audit row each caller writes
@@ -761,9 +822,82 @@ async fn stop_in_tx(
         }
         _ => {}
     }
+    let lead = format!("Stopped by {}.", member_name(tx, actor).await?);
+    end_in_tx(tx, thread, &lead).await
+}
+
+/// The change whose merge Studio has just recorded, by what names the one thread that made it.
+pub(crate) enum MergedChange<'a> {
+    /// An Our Git submission's thread.
+    Submission(Uuid),
+    /// A GitHub pull request's head branch in the repository itself (`delivery_branch`).
+    PullRequest(&'a str),
+}
+
+/// Ends the work of the thread whose change Studio has just merged while it still works, as
+/// a stop ends it: its thread must not keep running checks or fix rounds on a branch that
+/// already merged, and it reads as its merged change (`attention.rs`). Only that thread: a
+/// thread whose earlier change merged and which now works on a follow-up is another merge's
+/// business. An Our Git thread working in several repositories ends once each one's latest
+/// submission is merged (`CHANGE_MERGED`; its retry clause can't hold against a merge just
+/// recorded). A pull request's merge was recorded in this transaction, so nothing else is
+/// asked of it. Its callers record the merge in `tx` and are the only check: whoever may
+/// merge the change ends the work that made it, which is no member's stop. Nothing here
+/// reaches the environment; its owner retires it once the bindings are revoked.
+pub(crate) async fn end_merged_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Uuid,
+    change: MergedChange<'_>,
+) -> AppResult<()> {
+    let (threads, merged) = match change {
+        MergedChange::Submission(thread) => (vec![thread], CHANGE_MERGED),
+        MergedChange::PullRequest(branch) => {
+            let working: Vec<Uuid> = sqlx::query_scalar(&format!(
+                "SELECT thread_id FROM team_work WHERE project_id=$1 AND state NOT IN {ENDED} ORDER BY thread_id"
+            ))
+            .bind(project)
+            .fetch_all(&mut **tx)
+            .await?;
+            let own = working
+                .into_iter()
+                .filter(|thread| delivery_branch(branch, *thread));
+            (own.collect(), "true")
+        }
+    };
+    if threads.is_empty() {
+        return Ok(());
+    }
+    // A thread's resource is locked before its work, as `member_stop` locks them.
+    sqlx::query("SELECT id FROM resources WHERE id=ANY($1) ORDER BY id FOR UPDATE")
+        .bind(&threads)
+        .fetch_all(&mut **tx)
+        .await?;
+    let threads: Vec<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT w.thread_id FROM team_work w WHERE w.thread_id=ANY($1) AND w.project_id=$2 AND w.state NOT IN {ENDED} AND {merged} ORDER BY w.thread_id FOR UPDATE OF w"
+    ))
+    .bind(&threads)
+    .bind(project)
+    .fetch_all(&mut **tx)
+    .await?;
+    for thread in threads {
+        end_in_tx(tx, thread, "Its change was merged, so its work ended.").await?;
+    }
+    Ok(())
+}
+
+/// Ends delivery work for good. Its work becomes `stopped` with `lead` before its last
+/// progress, every delivery not yet sent is withdrawn (`failure_code='stopped'`), coding
+/// sessions are closed, and the environment's bindings are revoked, so the runtime's
+/// calls are refused at once and the lifecycle owner retires the environment
+/// (`minion::desired`). Delivered messages, progress and results stay.
+async fn end_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+    lead: &str,
+) -> AppResult<()> {
     sqlx::query("UPDATE team_work SET state='stopped',progress=$2||CASE WHEN progress='' THEN '' ELSE ' Last progress: '||progress END,updated_at=now() WHERE thread_id=$1")
         .bind(thread)
-        .bind(format!("Stopped by {}.", member_name(tx, actor).await?))
+        .bind(lead)
         .execute(&mut **tx)
         .await?;
     // A delivery a dispatch holds is skipped; that dispatch withdraws it unless it was
@@ -800,13 +934,30 @@ async fn member_name(
 }
 
 /// Queues a member's message from Studio's thread composer for the thread's delivery
+/// agent (`admit_composer_message`). A thread row it waited too long for once it held its
+/// organization's authorization row is `THREAD_BUSY` (`busy`).
+pub(crate) async fn takes_composer_message(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+    message: &str,
+    files: bool,
+    op: &str,
+) -> AppResult<bool> {
+    admit_composer_message(state, actor, org, thread, message, files, op)
+        .await
+        .map_err(busy)
+}
+
+/// Queues a member's message from Studio's thread composer for the thread's delivery
 /// agent, as `team.message` queues a connected client's, when that agent takes one.
 /// `Ok(false)` leaves the message with Chief: the thread has no work, or its work is
 /// blocked or ended, or its question is open, or Chief took this operation's first send.
 /// The decision and the queueing share one transaction, so work that ends meanwhile
 /// leaves the message with Chief instead of refusing it. The member's own `execute`
 /// authority stands in for a client grant and is checked again at delivery.
-pub(crate) async fn takes_composer_message(
+async fn admit_composer_message(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
@@ -827,6 +978,7 @@ pub(crate) async fn takes_composer_message(
         Err(AppError::Forbidden) => false,
         Err(error) => return Err(error),
     };
+    bound_waits(&mut tx).await?;
     sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
         .bind(thread)
         .fetch_one(&mut *tx)
@@ -981,7 +1133,6 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.source.list"
                     | "team.source.checkout"
                     | "team.source.authorize_remote"
-                    | "team.screenshot"
                     | "team.delivery_screenshot"
                     | "terminology.check"
                     | "team.progress"
@@ -1080,13 +1231,9 @@ pub(crate) async fn native(
         )
         .await;
     }
-    if operation == "team.screenshot" {
-        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
-        return screenshot::save(state, context, binding, &args).await;
-    }
     if operation == "team.delivery_screenshot" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
-        return screenshot::save_item(state, context, binding, &args).await;
+        return screenshot::save(state, context, binding, &args).await;
     }
     // Uploads run outside the thread lock: they touch only checkpoint receipts.
     if operation == "team.code_checkpoint" {
@@ -1299,6 +1446,12 @@ pub(crate) async fn native(
         sqlx::query(&format!("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED} AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL AND wait_for_answer)")).bind(thread).bind(op).execute(&mut *tx).await?;
     } else if operation == "team.progress" {
         let progress = text(&args, "progress", 4000)?;
+        // Ended work keeps what it last read, as a question is refused above.
+        if ended(&lifecycle) {
+            return Err(AppError::Conflict(
+                "Finished work cannot report progress.".into(),
+            ));
+        }
         sqlx::query("UPDATE team_work SET progress=$2,updated_at=now() WHERE thread_id=$1")
             .bind(thread)
             .bind(progress)
@@ -1891,7 +2044,7 @@ const AUTHORITY_BLOCKED: &str =
 pub(crate) const CONNECTION_ENDED: &str = "The connection that started this thread has ended, so the thread cannot continue. Start new work to continue it.";
 /// Refusal for a thread whose starting member's account is inactive: their connection
 /// stays, but nothing it started runs until the account is active again.
-pub(crate) const OWNER_INACTIVE: &str = "The member who started this thread has an inactive account, so the thread cannot continue. Ask your instance operator to reactivate it.";
+pub(crate) const OWNER_INACTIVE: &str = "The member who started this thread has an inactive account, so the thread cannot continue. Ask the people who run this Studio installation to reactivate it.";
 /// Refusal for a thread whose starting member lost access it needs (membership, read, execute
 /// or their connection's coverage of the project). Nothing the refused call sent is kept, and
 /// work blocked for it waits for a member's `team.retry` (`record_owner_lapse`), so it says
@@ -1901,7 +2054,37 @@ pub(crate) const OWNER_ACCESS_LAPSED: &str = "The member who started this thread
 /// read again: the identity provider refused the role check (temporary until it answers
 /// again, or persistent for an installation fault such as a rejected service credential or
 /// missing role-sync configuration), or their access changed between the two reads.
-pub(crate) const OWNER_UNCONFIRMED: &str = "Studio could not confirm the access of the member who started this thread. Try again in a few minutes; if it keeps failing, ask your instance operator.";
+pub(crate) const OWNER_UNCONFIRMED: &str = "Studio could not confirm the access of the member who started this thread. Try again in a few minutes; if it keeps failing, ask the people who run this Studio installation.";
+/// Refusal for a person's request that waited too long for one of its thread's rows, or that
+/// PostgreSQL ended to break a deadlock: nothing it did was kept, and the same call with the
+/// same key can succeed once the holder (usually a message being sent) finishes.
+pub(crate) const THREAD_BUSY: &str = "This thread is busy with another update, so Studio did not take this request. Try again in a moment.";
+
+/// Bounds every later lock wait of a transaction that holds its organization's authorization
+/// row (`check_in_tx`, `FOR UPDATE`). An agent send takes that row too
+/// (`conversations::send_upstream_once`) while its dispatch holds the thread's environment
+/// and delivery, so an unbounded wait here for either would never end and would stop every
+/// guarded change in the organization. The wait for the organization row itself stays
+/// unbounded: the transaction holds nothing then.
+async fn bound_waits(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> AppResult<()> {
+    sqlx::query("SET LOCAL lock_timeout = '5s'")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// A bounded wait that ran out (`55P03`), or the deadlock victim (`40P01`), is `THREAD_BUSY`.
+fn busy(error: AppError) -> AppError {
+    match &error {
+        AppError::Database(sqlx::Error::Database(db))
+            if matches!(db.code().as_deref(), Some("55P03" | "40P01")) =>
+        {
+            AppError::Unavailable(THREAD_BUSY.into())
+        }
+        _ => error,
+    }
+}
+
 /// A connection `c`, with its home project `p`, that can still come back under its id: it
 /// was not revoked, has not expired and its home project is not archived.
 const CONNECTION_LIVE: &str =
@@ -2099,14 +2282,9 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
         return Ok(false);
     };
     let thread: Uuid = row.get("thread_id");
-    let grant = thread_grant(state, row.get("grant_id"), thread).await;
-    let lapsed = matches!(
-        grant,
-        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound)
-    );
-    let (lifecycle, progress) = match grant {
-        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => ("blocked", None),
-        Err(error) => return Err(error),
+    // The owner's grant and their execute on the thread, as dispatch checks them: losing
+    // either is a lapse, so this thread blocks rather than holding up the others.
+    let scoped = match thread_grant(state, row.get("grant_id"), thread).await {
         Ok(grant) => {
             let scoped = AppState {
                 authz: Arc::new(state.authz.within_project(
@@ -2116,7 +2294,20 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
                 )),
                 ..state.clone()
             };
-            authorize(&scoped, &grant, thread, "execute").await?;
+            authorize(&scoped, &grant, thread, "execute")
+                .await
+                .map(|()| scoped)
+        }
+        Err(error) => Err(error),
+    };
+    let lapsed = matches!(
+        scoped,
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound)
+    );
+    let (lifecycle, progress) = match scoped {
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => ("blocked", None),
+        Err(error) => return Err(error),
+        Ok(scoped) => {
             let history = match conversations::history_as(
                 &scoped,
                 row.get("actor_id"),
@@ -2315,7 +2506,7 @@ fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
 /// The agent writes the event, and its `message` may be a provider's upstream text, so only
 /// Studio's own sentence for the failure is shown (`ModelRefusal::failed_turn_sentence`), and
 /// any other failure reads as a fixed line.
-fn observed_failure(history: &Value) -> Option<String> {
+pub(crate) fn observed_failure(history: &Value) -> Option<String> {
     for event in history["events"].as_array()?.iter().rev() {
         match event["type"].as_str() {
             Some("session.failed" | "turn.failed") => {
@@ -2383,7 +2574,7 @@ mod tests {
         };
         let shown = |summary: Option<&str>, changes| {
             let mut status = json!({ "pullRequest": summary });
-            show_changes(&mut status, changes, &[]);
+            show_changes(&mut status, changes, &[], &[]);
             status
         };
         // Before any summary links it.
@@ -2404,6 +2595,39 @@ mod tests {
             change("github:9:7", Some(other)),
         ];
         assert!(shown(None, two)["pullRequest"].is_null());
+    }
+    /// The same run: the person who asked for the change reads the thread but doesn't
+    /// administer the organization, so they read no change on GitHub, and still got "Pull
+    /// request: None yet". They get its address, by the same rule, and no change.
+    #[test]
+    fn a_reader_gets_the_address_of_the_thread_pull_request() {
+        let own = "https://github.com/owner/repo/pull/109";
+        let other = "https://github.com/owner/repo/pull/7";
+        let shown = |summary: Option<&str>, changes, addresses: &[&str]| {
+            let addresses: Vec<String> = addresses.iter().map(|url| (*url).to_owned()).collect();
+            let mut status = json!({ "pullRequest": summary });
+            show_changes(&mut status, changes, &addresses, &[]);
+            status
+        };
+        for summary in [None, Some(other)] {
+            let status = shown(summary, Vec::new(), &[own]);
+            assert_eq!(status["pullRequest"], own, "{status}");
+            assert!(status["sourceChange"].is_null(), "{status}");
+            assert_eq!(status["sourceChanges"], json!([]), "{status}");
+        }
+        // Beside a reader's Our Git change, which carries no pull request.
+        let ours = crate::source::ThreadChange {
+            summary: json!({"id":"thread:t","state":"available"}),
+            pull_request: None,
+        };
+        let status = shown(Some(other), vec![ours], &[own]);
+        assert_eq!(status["pullRequest"], own, "{status}");
+        assert_eq!(status["sourceChange"]["id"], "thread:t");
+        // Two keep the summary's link.
+        assert_eq!(
+            shown(Some(other), Vec::new(), &[own, other])["pullRequest"],
+            other
+        );
     }
     #[test]
     fn ended_names_the_states_the_sql_ended_list_holds() {
@@ -2552,6 +2776,43 @@ mod tests {
         assert_eq!(observed_lifecycle(&recovered, 1), "ready");
         let retrying = json!({"events":[{"type":"turn.failed"},{"type":"session.waiting"},{"type":"message.received"},{"type":"turn.started"}]});
         assert_eq!(observed_lifecycle(&retrying, 1), "running");
+    }
+    /// Test Instance 2, 14 November 2026: a delivery's model credential expired mid-run, the
+    /// environment refused the next model call with `credential_unavailable`, and the thread
+    /// read only "Delivery execution failed." This is the failed turn the harness wrote then.
+    #[test]
+    fn a_delivery_whose_model_access_was_unavailable_says_why() {
+        let body = r#"{"error":"credential_unavailable","message":"Credential placeholder could not be resolved"}"#;
+        let failed = |message: &str| {
+            observed_failure(&json!({"events":[
+                {"type":"turn.started"},
+                {"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED","message":message,
+                    "details":{"errorId":"c0fe09c7-cace-4464-abd7-3c2d0dcec8f4","message":message,
+                        "name":"AI_APICallError","detail":format!("AI_APICallError: {message}"),
+                        "statusCode":500,"upstreamStatusCode":500,
+                        "upstreamMessage":"Credential placeholder could not be resolved",
+                        "apiErrorMessage":"Credential placeholder could not be resolved",
+                        "responseBodySnippet":body}}},
+                {"type":"session.waiting"}
+            ]}))
+        };
+        assert_eq!(
+            failed("credential_unavailable").as_deref(),
+            Some(
+                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped."
+            )
+        );
+        // Only the code itself: text around it is the agent's and reads as the fixed line.
+        for message in [
+            "credential_unavailable: token expired",
+            "Credential_Unavailable",
+        ] {
+            assert_eq!(
+                failed(message).as_deref(),
+                Some("Delivery execution failed."),
+                "{message}"
+            );
+        }
     }
     /// The harness's request when `session` reaches its token limit, as Adam mints it.
     fn limit_of(session: &str, kind: &str, used: u64) -> Value {
