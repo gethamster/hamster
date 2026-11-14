@@ -408,6 +408,13 @@ impl Placement for Scripted {
             sandbox.id == admitted.sandbox_id,
             "admitted sandbox identity changed"
         );
+        // Access's readiness wait settles on a sandbox no node takes yet.
+        if sandbox.unschedulable {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell readiness wait returned",
+                &tonic::Status::resource_exhausted(backoff::NO_CAPACITY),
+            ));
+        }
         ensure!(
             sandbox.phase == Phase::Ready,
             "OpenShell sandbox failed readiness"
@@ -954,6 +961,101 @@ async fn workspace_capacity_refusal_retains_identity_without_create_or_start_chu
         Some(SANDBOX)
     );
     assert!(h.placement.calls().is_empty());
+}
+
+/// Test Instance 2, 14 Nov 2026: a delivery thread's new sandbox waited about 5 s
+/// while the scheduler made room for it. The owner restarted it, the provisioning
+/// sandbox refused the stop, and the owner deleted it and created another, eight
+/// times, 85 s and eight disks, before one was placed at once.
+#[tokio::test]
+async fn thread_capacity_refusal_retains_identity_without_delete_or_create_churn() {
+    let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("activate", 409)]).await;
+    let mut first = desired("run", "requested");
+    first["generation"] = json!(0);
+    let id = format!("{NAME}-id");
+    *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
+    *h.placement.unschedulable.lock().unwrap() = true;
+    // The launch's readiness wait settles on the brief wait for a node, and a
+    // provisioning sandbox refuses a stop.
+    *h.placement.stop_transition.lock().unwrap() = Some((
+        id.clone(),
+        Phase::Provisioning,
+        tonic::Code::FailedPrecondition,
+    ));
+    for _ in 0..2 {
+        let error = h.owner.converge(&first).await.unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<tonic::Status>().unwrap().code(),
+            tonic::Code::ResourceExhausted
+        );
+    }
+    assert_eq!(h.placement.calls(), [format!("create {NAME}")]);
+    // A node takes it: the same sandbox is waited on until it is ready.
+    *h.placement.unschedulable.lock().unwrap() = false;
+    let _ = h.owner.converge(&first).await;
+    assert_eq!(
+        h.placement.calls(),
+        [format!("create {NAME}"), format!("start {NAME}")],
+        "no stop, no delete, no second create"
+    );
+    let record = &h.owner.store.records[THREAD];
+    assert_eq!(record.name, NAME);
+    assert_eq!(record.sandbox_id.as_deref(), Some(id.as_str()));
+    assert!(record.replaced.is_empty());
+    let activations = h.sent("activate").await;
+    assert_eq!(activations.len(), 1, "it boots once ready");
+    assert_eq!(activations[0]["sandboxId"], id);
+}
+
+/// The wait is bounded: a launch past its capacity or startup window is replaced
+/// as before.
+#[tokio::test]
+async fn a_launch_past_its_window_is_still_replaced() {
+    for unschedulable in [true, false] {
+        let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("activate", 409)]).await;
+        let mut first = desired("run", "requested");
+        first["generation"] = json!(0);
+        let id = format!("{NAME}-id");
+        *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
+        *h.placement.unschedulable.lock().unwrap() = true;
+        assert!(h.owner.converge(&first).await.is_err());
+        h.owner
+            .store
+            .update(THREAD, |r| Record {
+                sandbox_id: Some(id.clone()),
+                ..r
+            })
+            .unwrap();
+        *h.placement.unschedulable.lock().unwrap() = unschedulable;
+        let (since, window) = if unschedulable {
+            (&mut h.owner.unschedulable_since, CAPACITY_WINDOW)
+        } else {
+            (&mut h.owner.starting_since, STARTUP_WINDOW)
+        };
+        since.insert(
+            THREAD.into(),
+            Instant::now() - window - Duration::from_secs(1),
+        );
+        *h.placement.stop_transition.lock().unwrap() = Some((
+            id.clone(),
+            Phase::Provisioning,
+            tonic::Code::FailedPrecondition,
+        ));
+        let _ = h.owner.converge(&first).await;
+        assert_eq!(
+            h.placement.calls(),
+            [
+                format!("create {NAME}"),
+                format!("stop {NAME}"),
+                format!("delete {NAME}"),
+                "create tm-thread1-1".into()
+            ],
+            "unschedulable: {unschedulable}"
+        );
+        let record = &h.owner.store.records[THREAD];
+        assert_eq!(record.name, "tm-thread1-1");
+        assert_eq!(record.replaced.len(), 1, "unschedulable: {unschedulable}");
+    }
 }
 
 /// edwin-org-3, 2026-11-13: a new workspace waited 87 s for a node. When it was

@@ -112,6 +112,15 @@ pub(super) fn waiting(error: &anyhow::Error) -> Option<Duration> {
 /// What the owner reports for a sandbox that exists and waits for a node.
 pub(super) const NO_CAPACITY: &str = "sandbox has no schedulable capacity";
 
+/// The owner's answer for an attempt whose sandbox exists and waits for a node: the
+/// next attempt follows at the steady CAPACITY_POLL and adds no failure.
+pub(super) fn no_capacity() -> anyhow::Error {
+    crate::openshell::rpc::status_error(
+        "OpenShell placement returned",
+        &tonic::Status::resource_exhausted(NO_CAPACITY),
+    )
+}
+
 /// How soon a sandbox that waits for a node is looked at again. The provider is
 /// adding a node, which takes about a minute, so the wait is steady, not doubled:
 /// a doubled wait slept through the node's arrival (edwin-org-3, 2026-11-13: ready

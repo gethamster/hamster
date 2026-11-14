@@ -1338,6 +1338,30 @@ impl Owner {
                 self.presence(&prior).await
             };
             let running = matches!(presence, Presence::Ready);
+            // A launch whose sandbox has never booted waits for it as a workspace's
+            // launch does (`resume_launch`), until its window closes. Restarting it
+            // instead deleted it while it provisioned (Test Instance 2, 14 Nov 2026:
+            // eight sandboxes in 85 s while the scheduler made room for the first).
+            let launching = match presence {
+                Presence::Starting(_) => Some(false),
+                Presence::Unschedulable => Some(true),
+                _ => None,
+            }
+            .filter(|_| prior.generation.is_none());
+            if let Some(unschedulable) = launching {
+                let (_, expired, _) = self.not_serving_window(thread, unschedulable);
+                if !expired {
+                    let authority = self.authority(thread)?;
+                    self.resume_launch(thread, &authority, &prior.name, &sandbox, unschedulable)
+                        .await?;
+                    self.close_windows(thread);
+                    self.unforward(thread).await;
+                    self.store
+                        .record(json!({"event": "launch_resumed", "threadId": thread,
+                        "sandboxId": sandbox, "generation": generation}));
+                    return self.start_thread(thread, &sandbox, generation).await;
+                }
+            }
             match presence {
                 Presence::Ready | Presence::Stopped => {
                     self.unforward(thread).await;
@@ -1532,12 +1556,37 @@ impl Owner {
             sandbox_id: Some(found.id.clone()),
             ..r
         })?;
+        // A new sandbox: no window of an earlier one bounds its wait.
+        self.close_windows(thread);
         self.store.record(
             json!({"event": "thread_launch_reconciled", "threadId": thread,
             "sandboxName": record.name, "sandboxId": found.id,
             "phase": format!("{:?}", found.phase)}),
         );
         Ok(())
+    }
+
+    /// Resumes the wait for a sandbox this owner launched that has not served yet,
+    /// keeping its name and disk: one that waits for a node is looked at again
+    /// (`backoff::no_capacity`), one a node took is waited on until it is ready. A
+    /// provisioning sandbox refuses a stop, and a replacement only queues behind it
+    /// for the same node.
+    async fn resume_launch(
+        &mut self,
+        key: &str,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        unschedulable: bool,
+    ) -> Result<()> {
+        if unschedulable {
+            self.store.update(key, |r| Record {
+                sandbox_id: Some(id.to_owned()),
+                ..r
+            })?;
+            return Err(backoff::no_capacity());
+        }
+        self.placement.start(authority, name, id).await
     }
 
     /// Every provider a thread or workspace environment keeps attached. Creation,
@@ -2053,12 +2102,7 @@ impl Owner {
             };
             running = matches!(presence, Presence::Ready);
             match presence {
-                Presence::Unschedulable => {
-                    return Err(crate::openshell::rpc::status_error(
-                        "OpenShell workspace placement returned",
-                        &tonic::Status::resource_exhausted(backoff::NO_CAPACITY),
-                    ));
-                }
+                Presence::Unschedulable => return Err(backoff::no_capacity()),
                 Presence::Deleting => {
                     let id = record
                         .sandbox_id
@@ -2378,19 +2422,14 @@ impl Owner {
                 }
                 _ => {
                     let found = lookup.context("reconciled sandbox vanished")?;
-                    if found.unschedulable {
-                        self.store.update(&key, |r| Record {
-                            sandbox_id: Some(found.id.clone()),
-                            ..r
-                        })?;
-                        return Err(crate::openshell::rpc::status_error(
-                            "OpenShell workspace placement returned",
-                            &tonic::Status::resource_exhausted(backoff::NO_CAPACITY),
-                        ));
-                    }
-                    self.placement
-                        .start(&authority, &record.name, &found.id)
-                        .await?;
+                    self.resume_launch(
+                        &key,
+                        &authority,
+                        &record.name,
+                        &found.id,
+                        found.unschedulable,
+                    )
+                    .await?;
                     self.store
                         .record(json!({"event": "workspace_launch_reconciled",
                         "projectId": project, "sandboxName": record.name, "sandboxId": found.id}));
@@ -2725,6 +2764,25 @@ impl Owner {
         state: &str,
         unschedulable: bool,
     ) {
+        let (opened, expired, name) = self.not_serving_window(key, unschedulable);
+        // Journal the window once; rechecks every five seconds add nothing.
+        if opened {
+            self.store
+                .record(json!({"event": "not_serving", "subject": key,
+                "generation": generation, "state": state}));
+        }
+        if expired {
+            let reason = format!("{state} beyond the {name} window");
+            self.lose(key, record, generation, &reason, Loss::Counted)
+                .await;
+        }
+    }
+
+    /// The not-serving window of `key`'s sandbox, opened now when none is open:
+    /// CAPACITY_WINDOW while it waits for a node, STARTUP_WINDOW once a node took it.
+    /// Returns whether it opened now, whether it expired, and its name. An expired
+    /// window closes, so the next one starts afresh.
+    fn not_serving_window(&mut self, key: &str, unschedulable: bool) -> (bool, bool, &'static str) {
         let (since, window, name) = if unschedulable {
             (&mut self.unschedulable_since, CAPACITY_WINDOW, "capacity")
         } else {
@@ -2739,17 +2797,13 @@ impl Owner {
         if expired {
             since.remove(key);
         }
-        // Journal the window once; rechecks every five seconds add nothing.
-        if opened {
-            self.store
-                .record(json!({"event": "not_serving", "subject": key,
-                "generation": generation, "state": state}));
-        }
-        if expired {
-            let reason = format!("{state} beyond the {name} window");
-            self.lose(key, record, generation, &reason, Loss::Counted)
-                .await;
-        }
+        (opened, expired, name)
+    }
+
+    /// Closes both not-serving windows of `key`: its sandbox is new, or serves.
+    fn close_windows(&mut self, key: &str) {
+        self.starting_since.remove(key);
+        self.unschedulable_since.remove(key);
     }
 
     /// A command the owner runs in a sandbox failed. It gets STARTUP_WINDOW to recover,
