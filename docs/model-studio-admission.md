@@ -328,10 +328,13 @@ Nothing else reaches the person as written:
   "Delivery execution failed: " and the refusal's sentence, or "Delivery execution
   failed." otherwise. A Discovery ask to Chief that fails (`read
   discovery/<invocationId>`, the capture card) reports the refusal's sentence, or
-  "Chief's turn failed.". A thread that failed before this change stored the
-  agent's message after that prefix; migration 0146 keeps it only when it is exactly
-  one of Studio's sentences and otherwise stores the fixed line, also where
-  stopping the thread copied it after "Last progress: ".
+  "Chief's turn failed.". In both, a failed model call whose message is exactly
+  `credential_unavailable` (the agent's environment refused the call because the
+  model credential it holds expired) reads as Studio's sentence for it
+  (`ModelRefusal::MODEL_ACCESS_UNAVAILABLE`). A thread that failed before this
+  change stored the agent's message after that prefix; migration 0146 keeps it
+  only when it is exactly one of Studio's sentences and otherwise stores the fixed
+  line, also where stopping the thread copied it after "Last progress: ".
 
 ### Mixed versions
 
