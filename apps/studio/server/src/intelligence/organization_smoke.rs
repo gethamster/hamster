@@ -109,10 +109,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             ..organization_context.clone()
         },
         ExecutionContext {
-            policy_revision: organization_context.policy_revision + 1,
-            ..organization_context.clone()
-        },
-        ExecutionContext {
             external_grant_id: Some(Uuid::new_v4()),
             ..organization_context.clone()
         },
@@ -128,6 +124,21 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             Err(AppError::Forbidden)
         ));
     }
+    // A changed access policy is a retryable conflict, not a refusal.
+    let stale_revision = ExecutionContext {
+        policy_revision: organization_context.policy_revision + 1,
+        ..organization_context.clone()
+    };
+    assert!(matches!(
+        crate::intelligence::execute(
+            &state,
+            &stale_revision,
+            "knowledge.search",
+            json!({"query":"deployment verification"})
+        )
+        .await,
+        Err(AppError::Conflict(_))
+    ));
     let unit_args = json!({"operationId":Uuid::new_v4(),"name":"Research"});
     let unit = execute(
         &state,

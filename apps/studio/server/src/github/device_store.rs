@@ -92,13 +92,14 @@ pub(super) async fn claim_due(pool: &PgPool) -> AppResult<Vec<Due>> {
     claim_due_for(pool, None, system_github_authority::DEVICE_POLL_LEASE).await
 }
 
+// Day-old codes go once a minute, not on each of the poller's ticks a second.
+static SWEPT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
 pub(super) async fn claim_due_for(
     pool: &PgPool,
     handles: Option<&[String]>,
     lease: std::time::Duration,
 ) -> AppResult<Vec<Due>> {
-    // Day-old codes go once a minute, not on each of the poller's ticks a second.
-    static SWEPT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
     let now = Utc::now().timestamp();
     if now - SWEPT.load(std::sync::atomic::Ordering::Relaxed) >= 60 {
         SWEPT.store(now, std::sync::atomic::Ordering::Relaxed);
@@ -206,7 +207,8 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-    async fn pending_rows_claim_settle_and_bound_notification_currency() -> anyhow::Result<()> {
+    async fn postgres_pending_rows_claim_settle_and_bound_notification_currency()
+    -> anyhow::Result<()> {
         studio_db::test_util::isolated("device_codes", |pool| async move {
             let (org, member) = (Uuid::new_v4(), Uuid::new_v4());
             sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Device org',$2)")
@@ -248,6 +250,8 @@ mod tests {
             let expired = super::super::device::Notification::capture(&pool, org, member).await?;
             sqlx::query("UPDATE github_device_codes SET expires_at=now()-interval '2 days' WHERE org_id=$1 AND user_id=$2")
                 .bind(org).bind(member).execute(&pool).await?;
+            // Let this claim sweep now instead of waiting out the minute.
+            SWEPT.store(0, std::sync::atomic::Ordering::Relaxed);
             assert!(claim_due(&pool).await?.is_empty());
             assert!(!expired.is_current(&pool).await?);
             begin(&pool, org, member, "h4", Utc::now() + chrono::Duration::seconds(900), 1).await?;
