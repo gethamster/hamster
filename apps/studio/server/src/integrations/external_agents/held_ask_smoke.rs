@@ -150,10 +150,26 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         std::env::set_var("STUDIO_HARNESS_URL", &runtime);
         std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
     }
+    sqlx::query("INSERT INTO team_workspaces(project_id,org_id) VALUES($1,$2)")
+        .bind(grant.project_id)
+        .bind(grant.org_id)
+        .execute(&pool)
+        .await?;
 
-    // The agent runs a tool, then answers after the first live read's lease has ended.
+    // A cold workspace becomes ready inside the same call, then the agent answers.
     let agent = harness.clone();
+    let ready_pool = pool.clone();
+    let route = format!("{runtime}/sandboxes/test/");
     let turn = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        sqlx::query("UPDATE team_workspaces SET phase='active',generation=1 WHERE project_id=$1")
+            .bind(grant.project_id)
+            .execute(&ready_pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,'test','test',$3)")
+            .bind(Uuid::new_v4()).bind(grant.project_id).bind(route)
+            .execute(&ready_pool).await.unwrap();
         let session = received(&agent, 1).await;
         // Mid-turn work happens while the ask is reading the session live.
         while agent.live_reads.load(std::sync::atomic::Ordering::SeqCst) == 0 {
@@ -184,6 +200,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     turn.await?;
     assert_eq!(result["status"], "completed", "{result}");
     assert_eq!(result["result"], json!({"text":"Ship on Friday."}));
+    assert!(reports.contains(&Some("Chief is starting.".into())));
     assert!(
         elapsed < Duration::from_secs(3),
         "answered as the turn settled: {elapsed:?}"

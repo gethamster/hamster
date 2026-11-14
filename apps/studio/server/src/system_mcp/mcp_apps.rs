@@ -542,7 +542,8 @@ impl ChangeAction {
                 "type": "object",
                 "properties": {
                     "changeId": string(), "state": string(), "headSha": string(),
-                    "mergeSha": {"type":["string","null"]}, "studioUrl": string(),
+                    "mergeSha": {"type":["string","null"]}, "pullRequest": string(),
+                    "studioUrl": string(),
                 },
                 "required": ["changeId", "state", "headSha", "mergeSha", "studioUrl"],
             }),

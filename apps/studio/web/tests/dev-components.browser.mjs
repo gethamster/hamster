@@ -1358,7 +1358,7 @@ try {
   assert.ok(page.url().includes(`eval=${catalog.at(-1).id}&platform=${lastClient.id}`));
 
   await page.getByRole('button', { name: 'Back to workspace', exact: true }).click();
-  await page.getByRole('heading', { name: 'Threads', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'No projects available', exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log('PASS: any signed-in person opens #dev/components by its link');
 } finally {

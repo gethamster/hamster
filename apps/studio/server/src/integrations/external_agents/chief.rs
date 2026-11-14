@@ -729,6 +729,12 @@ pub(super) async fn execute(
                 }
             };
             scoped(state, grant, conversation).await?;
+            if !crate::team_work::workspace::placed(state, conversation).await?
+                && let Err(error) =
+                    crate::team_work::workspace::ensure(state, grant.project_id).await
+            {
+                tracing::warn!(project=%grant.project_id, %error, "Chief workspace request pending");
+            }
             // Delivery goes through the team workspace route, as any Chief message does.
             super::super::conversations::send(state, grant.actor_id, conversation, &send, &text)
                 .await?;
