@@ -442,7 +442,20 @@ fn attribute(changes: &mut [Value], submissions: &[Submitter]) {
     }
 }
 
+/// A connected client's thread operation (`admit_external`). A thread row it waited too long
+/// for once it held its organization's authorization row is `THREAD_BUSY` (`busy`).
 pub(crate) async fn external(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    args: &Value,
+) -> AppResult<Value> {
+    admit_external(state, grant, operation, args)
+        .await
+        .map_err(busy)
+}
+
+async fn admit_external(
     state: &AppState,
     grant: &Grant,
     operation: &str,
@@ -511,6 +524,7 @@ pub(crate) async fn external(
         .authz
         .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, permission)
         .await?;
+    bound_waits(&mut tx).await?;
     sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
         .bind(thread)
         .fetch_one(&mut *tx)
@@ -920,13 +934,30 @@ async fn member_name(
 }
 
 /// Queues a member's message from Studio's thread composer for the thread's delivery
+/// agent (`admit_composer_message`). A thread row it waited too long for once it held its
+/// organization's authorization row is `THREAD_BUSY` (`busy`).
+pub(crate) async fn takes_composer_message(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+    message: &str,
+    files: bool,
+    op: &str,
+) -> AppResult<bool> {
+    admit_composer_message(state, actor, org, thread, message, files, op)
+        .await
+        .map_err(busy)
+}
+
+/// Queues a member's message from Studio's thread composer for the thread's delivery
 /// agent, as `team.message` queues a connected client's, when that agent takes one.
 /// `Ok(false)` leaves the message with Chief: the thread has no work, or its work is
 /// blocked or ended, or its question is open, or Chief took this operation's first send.
 /// The decision and the queueing share one transaction, so work that ends meanwhile
 /// leaves the message with Chief instead of refusing it. The member's own `execute`
 /// authority stands in for a client grant and is checked again at delivery.
-pub(crate) async fn takes_composer_message(
+async fn admit_composer_message(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
@@ -947,6 +978,7 @@ pub(crate) async fn takes_composer_message(
         Err(AppError::Forbidden) => false,
         Err(error) => return Err(error),
     };
+    bound_waits(&mut tx).await?;
     sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
         .bind(thread)
         .fetch_one(&mut *tx)
@@ -2023,6 +2055,36 @@ pub(crate) const OWNER_ACCESS_LAPSED: &str = "The member who started this thread
 /// again, or persistent for an installation fault such as a rejected service credential or
 /// missing role-sync configuration), or their access changed between the two reads.
 pub(crate) const OWNER_UNCONFIRMED: &str = "Studio could not confirm the access of the member who started this thread. Try again in a few minutes; if it keeps failing, ask the people who run this Studio installation.";
+/// Refusal for a person's request that waited too long for one of its thread's rows, or that
+/// PostgreSQL ended to break a deadlock: nothing it did was kept, and the same call with the
+/// same key can succeed once the holder (usually a message being sent) finishes.
+pub(crate) const THREAD_BUSY: &str = "This thread is busy with another update, so Studio did not take this request. Try again in a moment.";
+
+/// Bounds every later lock wait of a transaction that holds its organization's authorization
+/// row (`check_in_tx`, `FOR UPDATE`). An agent send takes that row too
+/// (`conversations::send_upstream_once`) while its dispatch holds the thread's environment
+/// and delivery, so an unbounded wait here for either would never end and would stop every
+/// guarded change in the organization. The wait for the organization row itself stays
+/// unbounded: the transaction holds nothing then.
+async fn bound_waits(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> AppResult<()> {
+    sqlx::query("SET LOCAL lock_timeout = '5s'")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// A bounded wait that ran out (`55P03`), or the deadlock victim (`40P01`), is `THREAD_BUSY`.
+fn busy(error: AppError) -> AppError {
+    match &error {
+        AppError::Database(sqlx::Error::Database(db))
+            if matches!(db.code().as_deref(), Some("55P03" | "40P01")) =>
+        {
+            AppError::Unavailable(THREAD_BUSY.into())
+        }
+        _ => error,
+    }
+}
+
 /// A connection `c`, with its home project `p`, that can still come back under its id: it
 /// was not revoked, has not expired and its home project is not archived.
 const CONNECTION_LIVE: &str =

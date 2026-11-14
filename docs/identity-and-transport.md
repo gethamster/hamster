@@ -50,6 +50,13 @@ endpoint origins, token signatures, audiences, subjects, lifetimes, and live
 revocation checks retain their existing validation. Without this setting,
 requests use the public issuer's origin.
 
+Studio also reads the same origin from `STUDIO_ISSUER_TRANSPORT_ORIGIN`, under the same
+rules, when its file names none. Use the variable when an earlier Studio release reads
+the same file: that release refuses a file with a key it does not know, and ignores a
+variable it does not know. On hosted Kubernetes the origin is the `studio-proxy`
+sidecar, so Studio's token checks do not leave its pod's network path to the tenant's
+identity service.
+
 ## Retained integrations
 
 The [project-scoped Run bridge](../delivery/README.md) and

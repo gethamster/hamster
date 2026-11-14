@@ -885,10 +885,28 @@ mod capability_result_tests {
             reach(StatusCode::SERVICE_UNAVAILABLE, unreached.body.as_bytes()),
             Reach::Unreached
         );
+        // Studio's own answer when its identity service gave it no answer about the
+        // caller: no handler ran, so the call is sent again. The 401 Studio gave before
+        // was final, and so is an unmarked 503.
+        assert_eq!(
+            reach(
+                StatusCode::SERVICE_UNAVAILABLE,
+                br#"{"error":"The identity service did not answer. Try again.","code":"callee_unreached"}"#,
+            ),
+            Reach::Unreached
+        );
         for (status, body) in [
             (
+                StatusCode::UNAUTHORIZED,
+                &br#"{"error":"Sign in to continue."}"#[..],
+            ),
+            (
                 StatusCode::SERVICE_UNAVAILABLE,
-                &br#"{"error":"System authorization unavailable"}"#[..],
+                br#"{"error":"The identity service did not answer. Try again."}"#,
+            ),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                br#"{"error":"System authorization unavailable"}"#,
             ),
             (StatusCode::GATEWAY_TIMEOUT, b""),
             (StatusCode::FORBIDDEN, br#"{"error":"denied"}"#),

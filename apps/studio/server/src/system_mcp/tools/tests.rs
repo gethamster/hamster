@@ -1999,6 +1999,7 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
             (crate::team_work::CONNECTION_ENDED, "conflict", false),
             (crate::team_work::OWNER_ACCESS_LAPSED, "conflict", false),
             (crate::team_work::OWNER_UNCONFIRMED, "unavailable", true),
+            (crate::team_work::THREAD_BUSY, "unavailable", true),
         ] {
             let error = if code == "conflict" {
                 AppError::Conflict(refused.into())

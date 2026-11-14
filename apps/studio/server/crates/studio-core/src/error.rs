@@ -92,6 +92,11 @@ pub enum AppError {
     /// give the message to (a restart or a release); the message was not delivered.
     #[error("The agent did not receive the message. Retry with the same operation ID.")]
     AgentUnreachable,
+    /// The identity service gave no answer about the caller, so no handler ran. The
+    /// answer carries the code of a call that was not received, and a service caller
+    /// sends the same call again.
+    #[error("The identity service did not answer. Try again.")]
+    IdentityUnanswered,
     #[error("{0}")]
     Unavailable(String),
     #[error("{0}")]
@@ -273,7 +278,7 @@ impl AppError {
             Self::AgentSessionEnded | Self::AnswerSessionEnded => {
                 (StatusCode::GONE, self.to_string())
             }
-            Self::AgentSessionStarting | Self::AgentUnreachable => {
+            Self::AgentSessionStarting | Self::AgentUnreachable | Self::IdentityUnanswered => {
                 (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
             }
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.clone()),
@@ -309,6 +314,9 @@ impl AppError {
         if matches!(self, Self::AgentUnreachable) {
             body["code"] = json!("agent_unreachable");
             body["retryable"] = json!(true);
+        }
+        if matches!(self, Self::IdentityUnanswered) {
+            body["code"] = json!(system_service_lifecycle::wait::UNREACHED_CODE);
         }
         if matches!(self, Self::AgentSessionEnded | Self::AnswerSessionEnded) {
             body["code"] = json!("agent_session_ended");
