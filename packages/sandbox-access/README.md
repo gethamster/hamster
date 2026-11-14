@@ -234,13 +234,26 @@ delivery thread images of the release track the tenant follows:
 `PUT /v1/tenants/{tenant}/workspace/owner-images` with
 `{"docker": {"thread-minion": ..., "team-workspace": ...}, "standard": {...}}`
 (`standard` exactly when the normal runtime is configured). Every image must be
-digest-pinned and directly inside that repository; templates, sizes and policies
-stay the operator's. Access stores them beside the tenant's binding, converges the
+digest-pinned and directly inside that repository; templates and sizes stay the
+operator's, and a tenant's release may add its standard policies (below). Access
+stores them beside the tenant's binding, converges the
 tenant's owner templates to them, and returns `{"tenant_id", "owner_workloads"}`.
 From then on that tenant's placements, owner refresh, enrollment, snapshots, start
 images and dependency preparation use its images; other tenants keep theirs or the
 operator images. Existing sandboxes keep their image. Removing the tenant removes
 its images. Without the repository setting, assignment is refused.
+
+The provisioner also gives an enrolled tenant its release's standard owner
+policies: `PUT /v1/tenants/{tenant}/workspace/owner-policies` with
+`{"standard": {"thread-minion": [<policy yaml>, ...], "team-workspace": [...]}}`,
+one or two policies per owner template (the release's, and the one the owner
+runs until it rolls). Access accepts that tenant's normal-runtime placements with
+them as well as with the operator's policies, which stay accepted, and returns
+`{"tenant_id", "owner_policies"}`. Each assignment replaces the tenant's previous
+set; other tenants are unaffected, and removing the tenant removes it. A policy
+that does not parse is refused with 400 `owner_policy_unreadable`; other shapes,
+or an Access without the normal runtime, with 400
+`owner_policies_outside_operator_templates`.
 
 Provider credentials and refresh material remain in the original gateway.
 Studio's `SYSTEM_SANDBOX_RUNTIME_MODE=dual` publishes the corresponding normal
