@@ -2105,6 +2105,33 @@ const CONNECTION_LIVE: &str =
     "c.revoked_at IS NULL AND c.expires_at>now() AND p.archived_at IS NULL";
 /// What a member's retry sends the agent after its owner's access lapsed and came back.
 const LAPSE_CONTINUATION: &str = "System paused this thread's work because the access of the member who started it lapsed. A member retried it once access returned. Continue from where you stopped in this conversation's history; do not repeat steps you already finished.";
+/// What the agent is sent after its session ended while it waited for System's approval of
+/// another token window; the new session is seeded with the thread's earlier turns.
+const SESSION_ENDED_CONTINUATION: &str = "System started a new agent session for this thread because the earlier one ended while it waited for another token window. Continue from where you stopped in this conversation's history; do not repeat steps you already finished.";
+
+/// Queues the continuation of running work whose session ended while it waited for
+/// System's token-limit approval, in the transaction that observed it, once per ended
+/// session. Like any continuation it is queued work until dispatch delivers it to a new
+/// session, so no reconciliation pass reads the ended session's last turn as the work's.
+async fn queue_session_continuation(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+    session: &str,
+) -> AppResult<()> {
+    let operation = format!("session-ended:{session}");
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,operation_id) SELECT $1,$2,$3,$4 WHERE NOT EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$2 AND operation_id=$4)")
+        .bind(Uuid::new_v4())
+        .bind(thread)
+        .bind(SESSION_ENDED_CONTINUATION)
+        .bind(&operation)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state='running'")
+        .bind(thread)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
 
 /// Records why running work just blocked because its owner's access lapsed, in the
 /// transaction that blocked it, as dispatch records an authority block. While the owner's
@@ -2318,6 +2345,9 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
         scoped,
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound)
     );
+    // A session that ended while it waited for System's approval: its work continues in a
+    // new session, queued in the transaction that records this observation.
+    let mut ended_session = None;
     let (lifecycle, progress) = match scoped {
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => ("blocked", None),
         Err(error) => return Err(error),
@@ -2352,7 +2382,11 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
                 )
                 .await
                 {
-                    Ok(()) => ("running", None),
+                    Ok(conversations::Continuation::Approved) => ("running", None),
+                    Ok(conversations::Continuation::SessionEnded(session)) => {
+                        ended_session = Some(session);
+                        ("running", None)
+                    }
                     Err(
                         error @ (AppError::Unavailable(_)
                         | AppError::AgentSessionStarting
@@ -2414,6 +2448,11 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
         .bind(thread).bind(lifecycle).bind(row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")).bind(progress).execute(&mut *tx).await?;
     if lapsed && observed.rows_affected() == 1 {
         record_owner_lapse(&mut tx, thread).await?;
+    }
+    if let Some(session) = ended_session.as_deref()
+        && observed.rows_affected() == 1
+    {
+        queue_session_continuation(&mut tx, thread, session).await?;
     }
     tx.commit().await?;
     Ok(true)

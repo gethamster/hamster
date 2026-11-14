@@ -80,6 +80,11 @@ pub enum AppError {
     MustLinkGitHub,
     #[error("This conversation has ended. Start a new conversation to continue.")]
     AgentSessionEnded,
+    /// A person's answer to a question whose agent session ended: it was not sent, and an
+    /// ordinary message continues the conversation in a new session. The same status and code
+    /// as [`AppError::AgentSessionEnded`].
+    #[error("The session that asked this question ended. Send your answer as a message.")]
+    AnswerSessionEnded,
     /// The agent has not yet made a new session ready; the message was not delivered.
     #[error("The agent session is starting. Retry with the same operation ID.")]
     AgentSessionStarting,
@@ -270,7 +275,9 @@ impl AppError {
             Self::BinderWaiting(_) | Self::MustLinkGitHub => {
                 (StatusCode::CONFLICT, self.to_string())
             }
-            Self::AgentSessionEnded => (StatusCode::GONE, self.to_string()),
+            Self::AgentSessionEnded | Self::AnswerSessionEnded => {
+                (StatusCode::GONE, self.to_string())
+            }
             Self::AgentSessionStarting | Self::AgentUnreachable | Self::IdentityUnanswered => {
                 (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
             }
@@ -311,7 +318,7 @@ impl AppError {
         if matches!(self, Self::IdentityUnanswered) {
             body["code"] = json!(system_service_lifecycle::wait::UNREACHED_CODE);
         }
-        if matches!(self, Self::AgentSessionEnded) {
+        if matches!(self, Self::AgentSessionEnded | Self::AnswerSessionEnded) {
             body["code"] = json!("agent_session_ended");
         }
         if matches!(self, Self::WorkspaceStartFailed(_)) {

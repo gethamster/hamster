@@ -824,7 +824,16 @@ async fn dispatch_reply(
             .send()
             .await,
     )
-    .await?;
+    .await
+    .map_err(|error| match error {
+        // The asker's conversation continues: an ordinary message opens a new session seeded
+        // with the transcript. A teammate cannot send into the asker's private session, so
+        // they keep the refusal as it is.
+        AppError::AgentSessionEnded if execution_actor == context.actor_id => {
+            AppError::AnswerSessionEnded
+        }
+        error => error,
+    })?;
     if receipt["sessionId"].as_str() != Some(session) {
         return Err(AppError::Unavailable(
             "The harness did not confirm the owning input session.".into(),
@@ -872,6 +881,9 @@ async fn current_question_review(
         .bind(context.policy_revision).fetch_one(&mut *conn).await?)
 }
 
+#[cfg(test)]
+#[path = "ended_session_answer_smoke.rs"]
+mod ended_session_answer_smoke;
 #[cfg(test)]
 #[path = "runtime_limits_smoke.rs"]
 pub(crate) mod runtime_limit_smoke;

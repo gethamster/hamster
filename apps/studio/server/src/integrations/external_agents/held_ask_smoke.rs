@@ -505,6 +505,21 @@ async fn ownership_boundaries(pool: sqlx::PgPool) -> anyhow::Result<()> {
         assert_eq!(after, before, "{label} changed stored state");
         assert_eq!(harness.messages.lock().unwrap().len(), messages, "{label}");
     }
+    // After the sessions end, the recovery for an answer they never received holds: a new ask
+    // with the question and the answer in its body opens a new session.
+    harness.end_sessions();
+    let created = harness.created.lock().unwrap().len();
+    let fresh = invoke(
+        viewer,
+        "chief.start",
+        json!({"idempotencyKey":"viewer-after-ended","message":"When should we launch? Friday."}),
+    )
+    .await?;
+    assert_eq!(
+        harness.created.lock().unwrap().len(),
+        created + 1,
+        "{fresh}"
+    );
     server.abort();
     Ok(())
 }

@@ -636,6 +636,14 @@ pub(crate) async fn send_team(
     )
     .await
 }
+/// What System's approval of a delivery session's token-limit request did.
+pub(crate) enum Continuation {
+    /// The session took the approval.
+    Approved,
+    /// The session had ended: its transcript is kept and its generation ended here, so the
+    /// thread's next delivery opens a new session seeded with it.
+    SessionEnded(String),
+}
 /// Approves the harness's pending token-limit request on a delivery thread's own
 /// conversation, with the same authority that delivers its messages. Only an exact
 /// harness-minted request of the current session is answered.
@@ -644,7 +652,7 @@ pub(crate) async fn continue_team_session(
     actor: Uuid,
     id: Uuid,
     request: &Value,
-) -> AppResult<()> {
+) -> AppResult<Continuation> {
     let conversation = load(state, actor, id, "comment").await?;
     // Reconciliation already checked the request's shape against the history's session.
     // A failure here means the session ended or was replaced since that read: the next
@@ -662,7 +670,7 @@ pub(crate) async fn continue_team_session(
         "team-limit:{:x}",
         <sha2::Sha256 as sha2::Digest>::digest(request_id.as_bytes())
     );
-    let receipt = json_response(
+    let receipt = match json_response(
         Clients::configured(conversation.org)?
             .conversation_request(
                 reqwest::Method::POST,
@@ -675,13 +683,24 @@ pub(crate) async fn continue_team_session(
             .send()
             .await,
     )
-    .await?;
+    .await
+    {
+        // The session ended, so it can take no approval. Keep its transcript and end it as a
+        // message does; the caller queues the work's continuation for a new session.
+        Err(AppError::AgentSessionEnded) => {
+            transcripts::sync(state, &conversation, actor).await?;
+            transcripts::end(&state.pool, conversation.id, session, transcripts::SESSION_ENDED)
+                .await?;
+            return Ok(Continuation::SessionEnded(session.to_owned()));
+        }
+        other => other?,
+    };
     if receipt["sessionId"].as_str() != Some(session) {
         return Err(AppError::Unavailable(
             "The harness did not confirm the delivery session.".into(),
         ));
     }
-    Ok(())
+    Ok(Continuation::Approved)
 }
 enum MessageOrigin {
     Ordinary(&'static str),
