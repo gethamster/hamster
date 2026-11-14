@@ -55,7 +55,7 @@ def package(root):
         source=dict(gitCommit='a'*40,dirty=False,sha256=source_sha,files=sources,packagedFiles=sources),
         adamSdk=owner.sdk_identity(app),platform=dict(os='Linux',architecture='x86_64',rustTarget='x86_64-unknown-linux-gnu'),
         build=dict(profile='release',rustc='fixture',execution=dict(profile='studio',sandboxBackend='openshell',
-            modelProvider='vertex',modelId='gemini-4-argon',contextWindowTokens=32768)),
+            modelProvider='vertex',modelId='gemini-4-hydrogen',contextWindowTokens=32768)),
         artifacts=dict(binarySha256=binary_sha,compiledManifestSha256=records[0]['sha256'],
             sourceGraphSha256=graph,nativeDeploymentId=owner.deployment_identity(graph,binary_sha)),files=owner.inventory(root))
     (root / 'manifest.json').write_text(json.dumps(manifest))

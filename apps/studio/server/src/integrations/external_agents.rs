@@ -89,7 +89,28 @@ where
 {
     let started = tokio::time::Instant::now();
     let deadline = started + wait;
-    let first = perform(state, guard, grant, operation, arguments).await?;
+    let mut first = perform(state, guard, grant, operation, arguments).await;
+    // Readiness rejections certify that no input was delivered. Each retry uses the
+    // same operation and releases its revocation guard before waiting again.
+    while operation == "chief.start"
+        && first
+            .as_ref()
+            .is_err_and(crate::team_work::workspace::is_starting)
+    {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        report(started.elapsed(), Some("Chief is starting.".into())).await;
+        tokio::time::sleep(remaining.min(std::time::Duration::from_secs(1))).await;
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        let guard = agent_access::operation_guard(state, grant.id).await?;
+        let current = agent_access::active_grant(state, grant.id, grant.project_id).await?;
+        first = perform(state, guard, &current, operation, arguments).await;
+    }
+    let first = first?;
     if operation != "chief.start" || first["status"] != "working" {
         return Ok(first);
     }

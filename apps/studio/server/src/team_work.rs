@@ -608,6 +608,7 @@ pub(crate) async fn external(
                 .bind(thread)
                 .execute(&mut *tx)
                 .await?;
+            minion::request_resume(&mut tx, thread).await?;
         }
     } else if operation == "team.answer" {
         let question = id(args, "questionId")?;
@@ -917,6 +918,7 @@ async fn wake_for_follow_up(
             recovery: recovery.into(),
         }));
     }
+    minion::request_resume(tx, thread).await?;
     Ok(None)
 }
 

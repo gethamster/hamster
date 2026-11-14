@@ -169,7 +169,19 @@ ADAM_COMPATIBLE_DEPLOYMENTS_JSON="${ADAM_COMPATIBLE_DEPLOYMENTS_JSON-[]}"
 export SYSTEM_AGENT_INTERNAL_SECRET SYSTEM_AGENT_PROFILE SYSTEM_AGENT_NATIVE_BUDGETS \
   SYSTEM_AGENT_MODEL_PROVIDER SYSTEM_AGENT_MODEL_ID SYSTEM_AGENT_SANDBOX_BACKEND \
   ADAM_FROZEN_ARTIFACTS ADAM_COMPATIBLE_DEPLOYMENTS_JSON
+# run:begin
+# The agent writes why it cannot start to SYSTEM_AGENT_START_FAILURE. When it stops, its
+# exit status and that cause go to current/stopped. The owner reads that file while it
+# waits for this generation to serve, and reports the cause at once (boot::AgentStopped).
+SYSTEM_AGENT_START_FAILURE=$state/current/start-failure
+export SYSTEM_AGENT_START_FAILURE
 "$agent" serve --cwd /sandbox --bind 127.0.0.1:18785 \
   --public-url "$ADAM_PUBLIC_URL" --no-schedules &
 agent_pid=$!
-wait "$agent_pid"
+status=0
+wait "$agent_pid" || status=$?
+{ echo "exit status $status"; cat "$SYSTEM_AGENT_START_FAILURE" 2>/dev/null || true; } \
+  >"$state/current/stopped.part" &&
+  mv "$state/current/stopped.part" "$state/current/stopped" || true
+exit "$status"
+# run:end

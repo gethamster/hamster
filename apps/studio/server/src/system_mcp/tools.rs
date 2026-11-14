@@ -954,14 +954,12 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("unavailable" | "internal", Retry::Read) => {
             "Nothing changed. Retry this read shortly.".into()
         }
-        // Chief's workspace has never started (`team_work::workspace::REQUESTED`), so the ask
-        // did not reach it; repeating the call now cannot help.
         ("unavailable", Retry::Key)
             if route.operation == "chief.start"
                 && message == crate::team_work::workspace::REQUESTED =>
         {
             format!(
-                "The ask did not reach Chief's workspace, which has not started yet. Tell the person, and do not repeat the call now. Later, call {label} again with the same key and body: it is delivered at most once."
+                "The ask has not reached Chief's workspace yet. Call {label} again with the same key and body: it is delivered at most once."
             )
         }
         ("unavailable" | "internal", Retry::Key) if route.operation == "chief.start" => format!(

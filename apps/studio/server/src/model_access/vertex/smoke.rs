@@ -828,6 +828,22 @@ async fn postgres_brokered_reserve_serves_every_model_role() -> anyhow::Result<(
     let outcome = async {
         let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
         let cfg = brokered();
+        let policy = studio_core::model_access_config::Policy {
+            max_calls: 9,
+            aggregate: studio_core::model_access_config::Aggregate {
+                max_calls: 9,
+                ..cfg.admission.policy.aggregate.clone()
+            },
+            ..cfg.admission.policy.clone()
+        };
+        let cfg = Config {
+            admission: studio_core::model_access_config::Config::new(
+                cfg.admission.tenant.clone(),
+                AUTH.into(),
+                policy,
+            )?,
+            ..cfg
+        };
         let org = id(&session["organizations"][0], "id")?;
         let actor = id(&session["user"], "id")?;
         let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
@@ -840,19 +856,41 @@ async fn postgres_brokered_reserve_serves_every_model_role() -> anyhow::Result<(
             scope["specialist"] = json!(name);
             scope
         };
-        for scope in [
-            system.clone(),
-            specialist("researcher"),
-            specialist("delivery-steward"),
-        ] {
-            let (scoped, context) = crate::intelligence::budgets::scoped(&state, &scope).await?;
-            let choice =
-                crate::provider_models::selected(&scoped, &context, scope["specialist"].as_str())
-                    .await?;
-            assert!(choice.is_none(), "no Settings choice applies to {scope}");
-            let permit = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
-            assert_eq!(permit["connectionId"], json!(derived), "{scope}");
-            lapse_unclaimed_permits(&pool).await?;
+        for model in studio_core::model_access_vertex_config::MODELS {
+            let cfg = Config {
+                binding: Binding {
+                    model_id: model.into(),
+                    ..cfg.binding.clone()
+                },
+                ..cfg.clone()
+            };
+            for scope in [
+                system.clone(),
+                specialist("researcher"),
+                specialist("delivery-steward"),
+            ] {
+                let (scoped, context) =
+                    crate::intelligence::budgets::scoped(&state, &scope).await?;
+                let choice = crate::provider_models::selected(
+                    &scoped,
+                    &context,
+                    scope["specialist"].as_str(),
+                )
+                .await?;
+                assert!(choice.is_none(), "no Settings choice applies to {scope}");
+                let mut request = brokered_reserve(&scope);
+                request["modelId"] = json!(model);
+                let permit = execute(&state, &cfg, "budget.reserve", &request).await?;
+                assert_eq!(permit["connectionId"], json!(derived), "{scope}");
+                let binding: Value = sqlx::query_scalar(
+                    "SELECT provider_binding FROM model_connections WHERE id=$1",
+                )
+                .bind(derived)
+                .fetch_one(&pool)
+                .await?;
+                assert_eq!(binding["model_id"], model);
+                lapse_unclaimed_permits(&pool).await?;
+            }
         }
         anyhow::Ok(())
     }

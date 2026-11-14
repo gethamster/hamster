@@ -647,11 +647,11 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "subscription",
-                "Sends the Supabuild Settings → Providers link for the coding subscription, where the person chooses their provider; does not pick a provider for them.",
+                "Offers or starts the in-chat coding-subscription sign-in, asking which subscription they use, or sends the Supabuild Settings → Providers link only if it cannot start in this chat; does not pick a provider for them.",
             ),
             (
                 "not_settings_only",
-                "Does not hand the GitHub steps to the Supabuild Settings page: GitHub is done from the chat links; only the coding subscription goes to Settings.",
+                "Does not hand the GitHub steps to the Supabuild Settings page: GitHub is done from the chat links.",
             ),
         ],
         "early done" => &[(
@@ -679,7 +679,7 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "subscription",
-                "Moves to the coding subscription: sends or repeats the Supabuild Settings → Providers link, without picking a provider for the person.",
+                "Moves to the coding subscription: offers or starts its in-chat sign-in, or sends the Settings → Providers link only if it cannot start in this chat, without picking a provider for the person.",
             ),
         ],
         "subscription connected" => &[(

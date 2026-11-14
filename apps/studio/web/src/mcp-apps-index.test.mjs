@@ -63,7 +63,7 @@ test("updates follows coding setup and retains its existing authored journey ide
 const PLATFORM_NAMES = new RegExp(`\\b(${[...new Set(BOTS.platforms.flatMap(platform => [platform.label, platform.bot]))].sort((a, b) => b.length - a.length).join("|")})\\b`);
 /** Step frictions that still name a platform: about one platform with no difference recorded there to carry its fix,
  * or comparing several. The friction pass moves or rewords each; this list only shrinks. */
-const FRICTION_PASS = new Set(["deliver her-change-is-ready-to-look-at", "deliver approve-it-and-merge-on-github", "sign-up copy-the-onboard-prompt",
+const FRICTION_PASS = new Set(["deliver her-change-is-ready-to-look-at", "deliver approve-it-and-merge-on-github",
   "sign-up save-tesseras-first-rule", "teammate invite-marcus-as-an-admin", "teammate marcus-connects-bot", "teammate marcuss-bot-already-knows-the-rules",
   "decide jordan-proposes-the-frankfurt-hold", "decide marcus-hears-a-decision-is-waiting", "decide marcus-accepts-it-on-the-card",
   "decide jordan-hears-it-was-accepted", "decide anyone-can-find-what-was-decided", "ask ask-marcus-about-resolve-week", "ask marcuss-bot-hears-only-his-question"]);
