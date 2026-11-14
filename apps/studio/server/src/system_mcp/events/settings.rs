@@ -400,11 +400,48 @@ fn routine_instructions(provider: &str) -> &'static str {
     }
 }
 
-/// The Settings > Agents route, for a receiver whose values the person cannot paste here.
-fn settings_step(agents: &str) -> String {
+/// The Settings > Agents route: it needs the same values as this chat, so it is only for a
+/// person who will not paste them here.
+fn settings_step(agents: &str, provider: &str) -> String {
+    let grok = if provider == "grok" {
+        " A grok.com automation's Endpoint and Signing secret are pasted here, not there."
+    } else {
+        ""
+    };
     format!(
-        "Only when the person cannot paste the receiver's values here, such as a Grok Bot routine's address and key, which only the Grok Bot desktop app shows: in Supabuild, open Settings > Agents ({agents}), choose this connection's Webhook, paste the receiver's URL and its Authorization value, and save. A grok.com automation's Endpoint and Signing secret are pasted here, not there."
+        "Only when the person will not paste the receiver's values into this chat: in Supabuild, open Settings > Agents ({agents}), choose this connection's Webhook, paste the receiver's URL and its Authorization value, and save.{grok}"
     )
+}
+
+/// What the client calls the thing that runs an agent on a webhook.
+fn receiver(provider: &str) -> &'static str {
+    match provider {
+        "grok" => "Grok automation",
+        "claude" => "Claude routine",
+        "cursor" => "Cursor automation",
+        _ => "webhook receiver (any HTTPS address that starts an agent when it gets a POST)",
+    }
+}
+
+/// `read help`'s steps for a client that receives events through a webhook.
+fn webhook_steps(provider: &str, receiver: &str, agents: &str) -> Vec<String> {
+    let save = "Call update with path webhook?url=<the receiver's webhook URL> and, when the receiver needs one, its key as body (a bare key becomes Bearer <key>); for a Grok automation, its Signing secret (whsec_…), which Supabuild then signs every event with. Never call update webhook with a placeholder address. Supabuild sends a signed test event first, so the receiver must answer it with 2xx.";
+    vec![
+        format!(
+            "Create a {receiver} with a webhook trigger, and get {}.",
+            if provider == "grok" {
+                "its Endpoint and Signing secret. Make it yourself in grok.com's own Automations; do not ask a Grok Bot to make it"
+            } else {
+                "its URL and key"
+            }
+        ),
+        format!(
+            "Give it these instructions: {}",
+            routine_instructions(provider)
+        ),
+        save.into(),
+        settings_step(agents, provider),
+    ]
 }
 
 /// `read help`: this connection's client, message delivery state, and what to do next.
@@ -427,16 +464,8 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
         .iter()
         .map(|(event, origin, url)| json!({"event": event, "setIn": origin, "host": host(url)}))
         .collect();
-    // What the client calls the thing that runs an agent on a webhook.
-    let receiver = match provider {
-        "grok" => "Grok automation",
-        "claude" => "Claude routine",
-        "cursor" => "Cursor automation",
-        _ => "webhook receiver (any HTTPS address that starts an agent when it gets a POST)",
-    };
-    let save = "Call update with path webhook?url=<the receiver's webhook URL> and, when the receiver needs one, its key as body (a bare key becomes Bearer <key>); for a Grok automation, its Signing secret (whsec_…), which Supabuild then signs every event with. Never call update webhook with a placeholder address. Supabuild sends a signed test event first, so the receiver must answer it with 2xx.";
+    let receiver = receiver(provider);
     let agents = format!("{}/#settings/agents", state.config.origin());
-    let studio = settings_step(&agents);
     let mut steps: Vec<String> = match provider {
         "openai" if !subscribed.is_empty() => vec![format!(
             "This client subscribed itself (events/subscribe) to {}. This alone does not establish teammate message delivery.",
@@ -449,22 +478,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
             }
             steps
         }
-        _ => vec![
-            format!(
-                "Create a {receiver} with a webhook trigger, and get {}.",
-                if provider == "grok" {
-                    "its Endpoint and Signing secret. Make it yourself in grok.com's own Automations; do not ask a Grok Bot to make it"
-                } else {
-                    "its URL and key"
-                }
-            ),
-            format!(
-                "Give it these instructions: {}",
-                routine_instructions(provider)
-            ),
-            save.into(),
-            studio,
-        ],
+        _ => webhook_steps(provider, receiver, &agents),
     };
     if !receiving {
         steps.push("If this host supports neither MCP Events nor a webhook receiver, explain once that it cannot receive background updates. Teammates' messages wait for the next time the person uses this bot. Read messages?state=pending when they ask to see them, and read decisions for outstanding choices and requests for input. Do not invent a webhook, schedule or monitoring capability. Do not claim background delivery is active until the supported setup succeeds.".into());
@@ -570,7 +584,7 @@ fn suggestion(provider: &str, receiver: &str, agents: &str) -> Value {
                 "Its API token is shown only to the person. In your next message, say the routine exists but is not connected yet, and ask for one thing: open https://claude.ai/code/routines/<routine id>, choose the menu next to its name, then Edit, Add trigger, API, and copy the token here. Then call update with path webhook?url=<the webhook URL> and the token as body, as they pasted it.".to_string(),
                 format!("Only after update webhook succeeds, tell the person that {routine} now come to them, and name the host from the result."),
             ],
-            "ifYouCannotCreateIt": format!("If Claude routines are supported but RemoteTrigger is unavailable, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {CLAUDE_ROUTINE_INSTRUCTIONS} Then they remove every connector other than this {PRODUCT} instance on its Connectors tab under Advanced settings, add an API trigger (in the Trigger row, click + and select API) and paste its URL and token here, and you call update webhook. Or they can add it in {PRODUCT}: Settings > Agents > Webhook, at {agents}. If routines are unsupported, follow ifUnsupported instead."),
+            "ifYouCannotCreateIt": format!("If Claude routines are supported but RemoteTrigger is unavailable, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {CLAUDE_ROUTINE_INSTRUCTIONS} Then they remove every connector other than this {PRODUCT} instance on its Connectors tab under Advanced settings, add an API trigger (in the Trigger row, click + and select API) and paste its URL and token here, and you call update webhook. Only if they will not paste them into this chat, they can add it in {PRODUCT} instead: Settings > Agents > Webhook, at {agents}. If routines are unsupported, follow ifUnsupported instead."),
             "onNo": format!("Tell the person that teammates' messages wait until the next time they use this bot. Do not ask again in this conversation. The person can ask for {routine} at any time."),
         });
     }
@@ -597,7 +611,7 @@ fn suggestion(provider: &str, receiver: &str, agents: &str) -> Value {
             "Ask for both values with input boxes in that same message: one box for the webhook URL and one for the key, so the person does not paste only the key. Use ordinary text boxes, not masked, password or secret ones: you must read the key to send it. Ask in plain text if your client cannot show input boxes.".to_string(),
             format!("Only after update webhook succeeds, tell the person that {routine} now come to this chat, and name the host from the result."),
         ],
-        "ifYouCannotCreateIt": format!("Only if this host has a supported webhook receiver, ask the person to create a {receiver} with a webhook trigger and give you its URL and key, then call update webhook. Or they can add it in {PRODUCT}: Settings > Agents > Webhook, at {agents}. If no receiver is supported, follow ifUnsupported instead."),
+        "ifYouCannotCreateIt": format!("Only if this host has a supported webhook receiver, ask the person to create a {receiver} with a webhook trigger and give you its URL and key, then call update webhook. Only if they will not paste them into this chat, they can add it in {PRODUCT} instead: Settings > Agents > Webhook, at {agents}. If no receiver is supported, follow ifUnsupported instead."),
         "onNo": format!("Tell the person that teammates' messages wait until the next time they use this bot. Do not ask again in this conversation. The person can ask for {routine} at any time."),
     })
 }
@@ -663,7 +677,7 @@ mod repair_tests {
                 "Its API token is shown only to the person. In your next message, say the routine exists but is not connected yet, and ask for one thing: open https://claude.ai/code/routines/<routine id>, choose the menu next to its name, then Edit, Add trigger, API, and copy the token here. Then call update with path webhook?url=<the webhook URL> and the token as body, as they pasted it.",
                 "Only after update webhook succeeds, tell the person that Supabuild updates now come to them, and name the host from the result.",
             ],
-            "ifYouCannotCreateIt": format!("If Claude routines are supported but RemoteTrigger is unavailable, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {CLAUDE_ROUTINE_INSTRUCTIONS} Then they remove every connector other than this Supabuild instance on its Connectors tab under Advanced settings, add an API trigger (in the Trigger row, click + and select API) and paste its URL and token here, and you call update webhook. Or they can add it in Supabuild: Settings > Agents > Webhook, at http://localhost/#settings/agents. If routines are unsupported, follow ifUnsupported instead."),
+            "ifYouCannotCreateIt": format!("If Claude routines are supported but RemoteTrigger is unavailable, ask the person to create a routine at https://claude.ai/code/routines with these instructions: {CLAUDE_ROUTINE_INSTRUCTIONS} Then they remove every connector other than this Supabuild instance on its Connectors tab under Advanced settings, add an API trigger (in the Trigger row, click + and select API) and paste its URL and token here, and you call update webhook. Only if they will not paste them into this chat, they can add it in Supabuild instead: Settings > Agents > Webhook, at http://localhost/#settings/agents. If routines are unsupported, follow ifUnsupported instead."),
             "onNo": "Tell the person that teammates' messages wait until the next time they use this bot. Do not ask again in this conversation. The person can ask for Supabuild updates at any time.",
         });
         let actual = claude();
@@ -957,21 +971,87 @@ mod receiver_tests {
         assert!(!text.contains(AGENTS), "{text}");
     }
 
-    /// Supabuild's Settings is the route only when the person cannot paste the values here, as
-    /// with a Grok Bot routine's key; a grok.com automation's values are pasted here.
+    /// Supabuild's Settings page needs the same values as this chat, so it is only for a person
+    /// who will not paste them here; only grok.com is told its values go here, not there.
     #[test]
     fn the_settings_route_says_when_it_applies() {
-        let step = settings_step(AGENTS);
-        assert!(
-            step.starts_with("Only when the person cannot paste the receiver's values here"),
-            "{step}"
-        );
-        for named in [
-            "only the Grok Bot desktop app shows",
-            "A grok.com automation's Endpoint and Signing secret are pasted here, not there.",
-            AGENTS,
+        let condition = "Only when the person will not paste the receiver's values into this chat:";
+        let grok_only =
+            "A grok.com automation's Endpoint and Signing secret are pasted here, not there.";
+        for provider in ["grok", "cursor", "claude", "codex", "other"] {
+            let step = settings_step(AGENTS, provider);
+            assert!(step.starts_with(condition), "{provider}: {step}");
+            assert!(step.contains(AGENTS), "{provider}: {step}");
+            assert_eq!(
+                step.contains(grok_only),
+                provider == "grok",
+                "{provider}: {step}"
+            );
+        }
+    }
+
+    /// Everything a kind is told about getting updates: its offer, fallback and help steps.
+    fn told(provider: &str) -> String {
+        if provider == "openai" {
+            return watch_suggestion().to_string();
+        }
+        let mut text = suggestion(provider, receiver(provider), AGENTS).to_string();
+        for step in webhook_steps(provider, receiver(provider), AGENTS) {
+            text.push('\n');
+            text.push_str(&step);
+        }
+        text
+    }
+
+    /// Only grok.com's own text names grok.com or Grok Bot. Cursor, codex and other share the
+    /// generic offer, whose landed sentence names Grok Bot's panel labels (a Grok Bot registers
+    /// as Cursor); nothing else names either.
+    #[test]
+    fn only_grok_is_told_about_grok_surfaces() {
+        let labels = "Grok Bot's panel shows \\\"POST to\\\"";
+        for provider in ["cursor", "claude", "codex", "other", "openai"] {
+            let text = told(provider);
+            assert!(!text.contains("grok.com"), "{provider}: {text}");
+            assert_eq!(
+                text.matches("Grok Bot").count(),
+                text.matches(labels).count(),
+                "{provider}: {text}"
+            );
+        }
+        for provider in ["claude", "openai"] {
+            assert!(!told(provider).contains("Grok Bot"), "{provider}");
+        }
+    }
+
+    /// A Grok Bot (the cursor kind) is asked to have its values pasted in the chat, and nothing
+    /// tells it they cannot be.
+    #[test]
+    fn cursor_is_never_told_its_values_cannot_be_pasted() {
+        let text = told("cursor");
+        for wrong in [
+            "cannot paste",
+            "can't paste",
+            "only the Grok Bot desktop app",
         ] {
-            assert!(step.contains(named), "{named}: {step}");
+            assert!(!text.contains(wrong), "{wrong}: {text}");
+        }
+        assert!(text.contains("paste them here"), "{text}");
+    }
+
+    /// Every sentence that sends the person to Settings > Agents says it is only for a person
+    /// who will not paste the values into this chat.
+    #[test]
+    fn every_settings_sentence_carries_the_condition() {
+        for provider in ["grok", "cursor", "claude", "codex", "other", "openai"] {
+            let text = told(provider);
+            for (at, _) in text.match_indices("Settings > Agents") {
+                let start = text[..at].rfind(". ").map_or(0, |dot| dot + 2);
+                let sentence = &text[start..at];
+                assert!(
+                    sentence.contains("will not paste") && sentence.contains("into this chat"),
+                    "{provider}: {sentence}"
+                );
+            }
         }
     }
 
