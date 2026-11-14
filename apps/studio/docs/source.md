@@ -99,7 +99,10 @@ include no organization's pending device code or verification link.
 A rejected repository selection includes an authorization `refreshStep` only when
 the member's repository reach is missing or stale. Input errors, including more
 than ten repositories or a nonexistent base branch, require correcting the
-selection, not reauthorizing GitHub.
+selection, not reauthorizing GitHub. A repository not listed because GitHub did not
+list its account on that call is not called out of reach: the refusal names the
+account, asks to call again when GitHub was unavailable or else to follow that
+account's step in `unreachableAccounts`, and asks for no new authorization.
 
 If the member who bound a selected repository was deleted, an authorized
 organization administrator can claim that repository by naming it again in one

@@ -110,9 +110,9 @@
       "consumers": {}
     },
     "studio-owner-api": {
-      "summary": "The thread owner reads desired state and reports lifecycle to Studio (/internal/team/minions/lifecycle), gets agent principal tokens (/internal/agent-principals/token), reads dependency preparations (/internal/dependency-preparations/) and relays the sandbox agent's Studio calls.",
+      "summary": "The thread owner reads desired state and reports lifecycle to Studio (/internal/team/minions/lifecycle), gets agent principal tokens (/internal/agent-principals/token), reads dependency preparations (/internal/dependency-preparations/) and relays the sandbox agent's Studio calls. Level 2 adds the optional resumeRequestedAt to desired environments.",
       "provider": "studio",
-      "serves": {"min": 1, "max": 1},
+      "serves": {"min": 1, "max": 2},
       "consumers": {
         "agent": {"speaks": 1}
       }

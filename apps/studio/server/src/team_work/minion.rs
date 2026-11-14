@@ -126,6 +126,31 @@ pub(crate) async fn place_in_tx(
     Ok(())
 }
 
+/// The loss reason the owner reports when it stops restarting an environment:
+/// `restarts stopped after <n> failed tries; last cause: <cause>` (`Owner::lose` in
+/// the agent). An older owner never sends it, so every environment reads as one the
+/// system is still recovering. Returns the tries and the cause.
+pub(super) fn stopped_restarting(reason: &str) -> Option<(u32, &str)> {
+    let rest = reason.strip_prefix("restarts stopped after ")?;
+    let (tries, cause) = rest.split_once(" failed tries; last cause: ")?;
+    Some((tries.parse().ok()?, cause.trim().trim_end_matches('.')))
+}
+
+/// A person's retry or message asks for a lost environment to be tried again. The
+/// owner stops restarting one that failed many times (see `Owner::lose`) and starts
+/// again when `resumeRequestedAt` in `desired` appears or changes. The next loss clears
+/// it, so each ask after a loss is a new signal.
+pub(crate) async fn request_resume(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+) -> AppResult<()> {
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=COALESCE(wake_requested_at,now()) WHERE thread_id=$1 AND phase='lost'")
+        .bind(thread)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// Before admission: a sleeping or unprovisioned environment records one durable
 /// wake request and the delivery waits without spending its retry budget.
 pub(crate) async fn admission_ready(
@@ -1231,7 +1256,7 @@ pub(super) fn want() -> String {
 // keeps thousands of them.
 async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
     super::delivery_archive::reconcile(&state.pool).await?;
-    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,{} AS want,{} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at", want(), super::capacity::SINCE))
+    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,CASE WHEN e.phase='lost' THEN e.wake_requested_at END AS resume,{} AS want,{} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at", want(), super::capacity::SINCE))
         .fetch_all(&state.pool).await?;
     let mut environments: Vec<Value> = rows
         .iter()
@@ -1240,6 +1265,7 @@ async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
                 "want":r.get::<String,_>("want"),"phase":r.get::<String,_>("phase"),
                 "providerRevision":r.get::<i64,_>("provider_revision"),"appliedProviderRevision":r.get::<i64,_>("applied_provider_revision"),
                 "claudeSubscription":r.get::<bool,_>("claude"),
+                "resumeRequestedAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("resume").map(|at| at.to_rfc3339()),
                 "generation":r.get::<i64,_>("generation"),"sandboxId":r.get::<Option<String>,_>("sandbox_id"),
                 "sandboxName":r.get::<Option<String>,_>("sandbox_name"),"workspaceId":r.get::<Uuid,_>("workspace_id"),
                 "conversationId":r.get::<Uuid,_>("conversation_id"),"organizationId":r.get::<Uuid,_>("org_id"),"actorId":r.get::<Uuid,_>("actor_id"),"projectId":r.get::<Uuid,_>("project_id")})

@@ -1092,6 +1092,12 @@ pub fn thread_next_step(status: &Value) -> String {
             None => format!("Needs attention: {review}"),
         })
     };
+    // A change that couldn't be read is unknown, never none.
+    let unread = if status[crate::team_work::CHANGE_UNAVAILABLE] == true {
+        " Its change and pull request couldn't be read just now; read the thread again for them."
+    } else {
+        ""
+    };
     // The path call that takes the change's next step, when the status names the change.
     // Approving a pull request also names the base it was reviewed against.
     let act = |step: &str| {
@@ -1132,13 +1138,16 @@ pub fn thread_next_step(status: &Value) -> String {
         Some("available") if delivered => with_links(format!(
             "Delivered. The change waits for someone with write access to Git to submit it: {review}"
         )),
-        _ if delivered => format!("{} Supabuild: {studio}", with_links("Delivered.".into())),
+        _ if delivered => format!(
+            "{}{unread} Supabuild: {studio}",
+            with_links("Delivered.".into())
+        ),
         _ => {
             let attention = &status["attention"];
             let label = link(&attention["state"]).unwrap_or("Working");
             match link(&attention["stage"]) {
-                Some(stage) => format!("{label}: {stage}. Supabuild: {studio}"),
-                None => format!("{label}. Supabuild: {studio}"),
+                Some(stage) => format!("{label}: {stage}.{unread} Supabuild: {studio}"),
+                None => format!("{label}.{unread} Supabuild: {studio}"),
             }
         }
     }
