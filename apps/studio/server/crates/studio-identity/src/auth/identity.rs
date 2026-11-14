@@ -1059,9 +1059,9 @@ async fn configuration(State(s): State<AppState>, h: HeaderMap) -> AppResult<Res
     } else {
         json!({"password":false,"passkey":false})
     };
-    let instance_name = url::Url::parse(&s.config.public_origin)
+    let instance_name = studio_core::env::var("STUDIO_DISPLAY_NAME")
         .ok()
-        .and_then(|url| url.host_str().map(str::to_owned))
+        .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| "Studio".into());
     let mut r = response(
         StatusCode::OK,
@@ -1849,6 +1849,8 @@ struct ProviderBegin {
     login_token: String,
     auth_request: Option<String>,
     return_path: Option<String>,
+    #[serde(default)]
+    use_another_account: bool,
 }
 async fn provider_begin(
     State(s): State<AppState>,
@@ -1880,10 +1882,12 @@ async fn provider_begin(
             Some(json!({"idpId":id,"urls":{"successUrl":success,"failureUrl":success}})),
         )
         .await?;
+    let redirect_url =
+        signin::provider_redirect(value_string(&v, "/authUrl")?, i.use_another_account)?;
     sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request,return_path) VALUES($1,$2,'','',$3,$4)").bind(hash(&flow)).bind(hash(&i.login_token)).bind(i.auth_request).bind(return_path).execute(&s.pool).await?;
     Ok(response(
         StatusCode::OK,
-        json!({"redirectUrl":value_string(&v,"/authUrl")?}),
+        json!({"redirectUrl":redirect_url}),
     ))
 }
 #[derive(Deserialize)]
