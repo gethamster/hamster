@@ -2026,6 +2026,30 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
         .contains("read threads/<threadId>")
     );
     assert!(recovery(&ask, AppError::AgentSessionEnded).contains("create discovery?key=<new key>"));
+    assert_eq!(
+        recovery(&reply, AppError::AgentSessionEnded),
+        "That conversation has ended. Start a new ask: create discovery?key=<new key> with the request in body."
+    );
+    // An answer the ended session never received: same status and code, its own next step.
+    let ended = outcome(&reply, Err(AppError::AnswerSessionEnded));
+    let error = &ended["structuredContent"]["error"];
+    assert_eq!(
+        (
+            error["status"].as_u64(),
+            error["code"].as_str(),
+            &error["message"],
+            &error["recovery"]
+        ),
+        (
+            Some(410),
+            Some("gone"),
+            &json!("The session that asked this question ended. Send your answer as a message."),
+            &json!(
+                "Send it as a new ask: create discovery?key=<new key> with the question and your answer in body."
+            )
+        ),
+        "{error}"
+    );
     // A refusal's own next step replaces the route's "read, then retry".
     assert_eq!(
         recovery(
