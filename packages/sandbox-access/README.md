@@ -254,9 +254,14 @@ onto the normal record each minute, renewing it first when 15 minutes or less
 remain; the normal profile has a stable placeholder, so a running sandbox
 follows each renewal. While the shared upstream token has not rotated, the
 original gateway refuses that renewal yet moves its held expiry by seconds;
-such a move is not copied, so a running sandbox fetches once per real renewal,
-not each minute before it. The refusal is logged when it starts and when it
-clears.
+such a move is not copied, nor is an expiry that has passed (as the placeholder
+an enrollment sets) or, while a renewal fails, one that moved back. So the
+mirror's own writes make a running sandbox fetch once per real renewal, not
+each minute before it; other updates to the provider can still make it fetch.
+That refusal ("credential cannot meet the requested remaining lifetime") is
+logged when it starts and when it clears. Every other failure, a renewal reply
+without an expiry included, is logged each pass, and as an error once after
+five failed passes in a row.
 
 The service also creates the workspace's `system-agent`
 workload template from the operator-configured, digest-pinned `sandbox_image`,
