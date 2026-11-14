@@ -187,8 +187,16 @@ try {
   statusFailure = undefined;
   await track.waitFor();
   await page.getByRole('alert').waitFor({ state: 'detached' });
+  // A provider sign-in wait keeps a phase that is not failed: its reason is information, not an alert.
+  // The updater's sentence (`packages/system/src/native_install/updates.rs` `sign_in_hold`).
+  const signInWait = 'A provider sign-in is in progress in Studio, so the update did not start. It can run when the sign-in finishes, or within 10 minutes at the latest.';
+  status.phase = 'checked'; status.error = signInWait;
+  await page.getByRole('status').getByText(signInWait, { exact: true }).waitFor();
+  assert.equal(await page.getByRole('alert').filter({ hasText: signInWait }).count(), 0, 'A sign-in wait is not shown as a failure');
+  status.phase = 'ready'; status.error = null;
+  await page.getByText(signInWait, { exact: true }).waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
-  console.log('PASS track selection, automatic/manual policy, hosted action limits, installed-track hold, flag-gated release details, action toasts, silent polls, refusals and first-load failures');
+  console.log('PASS track selection, automatic/manual policy, hosted action limits, installed-track hold, flag-gated release details, action toasts, silent polls, refusals, first-load failures and a sign-in wait shown as information');
 } finally {
   await browser.close();
   await server.close();
