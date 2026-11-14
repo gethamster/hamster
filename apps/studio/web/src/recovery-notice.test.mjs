@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { recoveryNotice, recoveryDividerIndex, recoveryDividerText, redoesLostWork } from './recovery-notice.mjs';
+import { workRecoveryNotice } from './work-summary-text.mjs';
 
 // The server's shape: `checkpointSavedAt` and `restoreLostAt` come from the same restore,
 // so both are set or both are null.
@@ -55,4 +56,26 @@ test('only active work promises to redo lost work; ended work keeps the divider 
   }
   assert.equal(recoveryDividerIndex(messages, base), 1);
   assert.equal(recoveryDividerIndex(messages, undefined), -1);
+});
+
+// After a recovery the server continues queued, running, waiting and ready work, and blocked
+// work whose block was a spent retry budget, which it moves to `queued`; failed work and any
+// other blocked work keep their state and their own line (`replacement_continuation`).
+test('after a recovery, only work the server continued is told it continues', () => {
+  const restarted = { ...base, restarted: true, ...noRestore };
+  const continuing = /The agent is continuing from there/;
+  const redone = 'Work after this point was lost with the old environment and is being redone.';
+  const lost = 'Work after this point was lost with the old environment.';
+  for (const state of ['queued', 'running', 'waiting', 'ready']) {
+    assert.match(workRecoveryNotice({ state, recovery: restarted }).detail, continuing, state);
+    assert.equal(recoveryDividerText({ state, recovery: base }), redone, state);
+  }
+  for (const state of ['blocked', 'failed']) {
+    assert.equal(redoesLostWork({ state }), false, state);
+    assert.equal(workRecoveryNotice({ state, recovery: restarted }), null, state);
+    assert.equal(workRecoveryNotice({ state, recovery: base }), null, state);
+    assert.equal(recoveryDividerText({ state, recovery: base }), lost, state);
+  }
+  // What the recovery did stays recorded once the restored work is validated again.
+  assert.equal(workRecoveryNotice({ state: 'blocked', recovery: { ...base, reconciledAt: '2026-01-01T00:05:00Z' } }).quiet, true);
 });

@@ -46,7 +46,7 @@ test('stopped work shows no workspace, and ended work no live recovery notice', 
   assert.equal(workspaceLine({ state: 'stopped', workspace: { phase: 'active' } }), null);
   const lost = { restarted: true, replaces: [], filesLost: true, captureWindowSeconds: null, captureBoundSeconds: 60, withinBound: false, reconciledAt: null, checkpointSavedAt: null, restoreLostAt: null, lostAt: '2026-11-07T12:00:00Z' };
   assert.equal(workRecoveryNotice({ state: 'running', recovery: lost })?.title, 'Environment restarted');
-  for (const state of ['failed', 'completed', 'stopped']) assert.equal(workRecoveryNotice({ state, recovery: lost }), null, state);
+  for (const state of ['blocked', 'failed', 'completed', 'stopped']) assert.equal(workRecoveryNotice({ state, recovery: lost }), null, state);
   // A quiet notice only records what happened, so it stays.
   assert.equal(workRecoveryNotice({ state: 'stopped', recovery: { ...lost, reconciledAt: '2026-11-07T12:05:00Z' } })?.quiet, true);
   assert.equal(workRecoveryNotice(undefined), null);
