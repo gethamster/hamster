@@ -1132,7 +1132,8 @@ CREATE TABLE public.identity_login_flows (
     provider_session_id text NOT NULL,
     provider_session_token text NOT NULL,
     auth_request text,
-    expires_at timestamp with time zone DEFAULT (now() + '00:05:00'::interval) NOT NULL
+    expires_at timestamp with time zone DEFAULT (now() + '00:05:00'::interval) NOT NULL,
+    return_path text
 );
 
 --

@@ -17,7 +17,11 @@ Follow [the identity deployment guide](../deploy/identity/README.md) to prepare
 the installation's identity service and its private configuration. The first
 owner uses a setup token when the installation requires one. Later local signups receive separate
 workspaces and do not gain installation administration or existing team access.
-Hosted installations keep their explicit invitation and SSO policies.
+Hosted instances offer direct password and passkey sign-in when their identity
+policy enables the method. The identity must already have instance access or a
+current invitation or tenant role. Hamster is a secondary sign-in option. Its
+account chooser identifies the target instance and lets the person continue with
+the current account or choose another account for that sign-in.
 
 Re-inviting the same identity renews the existing workspace invitation. The
 identity invitation API returns that row's stored `invitationId`, which can be
@@ -47,6 +51,18 @@ preview's open page, `/sandbox-previews/open/<lowercase thread UUID>/<port>`, an
 checks the path when the sign-in starts and again when it completes. Only the
 dedicated identity service honors `next`; other sign-in modes land on Studio's
 home page.
+
+The instance form sends its current page as `returnPath` with password, passkey,
+and provider requests. Studio validates that destination as a same-origin page
+and retains it in browser-bound provider and MFA flows. Provider cancellation,
+access refusal, and expired attempts return to that page with a recoverable
+sign-in message. A retry creates a fresh provider request.
+
+`GET /auth/config` exposes the instance hostname and origin as `instance`, plus
+policy-derived `methods.password` and `methods.passkey` booleans. The provider
+list includes only enabled external methods. Authentication refusal returns
+HTTP 403 with `code: "access_denied"`; expired browser bindings use
+`login_expired`.
 
 ## Configuration
 
