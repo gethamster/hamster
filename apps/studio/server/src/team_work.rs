@@ -1307,6 +1307,12 @@ pub(crate) async fn native(
         sqlx::query(&format!("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED} AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL AND wait_for_answer)")).bind(thread).bind(op).execute(&mut *tx).await?;
     } else if operation == "team.progress" {
         let progress = text(&args, "progress", 4000)?;
+        // Ended work keeps what it last read, as a question is refused above.
+        if ended(&lifecycle) {
+            return Err(AppError::Conflict(
+                "Finished work cannot report progress.".into(),
+            ));
+        }
         sqlx::query("UPDATE team_work SET progress=$2,updated_at=now() WHERE thread_id=$1")
             .bind(thread)
             .bind(progress)
