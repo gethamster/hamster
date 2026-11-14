@@ -378,7 +378,7 @@ test("the platforms are bots.json's, and each names a bot the page draws", () =>
   const ids = BOTS.platforms.map(platform => platform.id);
   assert.equal(new Set(ids).size, ids.length, "one entry per platform");
   assert.ok(!ids.includes(BROWSER), `${BROWSER} is no platform`);
-  for (const platform of BOTS.platforms) assert.ok(platform.label && ["Grok Bot", "Claude", "Claude Duet", "ChatGPT"].includes(platform.bot), platform.id);
+  for (const platform of BOTS.platforms) assert.ok(platform.label && ["Grok Bot", "Grok", "Claude", "Claude Duet", "ChatGPT"].includes(platform.bot), platform.id);
   // The bot table and the platform switch name the same things, in the same order.
   assert.deepEqual(BOTS.bots.map(bot => bot.name), BOTS.platforms.map(platform => platform.label), "one bot-table row per platform");
 });
@@ -444,7 +444,7 @@ test("our journey's words name every bot: no {bot} placeholder survives in a ste
 
 test("each step has who, one Given, one When, one Then and one falsifier, in plain words", () => {
   // A step's bot is one the page draws a mark for (BOT_GLYPHS in McpAppsIndex.tsx), each in the bots table.
-  const bots = ["Grok Bot", "Claude", "Claude Duet", "ChatGPT"];
+  const bots = ["Grok Bot", "Grok", "Claude", "Claude Duet", "ChatGPT"];
   for (const bot of bots) assert.ok(BOTS.bots.some(row => row.name.split(" / ").includes(bot)), `${bot} is not in bots.json`);
   for (const flow of FLOWS) {
     for (const step of flow.steps) {
