@@ -103,13 +103,14 @@ fn strongest(roles: impl IntoIterator<Item = CurrentRole>) -> CurrentRole {
 /// Re-read a person's tenant grant before an agent token is honored. Agent
 /// connections last 30 days and are not tied to a browser session, so without
 /// this a grant revoked in the tenant identity would keep working through MCP.
-/// A confirmed role is trusted for [`AGENT_RECHECK`]; a failed read refuses.
-pub(crate) async fn recheck_agent(s: &AppState, user: Uuid) -> AppResult<()> {
+/// A confirmed role is trusted for [`AGENT_RECHECK`]; a failed read refuses. `false`: role
+/// sync is off, so there is no tenant role to confirm.
+pub(crate) async fn recheck_agent(s: &AppState, user: Uuid) -> AppResult<bool> {
     use std::{collections::HashMap, sync::Mutex, time::Instant};
     // ponytail: per-process map, one entry per person who used an agent; fine for one tenant's users.
     static CHECKED: std::sync::OnceLock<Mutex<HashMap<Uuid, Instant>>> = std::sync::OnceLock::new();
     if std::env::var("STUDIO_IDENTITY_ROLE_SYNC").ok().as_deref() != Some("true") {
-        return Ok(());
+        return Ok(false);
     }
     let checked = CHECKED.get_or_init(Default::default);
     let fresh = checked
@@ -118,7 +119,7 @@ pub(crate) async fn recheck_agent(s: &AppState, user: Uuid) -> AppResult<()> {
         .get(&user)
         .is_some_and(|at| at.elapsed() < AGENT_RECHECK);
     if fresh {
-        return Ok(());
+        return Ok(true);
     }
     let z = ZitadelClient::for_state(s)?;
     let org = std::env::var("STUDIO_BOOTSTRAP_ORGANIZATION_ID")
@@ -133,7 +134,7 @@ pub(crate) async fn recheck_agent(s: &AppState, user: Uuid) -> AppResult<()> {
             .map_err(|_| AppError::Unavailable("Tenant role check is unavailable.".into()))?
             .insert(user, Instant::now());
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Read every tenant identity the person has, apply the strongest role, and return it.

@@ -343,10 +343,11 @@ the work has failed. A
 replacement locks the thread's `team_work` row before the supersede, as
 `team.retry` does before it touches a delivery, so the only lock the supersede
 skips is a dispatch's.
-A person's `team.retry`, `team.message` or composer message, Chief's `team.message`, a
-member opening or pointing at a preview, and the delivery agent's `team.source.list` and
-`team.source.checkout` each hold the organization's authorization row, which every agent
-send also takes, so after taking it the request waits at most 5 seconds for any thread row.
+A person's `team.retry`, `team.answer`, `team.message` or composer message, Chief's
+`team.message`, a member opening or pointing at a preview, and the delivery agent's
+`team.source.list` and `team.source.checkout` each hold the organization's authorization
+row, which every agent send also takes, so after taking it the request waits at most 5
+seconds for any thread row.
 When a dispatch holds the thread's environment or delivery longer (it holds both while it
 sends), the request is refused as busy (503) with nothing kept, and the same call with the
 same key can be made again; the preview's open page waits through it. A retry of failed

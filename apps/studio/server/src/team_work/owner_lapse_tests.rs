@@ -1230,19 +1230,19 @@ async fn postgres_old_failure_text_reads_the_fixed_line_on_every_surface() -> an
 /// role was not read in this process for 60 seconds.
 #[derive(Clone, Copy, Debug)]
 enum Actor {
-    /// (a) The owner's own message from Studio's thread composer.
+    /// The owner's own message from Studio's thread composer.
     OwnerComposer,
-    /// (b) The owner's own client (their bot) sending `team.message`.
+    /// The owner's own client (their bot) sending `team.message`.
     OwnerClient,
-    /// (c) Another member's message from Studio's thread composer.
+    /// Another member's message from Studio's thread composer.
     MemberComposer,
-    /// (c) Another member's client sending `team.message`.
+    /// Another member's client sending `team.message`.
     MemberClient,
-    /// (d) Another member's client retrying failed work.
+    /// Another member's client retrying failed work.
     MemberRetry,
-    /// (d) The owner's own client retrying failed work.
+    /// The owner's own client retrying failed work.
     OwnerRetry,
-    /// (e) Another member's client answering the thread's question, which queues work.
+    /// Another member's client answering the thread's question, which queues work.
     MemberAnswer,
 }
 
@@ -1397,30 +1397,23 @@ async fn postgres_an_owner_role_recheck_never_waits_on_its_own_request() -> anyh
         schema.drop().await?;
         outcomes.push(outcome?);
     }
-    for outcome in &outcomes {
-        eprintln!(
-            "ROLE-SYNC {:?}: {} answer={}",
-            outcome.actor,
-            if outcome.hung {
-                "HANGS"
-            } else {
-                "does not hang"
-            },
-            outcome.answer
-        );
-        for session in &outcome.sessions {
-            eprintln!("ROLE-SYNC {:?}   {session}", outcome.actor);
-        }
-    }
-    let hung: Vec<_> = outcomes
+    // An owner who is still a member is taken in every shape, within the bound.
+    let failures: Vec<_> = outcomes
         .iter()
-        .filter(|outcome| outcome.hung)
-        .map(|outcome| format!("{:?}", outcome.actor))
+        .filter(|outcome| !matches!(outcome.result, Some(Ok(_))))
+        .map(|outcome| {
+            format!(
+                "{:?}: {}; sessions: {}",
+                outcome.actor,
+                outcome.answer,
+                outcome.sessions.join(" | ")
+            )
+        })
         .collect();
     anyhow::ensure!(
-        hung.is_empty(),
-        "requests that waited on their own organization row: {}",
-        hung.join(", ")
+        failures.is_empty(),
+        "requests not taken while the owner's role was rechecked:\n{}",
+        failures.join("\n")
     );
     Ok(())
 }
@@ -1437,10 +1430,6 @@ async fn postgres_a_removed_owner_is_refused_in_every_shape() -> anyhow::Result<
         let outcome = role_sync_case(schema.pool(), actor, OwnerRole::Absent).await;
         schema.drop().await?;
         let outcome = outcome?;
-        eprintln!(
-            "ROLE-REMOVED {actor:?}: hung={} answer={} kept={:?}",
-            outcome.hung, outcome.answer, outcome.kept
-        );
         let member = matches!(
             actor,
             Actor::MemberComposer | Actor::MemberClient | Actor::MemberRetry | Actor::MemberAnswer
@@ -1453,7 +1442,10 @@ async fn postgres_a_removed_owner_is_refused_in_every_shape() -> anyhow::Result<
         // Nothing queued, retried or answered; the owner's tenant grants are gone and the
         // revocation's audit row stands although the request was refused.
         if outcome.hung || !refused || outcome.kept != (0, 0, false, 0, true) {
-            failures.push(format!("{actor:?}"));
+            failures.push(format!(
+                "{actor:?}: hung={} answer={} kept={:?}",
+                outcome.hung, outcome.answer, outcome.kept
+            ));
         }
     }
     anyhow::ensure!(
