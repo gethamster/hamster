@@ -88,10 +88,10 @@ impl SpanProcessor for CallbackProcessor {
             let id = data.span_context.trace_id();
             let mut clients = self.clients.lock().unwrap_or_else(|e| e.into_inner());
             if !clients.values.contains_key(&id) {
-                if clients.values.len() >= 4096 {
-                    if let Some(oldest) = clients.order.pop_front() {
-                        clients.values.remove(&oldest);
-                    }
+                if clients.values.len() >= 4096
+                    && let Some(oldest) = clients.order.pop_front()
+                {
+                    clients.values.remove(&oldest);
                 }
                 clients.order.push_back(id);
             }
@@ -178,10 +178,12 @@ impl SpanProcessor for CallbackProcessor {
             let message = diagnostic(&messages.join("; caused by: "), 2048);
             attributes.push(json!({"key":"exception.message","value":{"stringValue":message}}));
         }
-        if let Some(revision) = option_env!("GIT_SHA") {
-            if !attributes.iter().any(|a| a["key"] == "source.revision") {
-                attributes.push(json!({"key":"source.revision","value":{"stringValue":diagnostic(revision,128)}}));
-            }
+        if let Some(revision) = option_env!("GIT_SHA")
+            && !attributes.iter().any(|a| a["key"] == "source.revision")
+        {
+            attributes.push(
+                json!({"key":"source.revision","value":{"stringValue":diagnostic(revision,128)}}),
+            );
         }
         let sample = json!({"name":span.name,"traceId":span.span_context.trace_id().to_string(),
             "spanId":span.span_context.span_id().to_string(),"parentSpanId":span.parent_span_id.to_string(),

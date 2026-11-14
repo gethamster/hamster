@@ -98,10 +98,10 @@ impl Observation {
                 attributes.push(string(key, value));
             }
         }
-        if let Ok(role) = std::env::var("SYSTEM_AGENT_ROLE") {
-            if matches!(role.as_str(), "discovery" | "delivery") {
-                attributes.push(string("agent.role", &role));
-            }
+        if let Ok(role) = std::env::var("SYSTEM_AGENT_ROLE")
+            && matches!(role.as_str(), "discovery" | "delivery")
+        {
+            attributes.push(string("agent.role", &role));
         }
         Self {
             trace_id: uuid::Uuid::new_v4().simple().to_string(),
