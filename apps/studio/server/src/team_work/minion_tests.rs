@@ -8,6 +8,8 @@ use sqlx::PgPool;
 mod archived;
 #[path = "minion_tests/diagnostic.rs"]
 mod diagnostic;
+#[path = "minion_tests/failed_recovery.rs"]
+mod failed_recovery;
 #[path = "minion_tests/idle_disk.rs"]
 mod idle_disk;
 #[path = "minion_tests/model.rs"]
@@ -2007,6 +2009,13 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
     tokio::spawn({
         let (state, pool) = (state.clone(), pool.clone());
         async move { retried_continuation(&state, &pool, org, project, actor, grant).await }
+    })
+    .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
+        async move {
+            failed_recovery::held_until_retry(&state, &pool, (org, project, actor, grant)).await
+        }
     })
     .await??;
     tokio::spawn({

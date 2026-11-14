@@ -2277,6 +2277,92 @@ async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops an isolated schema"]
+async fn postgres_a_dictated_rule_is_accepted_without_chief() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_dictated_rule", dictated_rule_is_accepted).await
+}
+
+/// "Make it a team rule: every cutover step names its rollback before it runs. Accept it."
+/// The bot publishes the rule itself and records her decision: no Chief turn, one document.
+async fn dictated_rule_is_accepted(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{member, state_for};
+    let state = state_for(pool.clone()).await?;
+    let lena = member(&state, "Lena").await?;
+    let call = |name: &'static str, arguments: Value| {
+        let (state, grant) = (state.clone(), lena.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), name, arguments).await?;
+            anyhow::Ok(response["result"].clone())
+        }
+    };
+    let path = "decision/cutover-rollback.md";
+    let content = "---\ntype: decision\ntitle: Every cutover step names its rollback\nsupabuild:\n  status: proposed\n---\n# Every cutover step names its rollback\n\nEvery cutover step names its rollback before it runs.\n";
+    // The whole request, as a connected bot makes it: publish, read, accept.
+    let request = |turn: &'static str| {
+        let call = &call;
+        async move {
+            let created = call(
+                "create",
+                json!({"path":format!("knowledge/{path}?key=rule-{turn}"),"body":content}),
+            )
+            .await?;
+            if created["isError"] == true {
+                return anyhow::Ok((created, Value::Null));
+            }
+            let document = created["structuredContent"]["documentId"].as_str().unwrap();
+            let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
+            let revision = read["structuredContent"]["revision"].as_str().unwrap();
+            let decided = call(
+                "update",
+                json!({"path":format!("knowledge/{document}/decision?key=accept-{turn}&revision={revision}"),"body":"accept"}),
+            )
+            .await?;
+            anyhow::Ok((created, decided))
+        }
+    };
+
+    let (created, decided) = request("1").await?;
+    assert_eq!(created["isError"], false, "{created}");
+    assert_eq!(decided["isError"], false, "{decided}");
+    let document = created["structuredContent"]["documentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
+    let read = &read["structuredContent"];
+    assert_eq!(read["document"]["standing"], "accepted", "{read}");
+    let receipt = &read["receipts"][0];
+    assert_eq!(receipt["action"], "accept", "{read}");
+    assert_eq!(receipt["actor"], "Lena", "{read}");
+    assert_eq!(receipt["channel"], "mcp-app", "{read}");
+
+    // Asked again in a new turn: the published path is refused, so no second document.
+    let (again, _) = request("2").await?;
+    assert_eq!(again["isError"], true, "{again}");
+    assert_eq!(
+        again["structuredContent"]["error"]["code"], "conflict",
+        "{again}"
+    );
+    let listed = call("read", json!({"path":"knowledge"})).await?;
+    let documents = listed["structuredContent"]["documents"].as_array().unwrap();
+    assert_eq!(
+        documents.iter().filter(|d| d["path"] == path).count(),
+        1,
+        "{listed}"
+    );
+
+    let chief: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'grantId'=$1 AND data->>'operation' LIKE 'chief.%'",
+    )
+    .bind(lena.id.to_string())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(chief, 0, "no Chief turn or capture started");
+    Ok(())
+}
+
 // Keep the provider in the parent; each admission case owns its process configuration.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; isolated schemas and identity provider"]

@@ -1,6 +1,6 @@
-//! PostgreSQL contract probe: running work whose owner's access lapses is blocked with its
-//! reason and a continuation a member retries once access returns, as dispatch blocks a
-//! delivery that lost its authority. A connection that ended for good names no retry.
+//! PostgreSQL contract probe: running work whose owner's access lapses is blocked with the
+//! generic authority line and a continuation a member retries once access returns, as dispatch
+//! blocks a delivery that lost its authority. A connection that ended for good says so, no retry.
 use super::*;
 use sqlx::PgPool;
 
