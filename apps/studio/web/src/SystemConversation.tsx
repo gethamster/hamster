@@ -206,12 +206,14 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     let retries=0;
     let readinessAttempts=0;
     let lastFailure:unknown;
+    let quietLeases=0;
     try{
       while(isCurrent()){
         let leaseEnded=false;
         let interrupted=false;
         let opened=false;
-        let nextIndex=agentStreamStart(streamCursor.current,sessionId);
+        const firstIndex=agentStreamStart(streamCursor.current,sessionId);
+        let nextIndex=firstIndex;
         const query=new URLSearchParams({startIndex:String(nextIndex)});
         if(sessionId)query.set("sessionId",sessionId);
         try{
@@ -258,6 +260,11 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
         if(isCurrent())updateOwnContact({down:true});
         if(!isCurrent())return;
         if(leaseEnded){
+          // A lease that carried nothing while the person's own message is still unreceived: after
+          // two, Chief is not picking it up, so the reads stop as on a give-up.
+          const unreceived=!!awaitingDelivery.current&&!receivedPendingMessage(events.current,awaitingDelivery.current);
+          quietLeases=nextIndex===firstIndex&&unreceived?quietLeases+1:0;
+          if(quietLeases>=2){stoppedFollowing(undefined);return;}
           // Renewal uses the stream cursor. A normal lease expiry needs no snapshot or panel reads.
           if(document.hidden&&!ownResponseWaiting())return;
           continue;

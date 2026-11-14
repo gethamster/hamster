@@ -569,6 +569,48 @@ try {
     await checkAgain.waitFor();
     await sendEnabled('The session ended while a reply was awaited: Send is released');
   }
+  // The stream stays healthy but Chief never picks up the person's message: each lease ends with
+  // nothing in it. After two such leases the reads stop as on a give-up, and Send is released.
+  const leaseEnd = '{"$eve":"stream.lease-ended","version":1}\n';
+  const endLease = async (fixture, before = fixture.streams.length) => {
+    fixture.streams.at(-1).end(leaseEnd);
+    await waitFor(() => fixture.streams.length > before);
+    await settle();
+  };
+  {
+    const fixture = await freshOwnScenario();
+    await input.fill('Are you there?');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    await waitFor(() => fixture.posts.length === 1 && fixture.streams.length > 1);
+    await endLease(fixture);
+    assert.equal(await conversationAlert(stopped).count(), 0, 'One quiet lease is not yet a give-up');
+    fixture.streams.at(-1).end(leaseEnd);
+    await conversationAlert(`${stopped} Studio couldn’t finish that. Refresh the page.`).waitFor();
+    await checkAgain.waitFor();
+    await sendEnabled('Two quiet leases while the message is unreceived: Send is released');
+  }
+  // Quiet leases do not stop the reads while Chief visibly works, or once the message reached
+  // Chief and it is replying.
+  {
+    const fixture = await freshOwnScenario();
+    await input.fill('Please summarize the export.');
+    await page.getByRole('button', { name: 'Send message', exact: true }).click();
+    await waitFor(() => fixture.posts.length === 1 && fixture.streams.length > 1);
+    const waitingForChief = page.getByRole('button', { name: 'Waiting for Chief', exact: true });
+    await endLease(fixture);
+    await consumed(fixture, event('reasoning.appended', 'unseen-turn', { reasoningDelta: 'Still starting.' }));
+    await endLease(fixture);
+    await endLease(fixture);
+    assert.equal(await conversationAlert(stopped).count(), 0, 'A lease with events in it is not quiet');
+    const received = event('message.received', 'summary-turn', { message: fixture.posts[0].text });
+    received.meta.deliveryIds = [`runtime:${fixture.posts[0].operationId}`];
+    await consumed(fixture, received, event('turn.started', 'summary-turn'));
+    await endLease(fixture);
+    await endLease(fixture);
+    await endLease(fixture);
+    assert.equal(await conversationAlert(stopped).count(), 0, 'Quiet leases after the message arrived do not stop the reads');
+    assert.equal(await waitingForChief.isDisabled(), true, 'Chief is replying: Send stays held');
+  }
 
   // A failed conversation-list read with nothing on screen shows its reason in place of the empty
   // state; Send stays available (with no conversation it starts a new one).
