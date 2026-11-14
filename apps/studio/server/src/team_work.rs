@@ -2079,14 +2079,9 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
         return Ok(false);
     };
     let thread: Uuid = row.get("thread_id");
-    let grant = thread_grant(state, row.get("grant_id"), thread).await;
-    let lapsed = matches!(
-        grant,
-        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound)
-    );
-    let (lifecycle, progress) = match grant {
-        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => ("blocked", None),
-        Err(error) => return Err(error),
+    // The owner's grant and their execute on the thread, as dispatch checks them: losing
+    // either is a lapse, so this thread blocks rather than holding up the others.
+    let scoped = match thread_grant(state, row.get("grant_id"), thread).await {
         Ok(grant) => {
             let scoped = AppState {
                 authz: Arc::new(state.authz.within_project(
@@ -2096,7 +2091,20 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
                 )),
                 ..state.clone()
             };
-            authorize(&scoped, &grant, thread, "execute").await?;
+            authorize(&scoped, &grant, thread, "execute")
+                .await
+                .map(|()| scoped)
+        }
+        Err(error) => Err(error),
+    };
+    let lapsed = matches!(
+        scoped,
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound)
+    );
+    let (lifecycle, progress) = match scoped {
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => ("blocked", None),
+        Err(error) => return Err(error),
+        Ok(scoped) => {
             let history = match conversations::history_as(
                 &scoped,
                 row.get("actor_id"),

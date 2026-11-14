@@ -390,6 +390,53 @@ async fn postgres_a_connection_that_ended_names_no_retry() -> anyhow::Result<()>
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_an_owner_who_loses_only_execute_blocks_with_a_retry() -> anyhow::Result<()> {
+    probe("team_owner_execute_lost", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        // Another running thread, read after this one, whose owner left its organization.
+        let behind = Fixture::new(&pool).await?;
+        sqlx::query(
+            "UPDATE team_work SET updated_at=now()-interval '30 seconds' WHERE thread_id=$1",
+        )
+        .bind(behind.thread)
+        .execute(&pool)
+        .await?;
+        behind.member(false).await?;
+        // The owner keeps read through Editor and loses only execute.
+        drop_roles(&f, &["Executor"]).await?;
+        assert!(reconcile_one(&f.state).await?);
+        // Blocked as dispatch blocks a delivery whose authority lapsed, with a retry.
+        let (work, progress, _) = f.work().await?;
+        assert_eq!(
+            (work.as_str(), progress.as_str()),
+            ("blocked", AUTHORITY_BLOCKED)
+        );
+        let continuations = f.continuations().await?;
+        assert_eq!(
+            continuations
+                .iter()
+                .map(|(_, state, failure, text)| (
+                    state.as_str(),
+                    failure.as_deref(),
+                    text.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [("blocked", Some("authority_or_session"), LAPSE_CONTINUATION)]
+        );
+        // The next pass reads the thread behind it.
+        assert!(reconcile_one(&f.state).await?);
+        let (work, progress, _) = behind.work().await?;
+        assert_eq!(
+            (work.as_str(), progress.as_str()),
+            ("blocked", AUTHORITY_BLOCKED)
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
 async fn postgres_a_member_retrying_for_an_inactive_owner_reads_why() -> anyhow::Result<()> {
     probe("team_owner_inactive_retry", |pool| async move {
         let f = Fixture::new(&pool).await?;
