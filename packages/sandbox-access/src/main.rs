@@ -55,6 +55,11 @@ async fn main() -> anyhow::Result<()> {
     };
     // A release that starts the next instance beside this one binds the same port.
     let listener = system_service_lifecycle::listener::bind_shared(app.config.listen)?;
+    if app.config.standard_runtime.is_some() {
+        tokio::spawn(system_sandbox_access::follow_hosted_vertex_renewals(
+            app.clone(),
+        ));
+    }
     system_sandbox_access::serve_handing_over(listener, app, stop, handover).await?;
     Ok(())
 }

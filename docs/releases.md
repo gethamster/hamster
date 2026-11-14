@@ -40,10 +40,12 @@ upload produces an immutable receipt that the runtime publisher uses to advance
 one component and target in public developer preview.
 
 Set the exact public output basename in the controller's private
-`r2_publication` enrollment and configure the project's required build checks
-as an empty list. Keep the R2 writer and signing identities with the trusted
-controller. Run target and runtime qualification after reading back the
-published preview selection.
+`r2_publication` enrollment and keep the owning recipe's required build checks
+enabled. Releases verifies the worker's check evidence before publication.
+Publication and deployment reuse the successful build's retained artifacts,
+including during retries. Keep the R2 writer and signing identities with the
+trusted controller. Run target and runtime qualification after reading back
+the published preview selection.
 
 ## GitHub and WALGIT synchronization
 
