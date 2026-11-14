@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canStop, threadChangeLinks, workRecoveryNotice, workSummaryText, workspaceLine } from './work-summary-text.mjs';
+import { canStop, threadChangeLinks, threadPullRequest, workRecoveryNotice, workSummaryText, workspaceLine } from './work-summary-text.mjs';
 const hint = 'Build broke. An authorized teammate can retry it.';
 const failed = { state: 'failed', progress: 'Build broke.', attention: { stage: 'Execution failed', state: 'x', waitingFor: { kind: 'failed', message: hint, actionRequired: false } } };
 test('failed work shows the server recovery hint once', () => {
@@ -13,6 +13,13 @@ test('failed work whose change is merged reads Merged, with no retry hint and it
   // Failed work that waits on another decision keeps its stage and progress on one line.
   const review = { state: 'failed', progress: 'Build broke.', attention: { stage: 'Review needed', state: 'Needs you', waitingFor: { kind: 'knowledge_acceptance', message: '1 proposed knowledge change is awaiting acceptance or rejection.', actionRequired: true } } };
   assert.deepEqual(workSummaryText(review), { headline: 'Review needed · Build broke.', detail: null });
+});
+test('work a merge ended reads Merged, with why it ended below, and a member stop keeps its stage', () => {
+  const merged = { state: 'stopped', progress: 'Its change was merged, so its work ended. Last progress: Running its checks', attention: { stage: 'Merged', state: 'Done', waitingFor: null } };
+  assert.deepEqual(workSummaryText(merged), { headline: 'Merged', detail: merged.progress });
+  assert.deepEqual(workSummaryText({ ...merged, progress: '' }), { headline: 'Merged', detail: null });
+  const stopped = { state: 'stopped', progress: 'Stopped by Ada.', attention: { stage: 'Execution stopped', state: 'Done', waitingFor: null } };
+  assert.deepEqual(workSummaryText(stopped), { headline: 'Execution stopped · Stopped by Ada.', detail: null });
 });
 test('only work that has not completed or stopped can be stopped', () => {
   for (const state of ['queued', 'running', 'waiting', 'ready', 'blocked', 'failed']) assert.equal(canStop({ state }), true, state);
@@ -52,4 +59,11 @@ test('a thread links to each of its changes in Releases, including one awaiting 
   assert.deepEqual(links.map(link => link.label), ['Open change in fixture/repo', 'Open change in fixture/docs']);
   assert.deepEqual(threadChangeLinks('project-1', { state: 'running' }), []);
   assert.deepEqual(threadChangeLinks(null, { sourceChanges: [pending] }), []);
+});
+test('a thread links to its own pull request when the server sends one, and to none otherwise', () => {
+  const pullRequest = 'https://github.com/acme/app/pull/92';
+  assert.deepEqual(threadPullRequest({ state: 'completed', pullRequest }), { label: 'Pull request', href: pullRequest });
+  assert.equal(threadPullRequest({ state: 'completed' }), null);
+  assert.equal(threadPullRequest({ state: 'completed', pullRequest: null }), null);
+  assert.equal(threadPullRequest(undefined), null);
 });

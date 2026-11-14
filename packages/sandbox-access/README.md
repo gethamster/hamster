@@ -253,7 +253,14 @@ them as well as with the operator's policies, which stay accepted, and returns
 set; other tenants are unaffected, and removing the tenant removes it. A policy
 that does not parse is refused with 400 `owner_policy_unreadable`; other shapes,
 or an Access without the normal runtime, with 400
-`owner_policies_outside_operator_templates`.
+`owner_policies_outside_operator_templates`. A stored set Access can no longer
+read or validate (a later parser refuses a policy, or the normal runtime was
+removed) adds nothing: the tenant is served with the operator's policies alone,
+as with no set, and the next good assignment replaces the stored set. Access
+warns once per tenant per process, with the tenant and only the reason's class:
+`record_unreadable` (with the I/O error kind), `record_unparsable` or
+`record_invalid`, never the record's text. A good assignment does not re-arm the
+warning, so a later bad set for the same tenant is not logged again until restart.
 
 Provider credentials and refresh material remain in the original gateway.
 Studio's `SYSTEM_SANDBOX_RUNTIME_MODE=dual` publishes the corresponding normal

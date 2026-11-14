@@ -617,6 +617,33 @@ fn failed_work_whose_change_is_merged_reads_as_merged() {
     );
 }
 
+/// Grok Run, 14 November 2026: a bot approved and merged a thread's pull request while the
+/// thread still ran its checks, and the thread read "Execution in progress" beside "Merged
+/// as …". A merge now ends that work as a stop does (`end_merged_in_tx`), and stopped work
+/// whose change is merged reads as that change. A member's stop of unmerged work stays one.
+#[test]
+fn stopped_work_whose_change_is_merged_reads_as_merged() {
+    let now = chrono::Utc::now();
+    let ended = Signals {
+        state: "stopped".into(),
+        ..failed(true, true)
+    };
+    assert_eq!(
+        derive(&ended, Uuid::new_v4()),
+        json!({"stage":"Merged","state":"Done","waitingFor":null})
+    );
+    assert_eq!(derive_activity(&ended, now)["reason"], "merged");
+    let stopped = Signals {
+        state: "stopped".into(),
+        ..failed(false, true)
+    };
+    assert_eq!(
+        derive(&stopped, Uuid::new_v4()),
+        json!({"stage":"Execution stopped","state":"Done","waitingFor":null})
+    );
+    assert_eq!(derive_activity(&stopped, now)["reason"], "stopped");
+}
+
 /// A change that is pending, available, held or absent leaves the retry prompt as it was.
 #[test]
 fn failed_work_whose_change_is_not_merged_asks_for_a_retry() {
@@ -947,11 +974,25 @@ fn a_thread_the_owner_stopped_restarting_says_so() {
     assert!(!stopped.contains("recovering"), "{stopped}");
     // The person asked: a retry is pending.
     assert!(lost(parked, true).contains("trying to restart the delivery environment again"));
-    // Any other loss, as an older owner reports it, keeps the recovering text.
-    assert_eq!(
-        lost("sandbox deleted", false),
-        "The delivery environment stopped serving (sandbox deleted); System is recovering it."
-    );
+    // Any other loss keeps the recovering text, without the owner's reason: that stays in
+    // `lostReason`, for operators.
+    for reason in ["sandbox deleted", "starting with no boot in progress"] {
+        assert_eq!(
+            lost(reason, false),
+            "The delivery environment stopped serving; System is recovering it."
+        );
+        let signals = Signals {
+            environment: Some("lost".into()),
+            lost_reason: Some(reason.into()),
+            ..failed(false, true)
+        };
+        let waiting = environment(&signals).unwrap();
+        assert_eq!(waiting["lostReason"], reason, "{waiting}");
+        assert!(
+            !waiting["message"].as_str().unwrap().contains(reason),
+            "{waiting}"
+        );
+    }
 }
 
 /// A workspace the owner stopped starting says how often, why and the one step.

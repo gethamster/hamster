@@ -390,6 +390,53 @@ async fn postgres_a_connection_that_ended_names_no_retry() -> anyhow::Result<()>
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_an_owner_who_loses_only_execute_blocks_with_a_retry() -> anyhow::Result<()> {
+    probe("team_owner_execute_lost", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        // Another running thread, read after this one, whose owner left its organization.
+        let behind = Fixture::new(&pool).await?;
+        sqlx::query(
+            "UPDATE team_work SET updated_at=now()-interval '30 seconds' WHERE thread_id=$1",
+        )
+        .bind(behind.thread)
+        .execute(&pool)
+        .await?;
+        behind.member(false).await?;
+        // The owner keeps read through Editor and loses only execute.
+        drop_roles(&f, &["Executor"]).await?;
+        assert!(reconcile_one(&f.state).await?);
+        // Blocked as dispatch blocks a delivery whose authority lapsed, with a retry.
+        let (work, progress, _) = f.work().await?;
+        assert_eq!(
+            (work.as_str(), progress.as_str()),
+            ("blocked", AUTHORITY_BLOCKED)
+        );
+        let continuations = f.continuations().await?;
+        assert_eq!(
+            continuations
+                .iter()
+                .map(|(_, state, failure, text)| (
+                    state.as_str(),
+                    failure.as_deref(),
+                    text.as_str()
+                ))
+                .collect::<Vec<_>>(),
+            [("blocked", Some("authority_or_session"), LAPSE_CONTINUATION)]
+        );
+        // The next pass reads the thread behind it.
+        assert!(reconcile_one(&f.state).await?);
+        let (work, progress, _) = behind.work().await?;
+        assert_eq!(
+            (work.as_str(), progress.as_str()),
+            ("blocked", AUTHORITY_BLOCKED)
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
 async fn postgres_a_member_retrying_for_an_inactive_owner_reads_why() -> anyhow::Result<()> {
     probe("team_owner_inactive_retry", |pool| async move {
         let f = Fixture::new(&pool).await?;
@@ -443,6 +490,118 @@ async fn postgres_a_member_retrying_for_an_inactive_owner_reads_why() -> anyhow:
         f.call(&member, "team.retry", retry).await?;
         assert_eq!(f.continuations().await?[0].1, "queued");
         assert_eq!(retries().fetch_one(&pool).await?, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_delivered_delivery_reads_it_cannot_be_retried_for_an_inactive_owner()
+-> anyhow::Result<()> {
+    probe("team_owner_inactive_delivered", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let member = member_grant(&f).await?;
+        let delivered: Uuid = sqlx::query_scalar(
+            "SELECT id FROM team_deliveries WHERE thread_id=$1 AND state='delivered'",
+        )
+        .bind(f.thread)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query("UPDATE users SET active=false WHERE id=$1")
+            .bind(f.owner)
+            .execute(&pool)
+            .await?;
+        reconcile_one(&f.state).await?;
+        // Work that cannot be retried says so first, whatever the owner's state.
+        let refused = f
+            .call(
+                &member,
+                "team.retry",
+                json!({"threadId":f.thread,"deliveryId":delivered,"operationId":"member-retry"}),
+            )
+            .await;
+        match refused {
+            Err(error @ AppError::Conflict(_)) => assert_eq!(
+                error.to_string(),
+                "You can retry only a blocked delivery, a delivery that ran out of attempts, or the latest delivery of failed work."
+            ),
+            other => panic!("{other:?}"),
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_commenter_answering_for_a_lapsed_owner_reads_the_generic_line()
+-> anyhow::Result<()> {
+    probe("team_owner_commenter_answer", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let project: Uuid =
+            sqlx::query_scalar("SELECT project_id FROM team_work WHERE thread_id=$1")
+                .bind(f.thread)
+                .fetch_one(&pool)
+                .await?;
+        // A member who may read and comment, and not execute, with their own client.
+        let commenter = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Commenter')")
+            .bind(commenter)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+            .bind(f.org)
+            .bind(commenter)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$2,'user',$3,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name='Commenter'")
+            .bind(Uuid::new_v4()).bind(f.org).bind(commenter).execute(&pool).await?;
+        let connection = Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Commenter',$5,now()+interval '1 hour')")
+            .bind(connection).bind(commenter).bind(f.org).bind(project).bind(Uuid::new_v4().to_string()).execute(&pool).await?;
+        let respondent = agent_access::home_grant(&f.state, connection).await?;
+        let asked = Uuid::new_v4();
+        sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-commenter','Which format?',$3)")
+            .bind(asked).bind(f.thread).bind(commenter).execute(&pool).await?;
+        // The admin, who may execute the thread, is asked too.
+        let member = member_grant(&f).await?;
+        let admin_asked = f.question().await?;
+        let answer = |question: Uuid, key: &str| {
+            json!({"threadId":f.thread,"questionId":question,"operationId":key,"answer":"CSV"})
+        };
+
+        let refusal = |answered: AppResult<Value>| match answered {
+            Err(error @ AppError::Conflict(_)) => error.to_string(),
+            other => panic!("{other:?}"),
+        };
+        // An inactive account, then lost access: the commenter reads only that the thread
+        // cannot continue, never the starter's state; the admin keeps the detailed reason.
+        sqlx::query("UPDATE users SET active=false WHERE id=$1")
+            .bind(f.owner)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            refusal(f.call(&respondent, "team.answer", answer(asked, "c-1")).await),
+            AUTHORITY_BLOCKED
+        );
+        assert_eq!(
+            refusal(f.call(&member, "team.answer", answer(admin_asked, "a-1")).await),
+            OWNER_INACTIVE
+        );
+        sqlx::query("UPDATE users SET active=true WHERE id=$1")
+            .bind(f.owner)
+            .execute(&pool)
+            .await?;
+        drop_roles(&f, &["Executor"]).await?;
+        assert_eq!(
+            refusal(f.call(&respondent, "team.answer", answer(asked, "c-2")).await),
+            AUTHORITY_BLOCKED
+        );
+        assert_eq!(
+            refusal(f.call(&member, "team.answer", answer(admin_asked, "a-2")).await),
+            OWNER_ACCESS_LAPSED
+        );
         Ok(())
     })
     .await
@@ -643,11 +802,14 @@ async fn owner_state_case(state_of: OwnerState) -> anyhow::Result<()> {
                 (axum::http::StatusCode::SERVICE_UNAVAILABLE, OWNER_UNCONFIRMED)
             }
         };
-        let delivery: Uuid =
-            sqlx::query_scalar("SELECT id FROM team_deliveries WHERE thread_id=$1")
-                .bind(f.thread)
-                .fetch_one(&pool)
-                .await?;
+        // A delivery that ran out of attempts: a retry would take it, so the owner check is
+        // what refuses it.
+        let delivery: Uuid = sqlx::query_scalar(
+            "UPDATE team_deliveries SET state='exhausted' WHERE thread_id=$1 RETURNING id",
+        )
+        .bind(f.thread)
+        .fetch_one(&pool)
+        .await?;
         // The composer first: a pending question would send its message to Chief.
         let mut answers = vec![(
             "composer",

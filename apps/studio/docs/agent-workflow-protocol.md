@@ -343,7 +343,8 @@ the guidance in `body`. Finished, failed or blocked work takes no message: the c
 refused as `conflict`, and its `recovery` names the next call, a retry only when the
 thread has a delivery to retry. `update threads/<threadId>/questions/<questionId>?key=<key>`
 answers the agent's question with the answer in `body`; only the asked respondent can
-answer. `create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>`, with no
+answer. A respondent without `execute` whose thread's starter has lost access is told only
+that the thread cannot continue. `create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>`, with no
 body, retries an exhausted or authority-blocked delivery, or a failed execution; the
 owner grant must be active. `update threads/<threadId>/cancellation?key=<key>`, with no body, stops the
 thread's work for good: its work becomes `stopped`, deliveries not yet sent are withdrawn,
@@ -375,7 +376,7 @@ are served at `/mcp` with the same grant as the tools.
 | Event | Arguments | `change` |
 | --- | --- | --- |
 | `discovery.updated` | `invocationId?`, `project?` | `completed`, `input_required`, `failed`, `progress`. The payload is the `read discovery/<invocationId>` result plus `change`. |
-| `thread.updated` | `threadId?`, `project?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, `stopped`, `submitted`, `approved`, `merged`, `held`, with `state`, `title`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries`, the change's `title` and size, and `studioUrl`. |
+| `thread.updated` | `threadId?`, `project?` | `started`, `progress`, `ready`, `question`, `blocked`, `completed`, `failed`, `stopped`, `submitted`, `approved`, `merged`, `held`, with `state`, `title`, `progress`, open `questions` (with `respondentId`), `results`, undelivered `deliveries`, the change's `title` and size, and `studioUrl`. A merge that ends a still-working thread's work reports `merged`, not `stopped`. |
 | `decision.requested` | `documentId?`, `project?` | `requested`, then `accepted`, `rejected` or `withdrawn`, with `documentId`, `standing`, `canDecide`, the agent-written `title`, `proposedBy` (who published the proposal's current content, by name and time only, without the `actorId` that `read knowledge/<documentId>` carries; only while it is proposed and Studio can tell) and `studioUrl`. |
 
 A subscription hears every project its connection covers. `project`, a covered project's
