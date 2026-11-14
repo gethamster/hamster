@@ -1361,6 +1361,12 @@ pub async fn history_as(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Va
     history_with(state, actor, id, Freshness::Required, None).await
 }
 
+/// `history_as` from Studio's stored records alone, for a read while the conversation's
+/// workspace starts and has no route to copy from.
+pub(crate) async fn stored_history(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value> {
+    history_with(state, actor, id, Freshness::BestEffort, None).await
+}
+
 /// `history_as` for a conversation the caller has just `load`ed for `read` as `actor`, so a
 /// caller that needs the conversation itself loads and authorizes it once. The sync follows
 /// that load's route, so only `load` (never `authorized`) may produce it.

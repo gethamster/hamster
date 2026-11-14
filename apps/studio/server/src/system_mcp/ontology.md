@@ -223,9 +223,10 @@ and you continue with another call. The ask's `status` is one of:
   token budget is exhausted. Present its exact `continue` or `stop` options and
   submit the person's choice through the same request update. This renews or stops
   the session budget; it does not approve product changes or broaden permissions.
-- `working`: the turn outlasted the call (about 50 seconds). Wait `pollAfterMs`, then
+- `working`: the turn outlasted the call (about 50 seconds), or Chief's workspace is still
+  starting and Studio sends the ask when it is up: do not ask again. Wait `pollAfterMs`, then
   `read discovery/<invocationId>`. `progress` shows steps done, recent tools and
-  `lastActivityAt`; `progress.stalled` explains a long silence.
+  `lastActivityAt`; `progress.stalled` explains a long silence or the start.
 
 Chief can ask you one question from a teammate's Discovery ask. The event and
 `read discovery/<invocationId>` then show `teammateAsk: true` and only the questions for

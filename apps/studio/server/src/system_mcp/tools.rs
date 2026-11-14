@@ -767,6 +767,9 @@ fn invalid(message: &str, recovery: &str, ontology: &str) -> Value {
 }
 
 const KEY_RECOVERY: &str = "Add ?key= with a stable ID you make up for this one change: 1 to 128 letters, digits, ., :, _ or - (for example ?key=steer-checkout-1). Retry an uncertain result with the same key and body; a new key is a new change.";
+/// The next step when the connection no longer allows a call in its project; also what a
+/// queued Discovery ask reports when its connection lost that authority before it was sent.
+pub(crate) const FORBIDDEN_RECOVERY: &str = "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator.";
 
 /// The next step when a person may not change the project's knowledge: publishing needs their
 /// own edit permission, also when Chief publishes for them (`knowledge_files` `publish`). An
@@ -986,7 +989,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("forbidden", _) if route.entity() == "changes" => "The member's own Git permissions do not allow this: reading needs Read Git, submitting or rejecting Write Git, approving Merge Git on the project and the repository (organization admin for a GitHub pull request). Tell the person who can grant it; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "source" => "Only an organization admin may change the project's source or repository choices. Read source for the current setup status and githubNextStep; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "github" => "Only an organization admin may perform this GitHub operation. Read source for the current setup status and githubNextStep; nothing changed.".into(),
-        ("forbidden", _) => "This connector's sign-in does not allow this in its project. If your access just changed, reconnect the System connector; otherwise ask a project administrator.".into(),
+        ("forbidden", _) => FORBIDDEN_RECOVERY.into(),
         ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),
         ("not_found", _) if route.entity() == "memory" => "Check the factId with search memory?q=<words> or read memory. Memory is private: only your own facts are visible.".into(),
         // Sign-in attempts live in the server process, so a restart (such as a release

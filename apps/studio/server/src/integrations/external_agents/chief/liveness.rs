@@ -12,6 +12,14 @@ pub(super) const STALLED_AFTER: Span = Span::minutes(10);
 /// the hour after which an `unknown` delivery no longer counts as in flight
 /// (`current_owner::UNCERTAIN_MINUTES`).
 pub(crate) const LOST_AFTER: Span = Span::minutes(60);
+/// What an ask queued while Chief's workspace starts reports until Studio sends it
+/// (`conversations::admission::queue_ask`).
+pub(super) const WORKSPACE_STARTING: &str = "Chief's workspace is starting. This can take a few minutes. Studio sends the ask when it is up.";
+/// Why a queued ask was refused; each is recorded once and the ask is never sent later.
+pub(crate) const NOT_DELIVERED: &str = "Studio could not deliver this ask to Chief.";
+pub(crate) const NOT_SENT: &str =
+    "Chief's workspace did not start within an hour, so this ask was not sent.";
+pub(crate) const UNCONFIRMED: &str = "Chief never confirmed receiving this ask.";
 
 #[derive(Debug, Default)]
 pub(super) struct Facts {
@@ -19,6 +27,8 @@ pub(super) struct Facts {
     pub delivery: Option<(String, DateTime<Utc>)>,
     /// Every delivery of this conversation was refused.
     pub refused: bool,
+    /// Why the latest queued delivery was refused (`error`, `reason`), when one was.
+    pub refusal: Option<Value>,
     /// The latest session's end reason, when it ended after the ask was delivered.
     pub ended: Option<String>,
     pub last_event: Option<DateTime<Utc>>,
@@ -98,7 +108,8 @@ impl Deliveries {
 }
 
 pub(super) async fn deliveries(state: &AppState, conversation: Uuid) -> AppResult<Deliveries> {
-    let rows = sqlx::query("SELECT c.org_id,o.actor_id,o.operation_id,o.state,o.updated_at FROM agent_conversations c JOIN backend_operations o ON o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id WHERE c.id=$1 AND o.action='agent_message' ORDER BY o.updated_at DESC LIMIT 500")
+    // A queued ask that is not being sent yet reads `queued`, not an unconfirmed `pending`.
+    let rows = sqlx::query("SELECT c.org_id,o.actor_id,o.operation_id,CASE WHEN o.state='pending' AND o.request->>'browserAdmission'='true' THEN 'queued' ELSE o.state END AS state,o.updated_at FROM agent_conversations c JOIN backend_operations o ON o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id WHERE c.id=$1 AND o.action='agent_message' ORDER BY o.updated_at DESC LIMIT 500")
         .bind(conversation)
         .fetch_all(&state.pool)
         .await?;
@@ -160,11 +171,27 @@ pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
         );
     }
     if facts.refused {
-        return failed(
-            "not_delivered",
-            "Studio could not deliver this ask to Chief.".into(),
-            ASK_AGAIN,
-        );
+        let Some(refusal) = &facts.refusal else {
+            return failed("not_delivered", NOT_DELIVERED.into(), ASK_AGAIN);
+        };
+        let reason = refusal["reason"].as_str().unwrap_or("not_delivered");
+        let recovery = match reason {
+            "workspace_start_failed" => "Nothing reached Chief. Tell the person what message says.",
+            "not_delivered" => crate::system_mcp::FORBIDDEN_RECOVERY,
+            _ => ASK_AGAIN,
+        };
+        let message = refusal["error"].as_str().unwrap_or(NOT_DELIVERED);
+        return failed(reason, message.into(), recovery);
+    }
+    if let Some(("queued", at)) = facts.delivery.as_ref().map(|(s, at)| (s.as_str(), *at)) {
+        // The dispatcher refuses it after `LOST_AFTER`, which this read then reports.
+        return Verdict::Working {
+            last_activity: at.max(facts.asked_at),
+            stalled: Some(json!({
+                "reason": WORKSPACE_STARTING,
+                "recovery": "Keep reading discovery/<invocationId>; do not ask again.",
+            })),
+        };
     }
     let unconfirmed = match &facts.delivery {
         Some((state, at))
@@ -235,7 +262,8 @@ pub(super) async fn facts(
         "SELECT \
            (SELECT ended_reason FROM conversation_sessions s WHERE s.conversation_id=c.id ORDER BY s.generation DESC LIMIT 1) AS ended, \
            (SELECT ended_at FROM conversation_sessions s WHERE s.conversation_id=c.id ORDER BY s.generation DESC LIMIT 1) AS ended_at, \
-           (SELECT recorded_at FROM conversation_events e WHERE e.conversation_id=c.id ORDER BY e.generation DESC, e.harness_index DESC LIMIT 1) AS last_event \
+           (SELECT recorded_at FROM conversation_events e WHERE e.conversation_id=c.id ORDER BY e.generation DESC, e.harness_index DESC LIMIT 1) AS last_event, \
+           (SELECT o.result FROM backend_operations o WHERE o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id AND o.action='agent_message' AND o.state='rejected' AND o.result ? 'reason' ORDER BY o.updated_at DESC LIMIT 1) AS refusal \
          FROM agent_conversations c WHERE c.id=$1",
     )
     .bind(conversation)
@@ -244,7 +272,8 @@ pub(super) async fn facts(
     let ended_at: Option<DateTime<Utc>> = row.get("ended_at");
     // Only an end after the ask was delivered stops it. A send in progress ends a lost
     // session itself before starting the next one, so that end is not a failure.
-    let sending = ask.is_some_and(|d| matches!(d.state.as_str(), "pending" | "dispatching"));
+    let sending =
+        ask.is_some_and(|d| matches!(d.state.as_str(), "queued" | "pending" | "dispatching"));
     let ended = row.get::<Option<String>, _>("ended").filter(|_| {
         !sending
             && ended_at
@@ -254,6 +283,7 @@ pub(super) async fn facts(
     Ok(Facts {
         delivery: ask.map(|d| (d.state.clone(), d.at)),
         refused: deliveries.refused,
+        refusal: row.get("refusal"),
         ended,
         last_event: row.get("last_event"),
         received,

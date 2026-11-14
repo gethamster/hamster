@@ -43,7 +43,7 @@ mod signals;
 mod source;
 pub(crate) mod telemetry;
 mod tools;
-pub(crate) use tools::project_path;
+pub(crate) use tools::{FORBIDDEN_RECOVERY, project_path};
 #[cfg(test)]
 pub(crate) use tools::THREAD_LIST_UNTRUSTED;
 
