@@ -398,3 +398,60 @@ async fn untrusted_tls_issuer() -> String {
     });
     format!("https://localhost:{port}")
 }
+
+/// An issuer that stops answering after its metadata was read once keeps verifying
+/// tokens with the keys it last published. An issuer that answers with a refusal does not.
+#[tokio::test]
+async fn cached_metadata_outlives_an_issuer_that_gives_no_answer() {
+    let (server, authority, key, claims) = setup().await;
+    let presented = token(&key, &claims);
+    authority.verify(&presented, "system", 60).await.unwrap();
+    let expire = |authority: &Authority| {
+        let metadata = authority.metadata.clone();
+        async move {
+            let mut cached = metadata.lock().await;
+            let entry = cached.as_mut().unwrap();
+            entry.loaded = Instant::now().checked_sub(CACHE_TTL * 2).unwrap();
+            entry.unanswered = None;
+        }
+    };
+
+    // The issuer answers 503 to every refresh: no decision, so the cached keys stand.
+    server.reset().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    expire(&authority).await;
+    authority.verify(&presented, "system", 60).await.unwrap();
+    // The next call inside the retry pause does not ask the issuer again.
+    let asked = server.received_requests().await.unwrap().len();
+    authority.verify(&presented, "system", 60).await.unwrap();
+    assert_eq!(server.received_requests().await.unwrap().len(), asked);
+
+    // Past the limit the cached keys are not used.
+    {
+        let mut cached = authority.metadata.lock().await;
+        let entry = cached.as_mut().unwrap();
+        entry.loaded = Instant::now().checked_sub(STALE_LIMIT * 2).unwrap();
+        entry.unanswered = None;
+    }
+    assert!(matches!(
+        authority.verify(&presented, "system", 60).await,
+        Err(Error::Unavailable)
+    ));
+
+    // A refusal is an answer: the cached keys do not cover it.
+    authority.metadata.lock().await.as_mut().unwrap().loaded = Instant::now();
+    authority.verify(&presented, "system", 60).await.unwrap();
+    server.reset().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    expire(&authority).await;
+    assert!(matches!(
+        authority.verify(&presented, "system", 60).await,
+        Err(Error::Rejected)
+    ));
+}

@@ -7,6 +7,7 @@ publish = false
 description = "Foundations shared by Studio crates: errors, HTTP middleware, ids and bindings"
 
 [dependencies]
+system-service-lifecycle.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 serde.workspace = true
