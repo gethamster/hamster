@@ -23,11 +23,12 @@ runner that starts Chrome itself takes the binary from
 
 A project's pinned versions (`rust-toolchain.toml`, the `go.mod` toolchain,
 `.python-version`, `packageManager`, `.nvmrc` through `nvm exec`) install on
-demand into `/sandbox` and stay there. Package indexes are reachable read-only.
-Install the repository's dependencies (`npm ci`, `pnpm install`, `uv sync`,
-`go mod download`, `cargo fetch`) before you build or test. Other registries and
-hosts are unreachable: if the work needs one, report that as blocked; do not try
-to reach it another way.
+demand into `/sandbox` and stay there. Package indexes are meant to be reachable
+read-only. Install the repository's dependencies (`npm ci`, `pnpm install`,
+`uv sync`, `go mod download`, `cargo fetch`) before you build or test. If an
+install cannot reach its index after two tries, report that as blocked with the
+exact error. Other registries and hosts are unreachable: if the work needs one,
+report that as blocked; do not try to reach it another way.
 
 A dependency pinned to a commit of a private Git repository (a Cargo `git`
 dependency, a Go module, an npm Git package) cannot be fetched from its host

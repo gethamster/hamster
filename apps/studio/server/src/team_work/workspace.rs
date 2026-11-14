@@ -221,7 +221,7 @@ pub(super) fn start_failed(
         _ => "The workspace did not become ready.",
     };
     AppError::WorkspaceStartFailed(format!(
-        "Chief's workspace could not start. {reason} Ask your instance operator to restore it."
+        "Chief's workspace could not start. {reason} Ask the people who run this Studio installation to restore it."
     ))
 }
 

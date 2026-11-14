@@ -187,7 +187,9 @@ sessions are interrupted and its bindings revoked, so the runtime's callbacks ar
 refused at once; the owner then retires the environment, and an activation for a
 stopped thread is refused. Delivered messages and the thread's history stay. Without
 it, a thread no agent completes is recovered and re-dispatched for as long as its
-sandbox keeps being lost.
+sandbox keeps being lost. When Studio records the merge of a thread's change while the
+thread still works (`team_work::end_merged_in_tx`), that work ends in the same way, with
+no member's `execute` check, and the thread reads Merged.
 
 The runtime directory holds `execution.json`, the owner's records
 (`owner-state.json`) and its credential-free journal (`owner-journal.jsonl`).
@@ -332,11 +334,20 @@ again before a continuation is sent, the unsent one is withdrawn
 (`failure_code='superseded'`). The new one reports every recovery since the last
 continuation that was sent or is being sent, across every notice superseded
 since: a file loss or restore is never dropped, and the capture window is the
-worst of them. The thread's progress line and `team.get`'s `recovery` (its window,
-checkpoint, `replaces` and `filesLost`) report the same fold. A
+worst of them. `team.get`'s `recovery` (its window, checkpoint, `replaces` and
+`filesLost`) reports the same fold, and so does the thread's progress line unless
+the work has failed. A
 replacement locks the thread's `team_work` row before the supersede, as
 `team.retry` does before it touches a delivery, so the only lock the supersede
 skips is a dispatch's.
+A person's `team.retry`, `team.message` or composer message, Chief's `team.message`, a
+member opening or pointing at a preview, and the delivery agent's `team.source.list` and
+`team.source.checkout` each hold the organization's authorization row, which every agent
+send also takes, so after taking it the request waits at most 5 seconds for any thread row.
+When a dispatch holds the thread's environment or delivery longer (it holds both while it
+sends), the request is refused as busy (503) with nothing kept, and the same call with the
+same key can be made again; the preview's open page waits through it. A retry of failed
+work restarts the sandbox only in a retry that is taken.
 
 A dispatch that sends a continuation to a session that has failed blocks it
 (`authority_or_session`), so failed work can end with continuations the agent never

@@ -326,7 +326,7 @@ static CHECKOUTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A relay or proxy that gave up before Studio answered (502-504). Checkout is
 /// idempotent, so the same request is retried instead of failing the tool call.
-fn transient(error: &anyhow::Error) -> bool {
+pub(crate) fn transient(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<crate::client::CapabilityError>()
         .is_some_and(|error| matches!(error.status.as_u16(), 502..=504))

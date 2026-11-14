@@ -89,7 +89,7 @@ async fn postgres_failed_chief_workspace_route_is_an_honest_mcp_refusal() -> any
         assert_eq!(error["status"], 424, "{response}");
         assert_eq!(error["retryable"], false, "{response}");
         let message = error["message"].as_str().unwrap();
-        assert!(message.contains("could not start") && message.contains("operator"), "{message}");
+        assert!(message.contains("could not start") && message.contains("people who run"), "{message}");
         assert!(!message.contains("Retry your message"), "{message}");
         assert!(error["recovery"].as_str().unwrap().contains("not queued"), "{response}");
 
@@ -1999,6 +1999,7 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
             (crate::team_work::CONNECTION_ENDED, "conflict", false),
             (crate::team_work::OWNER_ACCESS_LAPSED, "conflict", false),
             (crate::team_work::OWNER_UNCONFIRMED, "unavailable", true),
+            (crate::team_work::THREAD_BUSY, "unavailable", true),
         ] {
             let error = if code == "conflict" {
                 AppError::Conflict(refused.into())
@@ -2025,6 +2026,30 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
         .contains("read threads/<threadId>")
     );
     assert!(recovery(&ask, AppError::AgentSessionEnded).contains("create discovery?key=<new key>"));
+    assert_eq!(
+        recovery(&reply, AppError::AgentSessionEnded),
+        "That conversation has ended. Start a new ask: create discovery?key=<new key> with the request in body."
+    );
+    // An answer the ended session never received: same status and code, its own next step.
+    let ended = outcome(&reply, Err(AppError::AnswerSessionEnded));
+    let error = &ended["structuredContent"]["error"];
+    assert_eq!(
+        (
+            error["status"].as_u64(),
+            error["code"].as_str(),
+            &error["message"],
+            &error["recovery"]
+        ),
+        (
+            Some(410),
+            Some("gone"),
+            &json!("The session that asked this question ended. Send your answer as a message."),
+            &json!(
+                "Send it as a new ask: create discovery?key=<new key> with the question and your answer in body."
+            )
+        ),
+        "{error}"
+    );
     // A refusal's own next step replaces the route's "read, then retry".
     assert_eq!(
         recovery(

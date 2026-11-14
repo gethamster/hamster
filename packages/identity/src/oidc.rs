@@ -11,6 +11,11 @@ use url::Url;
 
 const MAX_RESPONSE: usize = 1024 * 1024;
 const CACHE_TTL: Duration = Duration::from_secs(30);
+/// How long cached issuer metadata stays in use while the issuer gives no answer to a
+/// refresh. A signing key the issuer withdrew stays trusted for at most this long, and
+/// only while the issuer cannot be asked; a token's own lifetime and, where the caller
+/// asks for it, live introspection still apply.
+const STALE_LIMIT: Duration = Duration::from_secs(600);
 
 /// OIDC access token whose value is never included in debug output.
 #[derive(Clone)]
@@ -47,6 +52,8 @@ struct Discovery {
 
 struct Metadata {
     loaded: Instant,
+    /// When the last refresh of this entry got no answer; the next one waits `CACHE_TTL`.
+    unanswered: Option<Instant>,
     keys: JwkSet,
     token_endpoint: Url,
     introspection_endpoint: Url,
@@ -186,12 +193,35 @@ impl Authority {
 
     async fn metadata(&self) -> Result<tokio::sync::MutexGuard<'_, Option<Metadata>>, Error> {
         let mut cached = self.metadata.lock().await;
-        if cached
-            .as_ref()
-            .is_some_and(|v| v.loaded.elapsed() < CACHE_TTL)
-        {
+        if cached.as_ref().is_some_and(|v| {
+            v.loaded.elapsed() < CACHE_TTL
+                || v.unanswered
+                    .is_some_and(|at| at.elapsed() < CACHE_TTL && v.loaded.elapsed() < STALE_LIMIT)
+        }) {
             return Ok(cached);
         }
+        match self.load().await {
+            Ok(loaded) => *cached = Some(loaded),
+            // The issuer decided nothing, so what it last published still stands. Only
+            // an issuer that gave no answer keeps it: a refusal or a changed trust does not.
+            Err(error @ (Error::Unavailable | Error::Failed)) => {
+                match cached.as_mut().filter(|v| v.loaded.elapsed() < STALE_LIMIT) {
+                    Some(stale) => {
+                        tracing::warn!(
+                            age_seconds = stale.loaded.elapsed().as_secs(),
+                            "identity service gave no answer; using its cached metadata"
+                        );
+                        stale.unanswered = Some(Instant::now());
+                    }
+                    None => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(cached)
+    }
+
+    async fn load(&self) -> Result<Metadata, Error> {
         let response = self
             .request(
                 reqwest::Method::GET,
@@ -221,13 +251,13 @@ impl Authority {
                     .map_err(Error::from_transport)?,
             )
             .await?;
-        *cached = Some(Metadata {
+        Ok(Metadata {
             loaded: Instant::now(),
+            unanswered: None,
             keys,
             token_endpoint,
             introspection_endpoint,
-        });
-        Ok(cached)
+        })
     }
 
     /// Verify the issuer, audience, signature and bounded lifetime with the shared contract.

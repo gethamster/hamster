@@ -47,6 +47,19 @@ impl ServiceClient {
     /// # Errors
     /// Rejects insecure files, invalid identities, missing scopes and excessive lifetimes.
     pub fn load(path: &Path) -> Result<Self, Error> {
+        Self::load_with_transport_origin(path, None)
+    }
+
+    /// Load as [`Self::load`] does, and reach the issuer through `origin` when the
+    /// configuration names no `issuer_transport_origin` of its own. The origin obeys the
+    /// same rule as the configured one: plain HTTP on a literal loopback address.
+    ///
+    /// A deployment whose configuration file an earlier release also reads uses this,
+    /// because that release refuses a file with a key it does not know.
+    ///
+    /// # Errors
+    /// As [`Self::load`], and rejects an origin that is not a loopback HTTP origin.
+    pub fn load_with_transport_origin(path: &Path, origin: Option<&str>) -> Result<Self, Error> {
         let config: Config = serde_json::from_slice(&private_file(path, 64 * 1024)?)
             .map_err(|_| Error::InvalidTrust)?;
         let principal = Principal::new(&config.issuer, &config.subject)?;
@@ -68,7 +81,7 @@ impl ServiceClient {
             .map(|path| private_file(path, 1024 * 1024))
             .transpose()?;
         let authority = Authority::new(&config.issuer, ca.as_deref())?;
-        let authority = match &config.issuer_transport_origin {
+        let authority = match config.issuer_transport_origin.as_deref().or(origin) {
             Some(origin) => authority.with_transport_origin(origin)?,
             None => authority,
         };

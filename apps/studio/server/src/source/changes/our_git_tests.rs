@@ -1,3 +1,4 @@
+use super::super::merge_fixtures::{changed_at, work_of, working_thread};
 use super::*;
 use crate::{auth::CurrentUser, source::changes};
 use axum::{
@@ -230,7 +231,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).execute(&pool).await?;
     sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'gate-start',repeat('a',64),'running')")
         .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(&pool).await?;
-    let working = changes::thread_changes(&state, actor, org, project, thread, &[]).await?;
+    let working = changes::thread_changes(&state, actor, org, project, thread, &[])
+        .await?
+        .0?;
     assert_eq!(
         working
             .iter()
@@ -243,7 +246,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(thread)
         .execute(&pool)
         .await?;
-    let finished = changes::thread_changes(&state, actor, org, project, thread, &[]).await?;
+    let finished = changes::thread_changes(&state, actor, org, project, thread, &[])
+        .await?
+        .0?;
     assert_eq!(
         finished.len(),
         2,
@@ -361,6 +366,56 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(imported.head_sha, base);
     assert_eq!(imported.title, "original");
     assert!(!imported.can_approve);
+    // Grok Run, 14 November 2026: Studio merges a thread's last unmerged change while the
+    // thread still runs its checks. The merge ends that work as a stop does.
+    git(&repo, &["checkout", "-q", &branch])?;
+    let third = commit(&repo, "third change")?;
+    let third_tree = git(&repo, &["rev-parse", &format!("{third}^{{tree}}")])?;
+    sqlx::query(
+        "UPDATE team_work SET state='running',progress='Running its checks' WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .execute(&pool)
+    .await?;
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,$2,'tm-merge')")
+        .bind(thread).bind(thread.to_string()).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,$3,'tm-merge','http://127.0.0.1:1/')")
+        .bind(Uuid::new_v4()).bind(thread).bind(thread.to_string()).execute(&pool).await?;
+    sqlx::query(
+        "INSERT INTO team_deliveries(id,thread_id,text) VALUES($1,$2,'Fix the login button')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(thread)
+    .execute(&pool)
+    .await?;
+    // The other repository's change merged earlier.
+    sqlx::query("UPDATE source_submissions SET state='merged' WHERE repository_id=$1")
+        .bind(second)
+        .execute(&pool)
+        .await?;
+    let approved = Uuid::new_v4();
+    sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,approved_by,approved_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'approved',$8,now())")
+        .bind(approved).bind(project).bind(thread).bind(repository).bind(&next).bind(&third).bind(&third_tree).bind(actor).execute(&pool).await?;
+    // The first pass fixes the merge commit; the work goes on until the merge lands.
+    crate::source::merge::reconcile(&state).await?;
+    assert_eq!(work_of(&pool, actor, thread).await?["state"], "running");
+    crate::source::merge::reconcile(&state).await?;
+    let landed: String = sqlx::query_scalar("SELECT state FROM source_submissions WHERE id=$1")
+        .bind(approved)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(landed, "merged");
+    let ended = json!({
+        "state":"stopped",
+        "progress":"Its change was merged, so its work ended. Last progress: Running its checks",
+        "delivery":"withdrawn/stopped",
+        "binding":"revoked/stopped",
+        "attention":{"stage":"Merged","state":"Done","waitingFor":null},
+    });
+    assert_eq!(work_of(&pool, actor, thread).await?, ended);
+    // Nothing is left to merge, and the ended work stays as it is.
+    crate::source::merge::reconcile(&state).await?;
+    assert_eq!(work_of(&pool, actor, thread).await?, ended);
     assert!(matches!(
         changes::detail(
             State(state),
@@ -370,6 +425,73 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await,
         Err(AppError::NotFound)
     ));
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_an_our_git_merge_ends_only_its_own_threads_work() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("our_git_merge_own_thread", merge_own_thread).await
+}
+
+/// A recorded merge ends only the work of the thread whose submission it merged. Thread B's
+/// earlier change merged and B works on a follow-up: a merge of thread A's change leaves B
+/// as it was, with nothing for the events sweep to read.
+async fn merge_own_thread(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    unsafe {
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
+    }
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    git(&repo, &["init", "--quiet", "--initial-branch=main"])?;
+    let base = commit(&repo, "original")?;
+    let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (project, repository) = (Uuid::new_v4(), Uuid::new_v4());
+    let (remote, server, _) = http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Own merge','own-merge')")
+        .bind(project)
+        .bind(org)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project).bind(org).bind(actor).execute(&pool).await?;
+    let git_role = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Git contributor fixture',ARRAY['git_read','git_write','git_merge'])")
+        .bind(git_role).bind(org).execute(&pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+        .bind(Uuid::new_v4()).bind(org).bind(project).bind(actor).bind(git_role).execute(&pool).await?;
+    let key = repository.simple().to_string();
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$5,$6,$7,'active')")
+        .bind(repository).bind(format!("source-{repository}")).bind(org).bind(actor)
+        .bind(system_provider_library::connection_name(&key)).bind(system_provider_library::profile_name(&key)).bind(json!({"remote":remote})).execute(&pool).await?;
+    sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'fixture/repo','main',true)").bind(repository).bind(project).execute(&pool).await?;
+    let own = working_thread(&pool, actor, org, project, "running").await?;
+    let follow_up = working_thread(&pool, actor, org, project, "running").await?;
+    for thread in [own, follow_up] {
+        sqlx::query("INSERT INTO thread_source_bindings(thread_id,project_id,repositories) VALUES($1,$2,$3)").bind(thread).bind(project)
+            .bind(json!([{"provider":"our_git","repositoryId":repository.to_string(),"fullName":"fixture/repo","defaultBranch":"main","remote":remote}])).execute(&pool).await?;
+    }
+    // B's first change merged earlier; B now works on a follow-up.
+    sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,approved_by,approved_at,merge_sha) VALUES($1,$2,$3,$4,'a','b','c',$5,'merged',$5,now(),'d')")
+        .bind(Uuid::new_v4()).bind(project).bind(follow_up).bind(repository).bind(actor).execute(&pool).await?;
+    let (untouched, at) = (
+        work_of(&pool, actor, follow_up).await?,
+        changed_at(&pool, follow_up).await?,
+    );
+    git(&repo, &["checkout", "-q", "-b", &format!("threads/{own}")])?;
+    let head = commit(&repo, "own change")?;
+    let tree = git(&repo, &["rev-parse", &format!("{head}^{{tree}}")])?;
+    sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,approved_by,approved_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'approved',$8,now())")
+        .bind(Uuid::new_v4()).bind(project).bind(own).bind(repository).bind(&base).bind(&head).bind(&tree).bind(actor).execute(&pool).await?;
+    crate::source::merge::reconcile(&state).await?;
+    crate::source::merge::reconcile(&state).await?;
+    assert_eq!(work_of(&pool, actor, own).await?["state"], "stopped");
+    assert_eq!(work_of(&pool, actor, follow_up).await?, untouched);
+    assert_eq!(changed_at(&pool, follow_up).await?, at);
     server.abort();
     Ok(())
 }

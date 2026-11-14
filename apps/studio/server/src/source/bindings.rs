@@ -305,6 +305,7 @@ pub(crate) async fn thread_source(
         .authz
         .check_in_tx(&mut tx, context.actor_id, org, thread, "execute")
         .await?;
+    crate::team_work::bound_waits(&mut tx).await?;
     let checkout_id = if operation == "team.source.checkout" {
         Some(
             args["repositoryId"]
@@ -334,6 +335,7 @@ pub(crate) async fn thread_source(
                 .authz
                 .check_in_tx(&mut tx, context.actor_id, org, thread, "execute")
                 .await?;
+            crate::team_work::bound_waits(&mut tx).await?;
         }
     }
     // A follow-up can start before the previous turn requests suspension.

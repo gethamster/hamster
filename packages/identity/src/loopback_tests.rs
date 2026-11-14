@@ -13,30 +13,80 @@ use wiremock::{
 const ISSUER: &str = "https://identity.example:8443";
 
 fn service(origin: &str) -> Result<(tempfile::TempDir, ServiceClient), Error> {
+    service_with(Some(origin), None)
+}
+
+/// A service whose configuration file names `configured`, loaded with `given`.
+fn service_with(
+    configured: Option<&str>,
+    given: Option<&str>,
+) -> Result<(tempfile::TempDir, ServiceClient), Error> {
     let directory = tempfile::tempdir().unwrap();
     let secret = directory.path().join("secret");
     std::fs::write(&secret, "synthetic-secret").unwrap();
     std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
     let config = directory.path().join("identity.json");
-    std::fs::write(
-        &config,
-        json!({
-            "issuer": ISSUER,
-            "issuer_transport_origin": origin,
-            "subject": "agent-123",
-            "audience": "system",
-            "client_id": "client",
-            "client_secret_file": secret,
-            "introspection_client_id": "client",
-            "introspection_client_secret_file": secret,
-            "scopes": ["system:call"]
-        })
-        .to_string(),
-    )
-    .unwrap();
+    let mut value = json!({
+        "issuer": ISSUER,
+        "subject": "agent-123",
+        "audience": "system",
+        "client_id": "client",
+        "client_secret_file": secret,
+        "introspection_client_id": "client",
+        "introspection_client_secret_file": secret,
+        "scopes": ["system:call"]
+    });
+    if let Some(origin) = configured {
+        value["issuer_transport_origin"] = json!(origin);
+    }
+    std::fs::write(&config, value.to_string()).unwrap();
     std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let identity = ServiceClient::load(&config)?;
+    let identity = ServiceClient::load_with_transport_origin(&config, given)?;
     Ok((directory, identity))
+}
+
+/// An origin given at load reaches the issuer for a configuration that names none, under
+/// the same loopback rule. The configuration's own origin wins over a given one.
+#[tokio::test]
+async fn an_origin_given_at_load_serves_a_configuration_that_names_none() {
+    let given = MockServer::start().await;
+    public_request("GET", "/.well-known/openid-configuration")
+        .respond_with(ResponseTemplate::new(200).set_body_json(discovery()))
+        .expect(1)
+        .mount(&given)
+        .await;
+    public_request("GET", "/keys")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"keys": []})))
+        .expect(1)
+        .mount(&given)
+        .await;
+    let (_directory, identity) = service_with(None, Some(&given.uri())).unwrap();
+    // No key signs this token: the issuer was reached, and the token is refused.
+    assert_eq!(
+        identity.verify_peer("not-a-token").await.err(),
+        Some(Error::InvalidToken)
+    );
+    given.verify().await;
+
+    assert!(service_with(None, Some("http://10.0.0.1:8081")).is_err());
+    assert!(service_with(None, Some("https://127.0.0.1:8081")).is_err());
+
+    let configured = MockServer::start().await;
+    public_request("GET", "/.well-known/openid-configuration")
+        .respond_with(ResponseTemplate::new(200).set_body_json(discovery()))
+        .expect(1)
+        .mount(&configured)
+        .await;
+    public_request("GET", "/keys")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"keys": []})))
+        .mount(&configured)
+        .await;
+    let unused = MockServer::start().await;
+    let (_directory, identity) =
+        service_with(Some(&configured.uri()), Some(&unused.uri())).unwrap();
+    assert!(identity.verify_peer("not-a-token").await.is_err());
+    configured.verify().await;
+    assert!(unused.received_requests().await.unwrap().is_empty());
 }
 
 fn public_request(verb: &str, route: &str) -> wiremock::MockBuilder {

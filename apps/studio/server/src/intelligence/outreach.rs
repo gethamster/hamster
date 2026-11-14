@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
+#[cfg(test)]
+mod ended_session_smoke;
 mod mcp;
 #[cfg(test)]
 mod mcp_smoke;

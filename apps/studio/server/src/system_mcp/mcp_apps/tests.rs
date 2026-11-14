@@ -347,6 +347,14 @@ fn a_capture_is_one_keyed_ask_for_its_wording() {
     );
     // capture's description says what capture does; who decides lives with `update`.
     assert!(!Card::Capture.description().contains("update knowledge"));
+    // A rule the person dictates whole is published directly, not drafted by Chief.
+    let capture = Card::Capture.description();
+    assert!(
+        capture.contains("Chief should draft or check")
+            && capture.contains("One they dictate whole is not captured")
+            && capture.contains("create knowledge/<document path>"),
+        "{capture}"
+    );
     let intent = routed(&translated(
         Card::Capture,
         json!({"kind":"intent","title":"T","statement":"S"}),

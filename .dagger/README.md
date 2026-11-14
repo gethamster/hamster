@@ -1,5 +1,24 @@
 # Managed recipes
 
+Recipes with `source_paths` fingerprint their own configuration and the shared
+Dagger source. Include documentation in those paths when a build consumes it.
+Other documentation changes reuse the existing component builds.
+
+## Studio build inputs
+
+`tenant-service-studio.json` fingerprints the files consumed by Studio's image.
+Keep its `source_paths` aligned with `apps/studio/Dockerfile` and the Dagger
+module whenever build inputs change.
+
+Studio uses `system-sandbox-access` as a test dependency. Its manifest, library
+target, and build-script metadata support Cargo's dependency resolution.
+`system-provider-library` also compiles its protocol definitions. The access
+service's implementation and documentation publish through its own recipe.
+
+The five `*-eval-contracts.md` files copied by the Dockerfile are frontend
+inputs. Add newly imported contract files to the fingerprint alongside the
+existing contracts.
+
 `assembly.json` uses the controller's frozen `artifact_inputs` to prepare native
 payloads for System assembly. It invokes `scripts/managed-assembly.py`; no Rust,
 Go, or application toolchain is installed by this recipe. The native macOS worker

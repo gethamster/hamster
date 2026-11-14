@@ -2,7 +2,7 @@
 
 Read and apply the [shared contributor guide](.agents/oss-delivery/AGENTS.md)
 from [oss-delivery](https://github.com/gethamster/oss-delivery), pinned at
-`4dd3e7aa912771f14ddb36352b579aaf58b95c93` in [.agents/oss-delivery/lock.json](.agents/oss-delivery/lock.json).
+`df2fbe3178f431ee82075de095af5ab1c03a1cb9` in [.agents/oss-delivery/lock.json](.agents/oss-delivery/lock.json).
 The complete pack is available locally in `.agents/skills/`; `.claude/skills/`
 contains regular-file entrypoints to the same instructions.
 
@@ -82,8 +82,9 @@ opening or updating a pull request. A pull request adds at most one Studio migra
 when writing error, status, or recovery text that a person or an agent reads.
 [provider-profiles](.agents/skills/provider-profiles/SKILL.md) is repository-local:
 apply it when a sandbox workload needs a credential.
-[live-eval](.agents/skills/live-eval/SKILL.md) is repository-local: use it for live
-validation, driving a running `cargo dev` stack through the real System MCP before merging.
+[live-eval](.agents/skills/live-eval/SKILL.md) is repository-local. For tenant
+iteration, run the affected live smoke on the deployed tenant while watching
+correlated traces. Use `cargo dev` when the requested target is a local stack.
 [eval-repository](.agents/skills/eval-repository/SKILL.md) is repository-local: use it
 when a live eval needs a real codebase in the stack's Our Git, loading a snapshot with
 WALGIT's import command.
@@ -98,9 +99,12 @@ whenever a change alters what one released component sends to or accepts from an
 remove one release later: `contracts/interfaces.json` never raises a `min` and a `max` in one change,
 and a `speaks` rises only after its provider's `max` is published.
 
-For contributor changes, fetch canonical `origin/main` and use the affected local
-checks and existing Dagger verification recipe. Submit changes through Foundry’s
-Source review flow. Source approval, application publication, and release-track
-promotion retain their existing authorization boundaries; pushing a review branch
-is not permission to merge or release it. Do not recreate removed GitHub Actions
-workflows or use GitHub check names as evidence of a Foundry build.
+For contributor changes, fetch canonical `origin/main`, make the smallest complete
+change, and use the affected local checks. Follow the user's authorized workflow
+and enforced repository protections. Commit to canonical `main` through Foundry's
+existing accepted-main operation. Let Foundry build the changed inputs once and
+deploy its retained artifacts to the requested tenant or configured contributor
+test tenant. Watch correlated traces while running the affected smoke and report
+commit-to-working-tenant time. Follow [tenant iteration](docs/releases.md#tenant-iteration)
+for the existing runtime selection operation. Broader release-track promotion
+proceeds when that destination is requested.

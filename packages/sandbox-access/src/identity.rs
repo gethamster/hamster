@@ -166,13 +166,7 @@ impl Identity {
         let verified = authority
             .verify(token, &registration.audience, 300)
             .await
-            .map_err(|error| {
-                identity_refusal(
-                    verification_reason(&error),
-                    StatusCode::UNAUTHORIZED,
-                    "invalid_identity",
-                )
-            })?;
+            .map_err(|error| verification_refusal(&error))?;
         if verified.principal != principal {
             return Err(identity_refusal(
                 "verified_principal_mismatch",
@@ -320,6 +314,24 @@ fn token_principal(token: &str) -> Result<system_identity::Principal, &'static s
         serde_json::from_slice(&bytes).map_err(|_| "token_payload_invalid")?;
     system_identity::Principal::new(selection.iss, selection.sub)
         .map_err(|_| "token_principal_invalid")
+}
+
+/// An issuer that gave no answer decided nothing about the token: the caller waits and
+/// asks again. Only the issuer's or the token's own fault is an invalid identity.
+fn verification_refusal(error: &system_identity::Error) -> IdentityRefusal {
+    use system_identity::Error;
+    match error {
+        Error::Unavailable | Error::Failed => identity_refusal(
+            verification_reason(error),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "identity_unavailable",
+        ),
+        _ => identity_refusal(
+            verification_reason(error),
+            StatusCode::UNAUTHORIZED,
+            "invalid_identity",
+        ),
+    }
 }
 
 fn verification_reason(error: &system_identity::Error) -> &'static str {
@@ -489,20 +501,28 @@ mod refusal_tests {
             (Error::Failed, "identity_failed"),
         ] {
             assert_eq!(verification_reason(&error), reason);
-            let response = identity_refusal(
-                verification_reason(&error),
-                StatusCode::UNAUTHORIZED,
-                "invalid_identity",
-            )
-            .error
-            .into_response();
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            // An issuer that gave no answer is an outage the caller waits out, not an
+            // invalid identity: a 401 ends the caller's open streams and its binding.
+            let unanswered = matches!(error, Error::Unavailable | Error::Failed);
+            let response = verification_refusal(&error).error.into_response();
+            let (status, body): (_, &[u8]) = if unanswered {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    br#"{"error":{"code":"identity_unavailable","message":"identity_unavailable"}}"#,
+                )
+            } else {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    br#"{"error":{"code":"invalid_identity","message":"invalid_identity"}}"#,
+                )
+            };
+            assert_eq!(response.status(), status, "{reason}");
             assert_eq!(
                 axum::body::to_bytes(response.into_body(), 1024)
                     .await
                     .expect("body")
                     .as_ref(),
-                br#"{"error":{"code":"invalid_identity","message":"invalid_identity"}}"#,
+                body,
             );
         }
     }
