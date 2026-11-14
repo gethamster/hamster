@@ -59,6 +59,14 @@ async fn postgres_failed_chief_workspace_route_is_an_honest_mcp_refusal() -> any
         let starting = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
         assert!(starting.to_string().contains("is starting"), "{starting}");
         assert_eq!(starting.into_response().status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        // The ask was not kept: the bot calls again with the same key until Chief takes it.
+        let starting = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
+        let response = outcome(&ask, Err(starting));
+        let error = &response["structuredContent"]["error"];
+        assert_eq!(error["retryable"], true, "{response}");
+        assert!(!error["message"].as_str().unwrap().contains("Retry your message"), "{response}");
+        let recovery = error["recovery"].as_str().unwrap();
+        assert!(recovery.contains("still starting") && recovery.contains("same key"), "{recovery}");
         crate::team_work::workspace::lifecycle(&state, "workspace_start_status",
             &json!({"projectId":project,"generation":0,"phase":"requested","status":"failed",
                 "failureClass":"capacity","nextAttemptAt":"2099-01-01T00:00:00Z"})).await?;

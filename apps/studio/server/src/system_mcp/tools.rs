@@ -962,6 +962,14 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
                 "The ask has not reached Chief's workspace yet. Call {label} again with the same key and body: it is delivered at most once."
             )
         }
+        ("unavailable", Retry::Key)
+            if route.operation == "chief.start"
+                && message == crate::team_work::workspace::STARTING =>
+        {
+            format!(
+                "Chief's workspace is still starting, which can take a few minutes. Call {label} again with the same key and body until Chief takes the ask: it is delivered at most once."
+            )
+        }
         ("unavailable" | "internal", Retry::Key) if route.operation == "chief.start" => format!(
             "The ask may not have reached Chief. Call {label} again with the same key and body: it is delivered at most once. A new key starts a separate ask."
         ),
