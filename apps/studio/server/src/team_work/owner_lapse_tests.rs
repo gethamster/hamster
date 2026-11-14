@@ -915,7 +915,7 @@ async fn postgres_blocked_work_with_an_owner_who_left_names_the_owner() -> anyho
 /// same line as its "Last progress". Migration 0146 keeps the text only when it is exactly
 /// one of Studio's sentences; otherwise every server read shows the fixed line: the thread's
 /// status, its attention, the `thread.updated` payload and summary, `team.get` and the web
-/// projection (the refusals check's `postgres_refusals_check_hostile_failure_text_on_every_surface`).
+/// projection.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
 async fn postgres_old_failure_text_reads_the_fixed_line_on_every_surface() -> anyhow::Result<()> {

@@ -56,9 +56,13 @@ The instance form sends its current page as `returnPath` with password, passkey,
 and provider requests. Studio validates that destination as a same-origin page
 and retains it in browser-bound provider and MFA flows. Provider cancellation,
 access refusal, and expired attempts return to that page with a recoverable
-sign-in message. A retry creates a fresh provider request.
+sign-in message. A retry creates a fresh provider request. Choosing **Use another
+Hamster account** starts that request with `useAnotherAccount: true`. The upstream
+OIDC authorization uses `prompt=login` so Dashboard opens its credential form
+without reusing the current account. Other Dashboard tabs retain their session.
 
-`GET /auth/config` exposes the instance hostname and origin as `instance`, plus
+`GET /auth/config` exposes the configured `STUDIO_DISPLAY_NAME` and origin as
+`instance`, plus
 policy-derived `methods.password` and `methods.passkey` booleans. The provider
 list includes only enabled external methods. Authentication refusal returns
 HTTP 403 with `code: "access_denied"`; expired browser bindings use
@@ -66,7 +70,9 @@ HTTP 403 with `code: "access_denied"`; expired browser bindings use
 
 ## Configuration
 
-Required: `DATABASE_URL`, canonical `STUDIO_PUBLIC_ORIGIN`. Optional listener and assets: `STUDIO_BIND`, `STUDIO_WEB_DIR`, `STUDIO_INSTALLATION`.
+Required: `DATABASE_URL`, canonical `STUDIO_PUBLIC_ORIGIN`. Optional listener and assets: `STUDIO_BIND`, `STUDIO_WEB_DIR`, `STUDIO_INSTALLATION`, `STUDIO_DISPLAY_NAME`.
+Hosted tenants receive `STUDIO_DISPLAY_NAME` from their registered display name.
+Installations without a display name use “Studio”.
 
 Configure optional Google or Hamster sign-in through the dedicated identity service and Studio’s **Settings → Sign-in**. Register the provider’s exact callback with the upstream authority. Email equality does not link accounts or establish membership. Authenticated sessions remain bound to active membership and current policy.
 

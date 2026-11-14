@@ -182,11 +182,12 @@ async fn connection_era_handshake_names_system_and_its_tools() -> anyhow::Result
     .await?;
     let listed = list["result"]["tools"].as_array().unwrap();
     let names: Vec<_> = listed.iter().map(|tool| tool["name"].clone()).collect();
+    assert_eq!(names, ["create", "read", "update", "search", "message"]);
     assert_eq!(
-        names,
-        ["create", "read", "update", "search", "message"]
+        listed.len(),
+        5,
+        "submit_feedback is create feedback/tools now, unlisted"
     );
-    assert_eq!(listed.len(), 5, "submit_feedback is create feedback/tools now, unlisted");
     for (listed, expected) in listed.iter().zip(tools::definitions()) {
         // The SDK passes every field through: name, title, description, schema and hints.
         for field in [
@@ -418,6 +419,63 @@ async fn postgres_root_fails_closed_when_delivery_help_or_pending_messages_fail(
             let restored = read().await?;
             assert_eq!(restored["result"]["isError"], false, "{table}: {restored}");
             assert!(restored.get("error").is_none(), "{table}: {restored}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The live runs ended setup on `read source` ("Setup is finished … ask what to build") and
+/// never offered updates; the offer came only on `read /`, before setup. When setup is
+/// finished and nothing delivers teammates' messages, `read source` carries the offer for
+/// what the client is: ChatGPT's watch, Grok's automation, and for Codex not ChatGPT's watch.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_finished_setup_offers_updates_for_what_the_client_is() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_setup_finished_offer", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        for (name, letter, redirect, client, asked) in [
+            ("ChatGPT", "c", agent_access::CHATGPT_REDIRECT_URI, "openai", "Do you want me to watch Supabuild for you?"),
+            ("Grok", "g", "https://grok.com/oauth/callback", "grok", "Do you want Supabuild updates?"),
+            ("Codex", "x", "http://127.0.0.1/callback", "codex", "Do you want Supabuild updates in this chat?"),
+        ] {
+            let mut grant = member(&state, name).await?;
+            grant.client_id = format!("dcr_{}", letter.repeat(43));
+            sqlx::query("INSERT INTO agent_oauth_registrations(client_id,name,redirect_uris,expires_at) VALUES($1,$2,$3,now()+interval '1 day')")
+                .bind(&grant.client_id).bind(name).bind(vec![redirect]).execute(&pool).await?;
+            // Setup is finished: the project's Our Git repository and the member's coding
+            // subscription.
+            let connection = uuid::Uuid::new_v4();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'test','our-git','token',$2,'organization',$3,$2,$2,$2,'active')")
+                .bind(connection).bind(format!("our-git-{letter}")).bind(grant.org_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'team/app','main',true)")
+                .bind(connection).bind(grant.project_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())")
+                .bind(grant.actor_id).execute(&pool).await?;
+
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let read = call_as(state.clone(), grant.clone(), Some(guard), "read", json!({"path": "source"})).await?;
+            let result = &read["result"];
+            assert_eq!(result["isError"], false, "{name}: {read}");
+            let structured = &result["structuredContent"];
+            assert!(
+                structured.to_string().contains("Setup is finished."),
+                "{name}: setup is not finished: {read}"
+            );
+            let offer = &structured["suggestion"];
+            let ask = offer["ask"].as_str().unwrap_or_else(|| panic!("{name}: no offer: {read}"));
+            assert!(ask.contains(asked), "{name}: {ask}");
+            assert!(
+                result["content"][0]["text"].as_str().unwrap_or_default().contains(ask),
+                "{name}: {read}"
+            );
+            let help = events::settings::help(&state, &grant).await?;
+            assert_eq!(help["client"], client, "{name}");
+            assert_eq!(offer, &help["suggestion"], "{name}");
+            if client != "openai" {
+                assert!(!offer.to_string().contains("events/subscribe"), "{name}: {offer}");
+            }
         }
         Ok(())
     })
@@ -1340,7 +1398,10 @@ async fn tools_call_teaches_the_ontology_without_studio() -> anyhow::Result<()> 
         json!({"path":"discovery/11111111-1111-4111-8111-111111111111"}),
     )
     .await?;
-    assert!(deleted["error"].is_object() || deleted["result"]["isError"] == true, "{deleted}");
+    assert!(
+        deleted["error"].is_object() || deleted["result"]["isError"] == true,
+        "{deleted}"
+    );
 
     let update = call_tool("update", json!({"path":"threads/x","body":"stop"})).await?;
     assert_eq!(update["result"]["isError"], true, "{update}");
@@ -1813,7 +1874,8 @@ async fn covered_projects(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_a_message_names_its_project_by_the_prefix_read_projects_gives() -> anyhow::Result<()> {
+async fn postgres_a_message_names_its_project_by_the_prefix_read_projects_gives()
+-> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_message_prefix", message_prefix).await
 }
 
@@ -1853,7 +1915,10 @@ async fn message_prefix(pool: sqlx::PgPool) -> anyhow::Result<()> {
     };
 
     let read = call(json!({"path":format!("messages/{message}")})).await?;
-    let prefix = read["structuredContent"]["sentIn"]["path"].as_str().unwrap().to_owned();
+    let prefix = read["structuredContent"]["sentIn"]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_eq!(prefix, "projects/api/", "{read}");
     let grantors = json!({"path":format!("{prefix}teammates?grantors=approve")});
 
@@ -1883,10 +1948,21 @@ async fn message_prefix(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?;
     let covered = call(grantors).await?;
     assert_eq!(covered["isError"], false, "{covered}");
-    assert_eq!(covered["structuredContent"]["project"]["path"], "projects/api/", "{covered}");
-    assert_eq!(covered["structuredContent"]["you"]["grant"]["resource"]["id"], json!(api), "{covered}");
+    assert_eq!(
+        covered["structuredContent"]["project"]["path"], "projects/api/",
+        "{covered}"
+    );
+    assert_eq!(
+        covered["structuredContent"]["you"]["grant"]["resource"]["id"],
+        json!(api),
+        "{covered}"
+    );
     let home = call(json!({"path":"teammates?grantors=approve"})).await?;
-    assert_eq!(home["structuredContent"]["you"]["grant"]["resource"]["id"], json!(owner.project_id), "{home}");
+    assert_eq!(
+        home["structuredContent"]["you"]["grant"]["resource"]["id"],
+        json!(owner.project_id),
+        "{home}"
+    );
     Ok(())
 }
 

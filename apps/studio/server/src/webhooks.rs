@@ -4,12 +4,14 @@
 //! connection, redirects refused. One request carries one event of at most 256 KiB; a failed
 //! delivery is retried with the same message ID, `410` means the receiver is gone and `413`
 //! that it refuses this event. MCP Events subscriptions use it today; other Studio-configured
-//! webhooks reuse it unchanged. `cargo dev` explicitly allows loopback callbacks
-//! on a loopback-bound server with a local origin; signatures and delivery checks remain.
+//! webhooks reuse it, and a Claude routine gets the event as its `text`. `cargo dev`
+//! explicitly allows loopback callbacks on a loopback-bound server with a local origin;
+//! signatures and delivery checks remain.
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
+use std::borrow::Cow;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
@@ -320,6 +322,8 @@ impl Sender {
             let url = self
                 .check_url(url)
                 .map_err(|error| PostError::new(Failure::Refused, error))?;
+            let body = receiver_body(&url, body)
+                .map_err(|error| PostError::new(Failure::Refused, error))?;
             let client = self
                 .pinned(&url)
                 .await
@@ -331,7 +335,7 @@ impl Sender {
                 .header("content-type", "application/json")
                 .header("webhook-id", id)
                 .header("webhook-timestamp", timestamp.to_string())
-                .header("webhook-signature", secret.sign(id, timestamp, body));
+                .header("webhook-signature", secret.sign(id, timestamp, &body));
             for (name, value) in headers.iter().chain(required) {
                 request = request.header(*name, *value);
             }
@@ -342,7 +346,7 @@ impl Sender {
                 return Ok(None);
             }
             let mut response = request
-                .body(body.to_vec())
+                .body(body.into_owned())
                 .send()
                 .await
                 .map_err(PostError::transport)?;
@@ -570,26 +574,64 @@ mod tests;
 
 /// Headers a known receiver's API requires beyond `Authorization`, which the webhook settings
 /// carry. A Claude routine's API trigger (`/v1/claude_code/routines/<id>/fire`) is an Anthropic
-/// API endpoint: it refuses a POST without `anthropic-version`, and with it accepts the event
-/// JSON as is. Matched on the exact host and path, so no other receiver
-/// gets them.
+/// API endpoint: it refuses a POST without `anthropic-version`. No other receiver gets them.
 fn receiver_headers(url: &url::Url) -> &'static [(&'static str, &'static str)] {
-    let path = url.path();
-    if url.scheme() == "https"
-        && url.host_str() == Some("api.anthropic.com")
-        && url.port().is_none()
-        && path.starts_with("/v1/claude_code/routines/")
-        && path.ends_with("/fire")
-    {
+    if claude_routine(url) {
         &[("anthropic-version", "2023-06-01")]
     } else {
         &[]
     }
 }
 
+/// A Claude routine's API trigger, matched on the exact host and path.
+pub(crate) fn claude_routine(url: &url::Url) -> bool {
+    let path = url.path();
+    url.scheme() == "https"
+        && url.host_str() == Some("api.anthropic.com")
+        && url.port().is_none()
+        && path.starts_with("/v1/claude_code/routines/")
+        && path.ends_with("/fire")
+}
+
+/// A grok.com automation's webhook trigger (`grok.com/webhook/automation/<id>`). Grok verifies
+/// a Standard Webhooks signature made with the trigger's own `whsec_` signing secret.
+pub(crate) fn grok_automation(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some("grok.com")
+        && url.port().is_none()
+        && url.path().starts_with("/webhook/automation/")
+}
+
+/// The most characters of `text` a Claude routine's API trigger accepts.
+const CLAUDE_FIRE_TEXT: usize = 65_536;
+
+/// What a receiver gets for one event. A Claude routine's API trigger reads the run's input
+/// only from a `text` string and ignores every other field, so it gets `{"text": <the event
+/// JSON>}`, or nothing when that is longer than it accepts. Every other receiver gets the
+/// event's bytes unchanged.
+fn receiver_body<'a>(url: &url::Url, body: &'a [u8]) -> Result<Cow<'a, [u8]>> {
+    if !claude_routine(url) {
+        return Ok(Cow::Borrowed(body));
+    }
+    let text = std::str::from_utf8(body).context("event is not UTF-8")?;
+    if text.chars().count() > CLAUDE_FIRE_TEXT {
+        bail!("event exceeds the 65,536 characters a Claude routine accepts");
+    }
+    Ok(Cow::Owned(serde_json::to_vec(
+        &serde_json::json!({ "text": text }),
+    )?))
+}
+
 #[cfg(test)]
 mod receiver_header_tests {
-    use super::receiver_headers;
+    use super::{Cow, grok_automation, receiver_body, receiver_headers};
+    use serde_json::{Value, json};
+
+    fn url(address: &str) -> url::Url {
+        url::Url::parse(address).unwrap()
+    }
+
+    const ROUTINE: &str = "https://api.anthropic.com/v1/claude_code/routines/trig_01abc/fire";
 
     #[test]
     fn only_claude_routine_triggers_get_anthropic_headers() {
@@ -610,6 +652,58 @@ mod receiver_header_tests {
                 receiver_headers(&url::Url::parse(other).unwrap()).is_empty(),
                 "{other}"
             );
+        }
+    }
+
+    /// Anthropic reads a fired run's input only from `text` and ignores other fields, so a
+    /// Claude routine gets the whole event as that text, and no more than it accepts.
+    #[test]
+    fn a_claude_routine_gets_the_event_as_its_text() {
+        let event = r#"{"eventId":"evt_1","name":"message.updated","data":{"body":"say \"hi\"\n"},"cursor":null}"#;
+        let sent: Value =
+            serde_json::from_slice(&receiver_body(&url(ROUTINE), event.as_bytes()).unwrap())
+                .unwrap();
+        assert_eq!(sent, json!({ "text": event }));
+        let longest = format!(r#""{}""#, "é".repeat(65_534));
+        assert!(receiver_body(&url(ROUTINE), longest.as_bytes()).is_ok());
+        let longer = format!(r#""{}""#, "é".repeat(65_535));
+        assert!(receiver_body(&url(ROUTINE), longer.as_bytes()).is_err());
+    }
+
+    /// Every receiver that is not a Claude routine gets the event's bytes unchanged.
+    #[test]
+    fn other_receivers_get_the_event_byte_for_byte() {
+        let event = b"{ \"eventId\" : \"evt_1\",\n\"text\":\"t\" }";
+        for other in [
+            "https://example.com/hook",
+            "https://api2.cursor.sh/automations/webhook/abc",
+            "https://grok.com/webhook/automation/abc",
+            "https://example.com/v1/claude_code/routines/trig_01abc/fire",
+            "https://api.anthropic.com/v1/messages",
+            "https://api.anthropic.com.example.com/v1/claude_code/routines/t/fire",
+            "https://api.anthropic.com:8443/v1/claude_code/routines/t/fire",
+        ] {
+            let sent = receiver_body(&url(other), event).unwrap();
+            assert!(
+                matches!(sent, Cow::Borrowed(sent) if sent == event),
+                "{other}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_grok_chat_automation_addresses_are_grok_automations() {
+        assert!(grok_automation(&url(
+            "https://grok.com/webhook/automation/abc123"
+        )));
+        for other in [
+            "https://api2.cursor.sh/automations/webhook/abc",
+            "https://grok.com.example.com/webhook/automation/abc",
+            "https://grok.com:8443/webhook/automation/abc",
+            "https://grok.com/webhook/other/abc",
+            "http://grok.com/webhook/automation/abc",
+        ] {
+            assert!(!grok_automation(&url(other)), "{other}");
         }
     }
 }

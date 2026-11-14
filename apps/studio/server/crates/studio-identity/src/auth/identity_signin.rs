@@ -1,6 +1,25 @@
 //! Browser destinations and recovery for instance sign-in.
 use super::*;
 
+/// Request fresh credentials from the upstream provider while preserving the intent.
+pub(super) fn provider_redirect(auth_url: &str, use_another_account: bool) -> AppResult<String> {
+    if !use_another_account {
+        return Ok(auth_url.to_owned());
+    }
+    let mut target = url::Url::parse(auth_url).map_err(|_| AppError::Unauthorized)?;
+    let query: Vec<(String, String)> = target
+        .query_pairs()
+        .filter(|(name, _)| name != "prompt")
+        .map(|(name, value)| (name.into_owned(), value.into_owned()))
+        .collect();
+    target.set_query(None);
+    target
+        .query_pairs_mut()
+        .extend_pairs(query)
+        .append_pair("prompt", "login");
+    Ok(target.into())
+}
+
 pub(super) fn return_path(path: Option<&str>) -> AppResult<Option<&str>> {
     let Some(path) = path else { return Ok(None) };
     let lower = path.to_ascii_lowercase();
@@ -106,6 +125,30 @@ pub(super) fn methods(policy: &Value, recovery: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_switch_requests_fresh_login_without_changing_the_authorization_intent() {
+        let url = "https://identity.example/oauth/v2/authorize?state=original&prompt=select_account&code_challenge=proof&redirect_uri=https%3A%2F%2Finstance.example%2Fidps%2Fcallback";
+        assert_eq!(provider_redirect(url, false).unwrap(), url);
+        let switched = url::Url::parse(&provider_redirect(url, true).unwrap()).unwrap();
+        let query: std::collections::HashMap<_, _> = switched.query_pairs().collect();
+        assert_eq!(
+            query.get("prompt").map(|value| value.as_ref()),
+            Some("login")
+        );
+        assert_eq!(
+            query.get("state").map(|value| value.as_ref()),
+            Some("original")
+        );
+        assert_eq!(
+            query.get("code_challenge").map(|value| value.as_ref()),
+            Some("proof")
+        );
+        assert_eq!(
+            query.get("redirect_uri").map(|value| value.as_ref()),
+            Some("https://instance.example/idps/callback")
+        );
+    }
 
     #[test]
     fn destinations_allow_instance_pages_and_refuse_external_or_callback_routes() {
