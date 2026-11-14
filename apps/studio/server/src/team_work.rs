@@ -2096,7 +2096,7 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
 async fn restore_uncertain_continuations(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> AppResult<()> {
-    sqlx::query("UPDATE team_deliveries SET state='queued',failure_code=NULL,retry_after_attempt=attempts,next_attempt_at=now() WHERE id IN (SELECT d.id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id JOIN backend_operations o ON o.org_id=w.org_id AND o.resource_id=w.conversation_id AND o.actor_id=w.actor_id AND o.operation_id='team:'||d.id::text AND o.action='agent_message' WHERE d.state='withdrawn' AND d.failure_code='superseded' AND d.recovery_generation IS NOT NULL AND w.state NOT IN ('failed','completed','stopped') AND o.state IN ('unknown','dispatching','complete') FOR UPDATE OF d SKIP LOCKED)")
+    sqlx::query("UPDATE team_deliveries SET state='queued',failure_code=NULL,retry_after_attempt=attempts,next_attempt_at=now() WHERE id IN (SELECT d.id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id JOIN backend_operations o ON o.org_id=w.org_id AND o.resource_id=w.conversation_id AND o.actor_id=w.actor_id AND o.operation_id='team:'||d.id::text AND o.action='agent_message' WHERE d.state='withdrawn' AND d.failure_code='superseded' AND (d.recovery_generation IS NOT NULL OR (d.origin_actor_id IS NULL AND d.operation_id LIKE 'session-ended:%')) AND w.state NOT IN ('failed','completed','stopped') AND o.state IN ('unknown','dispatching','complete') FOR UPDATE OF d SKIP LOCKED)")
         .execute(&mut **tx)
         .await?;
     Ok(())

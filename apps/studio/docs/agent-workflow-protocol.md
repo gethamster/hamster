@@ -245,7 +245,9 @@ copies the session's latest events into Studio first.
 
 `update discovery/<invocationId>/requests/<requestId>` answers one of the agent's
 questions, with the answer as `body` or `?option=<optionId>`; use one call per request.
-The same ask continues. `update discovery/<invocationId>/cancellation` is the cancel call, and today it
+The same ask continues; if the session that asked has ended, the answer is refused (`gone`)
+and not sent: ask again with a new key, the question and the answer in the body.
+`update discovery/<invocationId>/cancellation` is the cancel call, and today it
 stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for
 input is refused with `conflict`, because a running ask can't be cancelled yet.
 

@@ -339,7 +339,7 @@ continuation that was sent or is being sent, across every notice superseded
 since: a file loss or restore is never dropped, and the capture window is the
 worst of them. `team.get`'s `recovery` (its window, checkpoint, `replaces` and
 `filesLost`) reports the same fold, and so does the thread's progress line unless
-the work has failed. A
+the work has failed or stays blocked. A
 replacement locks the thread's `team_work` row before the supersede, as
 `team.retry` does before it touches a delivery, so the only lock the supersede
 skips is a dispatch's.
