@@ -204,7 +204,7 @@ fn subscription_fallback(origin: &str) -> String {
 }
 const SUBSCRIPTION_FALLBACK: &str = "Only if the sign-in cannot start in this chat, send the person the Settings link instead: they choose their coding subscription and sign in there, then reply";
 /// Studio posts `setup.updated` when the sign-in connects, here or in Settings.
-const SUBSCRIPTION_IN_CHAT: &str = "To run a coding session, the person connects their own coding subscription. Start that sign-in in this chat, without a Settings page: ask which one they use (claude, codex or cursor), call update providers/subscription with it, and send the authorizationUrl. If it returns a userCode, send that code in the same message and tell them to enter it on that page. If codeEntry is true, ask them to paste back the code the page shows, with an ordinary text input box in the same message, or in plain text if your client cannot show input boxes. Do not use a masked, password or secret input: you must read the code to give it to update providers/subscription/code. If codeEntry is false, do not ask for a code and do not call update providers/subscription/code: read the attempt after they sign in.";
+const SUBSCRIPTION_IN_CHAT: &str = "To run a coding session, the person connects their own coding subscription. Start that sign-in in this chat, without a Settings page: reuse the provider they already named, or ask which one they use (claude, codex or cursor). Never infer their coding subscription from this chat app or recommend one without being asked. Call update providers/subscription with it, and send the authorizationUrl. If it returns a userCode, send that code in the same message and tell them to enter it on that page. If codeEntry is true, ask them to paste back the code the page shows, with an ordinary text input box in the same message, or in plain text if your client cannot show input boxes. Do not use a masked, password or secret input: you must read the code to give it to update providers/subscription/code. If codeEntry is false, do not ask for a code and do not call update providers/subscription/code: read the attempt after they sign in.";
 
 /// Guidance with the coding-subscription sign-in step removed, verbatim, for tests of GitHub
 /// advice: that step is a separate connection with its own `userCode`, not GitHub
@@ -469,47 +469,22 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
     parts.push(SAVE_WAITING);
     let mut next = parts.join(" ");
     if readiness["sourceReady"] == false {
-        next.push_str(" If the work needs a repository, ");
+        next.push_str(" Recommend connecting code because it lets Hamster inspect the real project and make changes that fit it. First inspect repository connections available in this chat, project context and the configured project source. Reuse the known host and repository choice, then obtain any required Hamster authorization. Ask where their code lives only when those sources leave it unclear. Accept the host they name without listing every provider. An empty project reporting provider github does not establish that the person uses GitHub. For another host, read ontology/source and the available source settings before describing support. Do not start GitHub authorization unless GitHub is the requested source. Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. These connections make the shared workspace more useful, but knowledge, planning and repository-free work can continue while setup waits. If the person chooses to connect the configured repository source, ");
         next.push_str(&source_next(readiness, admin, url));
     }
     if readiness["codingSubscription"] == false {
         let origin = url.split_once("/#").map(|(o, _)| o).unwrap_or_default();
         next.push(' ');
         next.push_str(SUBSCRIPTION_IN_CHAT);
-        if readiness["sourceReady"] == false {
-            next.push_str(if source_in_chat(readiness, admin) {
-                if readiness["githubConnected"] == false {
-                    SUBSCRIPTION_AFTER_GITHUB
-                } else {
-                    SUBSCRIPTION_AFTER_REPOSITORIES
-                }
-            } else {
-                SUBSCRIPTION_NOW
-            });
-        }
+        next.push_str(SUBSCRIPTION_WHEN_NEEDED);
         next.push(' ');
         next.push_str(&subscription_fallback(origin));
     }
     readiness["nextStep"] = json!(next);
 }
 
-/// One step per message: GitHub, then the repositories, then the subscription, while the
-/// person can finish the source steps in this chat.
-const SUBSCRIPTION_AFTER_GITHUB: &str = " Do one step per message: GitHub first, then the repositories, and start this sign-in only after read source shows the repositories saved.";
-/// GitHub is connected: only the repositories come before the subscription.
-const SUBSCRIPTION_AFTER_REPOSITORIES: &str = " Do one step per message: the repositories first, and start this sign-in only after read source shows them saved.";
-/// The source step is not the person's to finish here, so the subscription need not wait.
-const SUBSCRIPTION_NOW: &str =
-    " The source step is not one the person can finish in this chat, so start this sign-in now.";
-
-/// Whether the person can finish the source setup from this chat: an admin, with GitHub
-/// reachable, Studio's GitHub App configured and GitHub as the provider.
-fn source_in_chat(readiness: &Value, admin: bool) -> bool {
-    admin
-        && readiness["githubUnavailable"] != true
-        && readiness["appConfigured"] != false
-        && readiness["provider"] != "our_git"
-}
+/// Source authorization and coding subscriptions follow the requested work's needs.
+const SUBSCRIPTION_WHEN_NEEDED: &str = " Start subscription sign-in only when the requested work needs a coding session. It can proceed independently of repository setup. Reuse an existing connection.";
 
 fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
     if readiness["githubUnavailable"] == true {
@@ -827,12 +802,11 @@ mod tests {
             "{next}"
         );
         assert!(
-            next.contains(SUBSCRIPTION_NOW) && !next.contains(SUBSCRIPTION_AFTER_GITHUB),
+            next.contains(SUBSCRIPTION_WHEN_NEEDED) && !next.contains("GitHub first"),
             "{next}"
         );
         assert_eq!(subscription["ready"], true);
-        // An admin who can connect GitHub here does it, then the repositories, then the
-        // subscription: one step per message.
+        // A new project does not establish the person's repository host or subscription.
         let mut fresh = json!({
             "ready": true, "sourceReady": false, "codingSubscription": false,
             "githubConnected": false, "repositories": [],
@@ -842,22 +816,22 @@ mod tests {
         for_member(&mut fresh, true);
         let next = fresh["nextStep"].as_str().unwrap();
         assert!(
-            next.contains(SUBSCRIPTION_AFTER_GITHUB)
-                && !next.contains(SUBSCRIPTION_NOW)
-                && next.find("update github/installations")
-                    < next.find("update source/repositories")
-                && next.find("update source/repositories")
-                    < next.find("update providers/subscription"),
+            next.contains(SUBSCRIPTION_WHEN_NEEDED)
+                && next.contains("First inspect repository connections available in this chat")
+                && next.contains("Do not start GitHub authorization unless GitHub is the requested source")
+                && next.find("First inspect repository connections") < next.find("update github/installations")
+                && next.contains("reuse the provider they already named")
+                && next.contains("Never infer their coding subscription"),
             "{next}"
         );
-        // Once GitHub is connected, only the repositories come before the subscription.
+        // Connected GitHub does not prevent independent subscription setup.
         let mut connected = fresh.clone();
         connected["githubConnected"] = json!(true);
         connected["sourceMissing"] = json!(missing_steps(true, false));
         for_member(&mut connected, true);
         let next = connected["nextStep"].as_str().unwrap();
         assert!(
-            next.contains(SUBSCRIPTION_AFTER_REPOSITORIES) && !next.contains("GitHub first"),
+            next.contains(SUBSCRIPTION_WHEN_NEEDED) && !next.contains("GitHub first"),
             "{next}"
         );
         let mut ready = json!({"ready": true, "studioUrl": "u"});
