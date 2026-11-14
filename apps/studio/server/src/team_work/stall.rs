@@ -166,7 +166,7 @@ pub(super) async fn check(
 }
 
 /// Written for the person who owns the thread: what happened and the one step to take.
-fn exhausted() -> String {
+pub(super) fn exhausted() -> String {
     format!(
         "The delivery agent stopped making progress {RECOVERIES} times. System restarted its \
          environment each time and it stopped again. Its saved work is kept. Start a new \

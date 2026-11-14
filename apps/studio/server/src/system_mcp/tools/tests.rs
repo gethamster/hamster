@@ -59,6 +59,14 @@ async fn postgres_failed_chief_workspace_route_is_an_honest_mcp_refusal() -> any
         let starting = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
         assert!(starting.to_string().contains("is starting"), "{starting}");
         assert_eq!(starting.into_response().status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
+        // The ask was not kept: the bot calls again with the same key until Chief takes it.
+        let starting = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
+        let response = outcome(&ask, Err(starting));
+        let error = &response["structuredContent"]["error"];
+        assert_eq!(error["retryable"], true, "{response}");
+        assert!(!error["message"].as_str().unwrap().contains("Retry your message"), "{response}");
+        let recovery = error["recovery"].as_str().unwrap();
+        assert!(recovery.contains("still starting") && recovery.contains("same key"), "{recovery}");
         crate::team_work::workspace::lifecycle(&state, "workspace_start_status",
             &json!({"projectId":project,"generation":0,"phase":"requested","status":"failed",
                 "failureClass":"capacity","nextAttemptAt":"2099-01-01T00:00:00Z"})).await?;
@@ -220,6 +228,22 @@ fn five_tools_named_by_verb_with_honest_hints() {
             "{name} loads without a tool search"
         );
     }
+}
+
+#[test]
+fn collaboration_guidance_is_present_in_the_tool_descriptions() {
+    assert!(Verb::Read.description().starts_with("Start each conversation"));
+    assert!(Verb::Read.description().contains("knowledge, decisions and existing work"));
+    assert!(Verb::Create.description().contains("shared knowledge"));
+    assert!(Verb::Create.description().contains("invite named people when authorized"));
+    assert!(Verb::Update.description().contains("recording the person's decisions"));
+    assert!(crate::system_mcp::server::INSTRUCTIONS.contains("Continue existing work when it fits"));
+    assert!(INDEX.contains("Work from shared context"));
+    assert!(Verb::Read.description().contains("Read ontology/help"));
+    let help = entity_section("help").unwrap();
+    assert!(help.contains("Start working together"));
+    assert!(help.contains("Get help for the next step"));
+    assert!(help.contains("Account, payment or provisioning"));
 }
 
 #[test]
@@ -489,9 +513,10 @@ fn read_root_offers_message_delivery_without_waiting_for_setup() {
     let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
     with_suggestion(&mut result, &offer);
     let text = result["content"][0]["text"].as_str().unwrap();
-    // Setup leads the read and the offer comes in the same read, not after setup.
+    // Shared-work guidance leads; connection requirements and the offer remain available.
+    assert!(text.starts_with(INDEX.as_str()));
     assert!(
-        text.starts_with("## Setup still missing\n\nConnect GitHub.\n\n"),
+        text.contains("## Connections for coding work\n\nConnect GitHub."),
         "{text}"
     );
     assert!(
@@ -521,7 +546,7 @@ fn read_root_is_a_short_index_and_sections_read_in_full() {
         "## Rules",
         "## Sections",
         "## Errors",
-        "## Setup still missing",
+        "## Connections for coding work",
     ] {
         assert!(INDEX.contains(core), "the index carries {core}");
     }
@@ -2730,11 +2755,9 @@ fn read_root_shows_setup_while_source_or_subscription_is_missing() {
         let mut result =
             json!({"content": [{"type": "text", "text": "# Supabuild"}], "structuredContent": {}});
         super::with_source(&mut result, &source);
-        // First, so a client that cuts a long result short still shows it.
-        result["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("## Setup still missing")
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("# Supabuild"));
+        text.contains("## Connections for coding work")
     };
     let next = "Connect GitHub.";
     assert!(shown(

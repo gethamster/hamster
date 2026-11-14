@@ -119,9 +119,9 @@ test('stored but not delivered: the accepted message keeps the server’s senten
   const { outbox } = outboxOver();
   outbox.reserve(scope, value());
   outbox.begin(scope);
-  outbox.finish(scope, failure('Chief’s workspace is starting. Retry your message in a minute.', 503, true));
+  outbox.finish(scope, failure('Chief’s workspace is starting. This can take a few minutes.', 503, true));
   const [bubble] = pendingBubbles(outbox.snapshot(scope), [], 'u1');
-  assert.equal(bubble.notice, 'Chief’s workspace is starting. Retry your message in a minute.');
+  assert.equal(bubble.notice, 'Chief’s workspace is starting. This can take a few minutes.');
   assert.equal(bubble.state, 'accepted');
   const plain = outboxOver().outbox;
   plain.reserve(scope, value());

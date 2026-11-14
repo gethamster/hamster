@@ -59,12 +59,13 @@ impl Verb {
                 "Search Supabuild by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), the team's terms a text names (vocabulary?q=…), or your own private facts by words (memory?q=…). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON."
             }
             Verb::Read => {
-                r#"Read one item or list a collection in Supabuild by path: delivery threads, outstanding decisions and questions, Discovery asks, published knowledge, the team's vocabulary, your own private memory, members, messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a Supabuild link where the item has one."#
+                r#"Start each conversation with path "/". Read ontology/help for instance setup, teamwork and ongoing tool use. Use the team's knowledge, decisions and existing work to understand the request and suggest a useful next step. Read one item or list a collection in Supabuild by path: delivery threads, outstanding decisions and questions, Discovery asks, published knowledge, the team's vocabulary, your own private memory, members, messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a Supabuild link where the item has one."#
             }
             Verb::Create => {
-                "Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, start a thread Signals suggested, create a project (source/project), invite a person (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback with this project (feedback, with the report as body), report a problem with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
+                "Save useful project context as shared knowledge. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people when authorized. Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, start a thread Signals suggested, create a project (source/project), invite a person (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback with this project (feedback, with the report as body), report a problem with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
             }
             Verb::Update => concat!(
+                "Move shared work forward by recording the person's decisions and answering outstanding questions. Read the current item first and preserve its context. ",
                 "Change something that exists in Supabuild by path, with the change as body: answer a delivery thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close an incident (incidents/<incidentId>/closure), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, invitations/<invitationId>/revocation, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, providers/subscription), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
                 "Use this when the person answers a question, decides on a proposal or corrects a record. ",
                 people_decide!(),
@@ -965,6 +966,14 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
                 "The ask has not reached Chief's workspace yet. Call {label} again with the same key and body: it is delivered at most once."
             )
         }
+        ("unavailable", Retry::Key)
+            if route.operation == "chief.start"
+                && message == crate::team_work::workspace::STARTING =>
+        {
+            format!(
+                "Chief's workspace is still starting, which can take a few minutes. Call {label} again with the same key and body until Chief takes the ask: it is delivered at most once."
+            )
+        }
         ("unavailable" | "internal", Retry::Key) if route.operation == "chief.start" => format!(
             "The ask may not have reached Chief. Call {label} again with the same key and body: it is delivered at most once. A new key starts a separate ask."
         ),
@@ -1310,8 +1319,8 @@ pub fn with_source(result: &mut Value, source: &Value) {
     if let Some(next) = source["nextStep"].as_str()
         && let Some(text) = result["content"][0]["text"].as_str()
     {
-        // First, so a client that cuts a long result short still shows it.
-        result["content"][0]["text"] = json!(format!("## Setup still missing\n\n{next}\n\n{text}"));
+        // Lead with the shared-work contract; connection requirements remain available below.
+        result["content"][0]["text"] = json!(format!("{text}\n\n## Connections for coding work\n\n{next}"));
     }
     result["structuredContent"]["source"] = source.clone();
 }

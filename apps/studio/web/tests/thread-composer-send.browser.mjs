@@ -251,7 +251,7 @@ try {
   // the existing "not received" state and its Retry; the field stays empty.
   await noToast(page);
   const undeliveredText = 'Ship the export behind a flag';
-  const notReceived = 'Chief’s workspace is starting. Retry your message in a minute.';
+  const notReceived = 'Chief’s workspace is starting. This can take a few minutes.';
   fixture.command(snapshot({}, settled), { hold: true, status: 503, error: { error: notReceived, stored: true } });
   await input.fill(undeliveredText);
   await input.press('Enter');
@@ -481,7 +481,7 @@ try {
     };
   }
   const once = { started: true, min: 1, max: 1 };
-  const stored = { error: 'Chief’s workspace is starting. Retry your message in a minute.', stored: true };
+  const stored = { error: 'Chief’s workspace is starting. This can take a few minutes.', stored: true };
   const undeliveredCopy = sent => copy(sent, { undelivered: { operationId: sent.operationId, expectedVersion: sent.expectedVersion, action: 'message', payload: sent.payload } });
   /** A pin sent before the message; the case answers it. */
   async function pinFirst(t) {
