@@ -1,3 +1,4 @@
+use super::super::merge_fixtures::{changed_at, work_of, working_thread};
 use super::*;
 use crate::{auth::CurrentUser, source::changes};
 use axum::{
@@ -421,20 +422,71 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A thread's work, its queued message and its binding as stored, and its attention.
-async fn work_of(pool: &sqlx::PgPool, actor: Uuid, thread: Uuid) -> anyhow::Result<Value> {
-    let mut stored: Value = sqlx::query_scalar("SELECT jsonb_build_object('state',w.state,'progress',w.progress,'delivery',(SELECT d.state||'/'||COALESCE(d.failure_code,'') FROM team_deliveries d WHERE d.thread_id=w.thread_id),'binding',(SELECT b.state||'/'||COALESCE(b.revoke_reason,'') FROM team_delivery_bindings b WHERE b.thread_id=w.thread_id)) FROM team_work w WHERE w.thread_id=$1")
-        .bind(thread)
-        .fetch_one(pool)
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_an_our_git_merge_ends_only_its_own_threads_work() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("our_git_merge_own_thread", merge_own_thread).await
+}
+
+/// A recorded merge ends only the work of the thread whose submission it merged. Thread B's
+/// earlier change merged and B works on a follow-up: a merge of thread A's change leaves B
+/// as it was, with nothing for the events sweep to read.
+async fn merge_own_thread(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    unsafe {
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
+    }
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    git(&repo, &["init", "--quiet", "--initial-branch=main"])?;
+    let base = commit(&repo, "original")?;
+    let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (project, repository) = (Uuid::new_v4(), Uuid::new_v4());
+    let (remote, server, _) = http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Own merge','own-merge')")
+        .bind(project)
+        .bind(org)
+        .execute(&pool)
         .await?;
-    let mut conn = pool.acquire().await?;
-    stored["attention"] =
-        crate::team_work::attention::projections_in_tx(&mut conn, &[thread], actor)
-            .await?
-            .0
-            .remove(&thread)
-            .expect("team work");
-    Ok(stored)
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project).bind(org).bind(actor).execute(&pool).await?;
+    let git_role = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Git contributor fixture',ARRAY['git_read','git_write','git_merge'])")
+        .bind(git_role).bind(org).execute(&pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+        .bind(Uuid::new_v4()).bind(org).bind(project).bind(actor).bind(git_role).execute(&pool).await?;
+    let key = repository.simple().to_string();
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$5,$6,$7,'active')")
+        .bind(repository).bind(format!("source-{repository}")).bind(org).bind(actor)
+        .bind(system_provider_library::connection_name(&key)).bind(system_provider_library::profile_name(&key)).bind(json!({"remote":remote})).execute(&pool).await?;
+    sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'fixture/repo','main',true)").bind(repository).bind(project).execute(&pool).await?;
+    let own = working_thread(&pool, actor, org, project, "running").await?;
+    let follow_up = working_thread(&pool, actor, org, project, "running").await?;
+    for thread in [own, follow_up] {
+        sqlx::query("INSERT INTO thread_source_bindings(thread_id,project_id,repositories) VALUES($1,$2,$3)").bind(thread).bind(project)
+            .bind(json!([{"provider":"our_git","repositoryId":repository.to_string(),"fullName":"fixture/repo","defaultBranch":"main","remote":remote}])).execute(&pool).await?;
+    }
+    // B's first change merged earlier; B now works on a follow-up.
+    sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,approved_by,approved_at,merge_sha) VALUES($1,$2,$3,$4,'a','b','c',$5,'merged',$5,now(),'d')")
+        .bind(Uuid::new_v4()).bind(project).bind(follow_up).bind(repository).bind(actor).execute(&pool).await?;
+    let (untouched, at) = (
+        work_of(&pool, actor, follow_up).await?,
+        changed_at(&pool, follow_up).await?,
+    );
+    git(&repo, &["checkout", "-q", "-b", &format!("threads/{own}")])?;
+    let head = commit(&repo, "own change")?;
+    let tree = git(&repo, &["rev-parse", &format!("{head}^{{tree}}")])?;
+    sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,approved_by,approved_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'approved',$8,now())")
+        .bind(Uuid::new_v4()).bind(project).bind(own).bind(repository).bind(&base).bind(&head).bind(&tree).bind(actor).execute(&pool).await?;
+    crate::source::merge::reconcile(&state).await?;
+    crate::source::merge::reconcile(&state).await?;
+    assert_eq!(work_of(&pool, actor, own).await?["state"], "stopped");
+    assert_eq!(work_of(&pool, actor, follow_up).await?, untouched);
+    assert_eq!(changed_at(&pool, follow_up).await?, at);
+    server.abort();
+    Ok(())
 }
 
 #[tokio::test]

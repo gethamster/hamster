@@ -1,3 +1,4 @@
+use super::super::merge_fixtures::{changed_at, work_of, working_thread};
 use super::*;
 use axum::{
     Router,
@@ -85,58 +86,6 @@ async fn respond(
 async fn postgres_github_review_reconciles_uncertain_effects_and_rejects_stale_inputs()
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_review", exercise).await
-}
-
-/// A thread of `project` whose work is in `lifecycle`, running its checks in a sandbox
-/// whose binding is active, with a message queued for its agent.
-async fn working_thread(
-    pool: &sqlx::PgPool,
-    actor: Uuid,
-    org: Uuid,
-    project: Uuid,
-    lifecycle: &str,
-) -> anyhow::Result<Uuid> {
-    let (thread, conversation, grant) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-    sqlx::query("INSERT INTO resources(id,org_id,project_id,kind,creator_id,data) VALUES($1,$2,$3,'thread',$4,$5)")
-        .bind(thread).bind(org).bind(project).bind(actor).bind(json!({"title":"Fix login"})).execute(pool).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Fix login','Fix login')")
-        .bind(thread).execute(pool).await?;
-    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
-        .bind(conversation).bind(org).bind(project).bind(thread).bind(actor).execute(pool).await?;
-    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,'merge-'||$3::text)")
-        .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).execute(pool).await?;
-    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'fixture','Merge',now()+interval '1 hour')")
-        .bind(grant).bind(actor).bind(org).bind(project).execute(pool).await?;
-    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state,progress) VALUES($1,$2,$3,$4,$5,$6,'merge-start',repeat('a',64),$7,'Running its checks')")
-        .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).bind(lifecycle).execute(pool).await?;
-    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,$2,'tm-merge')")
-        .bind(thread).bind(thread.to_string()).execute(pool).await?;
-    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,$3,'tm-merge','http://127.0.0.1:1/')")
-        .bind(Uuid::new_v4()).bind(thread).bind(thread.to_string()).execute(pool).await?;
-    sqlx::query(
-        "INSERT INTO team_deliveries(id,thread_id,text) VALUES($1,$2,'Fix the login button')",
-    )
-    .bind(Uuid::new_v4())
-    .bind(thread)
-    .execute(pool)
-    .await?;
-    Ok(thread)
-}
-
-/// A thread's work, its queued message and its binding as stored, and its attention.
-async fn work_of(pool: &sqlx::PgPool, actor: Uuid, thread: Uuid) -> anyhow::Result<Value> {
-    let mut stored: Value = sqlx::query_scalar("SELECT jsonb_build_object('state',w.state,'progress',w.progress,'delivery',(SELECT d.state||'/'||COALESCE(d.failure_code,'') FROM team_deliveries d WHERE d.thread_id=w.thread_id),'binding',(SELECT b.state||'/'||COALESCE(b.revoke_reason,'') FROM team_delivery_bindings b WHERE b.thread_id=w.thread_id)) FROM team_work w WHERE w.thread_id=$1")
-        .bind(thread)
-        .fetch_one(pool)
-        .await?;
-    let mut conn = pool.acquire().await?;
-    stored["attention"] =
-        crate::team_work::attention::projections_in_tx(&mut conn, &[thread], actor)
-            .await?
-            .0
-            .remove(&thread)
-            .expect("team work");
-    Ok(stored)
 }
 
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
@@ -583,5 +532,75 @@ async fn thread_reader(pool: sqlx::PgPool) -> anyhow::Result<()> {
         assert!(status["sourceChange"].is_null(), "{status}");
         assert_eq!(status["sourceChanges"], json!([]), "{status}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_github_merge_ends_only_its_own_threads_work() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("github_merge_own_thread", merge_own_thread).await
+}
+
+/// A recorded merge ends only the work of the thread whose branch the pull request is.
+/// Thread B's earlier pull request merged and B works on a follow-up on a new branch (a
+/// follow-up still reaches running work, `wake_for_follow_up`): merging thread A's pull
+/// request leaves B as it was, with nothing for the events sweep to read.
+async fn merge_own_thread(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let (state, actor, org, project) = github_project(&pool).await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(project).bind(org).bind(actor).execute(&pool).await?;
+    let own = working_thread(&pool, actor, org, project, "running").await?;
+    let follow_up = working_thread(&pool, actor, org, project, "running").await?;
+    sqlx::query("INSERT INTO source_review_operations(id,project_id,actor_id,change_id,head_sha,base_sha,merge_method,stage,head_ref) VALUES($1,$2,$3,'github:9:6','a','b','squash','merged',$4)")
+        .bind(Uuid::new_v4()).bind(project).bind(actor)
+        .bind(format!("system/{}-first", &follow_up.to_string()[..8])).execute(&pool).await?;
+    let (untouched, at) = (
+        work_of(&pool, actor, follow_up).await?,
+        changed_at(&pool, follow_up).await?,
+    );
+    let fixture = Arc::new(Mutex::new(Fixture {
+        head: "a".repeat(40),
+        marker: None,
+        reviews: 0,
+        merges: 0,
+        merged: false,
+        lose_review: false,
+        lose_merge: false,
+        checks_passed: true,
+        checks_forbidden: false,
+        pulls: Vec::new(),
+        head_ref: format!("system/{}-green", &own.to_string()[..8]),
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let app = GitHubApp::fixture(&format!("http://{}", listener.local_addr()?));
+    let router = Router::new()
+        .route("/{*path}", any(respond))
+        .with_state(fixture.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let repo = Repository::load(&pool, org, project, None)
+        .await?
+        .pop()
+        .expect("owner/repo");
+    let review = Review {
+        state: &state,
+        actor,
+        org,
+        project_id: project,
+        repository: &repo,
+        number: 7,
+        app: &app,
+        token: "fixture-token",
+    };
+    let input = ApprovalInput {
+        operation_id: Uuid::new_v4(),
+        head_sha: "a".repeat(40),
+        base_sha: Some("b".repeat(40)),
+        merge_method: None,
+    };
+    assert_eq!(approve_with(review, input).await?.state, "merged");
+    assert_eq!(work_of(&pool, actor, own).await?["state"], "stopped");
+    assert_eq!(work_of(&pool, actor, follow_up).await?, untouched);
+    assert_eq!(changed_at(&pool, follow_up).await?, at);
+    server.abort();
     Ok(())
 }
