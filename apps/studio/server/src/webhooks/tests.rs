@@ -293,6 +293,32 @@ async fn retries_keep_the_message_id_and_stop_on_410_or_413() {
     assert_eq!(receiver.seen.lock().unwrap().len(), 1);
 }
 
+/// A receiver that is not a Claude routine gets the exact bytes, signed as sent.
+#[tokio::test]
+async fn a_receiver_gets_the_exact_body_bytes() {
+    let secret = Secret::parse(&format!("whsec_{}", STANDARD.encode([3u8; 32]))).unwrap();
+    let (url, receiver) = serve(vec![]).await;
+    let body = b"{ \"eventId\" : \"evt_1\",\n\"data\":{\"text\":\"t\"} }";
+    assert_eq!(
+        Sender::loopback()
+            .deliver(&url, "evt_1", &secret, &[], body)
+            .await,
+        Delivery::Delivered
+    );
+    let seen = receiver.seen.lock().unwrap().clone();
+    let (headers, received) = &seen[0];
+    assert_eq!(received, body);
+    let timestamp: i64 = headers["webhook-timestamp"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        headers["webhook-signature"].to_str().unwrap(),
+        secret.sign("evt_1", timestamp, body)
+    );
+}
+
 #[tokio::test]
 async fn redirects_are_not_followed() {
     let app = Router::new().route(

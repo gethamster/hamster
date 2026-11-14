@@ -42,7 +42,7 @@ async function fixture(conditional = false, hosted = false, options = {}) {
   });
   await page.route('**/*-complete', route => route.fulfill({ contentType: 'text/html', body: '<main>Complete</main>' }));
   await page.goto(origin + (options.path || '/'));
-  await page.getByRole('heading', { name: 'Sign in', exact: true }).waitFor();
+  await page.getByRole('heading', { name: /^Sign in to / }).waitFor();
   return { context, page, requests };
 }
 try {
@@ -139,7 +139,7 @@ try {
     const order = await page.evaluate(() => [...document.querySelectorAll('section button, section input')].map(element => element.textContent?.trim() || element.getAttribute('name')).filter(Boolean));
     assert.deepEqual(order.slice(0, 2), ['email', 'password']);
     assert.ok(order.indexOf('Sign in') < order.indexOf('Continue with Hamster'));
-    await page.getByText('Example workspace', { exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Sign in to Example workspace', exact: true }).waitFor();
     assert.equal(await hamster.count(), 1);
     // Direct instance sign-in is primary; Hamster stays secondary.
     const filled = element => element.className.split(' ').includes('bg-primary');
@@ -188,7 +188,7 @@ try {
     await page.getByRole('button', { name: 'Use another Hamster account', exact: true }).click();
     await page.getByText('Complete', { exact: true }).waitFor();
     assert.deepEqual(requests.find(request => request.path === '/auth/providers/upstream').body,
-      { loginToken: 'binding', authRequest: null, returnPath: '/projects/example?tab=threads' });
+      { loginToken: 'binding', authRequest: null, returnPath: '/projects/example?tab=threads', useAnotherAccount: true });
     await context.close();
   }
   {

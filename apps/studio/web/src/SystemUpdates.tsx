@@ -8,6 +8,7 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { LoadingPulse } from './components/LoadingPulse';
 import { Choice, Field, formClass } from './admin/AdminControls';
 import { singleFlight } from './single-flight.mjs';
+import { updateFailed } from './update-phase.mjs';
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
 import { runAction } from './run-action';
@@ -172,9 +173,10 @@ export function SystemUpdates() {
       {(status || busy) && <div role="status" aria-live="polite" className="grid gap-1 text-sm">
         <p>{busy ? status && ['checking','downloading','restarting','verifying'].includes(status.phase) ? phases[status.phase] : 'Waiting for the installation updater…' : status ? phases[status.phase] ?? status.phase : 'Updates have not been checked yet.'}</p>
         {busy && status?.services.length ? <p>Services: {status.services.join(', ')}</p> : null}
+        {status?.error && !updateFailed(status.phase) && <p>{status.error}</p>}
         {busy && <p>Studio may reconnect while its service updates. You can return to Settings to see the result.</p>}
       </div>}
-      {status?.error && <p role="alert" className="text-sm text-destructive">{status.error}</p>}
+      {status?.error && updateFailed(status.phase) && <p role="alert" className="text-sm text-destructive">{status.error}</p>}
       {features?.flags['studio.release-details'] === true && <div className="grid gap-3">
         <Button className="justify-self-start" variant="ghost" disabled={loadingDetails} aria-expanded={!!details} onClick={() => details ? setDetails(null) : void loadDetails()}>{details ? 'Hide release details' : 'Show release details'}</Button>
         {details && <div role="group" className="grid gap-3 text-sm" aria-label="Release details">

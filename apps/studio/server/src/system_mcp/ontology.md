@@ -650,8 +650,9 @@ uses the client's subscription challenge. Stop after successful repair. Do not a
 another delivery path; replacement needs the person's separate consent if repair cannot work.
 
 Start every new conversation with `read /`, not only when the connection is new.
-When this connection is not receiving teammate messages, `read /` and `read help` return a
-`suggestion`: ask its yes-or-no question once per conversation, then follow the answer.
+When this connection is not receiving teammate messages, `read /`, `read help` and, once
+setup is finished, `read source` return a `suggestion`: ask its yes-or-no question once per
+conversation, then follow the answer.
 Do not repeat an offer already made, or nag after a no. When delivery is `failing`,
 explain once that a last delivery error exists and offer repair; never quote the error,
 credentials or endpoint addresses. Without working message delivery, teammates' messages
