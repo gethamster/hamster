@@ -193,6 +193,18 @@ impl ModelRefusal {
         "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
     ];
 
+    /// A model call refused inside the agent's environment because the model credential it
+    /// holds expired or could not be resolved. The environment's network supervisor answers
+    /// such a call with a 500 whose body's `error` is this code (OpenShell's
+    /// `reject_credential_resolution`), and the agent's model client passes that `error` on as
+    /// the failed turn's `message`, with no `personFacingReason`. Only the code is matched; the
+    /// person reads Studio's sentence, which names the reason only: the next step is the failed
+    /// thread's retry line, as for every other reason.
+    pub const MODEL_ACCESS_UNAVAILABLE: (&'static str, &'static str) = (
+        "credential_unavailable",
+        "This installation’s model access was unavailable, so the work stopped.",
+    );
+
     /// The refusal Studio answers with `code`.
     pub fn from_code(code: &str) -> Option<Self> {
         Self::ALL
@@ -202,9 +214,10 @@ impl ModelRefusal {
     }
 
     /// The sentence for a failed turn's event (`turn.failed`, `session.failed`): a failed model
-    /// call whose `details.personFacingReason` is one of these codes, or (from an earlier agent)
-    /// whose `message` is exactly one of Studio's own sentences. Any other text the agent wrote,
-    /// a provider's upstream message included, is never returned.
+    /// call whose `details.personFacingReason` is one of these codes, whose `message` is exactly
+    /// [`Self::MODEL_ACCESS_UNAVAILABLE`]'s code, or (from an earlier agent) whose `message` is
+    /// exactly one of Studio's own sentences. Any other text the agent wrote, a provider's
+    /// upstream message included, is never returned.
     pub fn failed_turn_sentence(data: &serde_json::Value) -> Option<&'static str> {
         if !matches!(
             data["code"].as_str(),
@@ -219,6 +232,10 @@ impl ModelRefusal {
             return Some(refusal.sentence());
         }
         let message = data["message"].as_str()?;
+        let (code, sentence) = Self::MODEL_ACCESS_UNAVAILABLE;
+        if message == code {
+            return Some(sentence);
+        }
         Self::ALL
             .iter()
             .map(|refusal| refusal.sentence())
