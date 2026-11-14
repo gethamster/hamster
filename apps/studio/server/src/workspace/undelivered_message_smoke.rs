@@ -172,7 +172,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
     assert_eq!(
         refused["error"],
-        "Chief's workspace is starting. Retry your message in a minute."
+        "Chief's workspace is starting. This can take a few minutes."
     );
     assert_eq!(
         refused["stored"], true,
