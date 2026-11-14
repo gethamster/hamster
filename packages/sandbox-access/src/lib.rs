@@ -109,15 +109,15 @@ impl App {
     /// This app with the tenant's own owner images (its release track's delivery
     /// thread images) in place of the operator images, and its release's standard
     /// owner policies accepted beside the operator's. Without them it is unchanged.
+    /// A stored policy record that cannot be read or no longer validates adds
+    /// nothing: the tenant keeps the operator's policies, as with no record.
     pub(crate) fn for_tenant(&self, tenant: &str) -> Result<Self, ApiError> {
-        let unavailable = |_| {
+        let images = self.store.owner_images(tenant).map_err(|_| {
             ApiError(
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
                 "store_unavailable",
             )
-        };
-        let images = self.store.owner_images(tenant).map_err(unavailable)?;
-        let policies = self.store.owner_policies(tenant).map_err(unavailable)?;
+        })?;
         let mut app = self.clone();
         if let Some(images) = images {
             app.config = Arc::new(app.config.with_owner_images(&images).map_err(|_| {
@@ -127,13 +127,23 @@ impl App {
                 )
             })?);
         }
-        if let Some(policies) = policies {
-            app.config = Arc::new(app.config.with_owner_policies(&policies).map_err(|_| {
-                ApiError(
-                    axum::http::StatusCode::CONFLICT,
-                    "owner_policies_outside_operator_templates",
-                )
-            })?);
+        let policies = self.store.owner_policies(tenant).and_then(|policies| {
+            policies
+                .map(|policies| app.config.with_owner_policies(&policies))
+                .transpose()
+        });
+        match policies {
+            Ok(Some(config)) => app.config = Arc::new(config),
+            Ok(None) => {}
+            Err(reason) => {
+                if self.store.first_owner_policies_refusal(tenant) {
+                    tracing::warn!(
+                        %tenant,
+                        %reason,
+                        "stored owner policies refused; the operator's policies alone apply"
+                    );
+                }
+            }
         }
         Ok(app)
     }

@@ -3,7 +3,7 @@ use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, OpenOptions},
     io::Write,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
@@ -267,6 +267,8 @@ pub struct Store {
     profile: crate::config::DeploymentProfile,
     instance_id: Option<String>,
     pub mutation: Arc<Mutation>,
+    /// Tenants whose stored owner policies this process has refused and warned of.
+    refused_owner_policies: Arc<std::sync::Mutex<BTreeSet<String>>>,
 }
 impl Store {
     fn route_path(&self, tenant: &str, sandbox: &str) -> anyhow::Result<PathBuf> {
@@ -480,6 +482,7 @@ impl Store {
             profile,
             instance_id: instance_id.map(str::to_owned),
             mutation: Arc::new(Mutation::new(root)),
+            refused_owner_policies: Default::default(),
         };
         // Another instance may serve from this directory while this one starts; the
         // rewrite below is a change of the store like any other.
@@ -680,6 +683,14 @@ impl Store {
             &self.owner_policies_path(tenant)?,
             &serde_json::to_vec(policies)?,
         )
+    }
+    /// Whether this is the first refusal of the tenant's stored owner policies in
+    /// this process, so its warning is logged once.
+    pub(crate) fn first_owner_policies_refusal(&self, tenant: &str) -> bool {
+        self.refused_owner_policies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(tenant.to_owned())
     }
     fn github_path(&self, tenant: &str) -> anyhow::Result<PathBuf> {
         self.validate_tenant(tenant)?;

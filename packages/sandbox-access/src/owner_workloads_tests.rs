@@ -543,11 +543,7 @@ async fn removing_a_tenant_deletes_its_owner_policies() {
         .0,
         StatusCode::OK
     );
-    use sha2::Digest;
-    let file = fixture.app.config.state_dir.join(format!(
-        "owner-policies-{}.json",
-        hex::encode(sha2::Sha256::digest(b"tenant-a"))
-    ));
+    let file = policies_file(&fixture);
     assert!(file.exists(), "stored in its own file");
     // Never a field of the owner images record.
     assert_eq!(
@@ -564,4 +560,108 @@ async fn removing_a_tenant_deletes_its_owner_policies() {
         fixture.app.store.owner_policies("tenant-a").expect("store"),
         None
     );
+}
+
+/// The tenant-a owner policies record in the fixture's state directory.
+fn policies_file(fixture: &Fixture) -> std::path::PathBuf {
+    use sha2::Digest;
+    fixture.app.config.state_dir.join(format!(
+        "owner-policies-{}.json",
+        hex::encode(sha2::Sha256::digest(b"tenant-a"))
+    ))
+}
+
+/// Everything logged on this thread while the returned guard lives.
+#[derive(Clone, Default)]
+struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("logs").extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl Logs {
+    fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+        let logs = Self::default();
+        let writer = logs.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        (logs, tracing::subscriber::set_default(subscriber))
+    }
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().expect("logs")).into_owned()
+    }
+}
+
+/// A stored record Access can no longer accept adds nothing and refuses nothing:
+/// the tenant is served exactly as with no record, a warning names the tenant
+/// once, and the provisioner's next good assignment applies again.
+async fn a_bad_record_leaves_the_operators_policies(record: &[u8]) {
+    let mut fixture = with_owner().await;
+    with_normal_runtime(&mut fixture);
+    let (logs, _guard) = Logs::capture();
+    let owner = mint(&fixture.state, OWNER);
+    let unassigned = refresh(&fixture, Some(&owner)).await;
+    assert_eq!(unassigned.0, StatusCode::OK, "{}", unassigned.1);
+    let release = release_policy("registry.npmjs.org");
+    std::fs::write(policies_file(&fixture), record).expect("stored record");
+    for _ in 0..2 {
+        assert_eq!(refresh(&fixture, Some(&owner)).await, unassigned);
+        for template in ["thread-minion", "team-workspace"] {
+            assert!(admits(&fixture, "tenant-a", template, OPERATOR_POLICY));
+        }
+        assert!(!admits(&fixture, "tenant-a", "thread-minion", &release));
+    }
+    let text = logs.text();
+    let warnings: Vec<_> = text
+        .lines()
+        .filter(|line| line.contains("stored owner policies refused"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{text}");
+    let warning = warnings[0];
+    assert!(
+        warning.contains("WARN") && warning.contains("tenant=tenant-a"),
+        "{warning}"
+    );
+    // The reason, never the policy text.
+    assert!(
+        !warning.contains("registry.npmjs.org") && !warning.contains("version"),
+        "{warning}"
+    );
+
+    let provisioner = crate::provision::local_provisioner_tests::google_token(&fixture).await;
+    let policies = release_policies(&[release.as_str()], &[OPERATOR_POLICY]);
+    assert_eq!(
+        put(
+            &fixture,
+            "owner-policies",
+            "tenant-a",
+            &provisioner,
+            &policies
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert!(admits(&fixture, "tenant-a", "thread-minion", &release));
+}
+
+#[tokio::test]
+async fn a_stored_record_that_no_longer_validates_leaves_the_operators_policies() {
+    // Valid when stored except for one policy a later parser refuses.
+    let record = serde_json::json!({"standard": {
+        "thread-minion": [release_policy("registry.npmjs.org"), "version: 2\n"],
+        "team-workspace": [OPERATOR_POLICY],
+    }});
+    a_bad_record_leaves_the_operators_policies(&serde_json::to_vec(&record).expect("record")).await;
+}
+
+#[tokio::test]
+async fn an_unreadable_stored_record_leaves_the_operators_policies() {
+    a_bad_record_leaves_the_operators_policies(b"{\"standard\": ").await;
 }
