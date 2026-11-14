@@ -65,8 +65,8 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   question.
 - **Ask Chief only for new work the person asks for.** `create discovery` starts a Chief
   turn that can use the web and write knowledge, so use it only when the person asks
-  for new research, a knowledge change their edit permission allows or new delivery. When the person already has the
-  whole new document, `create knowledge/<document path>` publishes it directly and at once. There is no way to create a thread;
+  for new research, a knowledge change their edit permission allows or new delivery. When the person dictates a whole
+  new document or rule, `create knowledge/<document path>` publishes it without Chief. There is no way to create a thread;
   to start delivery, `create discovery` with the request in `body`.
 - **Set up what the work needs before delivery.** Setup is finished when `read source` shows
   `sourceReady` and `codingSubscription` both true; until then `read /` starts with
@@ -184,7 +184,7 @@ Every path in this file acts in the home project. To act in another covered proj
 ## discovery
 
 Discovery asks go to Chief, your team's agent. Chief researches across the workspace, drafts and
-publishes proposed knowledge as the person who asked, and starts delivery threads. Each ask is a conversation you
+publishes knowledge (decisions as proposals) as the person who asked, and starts delivery threads. Each ask is a conversation you
 own, named by its `invocationId`.
 
 | Verb | Path | Body | What it does |
@@ -199,7 +199,8 @@ own, named by its `invocationId`.
 | update | `discovery/<invocationId>/cancellation` | none | The cancel call for the ask. Today it stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (`conflict`), because a running ask can't be cancelled yet. |
 
 An ask is a Supabuild record, returned as the tool result's content:
-`{invocationId, createdAt, status, result?, published?, error?, inputRequests?, progress?, pollAfterMs?}`.
+`{invocationId, createdAt, status, result?, published?, error?, inputRequests?, progress?, pollAfterMs?}`;
+`createdAt` is when its latest message was delivered.
 These are fields of the ask, not MCP protocol states: the tool call itself always completes,
 and you continue with another call. The ask's `status` is one of:
 
@@ -207,9 +208,9 @@ and you continue with another call. The ask's `status` is one of:
   per document at the turn's latest revision of it, each with `documentId`, `revision` and
   `studioUrl`; it is empty when the turn published nothing.
 - `failed`: `error.recovery` says what to do. `published` lists what the turn published before
-  it failed, as for `completed`: Chief saved each document it lists, and Studio shows where it
-  stands, including whether it still needs a decision. Do not ask again with a new key: check
-  them in Studio first.
+  it failed, as for `completed`: Chief saved each document it lists, and `read knowledge/<documentId>`
+  shows where it stands, including whether it still needs a decision. Do not ask again with a new key:
+  read them, tell the person, and offer to continue.
 - `input_required`: `inputRequests` holds the agent's questions by `requestId`, each with any
   `options`. Questions routed to a teammate also give the asker `outreach` with
   `respondentId`, `routeId`, `routeAvailable`, `notificationConfigured`, and `guidance`.
@@ -368,7 +369,7 @@ lists the ones in use. Each document has a `standing`: `accepted` is current
 guidance, `proposed` awaits a person's decision, `historical` is rejected or superseded, and
 `reference` is background. Every read is at one published `revision`; omit `?revision=` for
 the current one. Add a new document with `create knowledge/<document path>`: its exact
-content is published as written, as a proposal when it is a decision. Change or remove an
+content is published as written, as a proposal when it is a decision. A rule or decision the person dictates whole is saved this way, without Chief; when they also say to accept it and may approve, accept it in the same turn with `update knowledge/<documentId>/decision`. Change or remove an
 existing document with `create discovery`. Chief changes it as the person, under their own edit permission, so a person who cannot edit this project's knowledge cannot change or propose it through Chief either. When they cannot, do not ask Chief: tell them they cannot edit knowledge here, and that in an active project an Editor or a Content steward can. A person's accept, reject or retire decision on a knowledge document is recorded with update knowledge/<documentId>/decision?key=<key>&revision=<revision> and the decision as body: it runs under their own approve permission and adapts to the document's standing.
 
 | Verb | Path | Body | What it does |

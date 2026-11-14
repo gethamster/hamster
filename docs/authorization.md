@@ -36,6 +36,10 @@ execute. It does not grant approval, release, Git merge, access management,
 organization management or delegation. Removing the identity grant removes its
 projected permissions; downgrading it retains only the new role's permissions.
 Local suspensions and independently authored grants and denies remain authoritative.
+A member missing `approve` or `git_merge` on a project can also ask for it in a
+teammate message: `teammates?grantors=<action>` names who can grant it, and the
+grantor's assistant offers only the role System resolves for that project, saving
+the grant after the grantor confirms. Settings > Access remains the other route.
 
 Internal access tokens use Ed25519 signatures, explicit issuer and audience,
 `iat`, `exp` and `jti`, and a maximum lifetime of five minutes. Receivers verify

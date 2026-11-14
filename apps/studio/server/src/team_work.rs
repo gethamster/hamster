@@ -1327,6 +1327,12 @@ pub(crate) async fn native(
         sqlx::query(&format!("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED} AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL AND wait_for_answer)")).bind(thread).bind(op).execute(&mut *tx).await?;
     } else if operation == "team.progress" {
         let progress = text(&args, "progress", 4000)?;
+        // Ended work keeps what it last read, as a question is refused above.
+        if ended(&lifecycle) {
+            return Err(AppError::Conflict(
+                "Finished work cannot report progress.".into(),
+            ));
+        }
         sqlx::query("UPDATE team_work SET progress=$2,updated_at=now() WHERE thread_id=$1")
             .bind(thread)
             .bind(progress)
@@ -1919,7 +1925,7 @@ const AUTHORITY_BLOCKED: &str =
 pub(crate) const CONNECTION_ENDED: &str = "The connection that started this thread has ended, so the thread cannot continue. Start new work to continue it.";
 /// Refusal for a thread whose starting member's account is inactive: their connection
 /// stays, but nothing it started runs until the account is active again.
-pub(crate) const OWNER_INACTIVE: &str = "The member who started this thread has an inactive account, so the thread cannot continue. Ask your instance operator to reactivate it.";
+pub(crate) const OWNER_INACTIVE: &str = "The member who started this thread has an inactive account, so the thread cannot continue. Ask the people who run this Studio installation to reactivate it.";
 /// Refusal for a thread whose starting member lost access it needs (membership, read, execute
 /// or their connection's coverage of the project). Nothing the refused call sent is kept, and
 /// work blocked for it waits for a member's `team.retry` (`record_owner_lapse`), so it says
@@ -1929,7 +1935,7 @@ pub(crate) const OWNER_ACCESS_LAPSED: &str = "The member who started this thread
 /// read again: the identity provider refused the role check (temporary until it answers
 /// again, or persistent for an installation fault such as a rejected service credential or
 /// missing role-sync configuration), or their access changed between the two reads.
-pub(crate) const OWNER_UNCONFIRMED: &str = "Studio could not confirm the access of the member who started this thread. Try again in a few minutes; if it keeps failing, ask your instance operator.";
+pub(crate) const OWNER_UNCONFIRMED: &str = "Studio could not confirm the access of the member who started this thread. Try again in a few minutes; if it keeps failing, ask the people who run this Studio installation.";
 /// A connection `c`, with its home project `p`, that can still come back under its id: it
 /// was not revoked, has not expired and its home project is not archived.
 const CONNECTION_LIVE: &str =
