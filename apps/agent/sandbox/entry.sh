@@ -18,6 +18,16 @@
 # binding moved into current/binding.json is its own.
 set -eu
 umask 077
+# Step timing: one stderr line per phase, `step_timing entry step=<name> elapsed_ms=<n>`,
+# so the container log shows where a start spends its time. Logging only.
+now_ms() { date +%s%3N 2>/dev/null || echo $(($(date +%s) * 1000)); }
+t_start=$(now_ms)
+t_last=$t_start
+mark() {
+  t_now=$(now_ms)
+  echo "step_timing entry step=$1 elapsed_ms=$((t_now - t_last)) total_ms=$((t_now - t_start))" >&2
+  t_last=$t_now
+}
 case "${1:-}" in
   thread | workspace)
     role=$1
@@ -48,6 +58,7 @@ rm -rf "$state/current"
 mv "$state/boot" "$state/current"
 chmod 700 "$state/current"
 # boot:end
+mark wait_boot_upload
 # The delivered agent's compiled definitions: Delivery for a thread, Discovery for the
 # team workspace. They belong to the agent, so each start replaces the previous ones;
 # the rest of /sandbox/.adam (sessions and other runtime state) is kept.
@@ -75,6 +86,7 @@ if [ -d "$state/current/knowledge" ]; then
   find /sandbox/knowledge -type f -exec chmod 444 {} +
 fi
 find "$state/current" -maxdepth 1 -type f -exec chmod 600 {} +
+mark definitions_and_knowledge
 # Coding credentials are gateway references. Client wrappers prepare any
 # nonsecret client files at launch; no sign-in blob is uploaded by the owner.
 mkdir -p /sandbox/.coding/codex-home && chmod 700 /sandbox/.coding /sandbox/.coding/codex-home
@@ -87,11 +99,13 @@ export SYSTEM_MINION_CONFIG="$state/current/binding.json"
 relay_pid=$!
 agent_pid=
 trap 'kill ${agent_pid:+"$agent_pid"} "$relay_pid" 2>/dev/null || true' EXIT INT TERM
+mark env_and_relay
 # Only previously requested checkouts needed by recovery are placed by the owner.
 if [ -f "$state/current/repositories.json" ]; then
   "$agent" source-restore "$state/current/repositories.json" ||
     echo "A repository could not be prepared for code recovery" >&2
 fi
+mark source_restore
 # A replacement sandbox continues from the thread's last code checkpoint, which
 # the owner placed in this boot. Restore only writes into pristine clones and an
 # absent application, and reports to /sandbox/.coding/restore.json; a failed
@@ -99,10 +113,12 @@ fi
 if [ -d "$state/current/code" ]; then
   "$agent" code-restore "$state/current/code" || echo "code checkpoint restore failed" >&2
 fi
+mark code_restore
 # Package-manager toolchain seeds belong to the standard image.
 if [ -d /usr/local/share/system-minion/seed/.corepack ] && [ ! -e /sandbox/.corepack ]; then
   cp -R /usr/local/share/system-minion/seed/.corepack /sandbox/.corepack
 fi
+mark corepack_seed
 # The image's Rust toolchain is read-only, but RUSTUP_HOME is /sandbox/.rustup (see
 # DEFAULTS in apps/agent/src/sandbox_env.rs) so rust-toolchain.toml channels install
 # there. Link the image's toolchains in and make its own the default on every boot, so
@@ -121,6 +137,7 @@ if [ -d "$rust/rustup/toolchains" ]; then
     "rustup default '$default' && rustup set auto-self-update disable && rustup set profile minimal" \
     >/dev/null 2>&1 || echo "linking the image's Rust toolchain failed" >&2
 fi
+mark rust_toolchain
 # Migration for retained environments: an earlier snapshot recipe vendored every crate
 # into /sandbox/.cargo and wrote a global cargo config with a source replacement and
 # `[net] offline = true`. The seed is skipped for such an environment, so that config
@@ -138,12 +155,14 @@ if [ ! -e "$cargo_config" ] && [ -f /usr/local/share/system-minion/cargo-config.
   mkdir -p /sandbox/.cargo && cp /usr/local/share/system-minion/cargo-config.toml "$cargo_config" \
     || echo "writing $cargo_config failed" >&2
 fi
+mark cargo_config
 # Restore verified project dependencies before any coding session or installer runs.
 if [ -f "$state/current/dependencies/index.json" ]; then
   python3 /usr/local/lib/system/dependency-preparation/preparation.py restore-boot \
     --boot "$state/current/dependencies" --sandbox /sandbox \
     || echo "dependency preparation unavailable; installing normally" >&2
 fi
+mark dependencies_restore
 # The example application persists in the thread environment after first
 # preparation (or its restore). It is a local git repository, so a project without GitHub
 # repositories still delivers on a branch with reviewable commits.
@@ -156,6 +175,7 @@ if [ "$role" != workspace ] && [ -d "$bundle/app" ] && [ ! -d /sandbox/app ]; th
   git -C /sandbox/app -c user.name=System -c user.email=system@localhost \
     commit --quiet -m "Example application"
 fi
+mark example_app
 SYSTEM_AGENT_INTERNAL_SECRET=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 SYSTEM_AGENT_PROFILE=${SYSTEM_AGENT_PROFILE:-local}
 # Native calls keep Studio model budgets for local providers too.
@@ -175,6 +195,7 @@ export SYSTEM_AGENT_INTERNAL_SECRET SYSTEM_AGENT_PROFILE SYSTEM_AGENT_NATIVE_BUD
 # waits for this generation to serve, and reports the cause at once (boot::AgentStopped).
 SYSTEM_AGENT_START_FAILURE=$state/current/start-failure
 export SYSTEM_AGENT_START_FAILURE
+mark env_before_serve
 "$agent" serve --cwd /sandbox --bind 127.0.0.1:18785 \
   --public-url "$ADAM_PUBLIC_URL" --no-schedules &
 agent_pid=$!

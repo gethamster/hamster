@@ -247,7 +247,9 @@ pub trait Placement: Send + Sync {
             remote.starts_with("/sandbox/") && !remote.split('/').any(|part| part == ".."),
             "uploads stay inside /sandbox"
         );
+        let started = std::time::Instant::now();
         let bytes = tokio::fs::read(local).await?;
+        let size = bytes.len();
         let script =
             r#"set -eu; umask 077; mkdir -p "$(dirname "$1")"; cat > "$1.part"; mv "$1.part" "$1""#;
         self.exec(
@@ -259,7 +261,16 @@ pub trait Placement: Send + Sync {
                 .to_vec(),
             bytes,
         )
-        .await
+        .await?;
+        tracing::info!(
+            target: "step_timing",
+            flow = "upload",
+            remote,
+            bytes = size,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "step timing"
+        );
+        Ok(())
     }
 
     /// Uploads every regular file below `local` to `remote/<relative path>`.

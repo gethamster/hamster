@@ -31,6 +31,7 @@ mod relay;
 mod route;
 mod sandbox_access;
 mod state;
+mod step_timing;
 #[cfg(test)]
 mod transfer_tests;
 mod tunnel;
@@ -77,7 +78,8 @@ pub fn main(arguments: &[String]) -> i32 {
 /// hop, how long) never reached the service log.
 fn log_warnings() {
     use tracing_subscriber::EnvFilter;
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new(format!("warn,{}=info", step_timing::TARGET)));
     let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(false)
@@ -1892,12 +1894,15 @@ impl Owner {
             )
             .await?;
         }
+        let mut steps = step_timing::Steps::new("stop", thread);
         self.discard_thread_promotion(thread, &record).await?;
         self.unforward(thread).await;
+        steps.mark("discard_promotion_and_unforward");
         let stopped = self
             .placement
             .stop(&self.authority(thread)?, &record.name, &sandbox)
             .await?;
+        steps.mark("placement_stop");
         anyhow::ensure!(
             stopped.id == sandbox && stopped.phase == placement::Phase::Stopped,
             "thread sandbox stop is not confirmed"
@@ -1908,6 +1913,7 @@ impl Owner {
                 "sandboxId": sandbox}),
             )
             .await?;
+        steps.mark("api_stopped_with_draft_checkpoint");
         self.store.record(
             json!({"event": "stopped", "threadId": thread, "sandboxId": sandbox,
             "generation": generation, "phase": format!("{:?}", stopped.phase),
@@ -1953,6 +1959,7 @@ impl Owner {
             record.name.as_str(),
             record.sandbox_id.as_deref().unwrap_or(binding.sandbox_id()),
         );
+        let mut steps = step_timing::Steps::new("boot", key);
         let files = boot::prepare(&self.config, binding, activation)?;
         {
             use std::io::Write;
@@ -1966,6 +1973,7 @@ impl Owner {
             )?;
             environment.sync_all()?;
         }
+        steps.mark("prepare_files");
         // Every start runs the installed release's agent: place it (or confirm the one
         // already there) before any boot file, so the delivered entry consumes this boot.
         let delivered = delivery::deliver(
@@ -1983,6 +1991,7 @@ impl Owner {
                 .map(|agent| agent.digest.clone())
         })
         .flatten();
+        steps.mark("deliver_agent");
         if let Some(digest) = &delivered {
             self.store
                 .record(json!({"event": "agent_delivered", "subject": key,
@@ -2002,6 +2011,7 @@ impl Owner {
             self.placement
                 .upload(&authority, name, id, &files.path(file), &remote)
                 .await?;
+            steps.mark(&format!("upload_{file}"));
         }
         // A replacement sandbox continues the thread's code from its last checkpoint.
         if let Some(thread) = binding.thread_id()
@@ -2010,16 +2020,19 @@ impl Owner {
             self.place_code_checkpoint(thread, &authority, name, id, &files, activation)
                 .await?;
         }
+        steps.mark("code_checkpoint");
         if let Some(thread) = binding.thread_id() {
             self.place_previews(thread, &authority, name, id, &files, activation)
                 .await?;
         }
+        steps.mark("previews");
         // A thread minion starts with the published knowledge tree at its delegation's bound
         // revision (ADR 0008).
         if let Some(thread) = binding.thread_id() {
             let bundle = self
                 .api(json!({"action": "thread_knowledge", "threadId": thread}))
                 .await?;
+            steps.mark("knowledge_fetch");
             if boot::write_knowledge(&files, &bundle)? {
                 self.placement
                     .upload_tree(
@@ -2032,10 +2045,12 @@ impl Owner {
                     .await?;
             }
         }
+        steps.mark("knowledge_upload");
         if let Some(thread) = binding.thread_id() {
             self.place_preparations(thread, &authority, name, id, &files)
                 .await;
         }
+        steps.mark("preparations");
         self.placement
             .upload(
                 &authority,
@@ -2045,6 +2060,7 @@ impl Owner {
                 &format!("{BOOT}/{ready}"),
             )
             .await?;
+        steps.mark("upload_ready");
         Ok(())
     }
 
