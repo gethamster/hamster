@@ -20,7 +20,11 @@ set -eu
 umask 077
 # Step timing: one stderr line per phase, `step_timing entry step=<name> elapsed_ms=<n>`,
 # so the container log shows where a start spends its time. Logging only.
-now_ms() { date +%s%3N 2>/dev/null || echo $(($(date +%s) * 1000)); }
+now_ms() {
+  t=$(date +%s%3N 2>/dev/null) || t=
+  case $t in '' | *[!0-9]*) t=$(($(date +%s) * 1000)) ;; esac
+  echo "$t"
+}
 t_start=$(now_ms)
 t_last=$t_start
 mark() {
