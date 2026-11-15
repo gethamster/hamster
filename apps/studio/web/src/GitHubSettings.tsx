@@ -412,6 +412,11 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved }: { orgI
               onCancel={() => { setEditing(null); setFormError(''); }} />}
           </DetailRow>;
         })}</DividedList>
+        {data.installations.some(i => i.newRepositoryUrl) && <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          Starting fresh?
+          {data.installations.filter((i, n, all) => all.findIndex(j => j.account === i.account) === n).flatMap(i => i.newRepositoryUrl ? [<a key={i.id} className={buttonVariants({ size: 'sm', variant: 'outline' })} href={i.newRepositoryUrl} target="_blank" rel="noreferrer">New repository on {i.account}</a>] : [])}
+          Then reconnect GitHub and choose it here. Supabuild adds a first commit to an empty repository.
+        </p>}
       </div>
       </>}
     </>}

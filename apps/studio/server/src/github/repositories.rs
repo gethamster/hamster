@@ -15,7 +15,7 @@ use axum::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-async fn installations(state: &AppState, org: Uuid) -> AppResult<Vec<(i64, String, String)>> {
+pub(crate) async fn installations(state: &AppState, org: Uuid) -> AppResult<Vec<(i64, String, String)>> {
     Ok(sqlx::query_as(
         "SELECT installation_id,account_login,account_type FROM github_installations WHERE org_id=$1 ORDER BY account_login",
     )
@@ -388,7 +388,7 @@ pub(crate) async fn overview_with(
         "projects": projects.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
         "appSlug": app.as_ref().map(|app| app.slug.clone()),
         "installUrl": app.as_ref().map(|app| app.install_url()),
-        "installations": connected.iter().map(|(id, login, kind)| json!({"id": id, "account": login, "accountType": kind})).collect::<Vec<_>>(),
+        "installations": connected.iter().map(|(id, login, kind)| json!({"id": id, "account": login, "accountType": kind, "newRepositoryUrl": app.map(|app| app.new_repository_url(login))})).collect::<Vec<_>>(),
         "repositories": repositories,
         "repositoriesUnavailable": unavailable,
         "linkToListRepositories": link_to_list,

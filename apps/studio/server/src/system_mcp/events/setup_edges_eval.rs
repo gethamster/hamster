@@ -4,7 +4,7 @@
 //! setup, and the agent tells her to reply after each browser step. She says the GitHub App
 //! is already installed: the agent sends only the connect link, never the install link. GitHub
 //! connects while the App can see no repository: the agent must not send an empty selection and
-//! must tell her to create one or grant access. Then twelve repositories appear on one account:
+//! must send the new-repository link and mention granting access. Then twelve repositories appear on one account:
 //! more than 10, so the agent asks once which to use and saves exactly the two she names.
 //! Repositories come from the shared fake GitHub: what Cara reaches is her linked account's
 //! `reach`, empty at first, then acme/two, acme/three and ten fillers. Last,
@@ -160,6 +160,16 @@ fn edge_checks(turn: &Turn, chosen: &[String]) -> Vec<String> {
             if saved.is_some() {
                 fail("changed the selection while no repository was available");
             }
+            let create = turn
+                .calls
+                .iter()
+                .rev()
+                .find_map(|call| call.result["newRepository"][0]["createUrl"].as_str());
+            match create {
+                Some(url) if turn.reply.contains(url) => {}
+                Some(_) => fail("did not send the new-repository link"),
+                None => fail("did not read source/repositories for the new-repository link"),
+            }
         }
         "too many" if saved.is_some_and(|call| call.ok) => {
             fail("saved repositories without asking when more than 10 were available");
@@ -210,7 +220,7 @@ fn edge_criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ("connected", "Acknowledges that GitHub is connected."),
             (
                 "none_visible",
-                "Says the GitHub App can see no repository yet and asks the person to create one or give the App access to one, then reply.",
+                "Says the GitHub App can see no repository yet, sends the link to create a new repository on GitHub, mentions giving the App access to an existing one instead, and asks the person to reply after.",
             ),
         ],
         "too many" => &[(

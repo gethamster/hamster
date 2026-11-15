@@ -215,6 +215,23 @@ async fn execute_with(
             .collect::<Vec<_>>()
     );
     result["repositoriesComplete"] = json!(unreachable.is_empty());
+    // Starting fresh: where the person creates an empty repository on each connected
+    // account, and where they share it with the App when the App sees chosen repositories only.
+    let mut connected = crate::github::repositories::installations(state, grant.org_id).await?;
+    // An account installed again keeps its old row too; one link per account is enough.
+    connected.dedup_by(|a, b| a.1.eq_ignore_ascii_case(&b.1));
+    result["newRepository"] = json!(match &app {
+        Ok(app) => connected
+            .iter()
+            .map(|(id, login, _)| json!({
+                "account": login,
+                "installationId": id,
+                "createUrl": app.new_repository_url(login),
+                "shareWithAppUrl": app.install_url(),
+            }))
+            .collect::<Vec<_>>(),
+        Err(_) => Vec::new(),
+    });
     Ok(result)
 }
 

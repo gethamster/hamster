@@ -527,6 +527,16 @@ impl GitHubApp {
         format!("{}/apps/{}/installations/new", self.web, self.slug)
     }
 
+    /// GitHub's new-repository page with `owner` chosen and the repository private.
+    /// GitHub creates it empty; choosing it in Supabuild adds its first commit.
+    pub fn new_repository_url(&self, owner: &str) -> String {
+        format!(
+            "{}/new?owner={}&visibility=private",
+            self.web,
+            urlencode(owner)
+        )
+    }
+
     pub fn authorize_url(&self, state: &str, redirect: &str) -> String {
         format!(
             "{}/login/oauth/authorize?client_id={}&state={}&redirect_uri={}",
@@ -791,6 +801,60 @@ impl GitHubApp {
             Ok(value) => Ok(value.get("name").and_then(Value::as_str) == Some(branch)),
             Err(AppError::NotFound) => Ok(false),
             Err(error) => Err(error),
+        }
+    }
+
+    /// A new, empty repository has no default branch, so a thread cannot check it out
+    /// or open a pull request against it. Write a README to create that branch. A
+    /// repository that has commits stays as it is. Returns whether it wrote the README.
+    pub(crate) async fn ensure_first_commit(
+        &self,
+        grant: &Grant,
+        repository: &Repository,
+    ) -> AppResult<bool> {
+        if self
+            .branch_exists(grant, repository, &repository.default_branch)
+            .await?
+        {
+            return Ok(false);
+        }
+        use base64::Engine as _;
+        let name = repository
+            .full_name
+            .rsplit('/')
+            .next()
+            .unwrap_or(&repository.full_name);
+        let token = self
+            .token_for(grant, Some(&permissions(&[("contents", "write")])))
+            .await?;
+        let body = serde_json::json!({
+            "message": "Initial commit",
+            "content": base64::engine::general_purpose::STANDARD.encode(format!("# {name}\n")),
+        });
+        let written = self
+            .send(
+                self.http
+                    .put(format!(
+                        "{}/repos/{}/contents/README.md",
+                        self.api, repository.full_name
+                    ))
+                    .bearer_auth(&token.token)
+                    .json(&body),
+            )
+            .await;
+        match written {
+            Ok(_) => Ok(true),
+            // Another save can write it first; the branch then exists.
+            Err(error) => {
+                if self
+                    .branch_exists(grant, repository, &repository.default_branch)
+                    .await?
+                {
+                    Ok(false)
+                } else {
+                    Err(error)
+                }
+            }
         }
     }
 }

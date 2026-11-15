@@ -278,22 +278,27 @@ pub(crate) async fn save_with(
                     return Err(AppError::SourceGitHubReach(NOT_AUTHORIZED.into()));
                 }
             }
-            if let Some(branch) = &bind.branch
-                && *branch != bind.repository.default_branch
-            {
-                let one = Grant {
-                    installation: grant.installation,
-                    binders: grant
-                        .binders
-                        .iter()
-                        .filter(|binding| binding.repository_id == bind.repository.id)
-                        .cloned()
-                        .collect(),
-                };
-                if !app.branch_exists(&one, &bind.repository, branch).await? {
-                    return Err(AppError::Invalid(
-                        "That source base branch does not exist in the selected repository.".into(),
-                    ));
+            let one = Grant {
+                installation: grant.installation,
+                binders: grant
+                    .binders
+                    .iter()
+                    .filter(|binding| binding.repository_id == bind.repository.id)
+                    .cloned()
+                    .collect(),
+            };
+            match &bind.branch {
+                Some(branch) if *branch != bind.repository.default_branch => {
+                    if !app.branch_exists(&one, &bind.repository, branch).await? {
+                        return Err(AppError::Invalid(
+                            "That source base branch does not exist in the selected repository."
+                                .into(),
+                        ));
+                    }
+                }
+                // A repository created empty on GitHub gets its first commit here.
+                _ => {
+                    app.ensure_first_commit(&one, &bind.repository).await?;
                 }
             }
         }
