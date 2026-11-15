@@ -232,6 +232,13 @@ async fn execute_with(
             .collect::<Vec<_>>(),
         Err(_) => Vec::new(),
     });
+    // Supabuild lists what the member reached at their last authorization, so a repository
+    // created since appears only after they authorize again.
+    result["newRepositoryRefresh"] = json!({
+        "actor": "organization_admin", "tool": "update", "path": "github/installations",
+        "browserAction": "userCode_with_verificationUri_if_returned_otherwise_redirectUrl",
+        "readAfter": "source/repositories",
+    });
     Ok(result)
 }
 

@@ -10,6 +10,8 @@ pub(crate) mod access;
 pub mod app;
 pub(crate) mod authority;
 pub(crate) mod device;
+/// Finishes GitHub device codes members started; `studio serve` and the local stack run it.
+pub use device::run as run_device_codes;
 mod device_store;
 mod flows;
 mod own_app;
