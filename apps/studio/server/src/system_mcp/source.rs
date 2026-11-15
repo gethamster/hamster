@@ -234,11 +234,19 @@ async fn execute_with(
     });
     // Supabuild lists what the member reached at their last authorization, so a repository
     // created since appears only after they authorize again.
-    result["newRepositoryRefresh"] = json!({
-        "actor": "organization_admin", "tool": "update", "path": "github/installations",
-        "browserAction": "userCode_with_verificationUri_if_returned_otherwise_redirectUrl",
-        "readAfter": "source/repositories",
-    });
+    // Only for a member already authorized with nothing pending: never restart an attempt.
+    result["newRepositoryRefresh"] = if result["githubMemberAuthorized"] == true
+        && result["githubDeviceCode"] != "waiting"
+        && !must_link
+    {
+        json!({
+            "actor": "organization_admin", "tool": "update", "path": "github/installations",
+            "browserAction": "userCode_with_verificationUri_if_returned_otherwise_redirectUrl",
+            "readAfter": "source/repositories",
+        })
+    } else {
+        Value::Null
+    };
     Ok(result)
 }
 
