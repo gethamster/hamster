@@ -20,17 +20,61 @@ pub(super) fn transfer_recovery_error(
     error.context(detail)
 }
 
+/// The sandbox command around a controlled workload. `$1` is the command ID, `$2` the
+/// workload argv as JSON.
+///
+/// The helper runs the workload in its own session (`__run-child <id>` leads its
+/// process group). A sandbox stop sends SIGTERM only to this script's process group,
+/// and OpenShell does not reach the helper's session, so without the trap the workload
+/// never sees the signal: the stop waits out its grace period and kills it. The trap
+/// passes the signal to each process of that group (the sandbox denies group signals),
+/// waits for the group to end so the workload can save its work, and exits without
+/// the hold. A cancellation (`kata-workspace kill`) or a normal exit still reaches the
+/// hold, which keeps the transport alive so the owner can export the workspace. The
+/// helper runs in the foreground, not as an async list, so the workload does not start
+/// with SIGINT and SIGQUIT ignored; the stop signal reaches the helper's own `run`
+/// process too, so the trap runs at once.
+const WORKLOAD: &str = r#"id=$1 argv=$2
+members() {
+  for p in /proc/[0-9]*; do
+    s=$(cat "$p/stat" 2>/dev/null) || continue
+    set -- ${s##*") "}
+    if [ "$1" != Z ] && [ "$3" = "$g" ]; then echo "${p#/proc/}"; fi
+  done
+}
+stop() {
+  g=
+  for p in /proc/[0-9]*; do
+    if tr '\0' '\n' 2>/dev/null <"$p/cmdline" | grep -A1 -xF __run-child | grep -qxF "$id"; then
+      g=${p#/proc/}
+    fi
+  done
+  if [ -n "$g" ]; then
+    for pid in $(members); do
+      [ "$pid" = "$g" ] || kill -s "$1" "$pid" 2>/dev/null || :
+    done
+    while [ -n "$(members)" ]; do sleep 0.1; done
+  fi
+  exit "$2"
+}
+trap 'stop TERM 143' TERM
+trap 'stop INT 130' INT
+/usr/local/bin/kata-workspace run "$id" "$argv"
+exec /usr/local/bin/kata-workspace hold "$id""#;
+
 /// Keep the transport alive after the controlled workload stops so the owner can export it.
 pub(super) fn command(name: &str, argv: &[String]) -> Result<Vec<String>> {
     let digest = Sha256::digest(name.as_bytes());
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
     let id = uuid::Uuid::from_bytes(bytes);
-    let arguments = serde_json::to_string(argv)?.replace('\'', "'\\''");
     Ok(vec![
         "/bin/sh".into(),
         "-c".into(),
-        format!("{HELPER} run {id} '{arguments}'; exec /usr/local/bin/kata-workspace hold {id}"),
+        WORKLOAD.into(),
+        "system-workload".into(),
+        id.to_string(),
+        serde_json::to_string(argv)?,
     ])
 }
 
@@ -720,6 +764,14 @@ mod tests {
         assert_eq!(&command[..2], ["/bin/sh", "-c"]);
         assert!(command[2].contains("kata-workspace run"));
         assert!(command[2].contains("exec /usr/local/bin/kata-workspace hold"));
+        // A stop's SIGTERM reaches the helper's session through the trap.
+        assert!(command[2].contains("trap 'stop TERM 143' TERM"));
+        assert_eq!(command[3], "system-workload");
+        assert!(uuid::Uuid::parse_str(&command[4]).is_ok());
+        assert_eq!(
+            serde_json::from_str::<Vec<String>>(&command[5]).unwrap(),
+            argv
+        );
         assert_eq!(command, super::command("tm-test", &argv).unwrap());
     }
 
