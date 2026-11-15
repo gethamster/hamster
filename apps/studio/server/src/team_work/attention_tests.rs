@@ -71,6 +71,12 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "coding_subscription"
     );
     assert_eq!(status["attention"]["waitingFor"]["actorId"], json!(actor));
+    // It says what is missing and the one step: ask the agent in the chat.
+    let message = status["attention"]["waitingFor"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("no coding subscription connected") && message.contains("agent in the chat"),
+        "{message}"
+    );
     let view = crate::workspace::project_thread(&state, actor, thread).await?;
     assert_eq!(view["stage"], "Connect a coding subscription", "{view}");
     assert_eq!(view["teamWork"]["activity"]["kind"], "waiting", "{view}");

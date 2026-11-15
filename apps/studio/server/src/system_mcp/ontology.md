@@ -78,7 +78,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   `sourceReady` and `codingSubscription` both true; until then `read /` includes
   `## Connections for coding work` and its `nextStep` for work that needs those connections. `ready` is true even before
   setup: a thread can start, but it waits at its coding session until the person who started
-  it connects their coding subscription, so connect that when the requested work needs a coding session. A thread checks
+  it connects their coding subscription, so connect that in the same step as GitHub: the person can finish both browser sign-ins while each one waits. A thread checks
   out project repositories only when its work needs them: work that needs a repository waits
   until they are chosen, and work that needs none can start without them. When the person
   asks for work that has to wait, save it with `create memory` as
@@ -99,8 +99,8 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   Continue repository-free work while connections wait.
 - **Guide the next useful step.** Use available tools and existing connections. Send a browser
   link for a step that requires it, or an optional method video from `ontology/help`.
-  Repository access and coding subscriptions can proceed
-  independently. Use the subscription the person named; ask only when unknown. Follow `providers`
+  Repository access and the coding subscription proceed in parallel: start both
+  sign-ins in the same step, not one after the other. Use the subscription the person named; ask only when unknown. Follow `providers`
   for sign-in and the returned message-delivery offer once per conversation. When ready, continue
   the requested work. If none was requested, ask what to build; never start a practice delivery.
 - **Offer optional method videos during onboarding.** Read `ontology/help` for the videos to suggest
@@ -837,8 +837,8 @@ failure context. Expired and failed attempts can be restarted when that guidance
 
 ## providers
 
-When the requested work needs a coding session, reuse the member's connected subscription.
-Otherwise use the provider they already named, or ask which they use (Claude, Codex or Cursor).
+Reuse the member's connected subscription. If none exists, start the sign-in in the same step as GitHub, not after it.
+Use the provider they already named, or ask which they use (Claude, Codex or Cursor).
 Do not infer their subscription from this chat app or recommend one without being asked.
 Start the sign-in with these paths and send `authorizationUrl`.
 What comes next depends on the returned fields, not on the provider. When `userCode` is

@@ -418,7 +418,7 @@ const DONE_STEP: &str = "Setup is finished. If the person asked for work, start 
 /// A thread can start before setup, so `ready` stays true. Every thread needs the member's
 /// coding subscription to do work, and a thread checks out project repositories only when
 /// its work needs them, so repositories hold back only work that needs one.
-const SUBSCRIPTION_FIRST: &str = "A thread started without the person's coding subscription waits at its coding session, then continues on its own once it connects.";
+const SUBSCRIPTION_FIRST: &str = "A thread started without the person's coding subscription cannot run yet. It tells the person what is missing, then continues on its own once the subscription connects.";
 const REPOSITORIES_WHEN_NEEDED: &str = "Work that needs a repository waits until the project's repositories are set up; work that needs none can start without them.";
 const SAVE_WAITING: &str = "If they asked for work that has to wait, save it with create memory as \"Waiting for setup: <their request in their words>\", so it survives a disconnect, and start it with create discovery once what it needs is in place. Other requests do not wait for setup: answer them, and mention setup once.";
 /// The project has code connected. Explain the member's coding-session setup separately.
@@ -484,8 +484,8 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
     readiness["nextStep"] = json!(next);
 }
 
-/// Source authorization and coding subscriptions follow the requested work's needs.
-const SUBSCRIPTION_WHEN_NEEDED: &str = " Start subscription sign-in only when the requested work needs a coding session. It can proceed independently of repository setup. Reuse an existing connection.";
+/// The coding subscription connects beside the code, in parallel, not after it.
+const SUBSCRIPTION_WHEN_NEEDED: &str = " Connect the coding subscription in the same step as the code, not after it. Start the subscription sign-in now and tell the person once that they can finish both browser sign-ins while each one waits. Reuse an existing connection.";
 
 fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
     if readiness["githubUnavailable"] == true {
@@ -807,6 +807,11 @@ mod tests {
             "{next}"
         );
         assert_eq!(subscription["ready"], true);
+        // The subscription connects beside the code, not after it, and no text defers it.
+        assert!(
+            next.contains("in the same step as the code") && !next.contains("only when the requested work"),
+            "{next}"
+        );
         // A new project does not establish the person's repository host or subscription.
         let mut fresh = json!({
             "ready": true, "sourceReady": false, "codingSubscription": false,

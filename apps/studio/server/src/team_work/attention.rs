@@ -364,7 +364,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
             Some(s.starter),
             "Connect a coding subscription",
             "Waiting for a coding subscription",
-            json!({"kind":"coding_subscription","message":"The member who started this thread must connect their own coding subscription; coding sessions run on it. Connect it in Supabuild Settings → Providers. The thread continues once it is connected."}),
+            json!({"kind":"coding_subscription","message":"This thread cannot run yet: the member who started it has no coding subscription connected. That member asks their agent in the chat to connect their coding subscription. The thread continues on its own once it is connected."}),
         );
     }
     if s.state == "failed" {
