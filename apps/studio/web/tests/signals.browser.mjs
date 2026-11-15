@@ -19,7 +19,7 @@ const childId = "3".repeat(16);
 const timestamp = new Date(Date.now() - 60_000).toISOString();
 const scope = "product";
 const environment = "qa";
-const trace = { trace_id: traceId, span_id: spanId, timestamp, operation: "POST /jobs", service: "queue", status: "error", duration_ms: 250, scope, environment };
+const trace = { trace_id: traceId, span_id: spanId, timestamp, operation: "POST /jobs", service: "queue", status: "error", duration_ms: 250, scope, environment, attributes: { "http.response.status_code": "503" } };
 const incident = { id: "incident-1", issue_id: "issue-1", status: "open", opened_at: timestamp, summary: "Queue errors", scope, environment };
 const suggestion = { id: "suggestion-1", kind: "metric", title: "Investigate queue latency", status: "suggested", summary: "p95 increased in QA." };
 let proposal;
@@ -62,6 +62,19 @@ await page.route("**/auth/session", route => reply(route, {
   projects: [{ id: "11111111-1111-4111-8111-111111111111", orgId: "org-1", name: "Studio", backendProjectId: "bound-project" }, { id: "44444444-4444-4444-8444-444444444444", orgId: "org-1", name: "Empty project" }],
 }));
 await page.route("**/api/v1/projects?*", route => reply(route, [{ id: projectId, name: "Studio" }]));
+let savedAlert;
+const otherProject = "44444444-4444-4444-8444-444444444444";
+const otherAlert = { id: "other-alert", name: "Other project alert", projectId: otherProject, agentId: "agent-1", environment: "production", service: "other", kind: "log_count", message: "other", threshold: 0, windowSeconds: 60, durationSeconds: 0, enabled: true, lastEvaluatedAt: null, lastValue: null, lastDeliveryAt: null, lastDeliveryError: null, deliveryPending: false };
+await page.route("**/api/v1/alerts**", route => {
+  if (route.request().method() === "GET") return reply(route, {
+    projects: [{ id: projectId, orgId: "org-1", name: "Studio" }, { id: otherProject, orgId: "org-1", name: "Empty project" }],
+    agents: [{ id: "agent-1", label: "Operations bot", projectIds: [projectId, otherProject], webhookHost: "bot.example.com" }],
+    destinations: [], items: savedAlert ? [otherAlert, savedAlert] : [otherAlert],
+  });
+  savedAlert = { ...route.request().postDataJSON(), id: "created-alert", lastEvaluatedAt: null, lastValue: null, lastDeliveryAt: null, lastDeliveryError: null, deliveryPending: false };
+  return reply(route, savedAlert);
+});
+
 await page.route("**/knowledge/**", async route => {
   const path = new URL(route.request().url()).pathname;
   if (path.endsWith("/decisions")) { await decisionGate; const input = route.request().postDataJSON(); return reply(route, { fileId: input.fileId, action: input.action, reviewedRevision: input.revision, revision }); }
@@ -93,6 +106,9 @@ await page.route(url => url.pathname.startsWith(base), async route => {
       return reply(route, { trace_id: traceId, spans: [
         trace, { ...trace, operation: "Generate response", span_id: childId, parent_span_id: spanId, attributes: { "inference.first_token_ms": "20", "gen_ai.request.model": "model-a" } },
       ] });
+    case "/errors":
+      assert.equal(params.q, undefined, "Error search is client-side");
+      return reply(route, { items: [{ event_id: "error-1", component: "queue", operation: "lease.renew", error_code: "lock_renewal_failed", message: "mutation lock could not be renewed", count: 2, first_seen: timestamp, last_seen: timestamp, scope, environment }] });
     case "/metrics":
       if (failMetrics) return failure(route, 500, "Metrics could not load.");
       return reply(route, { items: [{ name: "queue.latency", type: "exponential_histogram", unit: "ms", description: "Queue latency" }] });
@@ -151,7 +167,45 @@ try {
   await page.goto(`${origin}#signals`);
   const tabs = page.getByRole("tablist", { name: "Signals views" });
   await tabs.waitFor();
-  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), ["Traces", "Metrics", "Incidents"]);
+  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), ["Traces", "Metrics", "Errors", "Incidents", "Alerts"]);
+  await page.getByRole("button", { name: "Open POST /jobs" }).waitFor();
+  await page.getByRole("button", { name: "Open POST /jobs" }).click();
+  await detailPanel.getByRole("button", { name: "Create alert", exact: true }).click();
+  assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("view"), "alerts");
+  const contextualForm = page.getByRole("form", { name: "Create alert", exact: true });
+  await contextualForm.getByText("Studio · queue · qa", { exact: true }).waitFor();
+  await contextualForm.getByText("HTTP 503 response count", { exact: true }).waitFor();
+  assert.equal(await contextualForm.getByLabel("Service", { exact: true }).count(), 0);
+  assert.equal(await contextualForm.getByRole("combobox", { name: "Project", exact: true }).count(), 0);
+  assert.equal(await contextualForm.getByLabel("Count above", { exact: true }).inputValue(), "0");
+  await contextualForm.getByRole("combobox", { name: "Send to", exact: true }).click();
+  await page.getByRole("option", { name: "Operations bot · bot.example.com", exact: true }).click();
+  if (process.env.SIGNALS_ALERT_SCREENSHOT) await page.screenshot({ path: process.env.SIGNALS_ALERT_SCREENSHOT });
+  await contextualForm.getByRole("button", { name: "Edit condition", exact: true }).click();
+  assert.equal(await contextualForm.getByLabel("Service", { exact: true }).inputValue(), "queue");
+  assert.equal(await contextualForm.getByLabel("Environment", { exact: true }).inputValue(), "qa");
+  assert.equal(await contextualForm.getByLabel("HTTP status", { exact: true }).inputValue(), "503");
+  await contextualForm.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByText("HTTP 503 on queue", { exact: true }).waitFor();
+  assert.equal(savedAlert.projectId, projectId);
+  assert.equal(savedAlert.statusCode, 503);
+  assert.equal(savedAlert.service, "queue");
+  assert.equal(savedAlert.environment, "qa");
+  assert.equal(await page.getByText("Other project alert", { exact: true }).count(), 0);
+  await tabs.getByRole("tab", { name: "Errors", exact: true }).click();
+  await page.getByRole("button", { name: "Open mutation lock could not be renewed", exact: true }).click();
+  await detailPanel.getByRole("button", { name: "Create alert", exact: true }).click();
+  const errorForm = page.getByRole("form", { name: "Create alert", exact: true });
+  await errorForm.getByText('Log message “mutation lock could not be renewed”', { exact: true }).waitFor();
+  assert.equal(await errorForm.getByLabel("Exact message", { exact: true }).count(), 0);
+  await errorForm.getByRole("button", { name: "Edit condition", exact: true }).click();
+  assert.equal(await errorForm.getByLabel("Exact message", { exact: true }).inputValue(), "mutation lock could not be renewed");
+  assert.equal(await errorForm.getByLabel("Service", { exact: true }).inputValue(), "queue");
+  await tabs.getByRole("tab", { name: "Traces", exact: true }).click();
+  await page.getByRole("button", { name: "Open POST /jobs" }).waitFor();
+  await tabs.getByRole("tab", { name: "Alerts", exact: true }).click();
+  assert.equal(await page.getByRole("form", { name: "Create alert", exact: true }).count(), 0, "leaving Alerts discards an unsaved contextual draft");
+  await tabs.getByRole("tab", { name: "Traces", exact: true }).click();
   await page.getByRole("button", { name: "Open POST /jobs" }).waitFor();
   const initialPadding = await page.locator(".page-shell").evaluate(element => getComputedStyle(element).padding);
   const first = traceRequests.at(-1);
@@ -219,6 +273,7 @@ try {
   await page.getByRole("button", { name: "Open POST /jobs" }).click();
   await page.getByRole("button", { name: /Generate response/ }).click();
   await page.getByText("First token", { exact: true }).waitFor();
+  assert.equal(await detailPanel.getByRole("button", { name: "Create alert", exact: true }).count(), 0, "non-HTTP spans cannot invent a status condition");
   assert.ok(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("span").includes(childId));
   await page.reload();
   await page.getByText("First token", { exact: true }).waitFor();
@@ -375,6 +430,9 @@ try {
   await page.getByText("Telemetry isn’t configured for this project.", { exact: true }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Open POST /jobs" }).count(), 0, "changing projects discards retained telemetry");
   assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("project"), "44444444-4444-4444-8444-444444444444", "the old Signals route cannot undo project selection");
+  await tabs.getByRole("tab", { name: "Alerts", exact: true }).click();
+  await page.getByText("Other project alert", { exact: true }).waitFor();
+  assert.equal(await page.getByText("HTTP 503 on queue", { exact: true }).count(), 0, "Alerts follow the selected project");
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

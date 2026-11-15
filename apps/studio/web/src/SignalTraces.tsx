@@ -42,7 +42,7 @@ const inferenceTimings = [
   ["inference.downstream_wait_ms", "Downstream wait"],
 ] as const;
 
-export function SignalTraceDetail({ base, traceId, window, selected, onSelect, onClose, onInvestigate }: {
+export function SignalTraceDetail({ base, traceId, window, selected, onSelect, onClose, onInvestigate, onCreateAlert }: {
   base: string;
   traceId: string;
   window: SignalWindow;
@@ -50,6 +50,7 @@ export function SignalTraceDetail({ base, traceId, window, selected, onSelect, o
   onSelect: (span: TraceSpan) => void;
   onClose: () => void;
   onInvestigate?: (input: SignalInvestigation) => void;
+  onCreateAlert?: (span: TraceSpan) => void;
 }) {
   const spans = useSignalPages<TraceSpan>(signalQuery(`${base}/traces/${encodeURIComponent(traceId)}`, window), "spans");
   const rows = traceRows(spans.items);
@@ -107,14 +108,17 @@ export function SignalTraceDetail({ base, traceId, window, selected, onSelect, o
           })}
         </ol>
         <SignalMore {...spans} />
-        {selectedSpan && <SpanDetails span={selectedSpan} />}
+        {selectedSpan && <SpanDetails span={selectedSpan} onCreateAlert={onCreateAlert} />}
       </>}
     </SignalResults>
   </section>;
 }
 
-function SpanDetails({ span }: { span: TraceSpan }) {
+function SpanDetails({ span, onCreateAlert }: { span: TraceSpan; onCreateAlert?: (span: TraceSpan) => void }) {
   const attributes = span.attributes ?? {};
+  const status = Number(attributes["http.response.status_code"] ?? attributes["http.status_code"]);
+  const canCreateAlert = onCreateAlert && span.service && span.environment && ["product", "system"].includes(span.scope)
+    && Number.isInteger(status) && status >= 100 && status <= 599;
   const timings = inferenceTimings.flatMap(([name, label]) => {
     const raw = attributes[name] ?? (name === "inference.first_token_ms" ? attributes["inference.waiting_first_token_ms"] : undefined);
     const value = typeof raw === "number" || (typeof raw === "string" && raw.trim()) ? Number(raw) : NaN;
@@ -125,7 +129,8 @@ function SpanDetails({ span }: { span: TraceSpan }) {
   const details = Object.entries(attributes).filter(([name]) => !formatted.has(name));
 
   return <section className="signal-span-details" aria-label="Selected span">
-    <PanelContentHeader title={span.operation || span.span_id} titleAccessory={<SignalStatus value={span.status} />} />
+    <PanelContentHeader title={span.operation || span.span_id} titleAccessory={<SignalStatus value={span.status} />}
+      actions={canCreateAlert && <Button size="sm" variant="outline" onClick={() => onCreateAlert(span)}>Create alert</Button>} />
     <dl className="signal-properties">
       <div><dt>Span ID</dt><dd><code>{span.span_id}</code></dd></div>
       {span.parent_span_id && <div><dt>Parent span</dt><dd><code>{span.parent_span_id}</code></dd></div>}
