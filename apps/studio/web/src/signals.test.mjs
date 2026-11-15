@@ -52,3 +52,11 @@ test("A chart preserves measured zero and splits at explicit and implicit gaps",
     [{ timestamp: new Date(second * 1000).toISOString(), value }]);
   assert.deepEqual(metricSegments(points, 1).map(segment => segment.map(point => point.value)), [[0, 1], [4, 5], [0]]);
 });
+
+
+test("Alerts remain in their selected Signals project", () => {
+  assert.deepEqual(signalsRoute(`#${signalsHash("alerts", "", { project: "project-one" })}`),
+    { view: "alerts", signal: "", project: "project-one" });
+  assert.deepEqual(signalsRoute(`#${signalsHash("errors", "error-one", { project: "project-one" })}`),
+    { view: "errors", signal: "error-one", project: "project-one" });
+});

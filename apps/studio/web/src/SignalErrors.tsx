@@ -1,0 +1,64 @@
+import { CircleAlert, X } from 'lucide-react';
+import { PanelActions } from './components/PanelActions';
+import { PanelContentHeader } from './components/PanelContentHeader';
+import { Button } from './components/ui/button';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
+import { SignalTime } from './SignalList';
+import { SignalRowTitle } from './SignalResults';
+import type { AlertInput } from './alert-settings';
+
+export type SignalError = {
+  event_id: string;
+  component: string;
+  operation: string;
+  error_code: string;
+  message: string;
+  count: number;
+  first_seen: string;
+  last_seen: string;
+  scope: string;
+  environment: string;
+  trace_id?: string;
+};
+
+export function SignalErrors({ items, selected, onOpen }: {
+  items: SignalError[];
+  selected: string;
+  onOpen: (item: SignalError) => void;
+}) {
+  return <Table surface="plain" className="signal-table" aria-label="Errors">
+    <TableHeader><TableRow><TableHead>Error</TableHead><TableHead>Count</TableHead><TableHead>Last seen</TableHead></TableRow></TableHeader>
+    <TableBody>{items.map(item => <TableRow key={item.event_id} data-state={item.event_id === selected ? 'selected' : undefined} onClick={() => onOpen(item)}>
+      <TableCell><SignalRowTitle title={item.message} detail={`${item.component} · ${item.environment}`}
+        selected={item.event_id === selected} onOpen={() => onOpen(item)} icon={<CircleAlert size={17} aria-hidden="true" />} /></TableCell>
+      <TableCell className="signal-number">{item.count}</TableCell>
+      <TableCell><SignalTime value={item.last_seen} /></TableCell>
+    </TableRow>)}</TableBody>
+  </Table>;
+}
+
+export function SignalErrorDetail({ item, project, onClose, onCreateAlert }: {
+  item: SignalError;
+  project: string;
+  onClose: () => void;
+  onCreateAlert: (input: AlertInput) => void;
+}) {
+  const canAlert = !!item.message && !!item.component && !!item.environment && ['product', 'system'].includes(item.scope);
+  return <section className="signal-detail" aria-label="Error details">
+    <PanelContentHeader title={item.message} actions={<PanelActions ariaLabel="Error actions" items={[
+      { label: 'Close error', icon: X, onClick: onClose },
+    ]} />} />
+    <p className="signal-context">{item.component} · {item.environment}</p>
+    {canAlert && <Button variant="outline" size="sm" className="self-start" onClick={() => onCreateAlert({
+      name: item.message.slice(0, 120), projectId: project, environment: item.environment, service: item.component,
+      kind: 'log_count', message: item.message, threshold: 0, windowSeconds: 60, durationSeconds: 0, enabled: true,
+    })}>Create alert</Button>}
+    <dl className="signal-properties">
+      <div><dt>Operation</dt><dd>{item.operation}</dd></div>
+      <div><dt>Error code</dt><dd>{item.error_code}</dd></div>
+      <div><dt>Count</dt><dd>{item.count}</dd></div>
+      <div><dt>First seen</dt><dd><SignalTime value={item.first_seen} /></dd></div>
+      <div><dt>Last seen</dt><dd><SignalTime value={item.last_seen} /></dd></div>
+    </dl>
+  </section>;
+}

@@ -1,4 +1,4 @@
-export type SignalTab = "traces" | "metrics" | "incidents";
+export type SignalTab = "traces" | "metrics" | "incidents" | "alerts" | "errors";
 export type LegacySignalView = "issues" | "incidents" | "inference";
 export type SignalView = SignalTab | LegacySignalView;
 
