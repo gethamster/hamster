@@ -500,7 +500,7 @@ fn resolve(
                     true => {
                         AppError::SourceGitHubReach("This member has not authorized GitHub.".into())
                     }
-                    false => unlisted(name, unreachable),
+                    false => unlisted(name, available, unreachable),
                 })?;
             Ok(Selected {
                 installation_id: *installation,
@@ -514,16 +514,18 @@ fn resolve(
 /// Why `name` is not among the repositories just listed. Only a listing of its owner's
 /// account shows it is outside the member's last authorization; when GitHub did not list
 /// that account, it may hold it, and a new authorization lists that account no differently.
-fn unlisted(name: &str, unreachable: &[UnreachableAccount]) -> AppError {
+fn unlisted(
+    name: &str,
+    available: &[(i64, String, Repository)],
+    unreachable: &[UnreachableAccount],
+) -> AppError {
     let owner = name.split('/').next().unwrap_or_default();
     let unanswered: Vec<&UnreachableAccount> = unreachable
         .iter()
         .filter(|account| account.unanswered() && account.account.eq_ignore_ascii_case(owner))
         .collect();
     if unanswered.is_empty() {
-        return AppError::SourceGitHubReach(format!(
-            "{name} isn't one you could push to when you last authorized GitHub. Pick one from read source/repositories."
-        ));
+        return AppError::SourceGitHubReach(not_shared(name, owner, available));
     }
     let accounts = unanswered
         .iter()
@@ -538,6 +540,41 @@ fn unlisted(name: &str, unreachable: &[UnreachableAccount]) -> AppError {
             "GitHub did not list the repositories of {accounts}, so {name} could not be checked. unreachableAccounts in read source/repositories gives each account's next step."
         )),
     }
+}
+
+/// Why `name` is outside the member's last authorization, with the one GitHub step that
+/// shares it. Naming the owner and the accounts Supabuild sees keeps an agent from saving
+/// another account's repositories in its place.
+fn not_shared(name: &str, owner: &str, available: &[(i64, String, Repository)]) -> String {
+    let repo = name.split_once('/').map_or(name, |(_, repo)| repo);
+    let mut accounts: Vec<&str> = available
+        .iter()
+        .map(|(_, account, _)| account.as_str())
+        .filter(|account| !account.is_empty())
+        .collect();
+    accounts.sort_unstable_by_key(|account| account.to_ascii_lowercase());
+    accounts.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    let seen = match accounts.as_slice() {
+        [] => "Supabuild sees no repositories for you yet.".to_owned(),
+        accounts => format!(
+            "Supabuild sees repositories only on {}.",
+            accounts.join(", ")
+        ),
+    };
+    let step = match accounts
+        .iter()
+        .any(|account| account.eq_ignore_ascii_case(owner))
+    {
+        true => format!(
+            "On GitHub, add {repo} to the App's repositories on {owner}, with push access for you."
+        ),
+        false => format!(
+            "On GitHub, install the App on {owner}, or add {repo} to the App's repositories there."
+        ),
+    };
+    format!(
+        "{name} is not shared with Supabuild. {seen} Nothing was saved. Do not save another repository in its place. Tell the person in one message: {step} Then authorize GitHub again:"
+    )
 }
 
 #[cfg(test)]
@@ -766,10 +803,15 @@ mod tests {
         );
         let refused = resolve(&[("acme/missing".into(), None)], &[], false, &[]).err();
         assert!(
-            matches!(&refused, Some(AppError::SourceGitHubReach(message)) if message == "acme/missing isn't one you could push to when you last authorized GitHub. Pick one from read source/repositories.")
+            matches!(&refused, Some(AppError::SourceGitHubReach(message)) if message.starts_with("acme/missing is not shared with Supabuild. Supabuild sees no repositories for you yet. Nothing was saved. Do not save another repository in its place.") && message.contains("install the App on acme, or add missing to the App's repositories there."))
         );
         let result = selection_refusal(Err(refused.unwrap()));
         let advice = result["error"]["message"].as_str().unwrap();
+        assert!(!advice.contains("Pick one from"), "{advice}");
+        assert!(
+            advice.contains("Then authorize GitHub again: Call update github/installations"),
+            "{advice}"
+        );
         assert!(advice.contains("update github/installations"), "{advice}");
         assert_device_code_guidance_with_redirect_fallback(advice);
         assert_eq!(result["error"]["status"], 400);
@@ -780,6 +822,40 @@ mod tests {
         );
         assert_eq!(
             result["error"]["refreshStep"]["path"],
+            "github/installations"
+        );
+    }
+
+    #[test]
+    fn a_named_repository_outside_reach_names_its_owner_and_one_step() {
+        let available = [
+            (1, "accountA".to_owned(), repo(1, "accountA/web")),
+            (1, "accountA".to_owned(), repo(2, "accountA/api")),
+        ];
+        let Err(AppError::SourceGitHubReach(other)) =
+            resolve(&[("accountB/repoA".into(), None)], &available, false, &[])
+        else {
+            panic!("A repository of another account must be refused");
+        };
+        assert_eq!(
+            other,
+            "accountB/repoA is not shared with Supabuild. Supabuild sees repositories only on accountA. Nothing was saved. Do not save another repository in its place. Tell the person in one message: On GitHub, install the App on accountB, or add repoA to the App's repositories there. Then authorize GitHub again:"
+        );
+        let Err(AppError::SourceGitHubReach(same)) =
+            resolve(&[("accounta/repoA".into(), None)], &available, false, &[])
+        else {
+            panic!("A repository the App does not include must be refused");
+        };
+        assert!(
+            same.contains("On GitHub, add repoA to the App's repositories on accounta, with push access for you."),
+            "{same}"
+        );
+        let refused = selection_refusal(Err(AppError::SourceGitHubReach(other)));
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(message.contains("install the App on accountB"), "{message}");
+        assert!(!message.contains("Pick one from"), "{message}");
+        assert_eq!(
+            refused["error"]["refreshStep"]["path"],
             "github/installations"
         );
     }
@@ -866,7 +942,7 @@ mod tests {
         .err()
         .unwrap();
         assert!(
-            matches!(&error, AppError::SourceGitHubReach(message) if message == "acme/two isn't one you could push to when you last authorized GitHub. Pick one from read source/repositories."),
+            matches!(&error, AppError::SourceGitHubReach(message) if message.starts_with("acme/two is not shared with Supabuild.")),
             "{error:?}"
         );
         let stale = selection_refusal(Err(error));

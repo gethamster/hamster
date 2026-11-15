@@ -358,7 +358,7 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
                 "readAfter": "source/repositories",
             }),
             format!(
-                "Call update github/installations to start a new authorization. When it returns userCode, send one short message of two or three sentences: why, in a few words (Supabuild works on their code in GitHub, so it needs access to their repositories); install the App with installUrl on the account that owns the code (leave this out if already installed), then enter userCode at verificationUri and click Authorize, and you will continue once they approve. Do not mention the expiry, Supabuild sign-in or later steps, and do not ask them to tell you when they are done. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. Supabuild connects GitHub by itself after approval; without a webhook or events subscription, call read source?wait=github right after, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back. Without userCode, send installUrl first only if needed, then send only redirectUrl in the same browser already signed in to this Supabuild; installing on GitHub alone does not connect it. A reply of done is not proof: read source/repositories again to confirm.{detail}"
+                "Call update github/installations to start a new authorization. When it returns userCode, send one short message of two or three sentences: why, in a few words (Supabuild works on their code in GitHub, so it needs access to their repositories); install the App with installUrl on the account that owns the code and pick the repositories there (leave this out if already installed), then enter userCode at verificationUri and click Authorize, and you will continue once they approve. Do not mention the expiry, Supabuild sign-in or later steps, and do not ask them to tell you when they are done. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. Supabuild connects GitHub by itself after approval; without a webhook or events subscription, call read source?wait=github right after, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back. Without userCode, send installUrl first only if needed, then send only redirectUrl in the same browser already signed in to this Supabuild; installing on GitHub alone does not connect it. A reply of done is not proof: read source/repositories again to confirm.{detail}"
             ),
         )
     };
@@ -470,7 +470,7 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
     parts.push(TEAM_AND_FIRST_TASK);
     let mut next = parts.join(" ");
     if readiness["sourceReady"] == false {
-        next.push_str(" Recommend connecting code because it lets Supabuild inspect the real project and make changes that fit it. First inspect repository connections available in this chat, project context and the configured project source. Reuse the known host and repository choice, then obtain any required Supabuild authorization. Ask where their code lives only when those sources leave it unclear. Accept the host they name without listing every provider. An empty project reporting provider github does not establish that the person uses GitHub. For another host, read ontology/source and the available source settings before describing support. Do not start GitHub authorization unless GitHub is the requested source. These connections make the shared workspace more useful, but knowledge, planning and repository-free work can continue while setup waits. If the person chooses to connect the configured repository source, ");
+        next.push_str(" Recommend connecting code because it lets Supabuild inspect the real project and make changes that fit it. First inspect repository connections available in this chat, project context and the configured project source. Reuse the known host, and keep a repository the person already named as their choice; then obtain any required Supabuild authorization. Ask which host holds their code only when those sources leave it unclear. Do not ask which repository before GitHub connects: the person picks the account and repositories on GitHub's install page. Accept the host they name without listing every provider. An empty project reporting provider github does not establish that the person uses GitHub. For another host, read ontology/source and the available source settings before describing support. Do not start GitHub authorization unless GitHub is the requested source. These connections make the shared workspace more useful, but knowledge, planning and repository-free work can continue while setup waits. If the person chooses to connect the configured repository source, ");
         next.push_str(&source_next(readiness, admin, url));
     }
     if readiness["codingSubscription"] == false {
@@ -522,7 +522,7 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
             .is_none_or(Vec::is_empty)
         {
             how.push(
-                "choose the repositories here: read source/repositories. Save without asking when the choice is fixed: the repositories they named, or every repository of the only account that has any when that is 10 or fewer, each on its default branch, with update source/repositories; then tell them what you saved and, in one line, that these are the repositories the GitHub App can reach and that they give it access to more in the App's settings on GitHub. If your client blocks the save, name the repositories and branch in one line and save them on the person's yes. Ask once only when two accounts have repositories or one has more than 10. Ask about a base branch only if they name one. If repositoriesComplete is false, follow each unreachableAccounts nextStep; an errored lookup is not an empty account. Only when the complete list is empty do they create a repository or give the GitHub App access to one, then reply. Never send an empty update".to_owned(),
+                "choose the repositories here: read source/repositories. If the person named repositories, save only the named ones that available lists, each on its default branch unless they named a branch, with update source/repositories. If a named repository is not in available, never save another repository in its place: in one message, tell them it is not shared with Supabuild and give the one step that the refusal names; follow its authorization step, and read source/repositories again once GitHub connects. If they named none, save without asking every repository of the only account that has any when that is 10 or fewer, each on its default branch, with update source/repositories; then tell them what you saved and, in one line, that these are the repositories the GitHub App can reach and that they give it access to more in the App's settings on GitHub. If your client blocks the save, name the repositories and branch in one line and save them on the person's yes. If they named none, ask once only when two accounts have repositories or one has more than 10. Ask about a base branch only if they name one. If repositoriesComplete is false, follow each unreachableAccounts nextStep; an errored lookup is not an empty account. Only when the complete list is empty do they create a repository or give the GitHub App access to one, then reply. Never send an empty update".to_owned(),
             );
         }
         format!(
@@ -732,7 +732,7 @@ mod tests {
                 && !next.contains("coding session")
                 && next.contains("tell the person what is missing (GitHub is not connected")
                 && next.contains("update source/repositories")
-                && next.contains("Save without asking")
+                && next.contains("save without asking every repository")
                 && next.contains("Never send an empty update")
                 && next.contains("send only redirectUrl")
                 && next.contains("installUrl")
@@ -863,6 +863,52 @@ mod tests {
         assert!(
             next.contains("Settings → Providers") && !next.contains("/#settings"),
             "{next}"
+        );
+    }
+
+    #[test]
+    fn repository_choice_is_made_on_github_and_a_refused_name_is_not_replaced() {
+        let mut status = json!({
+            "provider": "github", "sourceReady": false, "codingSubscription": true,
+            "appConfigured": true, "githubConnected": true, "githubMemberAuthorized": true,
+            "repositories": [], "sourceMissing": ["Choose repositories."],
+        });
+        for_member(&mut status, true);
+        let next = status["nextStep"].as_str().unwrap();
+        assert!(!next.contains("Ask where their code lives"), "{next}");
+        assert!(
+            next.contains("Do not ask which repository before GitHub connects: the person picks the account and repositories on GitHub's install page."),
+            "{next}"
+        );
+        assert!(
+            next.contains("keep a repository the person already named as their choice"),
+            "{next}"
+        );
+        assert!(
+            !next.contains("Save without asking when the choice is fixed"),
+            "{next}"
+        );
+        let (named, unnamed) = next
+            .split_once("If they named none, save without asking every repository")
+            .unwrap_or_else(|| panic!("Saving every repository needs no named one: {next}"));
+        assert!(
+            named.contains("If a named repository is not in available, never save another repository in its place"),
+            "{next}"
+        );
+        assert!(!named.contains("every repository"), "{next}");
+        assert!(
+            unnamed.contains("If they named none, ask once only"),
+            "{next}"
+        );
+        let mut start = json!({
+            "provider": "github", "appConfigured": true, "githubConnected": false,
+            "githubMemberAuthorized": false,
+        });
+        for_member(&mut start, true);
+        let advice = github_pending_step(&start, true, "member_not_authorized").advice;
+        assert!(
+            advice.contains("on the account that owns the code and pick the repositories there"),
+            "{advice}"
         );
     }
 }
