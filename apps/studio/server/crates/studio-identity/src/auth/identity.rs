@@ -1106,13 +1106,14 @@ async fn configuration(State(s): State<AppState>, h: HeaderMap) -> AppResult<Res
     let hinted = cookie(&h, &cookie_name(&s, super::PROVIDER_HINT)).is_ok();
     let auto_provider = super::hamster_provider()
         .filter(|id| hinted && providers.iter().any(|p| p["id"] == id.as_str()));
+    let another_account = cookie(&h, &cookie_name(&s, super::ANOTHER_ACCOUNT_HINT)).is_ok();
     let instance_name = studio_core::env::var("STUDIO_DISPLAY_NAME")
         .ok()
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| "Studio".into());
     let mut r = response(
         StatusCode::OK,
-        json!({"instance":{"name":instance_name,"origin":s.config.public_origin},"methods":methods,"providers":providers,"configured":config.is_some(),"mode":s.config.federation.mode,"federationMode":s.config.federation.mode,"identityMode":config.as_ref().map(|c|if c.hosted{"hosted"}else{"local"}),"loginToken":token,"setupTokenRequired":first && config.as_ref().is_some_and(|c|c.setup_token_file.is_some()),"setupAvailable":first && config.as_ref().is_some_and(IdentityConfig::permits_owner_setup),"signupAvailable":config.as_ref().is_some_and(|c|!c.hosted),"issuer":config.as_ref().map(|c|&c.issuer),"local":local,"autoProvider":auto_provider}),
+        json!({"instance":{"name":instance_name,"origin":s.config.public_origin},"methods":methods,"providers":providers,"configured":config.is_some(),"mode":s.config.federation.mode,"federationMode":s.config.federation.mode,"identityMode":config.as_ref().map(|c|if c.hosted{"hosted"}else{"local"}),"loginToken":token,"setupTokenRequired":first && config.as_ref().is_some_and(|c|c.setup_token_file.is_some()),"setupAvailable":first && config.as_ref().is_some_and(IdentityConfig::permits_owner_setup),"signupAvailable":config.as_ref().is_some_and(|c|!c.hosted),"issuer":config.as_ref().map(|c|&c.issuer),"local":local,"autoProvider":auto_provider,"useAnotherAccount":another_account}),
     );
     set_cookie(&s, &mut r, "login", &token, 600)?;
     if hinted {

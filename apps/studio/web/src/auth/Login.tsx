@@ -280,7 +280,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
         {showForm && <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 text-xs text-muted-foreground"><Separator aria-hidden="true" />or<Separator aria-hidden="true" /></div>}
         <div className="grid gap-3">
           {passkeyEnabled && <Button variant={passwordEnabled ? 'outline' : 'default'} size="lg" disabled={busy} onClick={() => void passkey()}><KeyRound aria-hidden="true" />Sign in with a passkey</Button>}
-          {config.providers.map(provider => <Button key={`${provider.kind}:${provider.id}`} variant="outline" size="lg" disabled={busy} onClick={() => continueWithProvider(provider)}>Continue with {provider.name}</Button>)}
+          {config.providers.map(provider => <Button key={`${provider.kind}:${provider.id}`} variant="outline" size="lg" disabled={busy} onClick={() => continueWithProvider(provider, config.useAnotherAccount === true)}>Continue with {provider.name}</Button>)}
           {authority && <Button variant="outline" size="lg" disabled={busy} onClick={() => window.location.assign(`/auth/login?next=${encodeURIComponent(signInReturnPath())}`)}>Sign in with your authority</Button>}
           {passkeyPending && <Button variant="ghost" size="lg" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey sign-in</Button>}
         </div>

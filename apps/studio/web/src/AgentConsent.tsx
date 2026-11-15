@@ -54,6 +54,22 @@ export function AgentConsent() {
     return () => controller.abort();
   }, [authorizationUrl]);
 
+  // Ends this browser's Studio session, then signs in again for the same request with the provider's
+  // account chooser shown. The sign-in page opens no provider by itself for this attempt.
+  async function switchAccount() {
+    if (busy || !view) return;
+    setBusy(true); setError('');
+    try {
+      const response = await fetch('/auth/session/end', {
+        method: 'POST', credentials: 'same-origin', headers: { 'X-Studio-CSRF': view.csrfToken },
+      });
+      if (!response.ok) throw new Error('Studio couldn’t sign you out. Reload the page and try again.');
+      window.location.assign(`/auth/login?another_account=true&next=${encodeURIComponent(authorizationUrl)}`);
+    } catch (failure) {
+      setError(userMessage(failure, 'Studio couldn’t sign you out. Reload the page and try again.'));
+      setBusy(false);
+    }
+  }
   async function decide(approve: boolean, projectId: string, alsoProjectIds: string[]) {
     if (busy || !view) return;
     setBusy(true); setError('');
@@ -93,7 +109,7 @@ export function AgentConsent() {
 
   return <PageShell screenKey="agent-consent"><PageContent spacing="responsive">
     <div className="mx-auto grid w-full max-w-2xl gap-5">
-      {view ? <AgentConsentForm view={view} busy={busy} error={error} onDecide={(approve, projectId, alsoProjectIds) => void decide(approve, projectId, alsoProjectIds)} onCreateProject={createProject} /> : <>
+      {view ? <AgentConsentForm view={view} busy={busy} error={error} onDecide={(approve, projectId, alsoProjectIds) => void decide(approve, projectId, alsoProjectIds)} onCreateProject={createProject} onSwitchAccount={() => void switchAccount()} /> : <>
         {!loading && <PageHeader title="Connect your agent" />}
         {loading && <LoadingPulse label="Loading connection request…" />}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
@@ -109,10 +125,11 @@ export function AgentConsent() {
 /** A loaded connection request: who is connecting, what it may do, the project it works in, and any further projects
  * of the same organization it may also work in. The loader sends the person's choice; the form holds only what they pick. `onCreateProject` resolves to the new project's id, or "" when
  * it failed. */
-export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject }: {
+export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject, onSwitchAccount }: {
   view: ConsentView; busy: boolean; error: string;
   onDecide: (approve: boolean, projectId: string, alsoProjectIds: string[]) => void;
   onCreateProject: (orgId: string, name: string) => Promise<string>;
+  onSwitchAccount?: () => void;
 }) {
   const [project, setProject] = useState(() => view.projects.length === 1 ? view.projects[0].id : '');
   const [also, setAlso] = useState<string[]>([]);
@@ -136,7 +153,7 @@ export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject 
   return <>
     <PageHeader title={`Connect ${view.client.name}`} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    <p>Signed in as {view.userName}.</p>
+    <p>Signed in as {view.userName}.{onSwitchAccount && <> Not you? <button type="button" disabled={busy} onClick={onSwitchAccount} className="underline underline-offset-4">Use another account</button></>}</p>
     {view.client.verified && view.client.publisher && <p>This agent’s name comes from <strong>{view.client.publisher}</strong>. After you connect, you return to <strong>{view.client.redirectHost}</strong>.</p>}
     {!view.client.verified && <p><strong>Unverified agent.</strong> This app registered itself; this installation has not verified its name. After you connect, you return to <strong>{view.client.redirectHost}</strong>. Continue only if you started this connection there.</p>}
     <p>This agent will act with your current permissions in each project you select. It can read and update shared work, submit builds, and make decisions you are authorized to make. Content of the selected projects will be sent to the agent’s provider.</p>

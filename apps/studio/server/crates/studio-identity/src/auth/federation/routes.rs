@@ -29,6 +29,8 @@ pub struct LoginQuery {
     pub request: Option<Uuid>,
     /// A Studio path to return to after signing in through the dedicated identity service.
     pub next: Option<String>,
+    /// Sign in to another account: the account chooser shows and Hamster does not open at once.
+    pub another_account: Option<bool>,
 }
 
 pub fn router() -> Router<AppState> {

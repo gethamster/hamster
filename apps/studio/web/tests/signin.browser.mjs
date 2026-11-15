@@ -30,7 +30,7 @@ async function fixture(conditional = false, hosted = false, options = {}) {
     requests.push({ path, body });
     if (path === '/auth/config' && configFailures-- > 0) return route.fulfill({ status: 503, json: {} });
     const response = path === '/auth/session' ? {} : path === '/auth/config'
-      ? { instance: { name: 'Example workspace', origin }, methods: options.methods || { password: true, passkey: true }, configured: true, mode: 'off', identityMode: hosted ? 'hosted' : 'local', loginToken: 'binding', setupAvailable: !hosted, signupAvailable: !hosted, providers: hosted ? [{ id: 'upstream', name: 'Hamster', kind: 'identity' }] : [], autoProvider: options.autoProvider ?? null }
+      ? { instance: { name: 'Example workspace', origin }, methods: options.methods || { password: true, passkey: true }, configured: true, mode: 'off', identityMode: hosted ? 'hosted' : 'local', loginToken: 'binding', setupAvailable: !hosted, signupAvailable: !hosted, providers: hosted ? [{ id: 'upstream', name: 'Hamster', kind: 'identity' }] : [], autoProvider: options.autoProvider ?? null, useAnotherAccount: options.useAnotherAccount === true }
       : path === '/auth/passkeys/begin' ? { flowId: 'passkey-flow', expiresIn: 300, publicKey: { challenge: 'AQID', rpId: '127.0.0.1', userVerification: 'required', allowCredentials: [] } }
       : path === '/auth/passkeys/finish' ? { redirectUrl: origin + '/passkey-complete' }
       : path === '/auth/password' && hosted ? { error: 'The email or password is incorrect.' }
@@ -244,6 +244,17 @@ try {
     await page.getByRole('button', { name: path.includes('accessDenied') ? 'Use another Hamster account' : 'Continue with Hamster', exact: true }).waitFor();
     await page.waitForTimeout(200);
     assert.equal(requests.filter(request => request.path === '/auth/providers/upstream').length, 0, path);
+    await context.close();
+  }
+  {
+    // Another account from an agent's consent: the sign-in methods show, nothing starts by itself,
+    // and Hamster is asked for its account chooser.
+    const { context, page, requests } = await fixture(false, true, { path: '/?authRequest=V2_consent', useAnotherAccount: true });
+    await page.waitForTimeout(200);
+    assert.equal(requests.filter(request => request.path === '/auth/providers/upstream').length, 0);
+    await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).click();
+    await page.getByText('Complete', { exact: true }).waitFor();
+    assert.equal(requests.find(request => request.path === '/auth/providers/upstream').body.useAnotherAccount, true);
     await context.close();
   }
   for (const credential of ['invite', 'reset', 'setup']) {

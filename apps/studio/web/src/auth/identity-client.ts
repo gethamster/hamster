@@ -13,6 +13,8 @@ export type LoginConfig = {
   local?: { migrationRequired?: boolean };
   /** The provider a sign-in started from an agent's consent opens at once, named only on that first read. */
   autoProvider?: string | null;
+  /** A person chose to sign in with another account, so the provider shows its account chooser. */
+  useAnotherAccount?: boolean;
 };
 export const pendingProviderConnectionKey = 'studio.pendingProviderConnection';
 export class IdentityError extends Error {
