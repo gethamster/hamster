@@ -7,9 +7,11 @@ import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
 import { runAction } from './run-action';
-import { saveDestination, removeDestination, testDestination, type AlertDestination, type DestinationInput } from './alert-settings';
+import { saveDestination, removeDestination, testDestination, type AlertDestination, type AlertRule, type DestinationInput } from './alert-settings';
 
-export function AlertDestinations({ destinations, onChanged }: { destinations: AlertDestination[]; onChanged: () => Promise<void> }) {
+export function AlertDestinations({ destinations, alerts, onEditAlert, onChanged }: {
+  destinations: AlertDestination[]; alerts: AlertRule[]; onEditAlert: (rule: AlertRule) => void; onChanged: () => Promise<void>;
+}) {
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<AlertDestination | null>(null);
   const [tested, setTested] = useState<string | null>(null);
@@ -34,16 +36,33 @@ export function AlertDestinations({ destinations, onChanged }: { destinations: A
       await saveDestination(input, id, !!editing); setAdding(false); setEditing(null); await onChanged();
     }, true)} />}
     {!adding && !editing && error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {destinations.length > 0 && <DividedList card>{destinations.map(destination => <DetailRow key={destination.id} icon={null}
-      title={destination.name} meta={`${destination.host}${destination.authConfigured ? ' · Authentication configured' : ''}`}
-      actions={<><Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void act(async () => {
-        await testDestination(destination.id); setTested(destination.id);
-      })}>Test</Button><Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setEditing(destination); setAdding(false); setError(''); }}>Replace</Button><Button type="button" variant="ghost" size="sm" disabled={busy} aria-expanded={deleting === destination.id}
-        onClick={() => { setDeleting(deleting === destination.id ? null : destination.id); setError(''); }}>Remove</Button></>}
-      panel={deleting === destination.id && <ConfirmInline label={`Remove ${destination.name}`} message={`Remove ${destination.name}? Alerts using this destination must be changed first.`}
-        confirmLabel="Remove" busy={busy} onCancel={() => setDeleting(null)} onConfirm={() => void act(async () => {
-          await removeDestination(destination.id); setDeleting(null); await onChanged();
-        })} />} >{tested === destination.id && <p role="status" className="text-sm">Test notification accepted.</p>}</DetailRow>)}</DividedList>}
+    {destinations.length > 0 && <DividedList card>{destinations.map(destination => {
+      const assigned = alerts.filter(rule => rule.destinationId === destination.id);
+      return <DetailRow key={destination.id} icon={null}
+        title={destination.name} meta={`${destination.host}${destination.authConfigured ? ' · Authentication configured' : ''}`}
+        actions={<><Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void act(async () => {
+          await testDestination(destination.id); setTested(destination.id);
+        })}>Test</Button><Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setEditing(destination); setAdding(false); setError(''); }}>Replace</Button><Button type="button" variant="ghost" size="sm" disabled={busy} aria-expanded={deleting === destination.id}
+          onClick={() => { setDeleting(deleting === destination.id ? null : destination.id); setError(''); }}>Remove</Button></>}
+        panel={deleting === destination.id && <ConfirmInline label={`Remove ${destination.name}`} message={`Remove ${destination.name}? Alerts using this destination must be changed first.`}
+          confirmLabel="Remove" busy={busy} onCancel={() => setDeleting(null)} onConfirm={() => void act(async () => {
+            await removeDestination(destination.id); setDeleting(null); await onChanged();
+          })} />} >
+        <div className="grid gap-2 text-sm">
+          {assigned.length > 0 ? <>
+            <p className="text-muted-foreground">Receives firing and recovery notifications for</p>
+            <ul className="grid gap-1" aria-label={`Alerts sent to ${destination.name}`}>
+              {assigned.map(rule => <li key={rule.id} className="flex flex-wrap items-center gap-x-2">
+                <Button type="button" size="sm" variant="link" className="h-auto justify-start whitespace-normal p-0 text-left"
+                  disabled={busy} aria-label={`Edit alert ${rule.name}`} onClick={() => onEditAlert(rule)}>{rule.name}</Button>
+                {!rule.enabled && <span className="text-muted-foreground">Paused</span>}
+              </li>)}
+            </ul>
+          </> : <p className="text-muted-foreground">No alerts send here. Choose this destination in an alert’s Send to field.</p>}
+          {tested === destination.id && <p role="status">Test notification accepted.</p>}
+        </div>
+      </DetailRow>;
+    })}</DividedList>}
   </section>;
 }
 

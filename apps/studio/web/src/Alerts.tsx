@@ -104,7 +104,7 @@ export function Alerts({ onOpenAgents }: { onOpenAgents: () => void }) {
     {!data && !loadError && <LoadingPulse label="Loading…" />}
     {actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
     {data && <>
-      <AlertDestinations destinations={data.destinations} onChanged={() => refresh(undefined, true)} />
+      <AlertDestinations destinations={data.destinations} alerts={data.items} onEditAlert={begin} onChanged={() => refresh(undefined, true)} />
       <PanelAddAction label="Add alert" open={form !== null} disabled={busy || !data.projects.length}
         onToggle={() => { if (form) { setForm(null); setFormError(''); } else begin(); }} />
       {!data.projects.length && <SettingsStatus label="No projects available for alerts" />}
@@ -136,7 +136,8 @@ export function Alerts({ onOpenAgents }: { onOpenAgents: () => void }) {
             })} />}>
           <div className="grid gap-1 text-sm break-words">
             <p>{condition(rule)}</p>
-            <p className="text-muted-foreground">{agent?.label ?? destination?.name ?? 'Destination unavailable'} · {delivery(rule)}</p>
+            <p>Send to <strong className="font-medium">{agent?.label ?? destination?.name ?? 'Destination unavailable'}</strong></p>
+            <p className="text-muted-foreground">{delivery(rule)}</p>
             {rule.lastEvaluatedAt && <p className="text-muted-foreground">Last checked {new Date(rule.lastEvaluatedAt).toLocaleString()}{rule.lastValue !== null ? ` · Count ${rule.lastValue}` : ''}</p>}
           </div>
         </DetailRow>;
