@@ -166,7 +166,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Activity source access',$5,now()+interval '1 hour')")
         .bind(grant).bind(actor).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
     sqlx::query(
-        "INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())",
+        crate::providers::TEST_LEGACY_CLAUDE,
     )
     .bind(actor)
     .execute(&mut *tx)

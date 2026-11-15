@@ -51,7 +51,7 @@ impl Fixture {
             .await?;
         // The owner's coding subscription is connected, so attention is the work's own.
         sqlx::query(
-            "INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())",
+            crate::providers::TEST_LEGACY_CLAUDE,
         )
         .bind(owner)
         .execute(&mut *tx)

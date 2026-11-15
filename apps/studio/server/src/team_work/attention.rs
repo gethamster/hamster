@@ -49,7 +49,7 @@ struct Delivery {
 static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
         "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
- (s.claude_saved_at IS NOT NULL OR s.codex_saved_at IS NOT NULL) AS legacy_subscribed,w.org_id,\
+ EXISTS(SELECT 1 FROM provider_connections pc WHERE pc.owner_user_id=w.actor_id AND pc.legacy_kind IN ('claude','codex') AND pc.state<>'revoked') AS legacy_subscribed,w.org_id,\
  ARRAY(SELECT p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id ORDER BY p.file_id) AS proposals,\
  e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,\
  w.conversation_id,c.harness_session_id,e.generation,\
@@ -62,7 +62,6 @@ static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
  (SELECT id FROM team_deliveries WHERE thread_id=w.thread_id AND state<>'withdrawn' ORDER BY sequence DESC LIMIT 1) AS last_delivery_id,\
  CASE WHEN w.state IN {ENDED} THEN {CHANGE_MERGED} END AS change_merged \
  FROM team_work w \
- LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id \
  LEFT JOIN team_delivery_environments e ON e.thread_id=w.thread_id \
  LEFT JOIN agent_conversations c ON c.id=w.conversation_id \
  LEFT JOIN LATERAL (SELECT id,question,respondent_id FROM team_questions WHERE thread_id=w.thread_id AND answer IS NULL AND wait_for_answer ORDER BY id LIMIT 1) q ON true \
@@ -91,7 +90,7 @@ async fn signals(
     } else {
         std::collections::HashSet::new()
     };
-    // Settings → Providers connections count; the legacy columns stay a fallback. One
+    // Settings → Providers connections count; an imported legacy sign-in still counts. One
     // statement answers every starter the legacy columns don't.
     let mut starters: Vec<(Uuid, Uuid)> = rows
         .iter()

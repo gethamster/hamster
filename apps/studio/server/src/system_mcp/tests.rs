@@ -451,7 +451,7 @@ async fn postgres_finished_setup_offers_updates_for_what_the_client_is() -> anyh
                 .bind(connection).bind(format!("our-git-{letter}")).bind(grant.org_id).execute(&pool).await?;
             sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'team/app','main',true)")
                 .bind(connection).bind(grant.project_id).execute(&pool).await?;
-            sqlx::query("INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())")
+            sqlx::query(crate::providers::TEST_LEGACY_CLAUDE)
                 .bind(grant.actor_id).execute(&pool).await?;
 
             let guard = agent_access::operation_guard(&state, grant.id).await?;
@@ -1197,7 +1197,7 @@ async fn postgres_a_bot_reads_why_a_delivery_lost_its_model_access() -> anyhow::
         let reader = viewer(&state, &owner, "Viewer").await?;
         let (thread, _) = work(&pool, &owner).await?;
         // The starter's coding subscription is connected, so the attention is the failure's.
-        sqlx::query("INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())")
+        sqlx::query(crate::providers::TEST_LEGACY_CLAUDE)
             .bind(owner.actor_id).execute(&pool).await?;
         // What the reconcile pass stores from the failed turn the harness wrote.
         let progress = crate::team_work::observed_failure(&json!({"events":[

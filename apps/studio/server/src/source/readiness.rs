@@ -103,7 +103,11 @@ pub(crate) async fn with_subscription(
     actor: Uuid,
     readiness: &mut Value,
 ) -> AppResult<()> {
-    let legacy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM member_coding_subscriptions WHERE user_id=$1 AND (claude_saved_at IS NOT NULL OR codex_saved_at IS NOT NULL))")
+    // Import the member's own legacy sign-in first; a missing tenant means no connections exist.
+    if let Err(error) = crate::providers::import_legacy(pool, actor).await {
+        tracing::debug!(%error, "legacy coding subscription not imported");
+    }
+    let legacy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_connections WHERE owner_user_id=$1 AND legacy_kind IN ('claude','codex') AND state<>'revoked')")
         .bind(actor)
         .fetch_one(pool)
         .await?;

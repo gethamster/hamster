@@ -102,7 +102,21 @@ fn invalid(message: impl Into<String>) -> AppError {
     AppError::Invalid(message.into())
 }
 
+/// A held legacy Claude sign-in, as `import_legacy` stores it, for tests of readers.
+#[cfg(test)]
+pub(crate) const TEST_LEGACY_CLAUDE: &str = "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected,legacy_kind) VALUES(gen_random_uuid(),'legacy-test','claude-code','subscription','claude-code','personal',$1::uuid,$1::uuid,'Claude','claude-sub-' || replace($1::uuid::text,'-',''),'claude-subscription','active',false,'claude')";
+
 pub(crate) async fn import_legacy(pool: &sqlx::PgPool, actor: Uuid) -> AppResult<()> {
+    import_legacy_rows(pool, Some(actor)).await
+}
+
+/// Imports every member's legacy rows, so readers can use `provider_connections` alone.
+/// Idempotent: a member already imported, or who disconnected, gains no new row.
+pub(crate) async fn import_all_legacy(pool: &sqlx::PgPool) -> AppResult<()> {
+    import_legacy_rows(pool, None).await
+}
+
+async fn import_legacy_rows(pool: &sqlx::PgPool, actor: Option<Uuid>) -> AppResult<()> {
     let tenant = tenant()?;
     for (kind, library, profile, column, state, selected) in [
         (
@@ -115,13 +129,14 @@ pub(crate) async fn import_legacy(pool: &sqlx::PgPool, actor: Uuid) -> AppResult
         ),
         ("codex", "codex", "", "codex_saved_at", "pending", false),
     ] {
+        // The provider names match `claude_provider` and the earlier per-member Codex name.
         let provider = if kind == "claude" {
-            crate::coding_subscriptions::claude_provider(actor)
+            "'claude-sub-' || left(replace(user_id::text,'-',''),12)"
         } else {
-            format!("legacy-codex-{}", actor.simple())
+            "'legacy-codex-' || replace(user_id::text,'-','')"
         };
         let query = format!(
-            "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected,legacy_kind,created_at) SELECT md5($1 || ':' || $2 || ':' || $3::text)::uuid,$1,$4,'subscription',$4,'personal',$3,$3,$5,$6,$7,$8,$9,$2,{column} FROM member_coding_subscriptions WHERE user_id=$3 AND {column} IS NOT NULL ON CONFLICT DO NOTHING"
+            "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected,legacy_kind,created_at) SELECT md5($1 || ':' || $2 || ':' || user_id::text)::uuid,$1,$4,'subscription',$4,'personal',user_id,user_id,$5,{provider},$6,$7,$8,$2,{column} FROM member_coding_subscriptions WHERE ($3::uuid IS NULL OR user_id=$3) AND {column} IS NOT NULL ON CONFLICT DO NOTHING"
         );
         sqlx::query(&query)
             .bind(&tenant)
@@ -129,7 +144,6 @@ pub(crate) async fn import_legacy(pool: &sqlx::PgPool, actor: Uuid) -> AppResult
             .bind(actor)
             .bind(library)
             .bind(if kind == "claude" { "Claude" } else { "Codex" })
-            .bind(provider)
             .bind(profile)
             .bind(state)
             .bind(selected)

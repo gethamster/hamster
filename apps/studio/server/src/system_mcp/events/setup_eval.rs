@@ -515,7 +515,7 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
 
     // The sign-in finishes and saves the subscription.
     sqlx::query(
-        "INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())",
+        crate::providers::TEST_LEGACY_CLAUDE,
     )
     .bind(ana.actor_id)
     .execute(&pool)

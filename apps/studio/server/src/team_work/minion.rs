@@ -967,7 +967,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 "conversationId":env.get::<Uuid,_>("conversation_id"),"generation":generation});
             // Old owners retain their private migration source; raw sign-ins no
             // longer cross the activation boundary.
-            let revision:Option<i64>=sqlx::query_scalar("SELECT CASE WHEN codex_saved_at IS NULL THEN 0 ELSE codex_revision END FROM member_coding_subscriptions WHERE user_id=$1")
+            let revision:Option<i64>=sqlx::query_scalar("SELECT revision FROM provider_connections WHERE owner_user_id=$1 AND legacy_kind='codex' AND state<>'revoked' ORDER BY created_at LIMIT 1")
                 .bind(env.get::<Uuid,_>("actor_id")).fetch_optional(&mut *tx).await?;
             let variables: Option<Value> = sqlx::query_scalar(
                 "SELECT variables_snapshot FROM team_delivery_bindings WHERE id=$1",
@@ -1372,7 +1372,7 @@ pub(super) fn want() -> String {
 // keeps thousands of them.
 async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
     super::delivery_archive::reconcile(&state.pool).await?;
-    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,CASE WHEN e.phase='lost' THEN e.wake_requested_at END AS resume,{} AS want,{} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at", want(), super::capacity::SINCE))
+    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,EXISTS(SELECT 1 FROM provider_connections pc WHERE pc.owner_user_id=w.actor_id AND pc.legacy_kind='claude' AND pc.state<>'revoked') AS claude,CASE WHEN e.phase='lost' THEN e.wake_requested_at END AS resume,{} AS want,{} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.phase<>'retired' ORDER BY e.updated_at", want(), super::capacity::SINCE))
         .fetch_all(&state.pool).await?;
     let mut environments: Vec<Value> = rows
         .iter()

@@ -891,3 +891,47 @@ async fn postgres_subscription_start_requires_current_connection_project_read() 
     scratch.drop().await?;
     result
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_import_all_legacy_moves_every_member_once() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    let _ = url;
+    studio_db::test_util::isolated("legacyimport", |pool| async move {
+        // This test runs alone, as the attention test does, because it sets the tenant.
+        unsafe { std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "legacy-import") };
+        let (claude, none) = (Uuid::new_v4(), Uuid::new_v4());
+        for member in [claude, none] {
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Member')")
+                .bind(member)
+                .execute(&pool)
+                .await?;
+        }
+        sqlx::query("INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())")
+            .bind(claude)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO member_coding_subscriptions(user_id) VALUES($1)")
+            .bind(none)
+            .execute(&pool)
+            .await?;
+        import_all_legacy(&pool).await?;
+        import_all_legacy(&pool).await?;
+        let rows: Vec<(Uuid, String, String, bool)> = sqlx::query_as(
+            "SELECT owner_user_id,legacy_kind,provider_name,selected FROM provider_connections ORDER BY owner_user_id",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(
+            rows,
+            vec![(claude, "claude".into(), crate::coding_subscriptions::claude_provider(claude), true)]
+        );
+        let mut readiness = serde_json::json!({});
+        crate::source::readiness::with_subscription(&pool, Uuid::new_v4(), claude, &mut readiness).await?;
+        assert_eq!(readiness["codingSubscription"], true);
+        crate::source::readiness::with_subscription(&pool, Uuid::new_v4(), none, &mut readiness).await?;
+        assert_eq!(readiness["codingSubscription"], false);
+        Ok(())
+    })
+    .await
+}
