@@ -1634,10 +1634,15 @@ impl Placement for SandboxAccess {
                 unschedulable: false,
             });
         }
+        let mut steps = super::step_timing::Steps::new("stop_sandbox", name);
         self.lifecycle(authority, "/openshell.v1.OpenShell/StopSandbox", name, id)
             .await?;
-        self.wait(authority, name, |s| s.id != id || s.phase == Phase::Stopped)
-            .await
+        steps.mark("stop_rpc");
+        let stopped = self
+            .wait(authority, name, |s| s.id != id || s.phase == Phase::Stopped)
+            .await;
+        steps.mark("wait_stopped");
+        stopped
     }
 
     async fn delete(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {

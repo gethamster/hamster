@@ -122,6 +122,10 @@ name = "{gateway}"
 bind_address = "127.0.0.1:{port}"
 compute_driver = "docker"
 guest_tls_ca = "{tls}/ca.crt"
+# Send each configuration change, such as a provider attach, over the
+# supervisor session at once. Supervisors without streamed configuration
+# keep polling every 10 seconds.
+config_delivery_mode = "push"
 [openshell.gateway.tls]
 cert_path = "{tls}/server/tls.crt"
 key_path = "{tls}/server/tls.key"

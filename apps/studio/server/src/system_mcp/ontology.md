@@ -78,7 +78,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   `sourceReady` and `codingSubscription` both true; until then `read /` includes
   `## Connections for coding work` and its `nextStep` for work that needs those connections. `ready` is true even before
   setup: a thread can start, but it waits at its coding session until the person who started
-  it connects their coding subscription, so connect that when the requested work needs a coding session. A thread checks
+  it connects their coding subscription, so connect that in the same step as GitHub: the person can finish both browser sign-ins while each one waits. A thread checks
   out project repositories only when its work needs them: work that needs a repository waits
   until they are chosen, and work that needs none can start without them. When the person
   asks for work that has to wait, save it with `create memory` as
@@ -92,15 +92,15 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   Read `ontology/source` for repository connection and App administration steps.
   Recommend connecting code so Hamster can inspect the project and make suitable changes.
   First inspect this chat's repository connections, project context and configured source.
-  Reuse known choices and obtain required Hamster authorization. Ask where code lives only
-  when unclear. Accept the named host without listing every provider. An empty project's
+  Reuse known choices and obtain required Supabuild authorization. Ask for the code host only
+  when unclear. Do not ask which repository: the person picks it on GitHub's install page. Accept the named host without listing every provider. An empty project's
   `provider: github` is a default. Read `ontology/source` and source settings before describing support.
   Recommend inviting teammates to share knowledge, decisions and progress. Ask who to invite.
   Continue repository-free work while connections wait.
 - **Guide the next useful step.** Use available tools and existing connections. Send a browser
   link for a step that requires it, or an optional method video from `ontology/help`.
-  Repository access and coding subscriptions can proceed
-  independently. Use the subscription the person named; ask only when unknown. Follow `providers`
+  Repository access and the coding subscription proceed in parallel: start both
+  sign-ins in the same step, not one after the other. Use the subscription the person named; ask only when unknown. Follow `providers`
   for sign-in and the returned message-delivery offer once per conversation. When ready, continue
   the requested work. If none was requested, ask what to build; never start a practice delivery.
 - **Offer optional method videos during onboarding.** Read `ontology/help` for the videos to suggest
@@ -221,9 +221,10 @@ and you continue with another call. The ask's `status` is one of:
   token budget is exhausted. Present its exact `continue` or `stop` options and
   submit the person's choice through the same request update. This renews or stops
   the session budget; it does not approve product changes or broaden permissions.
-- `working`: the turn outlasted the call (about 50 seconds). Wait `pollAfterMs`, then
+- `working`: the turn outlasted the call (about 50 seconds), or Chief's workspace is still
+  starting and Supabuild sends the ask when it is up: do not ask again. Wait `pollAfterMs`, then
   `read discovery/<invocationId>`. `progress` shows steps done, recent tools and
-  `lastActivityAt`; `progress.stalled` explains a long silence.
+  `lastActivityAt`; `progress.stalled` explains a long silence or the start.
 
 Chief can ask you one question from a teammate's Discovery ask. The event and
 `read discovery/<invocationId>` then show `teammateAsk: true` and only the questions for
@@ -252,7 +253,7 @@ doing the work.
 |---|---|---|---|
 | read | `features/<documentId>` | none | Reads a feature or scope with its current knowledge context, recorded related threads and bound-baseline differences, relevant choices, questions, freshness and detail references. No agent turn or work mutation. Unlinked project questions are labeled separately; limits and unavailable Source data are explicit. A baseline difference does not prove implementation differs or authorize steering. |
 | read | `threads` | none | Lists the project's delivery threads, most recently updated first, each as a summary with a `studioUrl`: its title, `stage` and `state` (as `read threads/<threadId>` gives its `attention`), its discussions and artifacts, and its `lastMessage`. Read one thread for the rest. |
-| read | `threads/<threadId>` | none | The thread's `title` (as `read threads` lists it), state, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents. `attention.waitingFor` says what the thread needs and whether a person must act; `recovery` describes the latest time the thread's environment was lost and replaced (`lostReason`, the lost and new sandbox), together with the earlier losses its recovery notice also covers (`replaces`), as that notice states them: `filesLost` when a lost sandbox had no code checkpoint, the latest checkpoint restored (with `restoreLostAt`, the loss it recovered from), and the worst capture window; `studioUrl` opens it for them. `pullRequest` is the GitHub pull request its delivery opened, else the one its summary links in one of the project's repositories; `screenshots` is its walkthrough, the images its agent chose to show the change, each with an `index`, the agent's `caption` and an optional `side` (before or after); an app preview the person can open now has a `url`. `sourceChange` is the thread's source change when you can read it (its Our Git branch or submission, or the GitHub pull request its delivery opened): its `id`, `state`, `blockers`, whether you may submit it for review (`canReview`) or approve and merge it (`canApprove`), its files with line counts, and `studioUrl`, where the person can also review it; the text after the status names the next step from it, and the `changes` paths take that step. A completed thread's result also holds its newest walkthrough after the status text, each image after a text block with its caption: show them to the person. `sourceChanges` lists the changes across all repositories in the Thread. |
+| read | `threads/<threadId>` | none | The thread's `title` (as `read threads` lists it), state, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents. `attention.waitingFor` says what the thread needs and whether a person must act; while work runs with nothing for the person to do, `attention.expectation` says about how long it takes (about 4 minutes to a pull request), and an environment wait in `waitingFor.message` says about how long it takes (about 2 minutes to start): tell the person, and say so when it takes longer than that; `recovery` describes the latest time the thread's environment was lost and replaced (`lostReason`, the lost and new sandbox), together with the earlier losses its recovery notice also covers (`replaces`), as that notice states them: `filesLost` when a lost sandbox had no code checkpoint, the latest checkpoint restored (with `restoreLostAt`, the loss it recovered from), and the worst capture window; `studioUrl` opens it for them. `pullRequest` is the GitHub pull request its delivery opened, else the one its summary links in one of the project's repositories; `screenshots` is its walkthrough, the images its agent chose to show the change, each with an `index`, the agent's `caption` and an optional `side` (before or after); an app preview the person can open now has a `url`. `sourceChange` is the thread's source change when you can read it (its Our Git branch or submission, or the GitHub pull request its delivery opened): its `id`, `state`, `blockers`, whether you may submit it for review (`canReview`) or approve and merge it (`canApprove`), its files with line counts, and `studioUrl`, where the person can also review it; the text after the status names the next step from it, and the `changes` paths take that step. A completed thread's result also holds its newest walkthrough after the status text, each image after a text block with its caption: show them to the person. `sourceChanges` lists the changes across all repositories in the Thread. |
 | read | `threads/<threadId>/questions` | none | Only the thread's `questions`. Each question reports `pending`, `answered` or `withdrawn`; stopped work retains unanswered questions as withdrawn history, with no input required. |
 | read | `threads/<threadId>/deliveries` | none | Only the thread's `deliveries`. |
 | message | `threads/<threadId>?key=<key>` | required: guidance for the thread's agent | Steers the thread: its agent continues the same work with your message, including while clarification questions remain pending. Steering does not answer or withdraw those questions. Finished, failed or blocked work takes no message (`conflict`): follow the refusal's `recovery`, which names a retry only when the thread has a delivery to retry. |
@@ -346,7 +347,7 @@ If `githubUnavailable` is true, GitHub cannot be checked now; this does not prov
 | read | `source[?wait=github]` | none | `wait=github` holds the read up to 45 seconds while this member's GitHub code in this organization waits for approval, and returns as soon as it is approved, expires or fails. `ready` stays true: a thread can be created before setup. Setup is finished when `sourceReady` and the member's `codingSubscription` are true. `sourceMissing` describes missing repository setup. `githubConnected` means this organization has a recorded installation, not that this member has authorized GitHub. `githubMemberAuthorized` independently reports the member's authorization/repository reach snapshot (null if the holder cannot confirm it); `mustConnectGitHub` is computed even with no installations. `githubNextStep` gives the required `actor`, callable `tool` and `path`, or a browser `action`/`page` with `toolAvailable: false`, and `readAfter`. Reads never mint authorization links. `githubAppManagement` distinguishes `operator` from `browser_check`, which does not promise own-App support or installation-admin authority. `appConfigured` is null while `githubUnavailable`. `githubConnectLink` describes an admin's pending link (`unopened`, `expired`, or `none`). `githubDeviceCode` independently reports this member's current attempt (`waiting`, `expired`, `failed` with `githubDeviceDetail`, or `none`), with absolute `codeExpiresAt` for a stored attempt. The original `userCode` and `verificationUri` are returned only once at authorization start, not persisted or redisplayed by reads, another process or after a restart. Missing code/URI metadata never authorizes replacing a valid waiting attempt. `repositories` contains readable `fullName` and `baseBranch`. `studioUrl` is the fallback Source page; `canConfigure` means organization-admin authority only. |
 | create | `source/project` | the project name | An organization admin creates a project in this connection's organization, and this connection covers it at once: the result has `id`, `slug`, `name`, `created`, `covered` and `path`, the prefix that reaches it. The same name returns the existing project (`created` false), covered only if the person added it; when `covered` is false, send the person `addProjectUrl` (Settings > Agents), where they add it, then read projects. |
 | read | `source/repositories` | none | Organization admin only. `available` includes the member's push-access snapshot with `fullName`, `account`, `defaultBranch`, `private`, `selected` and `baseBranch`. Follow the returned authorization guidance before refreshing the snapshot, then read again. `mustConnectGitHub`, `connectStep` and `githubNextStep` describe missing member authorization. `waiting` gives each selected repository's `fullName`, stable `reason` and structured `nextStep`; a surviving binder repairs their own authorization. If that binder was deleted, an authorized admin names the repository again in one `update source/repositories` call. `unreachableAccounts` contains sanitized per-account `installationId`, `account`, `reason`, `retryable` and structured `nextStep`. `repositoriesComplete: false` means a lookup failed: an empty `available` is not proof there are no repositories. Follow recovery before suggesting repository creation. Reads expose no raw upstream errors and never mint authorization links. |
-| update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch for a new selection when none is given) | Sets the project's selected GitHub repositories, from one account, at most 10, each branch checked to exist. A listed repository keeps its surviving binder; only its base branch may change. If its binder was deleted, naming it again in one call binds it to you after Supabuild verifies your current GitHub access, preserving its base branch unless you name another. A newly listed repository binds to you and must be one you could push to when you last connected GitHub. One left out is removed; an empty list is not accepted here. Any thread in the project can discover and check out the repositories it can access. Switch an Our Git project to GitHub in Supabuild. |
+| update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch for a new selection when none is given) | Sets the project's selected GitHub repositories, from one account, at most 10, each branch checked to exist. A listed repository keeps its surviving binder; only its base branch may change. If its binder was deleted, naming it again in one call binds it to you after Supabuild verifies your current GitHub access, preserving its base branch unless you name another. A newly listed repository binds to you and must be one you could push to when you last connected GitHub. When one is not, nothing is saved, and the refusal names its owner account, the accounts Supabuild sees and the one step on GitHub; do not save other repositories in its place. One left out is removed; an empty list is not accepted here. Any thread in the project can discover and check out the repositories it can access. Switch an Our Git project to GitHub in Supabuild. |
 
 A known disconnected installation keeps its per-account recovery without blocking healthy repositories in Supabuild's picker.
 Other lookup failures keep the picker's existing unavailable behavior. `sandbox_contract_mismatch` requires an operator
@@ -701,7 +702,7 @@ Use the common reads above directly. Read the relevant section below when its de
 |---|---|---|
 | Account, payment or provisioning | Account MCP | Use the account MCP's `start` guide. |
 | Choose a project | `projects` | `read projects` |
-| Connect project code | `source` | `read source`; inspect existing host connections before asking where code lives. |
+| Connect project code | `source` | `read source`; inspect existing host connections before asking for the code host. |
 | Connect a coding subscription | `providers` | `read providers`; reuse the person's named provider. |
 | Learn or save project context | `knowledge` | Search relevant knowledge; save an authorized brief or ask Chief to research it. |
 | See decisions and questions | `decisions` | `read decisions` |
@@ -768,7 +769,7 @@ and references first; open an available decision card only on request.
 Connecting the GitHub App is an organization admin's step. Follow the returned authorization guidance; call `update github/installations` only when it asks you to start or restart authorization.
 When it returns `userCode`, send one short message, two or three sentences: why, in a few
 words (Supabuild works on their code in GitHub, so it needs access to their repositories);
-install the App with `installUrl` on the account that owns the code (leave this out when the person says it
+install the App with `installUrl` on the account that owns the code and pick the repositories there (leave this out when the person says it
 is already installed), then enter `userCode` at `verificationUri` and click Authorize, and
 you will continue once they approve. Do not mention the expiry, Supabuild sign-in or later
 setup steps, and do not ask them to tell you when they are done. If you can run commands
@@ -836,8 +837,8 @@ failure context. Expired and failed attempts can be restarted when that guidance
 
 ## providers
 
-When the requested work needs a coding session, reuse the member's connected subscription.
-Otherwise use the provider they already named, or ask which they use (Claude, Codex or Cursor).
+Reuse the member's connected subscription. If none exists, start the sign-in in the same step as GitHub, not after it.
+Use the provider they already named, or ask which they use (Claude, Codex or Cursor).
 Do not infer their subscription from this chat app or recommend one without being asked.
 Start the sign-in with these paths and send `authorizationUrl`.
 What comes next depends on the returned fields, not on the provider. When `userCode` is

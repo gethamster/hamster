@@ -967,7 +967,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 "conversationId":env.get::<Uuid,_>("conversation_id"),"generation":generation});
             // Old owners retain their private migration source; raw sign-ins no
             // longer cross the activation boundary.
-            let revision:Option<i64>=sqlx::query_scalar("SELECT CASE WHEN codex_saved_at IS NULL THEN 0 ELSE codex_revision END FROM member_coding_subscriptions WHERE user_id=$1")
+            let revision:Option<i64>=sqlx::query_scalar("SELECT revision FROM provider_connections WHERE owner_user_id=$1 AND legacy_kind='codex' AND state<>'revoked' ORDER BY created_at LIMIT 1")
                 .bind(env.get::<Uuid,_>("actor_id")).fetch_optional(&mut *tx).await?;
             let variables: Option<Value> = sqlx::query_scalar(
                 "SELECT variables_snapshot FROM team_delivery_bindings WHERE id=$1",
@@ -1276,8 +1276,17 @@ async fn replacement_continuation(
     // A locked dispatch, or one whose receipt is still uncertain, must settle
     // under its original identity before another continuation can be sent. Each
     // withdrawn one reports the state it was in: blocked work reads what held it.
-    let withdrawn: Vec<(String, Option<String>)> = sqlx::query_as("WITH earlier AS (SELECT id,state,failure_code,sequence FROM team_deliveries WHERE thread_id=$1 AND recovery_generation IS NOT NULL AND state NOT IN ('delivered','withdrawn') AND NOT EXISTS (SELECT 1 FROM backend_operations o JOIN team_work w ON w.conversation_id=o.resource_id AND w.org_id=o.org_id AND w.actor_id=o.actor_id WHERE w.thread_id=team_deliveries.thread_id AND o.operation_id='team:'||team_deliveries.id::text AND o.action='agent_message' AND o.state IN ('unknown','dispatching','complete')) FOR UPDATE SKIP LOCKED), superseded AS (UPDATE team_deliveries d SET state='withdrawn',failure_code='superseded' FROM earlier WHERE d.id=earlier.id RETURNING earlier.state,earlier.failure_code,earlier.sequence) SELECT state,failure_code FROM superseded ORDER BY sequence")
+    // An unsent session-ended continuation (`queue_session_continuation`) is withdrawn
+    // the same way, but only when this recovery leaves a continuation in its place:
+    // blocked work gets one only beside a delivery blocked or out of attempts.
+    let replaced = work_state != "blocked"
+        || sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND state IN ('blocked','exhausted'))")
+            .bind(thread)
+            .fetch_one(&mut **tx)
+            .await?;
+    let withdrawn: Vec<(String, Option<String>)> = sqlx::query_as("WITH earlier AS (SELECT id,state,failure_code,sequence FROM team_deliveries WHERE thread_id=$1 AND (recovery_generation IS NOT NULL OR ($2 AND origin_actor_id IS NULL AND operation_id LIKE 'session-ended:%')) AND state NOT IN ('delivered','withdrawn') AND NOT EXISTS (SELECT 1 FROM backend_operations o JOIN team_work w ON w.conversation_id=o.resource_id AND w.org_id=o.org_id AND w.actor_id=o.actor_id WHERE w.thread_id=team_deliveries.thread_id AND o.operation_id='team:'||team_deliveries.id::text AND o.action='agent_message' AND o.state IN ('unknown','dispatching','complete')) FOR UPDATE SKIP LOCKED), superseded AS (UPDATE team_deliveries d SET state='withdrawn',failure_code='superseded' FROM earlier WHERE d.id=earlier.id RETURNING earlier.state,earlier.failure_code,earlier.sequence) SELECT state,failure_code FROM superseded ORDER BY sequence")
         .bind(thread)
+        .bind(replaced)
         .fetch_all(&mut **tx)
         .await?;
     // Blocked work is released only by a member's retry, unless its block is a spent
@@ -1363,7 +1372,7 @@ pub(super) fn want() -> String {
 // keeps thousands of them.
 async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
     super::delivery_archive::reconcile(&state.pool).await?;
-    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,s.claude_saved_at IS NOT NULL AS claude,CASE WHEN e.phase='lost' THEN e.wake_requested_at END AS resume,{} AS want,{} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id WHERE e.phase<>'retired' ORDER BY e.updated_at", want(), super::capacity::SINCE))
+    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,EXISTS(SELECT 1 FROM provider_connections pc WHERE pc.owner_user_id=w.actor_id AND pc.legacy_kind='claude' AND pc.state<>'revoked') AS claude,CASE WHEN e.phase='lost' THEN e.wake_requested_at END AS resume,{} AS want,{} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.phase<>'retired' ORDER BY e.updated_at", want(), super::capacity::SINCE))
         .fetch_all(&state.pool).await?;
     let mut environments: Vec<Value> = rows
         .iter()

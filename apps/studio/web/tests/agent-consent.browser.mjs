@@ -94,7 +94,24 @@ try {
   assert.deepEqual(decisions.at(-1).alsoProjectIds, ['project-a']);
   assert.deepEqual(decisions[0].alsoProjectIds, []);
 
-  // An admin with no project creates one here, then connects the agent to it.
+  // "Not you?" ends the session with the CSRF header, then restarts sign-in for this request in
+  // account-chooser mode. The sign-in link names no provider, so nothing opens by itself.
+  mode = 'active';
+  let ended = null;
+  await page.route('**/auth/session/end', route => { ended = route.request().headers()['x-studio-csrf']; return route.fulfill({ json: {} }); });
+  await page.route('**/auth/login?**', route => route.fulfill({ contentType: 'text/html', body: '<h1>Sign in methods</h1>' }));
+  await page.goto(url);
+  await page.getByText('Signed in as Fixture member.', { exact: false }).waitFor();
+  await page.getByRole('button', { name: 'Use another account', exact: true }).click();
+  await page.getByRole('heading', { name: 'Sign in methods', exact: true }).waitFor();
+  assert.equal(ended, 'fixture-csrf');
+  const signInUrl = new URL(page.url());
+  assert.equal(signInUrl.pathname, '/auth/login');
+  assert.equal(signInUrl.searchParams.get('another_account'), 'true');
+  assert.equal(signInUrl.searchParams.get('provider'), null);
+  assert.equal(signInUrl.searchParams.get('next'), `/oauth/authorize?${query}`);
+
+  // An admin with no project names one here; one click creates it and connects the agent to it.
   mode = 'no-project';
   await page.goto(url);
   await page.getByText('You don’t have a project yet.', { exact: false }).waitFor();
@@ -103,8 +120,7 @@ try {
   await page.getByRole('option', { name: 'Beta', exact: true }).click();
   await page.getByRole('textbox', { name: 'Project name', exact: true }).fill('Storefront');
   if (process.env.AGENT_CONSENT_NO_PROJECT_SCREENSHOT) await page.screenshot({ path: process.env.AGENT_CONSENT_NO_PROJECT_SCREENSHOT });
-  await page.getByRole('button', { name: 'Create project', exact: true }).click();
-  await page.getByRole('button', { name: 'Connect agent', exact: true }).click();
+  await page.getByRole('button', { name: 'Create project and connect', exact: true }).click();
   await page.waitForURL('**/callback?result=approved');
   assert.deepEqual(created, [{ name: 'Storefront' }]);
   assert.equal(decisions.at(-1).projectId, 'project-new');

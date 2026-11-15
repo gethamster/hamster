@@ -683,11 +683,13 @@ pub async fn mirror_member_providers(state: &AppState) -> AppResult<()> {
     let Some(access) = SandboxAccess::from_env() else {
         return Ok(());
     };
+    // Readers use `provider_connections` alone, so every legacy sign-in is imported first.
+    crate::providers::import_all_legacy(&state.pool).await?;
     let members: Vec<(Uuid, Uuid, bool, bool)> = sqlx::query_as(
         "SELECT m.user_id, (SELECT org_id FROM memberships o WHERE o.user_id=m.user_id AND o.active ORDER BY org_id LIMIT 1), \
          EXISTS(SELECT 1 FROM member_github_accounts g WHERE g.user_id=m.user_id), \
-         EXISTS(SELECT 1 FROM member_coding_subscriptions c WHERE c.user_id=m.user_id AND c.claude_saved_at IS NOT NULL) \
-         FROM (SELECT user_id FROM member_github_accounts UNION SELECT user_id FROM member_coding_subscriptions WHERE claude_saved_at IS NOT NULL) m \
+         EXISTS(SELECT 1 FROM provider_connections c WHERE c.owner_user_id=m.user_id AND c.legacy_kind='claude' AND c.state<>'revoked') \
+         FROM (SELECT user_id FROM member_github_accounts UNION SELECT owner_user_id FROM provider_connections WHERE legacy_kind='claude' AND state<>'revoked') m \
          WHERE EXISTS(SELECT 1 FROM memberships o WHERE o.user_id=m.user_id AND o.active)",
     )
     .fetch_all(&state.pool)

@@ -54,6 +54,22 @@ export function AgentConsent() {
     return () => controller.abort();
   }, [authorizationUrl]);
 
+  // Ends this browser's Studio session, then signs in again for the same request with the provider's
+  // account chooser shown. The sign-in page opens no provider by itself for this attempt.
+  async function switchAccount() {
+    if (busy || !view) return;
+    setBusy(true); setError('');
+    try {
+      const response = await fetch('/auth/session/end', {
+        method: 'POST', credentials: 'same-origin', headers: { 'X-Studio-CSRF': view.csrfToken },
+      });
+      if (!response.ok) throw new Error('Supabuild couldn’t sign you out. Reload the page and try again.');
+      window.location.assign(`/auth/login?another_account=true&next=${encodeURIComponent(authorizationUrl)}`);
+    } catch (failure) {
+      setError(userMessage(failure, 'Supabuild couldn’t sign you out. Reload the page and try again.'));
+      setBusy(false);
+    }
+  }
   async function decide(approve: boolean, projectId: string, alsoProjectIds: string[]) {
     if (busy || !view) return;
     setBusy(true); setError('');
@@ -93,7 +109,7 @@ export function AgentConsent() {
 
   return <PageShell screenKey="agent-consent"><PageContent spacing="responsive">
     <div className="mx-auto grid w-full max-w-2xl gap-5">
-      {view ? <AgentConsentForm view={view} busy={busy} error={error} onDecide={(approve, projectId, alsoProjectIds) => void decide(approve, projectId, alsoProjectIds)} onCreateProject={createProject} /> : <>
+      {view ? <AgentConsentForm view={view} busy={busy} error={error} onDecide={(approve, projectId, alsoProjectIds) => void decide(approve, projectId, alsoProjectIds)} onCreateProject={createProject} onSwitchAccount={() => void switchAccount()} /> : <>
         {!loading && <PageHeader title="Connect your agent" />}
         {loading && <LoadingPulse label="Loading connection request…" />}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
@@ -109,10 +125,11 @@ export function AgentConsent() {
 /** A loaded connection request: who is connecting, what it may do, the project it works in, and any further projects
  * of the same organization it may also work in. The loader sends the person's choice; the form holds only what they pick. `onCreateProject` resolves to the new project's id, or "" when
  * it failed. */
-export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject }: {
+export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject, onSwitchAccount }: {
   view: ConsentView; busy: boolean; error: string;
   onDecide: (approve: boolean, projectId: string, alsoProjectIds: string[]) => void;
   onCreateProject: (orgId: string, name: string) => Promise<string>;
+  onSwitchAccount?: () => void;
 }) {
   const [project, setProject] = useState(() => view.projects.length === 1 ? view.projects[0].id : '');
   const [also, setAlso] = useState<string[]>([]);
@@ -129,24 +146,25 @@ export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject 
     const org = view.createProjectIn?.find(item => item.id === createOrg) ?? view.createProjectIn?.[0];
     if (busy || !org || !projectName.trim()) return;
     const id = await onCreateProject(org.id, projectName.trim());
-    if (id) setProject(id);
+    // The button names both steps, so the person's one click also approves the connection.
+    if (id) { setProject(id); onDecide(true, id, []); }
   }
 
   return <>
     <PageHeader title={`Connect ${view.client.name}`} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    <p>Signed in as {view.userName}.</p>
+    <p>Signed in as {view.userName}.{onSwitchAccount && <> Not you? <button type="button" disabled={busy} onClick={onSwitchAccount} className="underline underline-offset-4">Use another account</button></>}</p>
     {view.client.verified && view.client.publisher && <p>This agent’s name comes from <strong>{view.client.publisher}</strong>. After you connect, you return to <strong>{view.client.redirectHost}</strong>.</p>}
     {!view.client.verified && <p><strong>Unverified agent.</strong> This app registered itself; this installation has not verified its name. After you connect, you return to <strong>{view.client.redirectHost}</strong>. Continue only if you started this connection there.</p>}
     <p>This agent will act with your current permissions in each project you select. It can read and update shared work, submit builds, and make decisions you are authorized to make. Content of the selected projects will be sent to the agent’s provider.</p>
     <p>The connection expires in 30 days. You can revoke it at any time in <a href="/#settings/agents" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Settings → Agents</a>.</p>
     {!view.projects.length && !!view.createProjectIn?.length && <form onSubmit={createProject} className="grid gap-4" aria-busy={busy}>
-      <p>You don’t have a project yet. Create one for this agent to work in. Afterwards, connect GitHub and choose its repositories so it can deliver code.</p>
+      <p>You don’t have a project yet. Name one for this agent to work in. Afterwards, connect GitHub and choose its repositories so it can deliver code.</p>
       {view.createProjectIn.length > 1 && <Field label="Organization"><PillPicker variant="field" ariaLabel="Organization" name="organization" required
         value={createOrg || view.createProjectIn[0].id} disabled={busy} onChange={setCreateOrg}
         options={view.createProjectIn.map(item => ({ value: item.id, label: item.name }))} /></Field>}
       <Field label="Project name"><Input required value={projectName} disabled={busy} onChange={event => setProjectName(event.target.value)} placeholder="Product" /></Field>
-      <Button type="submit" className="justify-self-start" disabled={busy || !projectName.trim()}>{busy ? 'Creating…' : 'Create project'}</Button>
+      <Button type="submit" className="justify-self-start" disabled={busy || !projectName.trim()}>{busy ? 'Connecting…' : 'Create project and connect'}</Button>
     </form>}
     {!!view.projects.length && <form onSubmit={submit} className="grid gap-4" aria-busy={busy}>
       <Field label="Project"><PillPicker variant="field" ariaLabel="Project" name="project" required value={project}

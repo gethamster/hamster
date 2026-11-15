@@ -89,6 +89,7 @@ where
 {
     let started = tokio::time::Instant::now();
     let deadline = started + wait;
+    let unsent = operation == "chief.start" && chief::unsent(state, grant, arguments).await?;
     let mut first = perform(state, guard, grant, operation, arguments).await;
     // Readiness rejections certify that no input was delivered. Each retry uses the
     // same operation and releases its revocation guard before waiting again.
@@ -109,6 +110,25 @@ where
         let guard = agent_access::operation_guard(state, grant.id).await?;
         let current = agent_access::active_grant(state, grant.id, grant.project_id).await?;
         first = perform(state, guard, &current, operation, arguments).await;
+    }
+    // A new ask the workspace refused at every try while starting is kept, not dropped:
+    // Studio's Chief message dispatcher sends it once the route is up. One it did not
+    // queue keeps its refusal.
+    if unsent
+        && first.as_ref().is_err_and(|error| {
+            matches!(error, AppError::Unavailable(_))
+                && crate::team_work::workspace::is_starting(error)
+        })
+    {
+        let guard = agent_access::operation_guard(state, grant.id).await?;
+        let current = agent_access::active_grant(state, grant.id, grant.project_id).await?;
+        let scoped = scoped_state(state, &current);
+        if let Some(queued) = chief::queue(&scoped, &current, arguments).await.transpose() {
+            first = queued;
+            agent_access::audit_operation(&scoped, &current, operation, arguments, first.is_ok())
+                .await?;
+        }
+        guard.commit().await?;
     }
     let first = first?;
     if operation != "chief.start" || first["status"] != "working" {
@@ -166,6 +186,30 @@ fn scoped_state(state: &AppState, grant: &Grant) -> AppState {
         )),
         ..state.clone()
     }
+}
+
+/// The authority a queued `create discovery` ask is sent under, checked again at dispatch
+/// exactly as the create checked it (`perform`, then `chief.start`): the connection is live
+/// and covers the ask's project, and its member may still read the ask's conversation.
+/// Studio then loads the conversation for `comment` under the returned state. The guard is
+/// held until the send ends, so a revocation waits for it.
+pub(crate) async fn queued_authority(
+    state: &AppState,
+    grant: Uuid,
+    conversation: Uuid,
+) -> AppResult<(AppState, OperationGuard)> {
+    let project: Uuid =
+        sqlx::query_scalar("SELECT project_id FROM agent_conversations WHERE id=$1")
+            .bind(conversation)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten()
+            .ok_or(AppError::NotFound)?;
+    let guard = agent_access::operation_guard(state, grant).await?;
+    let grant = agent_access::active_grant(state, grant, project).await?;
+    let authorized = scoped_state(state, &grant);
+    scoped(&authorized, &grant, conversation).await?;
+    Ok((authorized, guard))
 }
 
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
@@ -427,7 +471,8 @@ mod chief;
 pub(crate) mod decisions;
 pub(crate) mod features;
 pub(crate) use chief::{
-    ASK_WAIT, ASK_WAIT_WITH_PROGRESS, LOST_AFTER, invocation as discovery_invocation,
+    ASK_WAIT, ASK_WAIT_WITH_PROGRESS, LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED,
+    invocation as discovery_invocation,
 };
 #[cfg(test)]
 mod held_ask_smoke;

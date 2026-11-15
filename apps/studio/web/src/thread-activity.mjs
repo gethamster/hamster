@@ -43,7 +43,7 @@ function activityLabel(activity, work, presentation) {
   const status = presentation && threadListPresentation(presentation.row, presentation.node, presentation.owner).status;
   if (activity?.kind === 'terminal' && outcomeLabels[activity.reason]) {
     return summary && (work?.attention?.stage === outcomeLabels[activity.reason]
-      || (['failed', 'stopped'].includes(activity.reason) && work?.attention?.stage === 'Merged'))
+      || (['failed', 'stopped', 'completed'].includes(activity.reason) && work?.attention?.stage === 'Merged'))
       ? summary : outcomeLabels[activity.reason];
   }
   if (['starting', 'asleep', 'queued'].includes(activity?.kind)) return labels[activity.kind];

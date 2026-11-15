@@ -424,7 +424,7 @@ fn retry_call(
     tokio::spawn(async move { external(&state, &owner, "team.retry", &args).await })
 }
 
-/// T1. A retry of failed work while a dispatch sends to its thread: it holds the
+/// A retry of failed work while a dispatch sends to its thread: it holds the
 /// organization row and waits for the environment row the dispatch holds, and the send
 /// needs the organization row. The retry is refused as busy within the bound, keeping
 /// nothing, the send goes on, and the same call with the same key is then taken.
@@ -470,7 +470,7 @@ pub(super) async fn retry_meets_a_sending_dispatch(
     settle(pool, thread).await
 }
 
-/// T2. A retry of failed work naming the delivery a dispatch holds: the retry's receipt
+/// A retry of failed work naming the delivery a dispatch holds: the retry's receipt
 /// waits on that delivery's key while the retry holds the organization row.
 pub(super) async fn retry_of_a_delivery_a_dispatch_holds(
     state: &AppState,
@@ -500,7 +500,7 @@ pub(super) async fn retry_of_a_delivery_a_dispatch_holds(
     settle(pool, thread).await
 }
 
-/// T3. A follow-up message while a dispatch sends to its thread: an active environment
+/// A follow-up message while a dispatch sends to its thread: an active environment
 /// is no row it waits for, so it is taken at once and the send is not held up.
 pub(super) async fn follow_up_meets_a_sending_dispatch(
     state: &AppState,
@@ -534,7 +534,7 @@ pub(super) async fn follow_up_meets_a_sending_dispatch(
     settle(pool, thread).await
 }
 
-/// T4. A retry of failed work and a dispatch meet on the work row: the retry holds it and
+/// A retry of failed work and a dispatch meet on the work row: the retry holds it and
 /// waits for the environment row, and the dispatch, done sending, waits for the work row.
 /// PostgreSQL ends the retry, which waited first, and the person is told the thread is busy.
 pub(super) async fn retry_and_dispatch_meet_on_the_work_row(

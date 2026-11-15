@@ -71,6 +71,12 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "coding_subscription"
     );
     assert_eq!(status["attention"]["waitingFor"]["actorId"], json!(actor));
+    // It says what is missing and the one step: ask the agent in the chat.
+    let message = status["attention"]["waitingFor"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("no coding subscription connected") && message.contains("agent in the chat"),
+        "{message}"
+    );
     let view = crate::workspace::project_thread(&state, actor, thread).await?;
     assert_eq!(view["stage"], "Connect a coding subscription", "{view}");
     assert_eq!(view["teamWork"]["activity"]["kind"], "waiting", "{view}");
@@ -644,6 +650,58 @@ fn stopped_work_whose_change_is_merged_reads_as_merged() {
     assert_eq!(derive_activity(&stopped, now)["reason"], "stopped");
 }
 
+/// Claude tenant run, 15 November 2026: a thread completed and opened its pull request, a bot
+/// approved and merged it, and the thread and the thread list still read "Execution complete".
+/// Completed work whose change is merged reads as that change; completed work whose change is
+/// not merged stays complete, and work that still runs is not read as merged.
+#[test]
+fn completed_work_whose_change_is_merged_reads_as_merged() {
+    let (now, viewer) = (chrono::Utc::now(), Uuid::new_v4());
+    let merged = Signals {
+        state: "completed".into(),
+        ..failed(true, true)
+    };
+    let attention = derive(&merged, viewer);
+    assert_eq!(
+        attention,
+        json!({"stage":"Merged","state":"Done","waitingFor":null})
+    );
+    assert_eq!(derive_activity(&merged, now)["reason"], "merged");
+    for execution in [None, Some("completed")] {
+        assert_eq!(
+            crate::workspace::thread_attention(
+                Some(attention.clone()),
+                "discovery",
+                execution,
+                true,
+                false
+            )["stage"],
+            "Merged"
+        );
+    }
+    let open = Signals {
+        state: "completed".into(),
+        ..failed(false, true)
+    };
+    assert_eq!(
+        derive(&open, viewer),
+        json!({"stage":"Execution complete","state":"Done","waitingFor":null})
+    );
+    assert_eq!(derive_activity(&open, now)["reason"], "completed");
+    for state in ["running", "queued"] {
+        let working = Signals {
+            state: state.into(),
+            ..failed(true, true)
+        };
+        assert_ne!(derive(&working, viewer)["stage"], "Merged", "{state}");
+        assert_ne!(
+            derive_activity(&working, now)["kind"],
+            "terminal",
+            "{state}"
+        );
+    }
+}
+
 /// A change that is pending, available, held or absent leaves the retry prompt as it was.
 #[test]
 fn failed_work_whose_change_is_not_merged_asks_for_a_retry() {
@@ -979,7 +1037,7 @@ fn a_thread_the_owner_stopped_restarting_says_so() {
     for reason in ["sandbox deleted", "starting with no boot in progress"] {
         assert_eq!(
             lost(reason, false),
-            "The delivery environment stopped serving; System is recovering it."
+            "The delivery environment stopped serving; Supabuild is recovering it."
         );
         let signals = Signals {
             environment: Some("lost".into()),
@@ -1031,4 +1089,24 @@ fn a_workspace_the_owner_stopped_starting_says_so() {
         super::workspace::start_failed(Some("capacity"), Some(later), None),
         AppError::Unavailable(_)
     ));
+}
+
+#[test]
+fn a_working_thread_and_a_starting_environment_give_an_estimate() {
+    let working = Signals {
+        state: "running".into(),
+        ..failed(false, true)
+    };
+    let view = derive(&working, Uuid::new_v4());
+    assert!(view["expectation"].as_str().is_some_and(|t| t.contains("about 4 minutes")), "{view}");
+    let signals = Signals {
+        environment: Some("starting".into()),
+        ..working
+    };
+    let waiting = environment(&signals).expect("a starting environment explains the wait");
+    let message = waiting["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("about 2 minutes") && message.contains("longer than usual"),
+        "{message}"
+    );
 }

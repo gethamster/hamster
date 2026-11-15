@@ -69,7 +69,7 @@ async fn resume(pool: PgPool) -> anyhow::Result<()> {
 
     // Dee leaves; her sign-in finishes with no chat open.
     sqlx::query(
-        "INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())",
+        crate::providers::TEST_LEGACY_CLAUDE,
     )
     .bind(dee.actor_id)
     .execute(&pool)
@@ -195,7 +195,7 @@ async fn no_repository(pool: PgPool) -> anyhow::Result<()> {
     }
     let fay = member(&state, "Fay").await?;
     sqlx::query(
-        "INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())",
+        crate::providers::TEST_LEGACY_CLAUDE,
     )
     .bind(fay.actor_id)
     .execute(&pool)

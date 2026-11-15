@@ -6,6 +6,9 @@
 use super::*;
 
 const IN_PROGRESS: &str = "Execution in progress";
+/// What the agent tells the person while a thread's agent works with nothing for them to do.
+/// Measured: about 100 seconds of coding, then about 1 minute of repository checks.
+const WORKING_EXPECTATION: &str = "The delivery agent is working. From the start of work to a pull request usually takes about 4 minutes: about 100 seconds of coding, then about 1 minute of repository checks. Tell the person that; if it takes over 10 minutes, tell them it is taking longer than usual. It has not finished.";
 
 /// Stored signals that explain a wait. Read in two statements for any number of threads: the
 /// signals, then which of their starters have a coding subscription.
@@ -24,9 +27,10 @@ struct Signals {
     question: Option<(Uuid, String, Uuid)>,
     delivery: Option<Delivery>,
     last_delivery: Option<Uuid>,
-    /// Failed or stopped work whose change is merged (`team_work::CHANGE_MERGED`). Read only
-    /// for those states, the ones it changes: failed work whose member approved its change
-    /// anyway, and work a merge ended (`team_work::end_merged_in_tx`) or a member stopped.
+    /// Ended work whose change is merged (`team_work::CHANGE_MERGED`). Read only for ended
+    /// work, the states it changes: completed work whose change was then merged, failed work
+    /// whose member approved its change anyway, and work a merge ended
+    /// (`team_work::end_merged_in_tx`) or a member stopped.
     change_merged: bool,
     execution: Value,
     serving: bool,
@@ -45,7 +49,7 @@ struct Delivery {
 static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
         "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
- (s.claude_saved_at IS NOT NULL OR s.codex_saved_at IS NOT NULL) AS legacy_subscribed,w.org_id,\
+ EXISTS(SELECT 1 FROM provider_connections pc WHERE pc.owner_user_id=w.actor_id AND pc.legacy_kind IN ('claude','codex') AND pc.state<>'revoked') AS legacy_subscribed,w.org_id,\
  ARRAY(SELECT p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id ORDER BY p.file_id) AS proposals,\
  e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,\
  w.conversation_id,c.harness_session_id,e.generation,\
@@ -56,9 +60,8 @@ static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
  q.id AS question_id,q.question,q.respondent_id,\
  d.id AS delivery_id,d.state AS delivery_state,d.attempts,d.failure_code,d.next_attempt_at,\
  (SELECT id FROM team_deliveries WHERE thread_id=w.thread_id AND state<>'withdrawn' ORDER BY sequence DESC LIMIT 1) AS last_delivery_id,\
- CASE WHEN w.state IN ('failed','stopped') THEN {CHANGE_MERGED} END AS change_merged \
+ CASE WHEN w.state IN {ENDED} THEN {CHANGE_MERGED} END AS change_merged \
  FROM team_work w \
- LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id \
  LEFT JOIN team_delivery_environments e ON e.thread_id=w.thread_id \
  LEFT JOIN agent_conversations c ON c.id=w.conversation_id \
  LEFT JOIN LATERAL (SELECT id,question,respondent_id FROM team_questions WHERE thread_id=w.thread_id AND answer IS NULL AND wait_for_answer ORDER BY id LIMIT 1) q ON true \
@@ -87,7 +90,7 @@ async fn signals(
     } else {
         std::collections::HashSet::new()
     };
-    // Settings → Providers connections count; the legacy columns stay a fallback. One
+    // Settings → Providers connections count; an imported legacy sign-in still counts. One
     // statement answers every starter the legacy columns don't.
     let mut starters: Vec<(Uuid, Uuid)> = rows
         .iter()
@@ -228,7 +231,7 @@ fn derive_activity(s: &Signals, observed_at: chrono::DateTime<chrono::Utc>) -> V
     let (kind, reason) = if ended(&s.state) {
         (
             "terminal",
-            if matches!(s.state.as_str(), "failed" | "stopped") && s.change_merged {
+            if s.change_merged {
                 "merged"
             } else {
                 s.state.as_str()
@@ -338,17 +341,18 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
             json!({"kind":"knowledge_acceptance","message":format!("{count} proposed knowledge change{} awaiting acceptance or rejection.", if count == 1 { " is" } else { "s are" }),"count":count,"documentIds":s.proposals}),
         );
     }
-    if s.state == "completed" {
-        return json!({"stage":"Execution complete","state":"Done","waitingFor":null});
-    }
     // A member may approve a change whose session failed (Foundry, 12 November 2026: the
     // agent pushed and validated its change, then its last turn ran out of model budget).
     // The work stays `failed`, which is true of the session; the thread reads as its merged
     // change and asks nobody for a retry. A merge ends work that still runs as a stop does
     // (`team_work::end_merged_in_tx`, 14 November 2026: a thread kept running its checks
-    // after its pull request merged), and that work reads as its merged change too.
-    if matches!(s.state.as_str(), "failed" | "stopped") && s.change_merged {
+    // after its pull request merged), and that work reads as its merged change too, as does
+    // completed work whose change is merged after it completed.
+    if ended(&s.state) && s.change_merged {
         return json!({"stage":"Merged","state":"Done","waitingFor":null});
+    }
+    if s.state == "completed" {
+        return json!({"stage":"Execution complete","state":"Done","waitingFor":null});
     }
     if s.state == "stopped" {
         return json!({"stage":"Execution stopped","state":"Done","waitingFor":null});
@@ -359,7 +363,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
             Some(s.starter),
             "Connect a coding subscription",
             "Waiting for a coding subscription",
-            json!({"kind":"coding_subscription","message":"The member who started this thread must connect their own coding subscription; coding sessions run on it. Connect it in Studio Settings → Providers. The thread continues once it is connected."}),
+            json!({"kind":"coding_subscription","message":"This thread cannot run yet: the member who started it has no coding subscription connected. That member asks their agent in the chat to connect their coding subscription. The thread continues on its own once it is connected."}),
         );
     }
     if s.state == "failed" {
@@ -412,7 +416,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
             json!({"kind":"message","message":"The delivery agent finished its turn without completing and is waiting for a message."}),
         );
     }
-    json!({"stage":IN_PROGRESS,"state":"Working","waitingFor":null})
+    json!({"stage":IN_PROGRESS,"state":"Working","waitingFor":null,"expectation":WORKING_EXPECTATION})
 }
 
 /// What the person reads once the owner has stopped restarting a lost environment:
@@ -436,11 +440,11 @@ fn environment(s: &Signals) -> Option<Value> {
     let queued = s.delivery.as_ref().is_some_and(|d| d.state == "queued");
     let message = match phase {
         _ if s.held_for_capacity => "Queued: the team is running or keeping as many delivery environments as it may; this one starts when one frees.".to_owned(),
-        "requested" => "Waiting for the delivery environment to be provisioned.".to_owned(),
-        "starting" => "Waiting for the delivery environment to start.".to_owned(),
+        "requested" => "Waiting for the delivery environment to be provisioned. A new environment usually takes about 2 minutes, most of it downloading the thread image. Tell the person that; if it takes over 4 minutes, tell them it is taking longer than usual. It has not finished.".to_owned(),
+        "starting" => "Waiting for the delivery environment to start. A new environment usually takes about 2 minutes, most of it downloading the thread image. Tell the person that; if it takes over 4 minutes, tell them it is taking longer than usual. It has not finished.".to_owned(),
         "lost" if parked(s).is_some() => parked(s).unwrap_or_default(),
         // The owner's reason stays in `lostReason` below, never in the sentence a person reads.
-        "lost" => "The delivery environment stopped serving; System is recovering it.".to_owned(),
+        "lost" => "The delivery environment stopped serving; Supabuild is recovering it.".to_owned(),
         "suspended" if s.wake_requested || queued => {
             "Waking the paused delivery environment.".to_owned()
         }

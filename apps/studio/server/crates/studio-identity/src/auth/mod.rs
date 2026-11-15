@@ -234,6 +234,34 @@ pub(crate) fn consent_return(path: &str) -> Option<&str> {
     let printable = path.bytes().all(|b| b.is_ascii_graphic() && b != b'\\');
     (path.starts_with("/oauth/authorize?") && path.len() <= 4096 && printable).then_some(path)
 }
+/// The `provider` a sign-in link names to open the instance's Hamster account sign-in at once.
+pub(crate) const HAMSTER_PROVIDER: &str = "hamster";
+/// Marks a sign-in that opens Hamster at once. It is a page hint and grants nothing.
+const PROVIDER_HINT: &str = "provider-hint";
+/// Marks a sign-in that asks the provider to show its account chooser. It is a page hint and grants nothing.
+const ANOTHER_ACCOUNT_HINT: &str = "another-account-hint";
+/// The upstream Hamster identity provider, when this instance signs in with Hamster accounts.
+pub(crate) fn hamster_provider() -> Option<String> {
+    std::env::var("STUDIO_ZITADEL_UPSTREAM_IDP_ID")
+        .ok()
+        .filter(|id| !id.trim().is_empty())
+}
+/// Which page hints a sign-in sets. A person who asks for another account never has Hamster
+/// opened at once for them, so the account chooser is not skipped again.
+fn sign_in_hints(open_hamster: bool, another_account: bool) -> (bool, bool) {
+    (open_hamster && !another_account, another_account)
+}
+/// Whether a sign-in through the dedicated identity service asks to open Hamster at once.
+/// Only Hamster can be named, and only on an instance that signs in with it.
+fn hamster_requested(provider: Option<&str>, hamster_configured: bool) -> AppResult<bool> {
+    match provider {
+        None => Ok(false),
+        Some(HAMSTER_PROVIDER) if hamster_configured => Ok(true),
+        Some(_) => Err(AppError::Conflict(
+            "Choose an upstream provider through the dedicated identity service.".into(),
+        )),
+    }
+}
 /// A thread preview's open page, `/sandbox-previews/open/<thread>/<port>`, in canonical form.
 fn preview_return(path: &str) -> Option<&str> {
     let (thread, port) = path
@@ -251,11 +279,7 @@ async fn login(
     Query(query): Query<federation::routes::LoginQuery>,
 ) -> AppResult<Response> {
     if identity::IdentityConfig::from_env()?.is_some() {
-        if query.provider.is_some() {
-            return Err(AppError::Conflict(
-                "Choose an upstream provider through the dedicated identity service.".into(),
-            ));
-        }
+        let hamster = hamster_requested(query.provider.as_deref(), hamster_provider().is_some())?;
         if let Some(request) = query.request {
             federation::valid_request(&state, request).await?;
         }
@@ -266,7 +290,19 @@ async fn login(
             ),
             None => None,
         };
-        return identity::oidc_login(&state, &headers, query.request, next).await;
+        let mut response = identity::oidc_login(&state, &headers, query.request, next).await?;
+        // Hints from an earlier sign-in must not steer this one.
+        let (open_hamster, another) =
+            sign_in_hints(hamster, query.another_account.unwrap_or(false));
+        for (name, set) in [
+            (PROVIDER_HINT, open_hamster),
+            (ANOTHER_ACCOUNT_HINT, another),
+        ] {
+            let value = if set { random()? } else { String::new() };
+            let age = if set { 600 } else { 0 };
+            set_cookie(&state, &mut response, name, &value, age)?;
+        }
+        return Ok(response);
     }
     if state.config.federation.mode != federation::config::Mode::Off
         || !state.config.federation.providers.is_empty()
@@ -714,6 +750,27 @@ mod tests {
         assert!(!ok(&format!("/oauth/authorize?{}", "a".repeat(5000))));
         let thread = "0193c1a2-7b4e-7c3d-9f00-1234567890ab";
         assert!(!ok(&format!("/sandbox-previews/open/{thread}/5173")));
+    }
+
+    #[test]
+    fn another_account_never_opens_hamster_at_once() {
+        use super::sign_in_hints;
+        assert_eq!(sign_in_hints(true, false), (true, false));
+        assert_eq!(sign_in_hints(false, false), (false, false));
+        assert_eq!(sign_in_hints(false, true), (false, true));
+        assert_eq!(sign_in_hints(true, true), (false, true));
+    }
+
+    #[test]
+    fn only_hamster_can_be_opened_at_once_and_only_where_it_signs_in() {
+        use super::hamster_requested;
+        assert!(!hamster_requested(None, true).unwrap());
+        assert!(!hamster_requested(None, false).unwrap());
+        assert!(hamster_requested(Some("hamster"), true).unwrap());
+        assert!(hamster_requested(Some("hamster"), false).is_err());
+        for other in ["Hamster", "google", "upstream-idp-id", ""] {
+            assert!(hamster_requested(Some(other), true).is_err(), "{other}");
+        }
     }
 
     #[test]

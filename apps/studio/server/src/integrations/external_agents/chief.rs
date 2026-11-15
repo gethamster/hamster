@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 mod liveness;
-pub(crate) use liveness::LOST_AFTER;
+pub(crate) use liveness::{LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED};
 
 const POLL_AFTER_MS: u64 = 2000;
 /// How long a `create discovery` ask holds the call open for the turn to settle: below the 60 s
@@ -55,6 +55,58 @@ fn message(args: &Value) -> AppResult<String> {
         .filter(|m| !m.trim().is_empty())
         .map(str::to_owned)
         .ok_or_else(|| AppError::Invalid("message is required.".into()))
+}
+
+/// Whether a `create discovery` call starts a new ask: no follow-up, and its key has never
+/// been sent. A workspace refusal of such an ask proves that nothing reached Chief.
+pub(super) async fn unsent(state: &AppState, grant: &Grant, args: &Value) -> AppResult<bool> {
+    if args
+        .get("continueInvocationId")
+        .is_some_and(|v| !v.is_null())
+    {
+        return Ok(false);
+    }
+    let Some(Ok((_, send))) = args["idempotencyKey"]
+        .as_str()
+        .map(|key| operations(grant.project_id, key))
+    else {
+        return Ok(false);
+    };
+    Ok(!sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3)")
+        .bind(grant.org_id).bind(grant.actor_id).bind(&send).fetch_one(&state.pool).await?)
+}
+
+/// Keeps an `unsent` ask whose every delivery attempt found Chief's workspace starting:
+/// Studio's Chief message dispatcher sends it once the route is up, and the ask reads
+/// `working` until then. `None` when nothing was queued (`queue_ask`): the caller keeps
+/// its refusal.
+pub(super) async fn queue(
+    state: &AppState,
+    grant: &Grant,
+    args: &Value,
+) -> AppResult<Option<Value>> {
+    let key = args["idempotencyKey"]
+        .as_str()
+        .ok_or_else(|| AppError::Invalid("idempotencyKey is required.".into()))?;
+    let (create, send) = operations(grant.project_id, key)?;
+    let conversation: Uuid = sqlx::query_scalar("SELECT id FROM agent_conversations WHERE org_id=$1 AND creator_id=$2 AND creation_operation=$3 AND NOT isolated")
+        .bind(grant.org_id).bind(grant.actor_id).bind(&create)
+        .fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
+    if !super::super::conversations::admission::queue_ask(
+        state,
+        grant.org_id,
+        conversation,
+        grant.actor_id,
+        &send,
+        grant.id,
+    )
+    .await?
+    {
+        return Ok(None);
+    }
+    invocation(state, grant, conversation, Some(&send))
+        .await
+        .map(Some)
 }
 
 /// The caller's own invocation: a conversation it started through MCP.
@@ -510,7 +562,21 @@ pub(crate) async fn invocation(
     id: Uuid,
     operation: Option<&str>,
 ) -> AppResult<Value> {
-    let history = super::super::conversations::history_as(state, grant.actor_id, id).await?;
+    // While the workspace starts, or after its start failed, the ask is read from Studio's
+    // records: an ask Studio accepted is answered, never refused.
+    let (history, starting) =
+        match super::super::conversations::history_as(state, grant.actor_id, id).await {
+            Err(error)
+                if crate::team_work::workspace::is_starting(&error)
+                    || matches!(error, AppError::WorkspaceStartFailed(_)) =>
+            {
+                (
+                    super::super::conversations::stored_history(state, grant.actor_id, id).await?,
+                    true,
+                )
+            }
+            history => (history?, false),
+        };
     let all = history["events"].as_array().cloned().unwrap_or_default();
     let deliveries = liveness::deliveries(state, id).await?;
     let ask = deliveries.ask(operation);
@@ -534,8 +600,17 @@ pub(crate) async fn invocation(
     };
     // The ask's turn; empty until the agent records receiving it.
     let events = range.map_or(&[][..], |(start, end)| &all[start..end]);
-    let mut requests =
-        crate::intelligence::presentation::channel_requests(state, grant.actor_id, id).await?;
+    let mut requests = if starting {
+        // Before its first session an ask has no questions.
+        match crate::intelligence::presentation::stored_channel_requests(state, grant.actor_id, id)
+            .await
+        {
+            Err(AppError::Unavailable(_)) => Vec::new(),
+            requests => requests?,
+        }
+    } else {
+        crate::intelligence::presentation::channel_requests(state, grant.actor_id, id).await?
+    };
     crate::intelligence::outreach::question_delivery(state, grant.actor_id, id, &mut requests)
         .await?;
     let row =
@@ -582,6 +657,14 @@ pub(crate) async fn invocation(
                     stalled,
                 } => {
                     let mut report = progress(events);
+                    if facts.queued {
+                        report["summary"] = json!(match &facts.delivery {
+                            Some((_, at)) => liveness::workspace_starting_summary(
+                                chrono::Utc::now() - (*at).max(facts.asked_at)
+                            ),
+                            None => liveness::WORKSPACE_STARTING.to_owned(),
+                        });
+                    }
                     report["lastActivityAt"] =
                         json!(last_activity.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
                     if let Some(stalled) = stalled {
@@ -735,9 +818,25 @@ pub(super) async fn execute(
             {
                 tracing::warn!(project=%grant.project_id, %error, "Chief workspace request pending");
             }
-            // Delivery goes through the team workspace route, as any Chief message does.
-            super::super::conversations::send(state, grant.actor_id, conversation, &send, &text)
-                .await?;
+            // Delivery goes through the team workspace route, as any Chief message does. An ask
+            // queued while the workspace started (`queue`) is Studio's dispatcher's to send: a
+            // repeat with its key only reads it.
+            if let Err(error) =
+                super::super::conversations::send(state, grant.actor_id, conversation, &send, &text)
+                    .await
+            {
+                let queued = matches!(error, AppError::Unavailable(_))
+                    && super::super::conversations::admission::queued(
+                        state,
+                        grant.org_id,
+                        grant.actor_id,
+                        &send,
+                    )
+                    .await?;
+                if !queued {
+                    return Err(error);
+                }
+            }
             invocation(state, grant, conversation, Some(&send)).await
         }
         "chief.get" if args["requestId"].is_string() => {
@@ -1130,6 +1229,7 @@ mod tests {
             state: "complete".into(),
             at: chrono::Utc::now(),
             eve: format!("eve:browser:eve:op:{operation}"),
+            queued: false,
         };
         let mut deliveries = liveness::Deliveries {
             accepted: vec![delivery("first")],

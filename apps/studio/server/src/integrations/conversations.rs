@@ -774,6 +774,7 @@ async fn send_scoped(
         operations::Reservation::Complete(receipt) => return Ok(receipt),
         operations::Reservation::Held(lease) => lease,
     };
+    let mut unrouted = false;
     let result = async {
         let routed = match load(state, actor, id, "comment").await {
             Ok(routed) => routed,
@@ -782,7 +783,10 @@ async fn send_scoped(
                     "The workspace failed to start. Delivery is still uncertain; retry with the same operation ID.".into(),
                 ));
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                unrouted = true;
+                return Err(error);
+            }
         };
         let message = message_body(text, files);
         send_upstream(
@@ -802,7 +806,28 @@ async fn send_scoped(
         .await
     }
     .await;
-    operations::finish(state, conversation.org, actor, operation, &lease, &result).await?;
+    // A starting workspace refused this attempt before any send, so an ask no attempt ever
+    // sent stays `pending`, never uncertain (`admission::queue_ask`).
+    if unrouted
+        && lease.was_pending()
+        && result.as_ref().is_err_and(|error| {
+            matches!(error, AppError::Unavailable(_))
+                && crate::team_work::workspace::is_starting(error)
+        })
+    {
+        operations::finish_as(
+            state,
+            conversation.org,
+            actor,
+            operation,
+            &lease,
+            "pending",
+            None,
+        )
+        .await?;
+    } else {
+        operations::finish(state, conversation.org, actor, operation, &lease, &result).await?;
+    }
     if result.is_ok() && source_kind == "human" && provenance.is_none() {
         tokio::join!(
             crate::intelligence::memory::evidence::capture_message(
@@ -1359,6 +1384,12 @@ enum Freshness {
 /// harness no longer has ends its generation; the stored transcript is then authoritative.
 pub async fn history_as(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value> {
     history_with(state, actor, id, Freshness::Required, None).await
+}
+
+/// `history_as` from Studio's stored records alone, for a read while the conversation's
+/// workspace starts and has no route to copy from.
+pub(crate) async fn stored_history(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value> {
+    history_with(state, actor, id, Freshness::BestEffort, None).await
 }
 
 /// `history_as` for a conversation the caller has just `load`ed for `read` as `actor`, so a

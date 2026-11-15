@@ -9,8 +9,12 @@ type Ids = (Uuid, Uuid, Uuid, Uuid);
 /// Runs T1 to T7, each to its end, and reports every one that fails. The thread's
 /// starter has a coding subscription while they run, so attention reads the block.
 pub(super) async fn stays_blocked(state: &AppState, pool: &PgPool, ids: Ids) -> anyhow::Result<()> {
-    let subscribed = sqlx::query("INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) SELECT $1,now() WHERE NOT EXISTS(SELECT 1 FROM member_coding_subscriptions WHERE user_id=$1)")
-        .bind(ids.2).execute(pool).await?.rows_affected() == 1;
+    let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_connections WHERE owner_user_id=$1 AND legacy_kind='claude')")
+        .bind(ids.2).fetch_one(pool).await?;
+    let subscribed = !held;
+    if subscribed {
+        sqlx::query(crate::providers::TEST_LEGACY_CLAUDE).bind(ids.2).execute(pool).await?;
+    }
     let (s, p) = (state, pool);
     let outcomes = [
         (
@@ -43,7 +47,7 @@ pub(super) async fn stays_blocked(state: &AppState, pool: &PgPool, ids: Ids) -> 
         ),
     ];
     if subscribed {
-        sqlx::query("DELETE FROM member_coding_subscriptions WHERE user_id=$1")
+        sqlx::query("DELETE FROM provider_connections WHERE owner_user_id=$1 AND legacy_kind='claude'")
             .bind(ids.2)
             .execute(pool)
             .await?;

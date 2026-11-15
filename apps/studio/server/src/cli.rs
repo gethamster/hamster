@@ -275,6 +275,10 @@ async fn serve() -> anyhow::Result<()> {
     });
     // MCP Events: deliver stored Discovery and delivery-thread changes to subscribers.
     let event_sweep = tokio::spawn(crate::system_mcp::events::run(state.clone()));
+    // Every legacy coding sign-in becomes a provider connection before readers rely on it.
+    if let Err(error) = crate::providers::import_all_legacy(&state.pool).await {
+        tracing::warn!(target: LOG_TARGET, %error, "Importing legacy coding subscriptions pending");
+    }
     // Installation tokens for project repositories, renewed before they expire.
     let github_rotation = tokio::spawn(crate::github::tokens::run(state.clone()));
     // Device codes members started for GitHub: any pod finishes them, so a release loses none.

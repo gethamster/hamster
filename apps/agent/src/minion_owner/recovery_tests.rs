@@ -1496,7 +1496,9 @@ async fn a_long_cause_never_cuts_the_park_prefix() {
         "é".repeat(300)
     );
     for _ in 0..backoff::MAX_LOSSES {
-        h.owner.lose(THREAD, &record, 3, &cause, Loss::Counted).await;
+        h.owner
+            .lose(THREAD, &record, 3, &cause, Loss::Counted)
+            .await;
     }
     let sent = h.sent("lost").await;
     let last = sent.last().unwrap()["reason"].as_str().unwrap();
@@ -2263,7 +2265,7 @@ async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowle
         h.owner.converge(&env).await.unwrap();
         assert!(
             h.placement.calls().is_empty(),
-            "checks retain their cadence"
+            "a generation no check has seen serving waits for its check"
         );
         h.owner.next_check.clear();
         *h.placement.provider_sync_fails.lock().unwrap() = true;
@@ -2316,6 +2318,54 @@ async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowle
             "verified generation stays idle"
         );
     }
+}
+
+#[tokio::test]
+async fn an_unapplied_provider_revision_is_refreshed_before_the_next_check() {
+    let mut h = Harness::thread(
+        Some(Phase::Ready),
+        vec![lifecycle("providers_refreshed", 200)],
+    )
+    .await;
+    // The last check found generation 3 serving; the next is a full interval away.
+    h.owner
+        .next_check
+        .insert(THREAD.into(), Instant::now() + CHECK_INTERVAL);
+    h.owner.served.insert(THREAD.into(), 3);
+    let mut env = desired("run", "active");
+    env["providerRevision"] = json!(4);
+    env["appliedProviderRevision"] = json!(3);
+    env["githubProviders"] = json!([SOURCE]);
+
+    h.owner.converge(&env).await.unwrap();
+    finish_provider_refresh(&mut h, &env).await.unwrap();
+    let receipts = h.sent("providers_refreshed").await;
+    assert_eq!(receipts.len(), 1, "repository access is attached at once");
+    assert_eq!(receipts[0]["providerRevision"], 4);
+    assert_eq!(h.placement.calls().len(), 1);
+
+    // Desired state read before the receipt landed still says unapplied.
+    h.owner.converge(&env).await.unwrap();
+    assert_eq!(
+        h.placement.calls().len(),
+        1,
+        "a refresh this owner finished is not repeated"
+    );
+
+    // A later revision, such as a second checkout, is refreshed at once too.
+    env["providerRevision"] = json!(5);
+    env["appliedProviderRevision"] = json!(4);
+    h.owner.converge(&env).await.unwrap();
+    finish_provider_refresh(&mut h, &env).await.unwrap();
+    assert_eq!(h.placement.calls().len(), 2);
+    assert_eq!(h.sent("providers_refreshed").await.len(), 2);
+
+    // A newer generation has not served yet: it waits for its own check.
+    env["generation"] = json!(4);
+    env["providerRevision"] = json!(6);
+    env["appliedProviderRevision"] = json!(5);
+    h.owner.converge(&env).await.unwrap();
+    assert_eq!(h.placement.calls().len(), 2);
 }
 
 #[tokio::test]

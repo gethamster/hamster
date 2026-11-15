@@ -30,12 +30,14 @@ export function recoveryNotice(recovery) {
 
 /**
  * Whether the agent may still be redoing lost work: only while the work is active. Ended work
- * (failed, completed or stopped, the server's `ENDED` in `team_work.rs`) redoes nothing, so a
- * recovery shown on it makes no promise: the shared-work panel shows only a quiet (reconciled)
- * notice, and the divider states only what was lost. A retry of failed work makes it active again.
+ * (failed, completed or stopped, the server's `ENDED` in `team_work.rs`) redoes nothing, and
+ * neither does blocked work: a recovery keeps it blocked unless a spent retry budget blocked it,
+ * and that it moves to `queued` (`replacement_continuation` in `team_work/minion.rs`). So a
+ * recovery shown on such work makes no promise: the shared-work panel shows only a quiet
+ * (reconciled) notice, and the divider states only what was lost. A retry makes it active again.
  */
 export function redoesLostWork(work) {
-  return !['failed', 'completed', 'stopped'].includes(work?.state);
+  return !['blocked', 'failed', 'completed', 'stopped'].includes(work?.state);
 }
 
 /** The divider's words: what was lost, and, while the work is active, that it is being redone. */

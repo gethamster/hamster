@@ -51,7 +51,7 @@ impl Fixture {
             .await?;
         // The owner's coding subscription is connected, so attention is the work's own.
         sqlx::query(
-            "INSERT INTO member_coding_subscriptions(user_id,claude_saved_at) VALUES($1,now())",
+            crate::providers::TEST_LEGACY_CLAUDE,
         )
         .bind(owner)
         .execute(&mut *tx)
@@ -1230,19 +1230,19 @@ async fn postgres_old_failure_text_reads_the_fixed_line_on_every_surface() -> an
 /// role was not read in this process for 60 seconds.
 #[derive(Clone, Copy, Debug)]
 enum Actor {
-    /// (a) The owner's own message from Studio's thread composer.
+    /// The owner's own message from Studio's thread composer.
     OwnerComposer,
-    /// (b) The owner's own client (their bot) sending `team.message`.
+    /// The owner's own client (their bot) sending `team.message`.
     OwnerClient,
-    /// (c) Another member's message from Studio's thread composer.
+    /// Another member's message from Studio's thread composer.
     MemberComposer,
-    /// (c) Another member's client sending `team.message`.
+    /// Another member's client sending `team.message`.
     MemberClient,
-    /// (d) Another member's client retrying failed work.
+    /// Another member's client retrying failed work.
     MemberRetry,
-    /// (d) The owner's own client retrying failed work.
+    /// The owner's own client retrying failed work.
     OwnerRetry,
-    /// (e) Another member's client answering the thread's question, which queues work.
+    /// Another member's client answering the thread's question, which queues work.
     MemberAnswer,
 }
 
@@ -1397,30 +1397,23 @@ async fn postgres_an_owner_role_recheck_never_waits_on_its_own_request() -> anyh
         schema.drop().await?;
         outcomes.push(outcome?);
     }
-    for outcome in &outcomes {
-        eprintln!(
-            "ROLE-SYNC {:?}: {} answer={}",
-            outcome.actor,
-            if outcome.hung {
-                "HANGS"
-            } else {
-                "does not hang"
-            },
-            outcome.answer
-        );
-        for session in &outcome.sessions {
-            eprintln!("ROLE-SYNC {:?}   {session}", outcome.actor);
-        }
-    }
-    let hung: Vec<_> = outcomes
+    // An owner who is still a member is taken in every shape, within the bound.
+    let failures: Vec<_> = outcomes
         .iter()
-        .filter(|outcome| outcome.hung)
-        .map(|outcome| format!("{:?}", outcome.actor))
+        .filter(|outcome| !matches!(outcome.result, Some(Ok(_))))
+        .map(|outcome| {
+            format!(
+                "{:?}: {}; sessions: {}",
+                outcome.actor,
+                outcome.answer,
+                outcome.sessions.join(" | ")
+            )
+        })
         .collect();
     anyhow::ensure!(
-        hung.is_empty(),
-        "requests that waited on their own organization row: {}",
-        hung.join(", ")
+        failures.is_empty(),
+        "requests not taken while the owner's role was rechecked:\n{}",
+        failures.join("\n")
     );
     Ok(())
 }
@@ -1437,10 +1430,6 @@ async fn postgres_a_removed_owner_is_refused_in_every_shape() -> anyhow::Result<
         let outcome = role_sync_case(schema.pool(), actor, OwnerRole::Absent).await;
         schema.drop().await?;
         let outcome = outcome?;
-        eprintln!(
-            "ROLE-REMOVED {actor:?}: hung={} answer={} kept={:?}",
-            outcome.hung, outcome.answer, outcome.kept
-        );
         let member = matches!(
             actor,
             Actor::MemberComposer | Actor::MemberClient | Actor::MemberRetry | Actor::MemberAnswer
@@ -1453,7 +1442,10 @@ async fn postgres_a_removed_owner_is_refused_in_every_shape() -> anyhow::Result<
         // Nothing queued, retried or answered; the owner's tenant grants are gone and the
         // revocation's audit row stands although the request was refused.
         if outcome.hung || !refused || outcome.kept != (0, 0, false, 0, true) {
-            failures.push(format!("{actor:?}"));
+            failures.push(format!(
+                "{actor:?}: hung={} answer={} kept={:?}",
+                outcome.hung, outcome.answer, outcome.kept
+            ));
         }
     }
     anyhow::ensure!(
@@ -1608,4 +1600,118 @@ async fn postgres_an_approval_for_an_ended_session_continues_the_work() -> anyho
     .await;
     server.abort();
     result
+}
+
+/// A session that ended while parked on its token limit, and the same thread's sandbox lost
+/// and recovered, in either order: the agent is told to continue once, not twice.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_an_ended_session_and_a_recovery_continue_the_work_once() -> anyhow::Result<()> {
+    use crate::integrations::conversations::{
+        fake_harness::{Environment, Harness},
+        transcripts,
+    };
+    let identity = crate::identity_fixture::Fixture::start().await?;
+    let _environment = Environment::capture();
+    let harness = Harness::default();
+    let (runtime, server) = harness.serve().await?;
+    let mut outcomes = Vec::new();
+    for recovery_first in [false, true] {
+        let (harness, runtime, identity) = (&harness, runtime.clone(), &identity);
+        let prefix = if recovery_first {
+            "ended_after_recovery"
+        } else {
+            "recovery_after_ended"
+        };
+        let observed = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let out = observed.clone();
+        probe(prefix, |pool| async move {
+            let f = Fixture::new(&pool).await?;
+            // SAFETY: database tests run one per process; `_environment` restores these on drop.
+            unsafe {
+                std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({f.org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"rev"}}).to_string());
+                std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
+                std::env::set_var("STUDIO_HARNESS_URL", &runtime);
+                std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+            }
+            let sandbox = format!("held-{}", f.thread);
+            // The thread's first sandbox generation, serving.
+            let place = || async {
+                sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,$2,'test')")
+                    .bind(f.thread).bind(&sandbox).execute(&pool).await?;
+                sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,$3,'test',$4)")
+                    .bind(Uuid::new_v4()).bind(f.thread).bind(&sandbox).bind(format!("{runtime}/sandboxes/test/")).execute(&pool).await?;
+                anyhow::Ok(())
+            };
+            let conversation: Uuid =
+                sqlx::query_scalar("SELECT conversation_id FROM team_work WHERE thread_id=$1")
+                    .bind(f.thread)
+                    .fetch_one(&pool)
+                    .await?;
+            let parked = format!("parked-{prefix}");
+            sqlx::query("UPDATE agent_conversations SET runtime_url=$2,execution_tenant='tenant',execution_project='profile',application_revision='rev',harness_session_id=$3 WHERE id=$1")
+                .bind(conversation).bind(&runtime).bind(&parked).execute(&pool).await?;
+            transcripts::bind(&pool, conversation, &parked, None).await?;
+            let id = format!("{parked}:limit:input:100");
+            let limit = json!({"requestId":id,"kind":"session-limit","prompt":"Continue?","action":{"kind":"tool-call","toolName":"session_limit_continuation","callId":id,"input":{"kind":"input","limit":99,"usedTokens":100}},"display":"confirmation","allowFreeform":false,"options":[{"description":"Grant a fresh token budget","id":"continue","label":"Approve","style":"primary"},{"description":"Stop now","id":"stop","label":"Stop","style":"danger"}]});
+            harness.sessions.lock().unwrap().insert(parked.clone(), vec![
+                json!({"type":"message.received","meta":{"id":format!("{parked}-message")},"data":{"message":"Use the shared Button.","turnId":0}}),
+                json!({"type":"turn.started","meta":{"id":format!("{parked}-turn")},"data":{"sequence":1,"turnId":"parked-turn"}}),
+                json!({"type":"input.requested","meta":{"id":format!("{parked}-limit")},"data":{"requests":[limit]}}),
+            ]);
+            // The agent restarted as another build: its session ended and the sandbox was
+            // reported lost and restarted in place.
+            harness.end_sessions();
+            let recover = || async {
+                // A new generation registers its agent with the identity service.
+                identity.enable_management();
+                minion::lifecycle_action(&f.state, &json!({"action":"lost","threadId":f.thread,"generation":1,"reason":"sandbox stopped outside System"})).await
+                    .map_err(|e| anyhow::anyhow!("{prefix}: lost: {e}"))?;
+                minion::lifecycle_action(&f.state, &json!({"action":"activate","threadId":f.thread,"generation":2,"sandboxId":sandbox,"sandboxName":"test","routeUrl":format!("{runtime}/sandboxes/test/")})).await
+                    .map_err(|e| anyhow::anyhow!("{prefix}: activate: {e}"))?;
+                sqlx::query("UPDATE team_delivery_environments SET phase='active' WHERE thread_id=$1")
+                    .bind(f.thread).execute(&pool).await?;
+                anyhow::Ok(())
+            };
+            if recovery_first {
+                place().await?;
+                recover().await?;
+                // The queued work's parked request is not answered again.
+                assert!(!reconcile_one(&f.state).await?, "{prefix}");
+            } else {
+                // The approval meets the ended session on the conversation's own route.
+                assert!(reconcile_one(&f.state).await?, "{prefix}");
+                place().await?;
+                recover().await?;
+            }
+            assert_eq!(f.work().await?.0, "queued", "{prefix}");
+            let unsent: Vec<(Option<String>, Option<i64>, String)> = sqlx::query_as("SELECT operation_id,recovery_generation,state FROM team_deliveries WHERE thread_id=$1 AND state NOT IN ('delivered','withdrawn') ORDER BY sequence")
+                .bind(f.thread).fetch_all(&pool).await?;
+            let before = harness.messages.lock().unwrap().len();
+            for _ in 0..10 {
+                if !dispatch_one(&f.state).await? {
+                    break;
+                }
+            }
+            let sent: Vec<String> = harness.messages.lock().unwrap()[before..]
+                .iter()
+                .map(|m| m["message"].as_str().unwrap_or_default().chars().take(60).collect())
+                .collect();
+            *out.lock().unwrap() = Some((unsent, sent));
+            Ok(())
+        })
+        .await?;
+        outcomes.push((prefix, observed.lock().unwrap().take().unwrap()));
+    }
+    server.abort();
+    // Exactly one continuation is left, the recovery's, and the agent is told once.
+    for (prefix, (unsent, sent)) in &outcomes {
+        assert_eq!(
+            unsent.as_slice(),
+            [(None, Some(2), "queued".to_owned())],
+            "{prefix}"
+        );
+        assert_eq!(sent.len(), 1, "{prefix}: one continue turn: {sent:?}");
+    }
+    Ok(())
 }

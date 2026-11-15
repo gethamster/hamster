@@ -548,13 +548,25 @@ fn jittered(pause: Duration, unit: f64) -> Duration {
 /// as the owner reports a generation ready. `Duration::ZERO` probes once.
 pub async fn healthy(http: &reqwest::Client, port: u16, within: Duration) -> Result<()> {
     let mut pauses = probe_pauses(within);
+    let started = std::time::Instant::now();
+    let mut probes = 0u32;
     loop {
         let probe = http
             .get(format!("http://127.0.0.1:{port}/eve/v1/health"))
             .timeout(Duration::from_secs(2))
             .send()
             .await;
+        probes += 1;
         if probe.is_ok_and(|response| response.status().is_success()) {
+            tracing::info!(
+                target: "step_timing",
+                flow = "boot",
+                step = "agent_health",
+                port,
+                probes,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "step timing"
+            );
             return Ok(());
         }
         let Some(pause) = pauses.next() else { break };

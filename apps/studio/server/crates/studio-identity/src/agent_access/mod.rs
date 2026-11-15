@@ -400,24 +400,26 @@ async fn covered(state: &AppState, id: Uuid, project: Uuid) -> AppResult<Grant> 
     })
 }
 
-/// The member behind a connection, whose tenant role was re-read and applied in this
-/// request before it opened a transaction. Only `recheck_member` makes one.
+/// The member behind a connection, whose tenant role was confirmed before this request
+/// opened a transaction: re-read, or taken from a read under `AGENT_RECHECK` old
+/// (`recheck_agent`). Only `recheck_member` makes one.
 pub struct RoleRechecked {
     grant: Uuid,
     actor: Uuid,
-    at: std::time::Instant,
+    /// When the role was confirmed; `None` when role sync is off and there is none.
+    at: Option<std::time::Instant>,
 }
 
-/// Re-reads the tenant role of the member behind connection `id` and commits any change,
+/// Confirms the tenant role of the member behind connection `id` and commits any change,
 /// so a decision read afterwards sees it. Call it before the request opens a transaction:
 /// the role sync may lock the bootstrap organization row on another connection.
 pub async fn recheck_member(state: &AppState, id: Uuid) -> AppResult<RoleRechecked> {
     let actor = connection(state, id).await?.actor_id;
-    crate::auth::tenant_roles::recheck_agent(state, actor).await?;
+    let confirmed = crate::auth::tenant_roles::recheck_agent(state, actor).await?;
     Ok(RoleRechecked {
         grant: id,
         actor,
-        at: std::time::Instant::now(),
+        at: confirmed.then(std::time::Instant::now),
     })
 }
 
@@ -429,7 +431,10 @@ pub async fn rechecked_grant(
     rechecked: &RoleRechecked,
     project: Uuid,
 ) -> AppResult<Grant> {
-    if rechecked.at.elapsed() >= crate::auth::tenant_roles::AGENT_RECHECK {
+    if rechecked
+        .at
+        .is_some_and(|at| at.elapsed() >= crate::auth::tenant_roles::AGENT_RECHECK)
+    {
         return Err(AppError::Unavailable(
             "Tenant role check is unavailable.".into(),
         ));
@@ -686,18 +691,26 @@ mod tests {
     /// the refusal is the existing unavailable one, before any read.
     #[tokio::test]
     async fn a_role_recheck_a_minute_old_is_refused() -> anyhow::Result<()> {
-        let pool = sqlx::PgPool::connect_lazy("postgres://unused@127.0.0.1:1/unused")?;
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(200))
+            .connect_lazy("postgres://unused@127.0.0.1:1/unused")?;
         let state = crate::auth::identity_tests::state(pool).await?;
-        let stale = super::RoleRechecked {
+        let stale = |at| super::RoleRechecked {
             grant: uuid::Uuid::new_v4(),
             actor: uuid::Uuid::new_v4(),
-            at: std::time::Instant::now()
-                .checked_sub(std::time::Duration::from_secs(61))
-                .expect("a clock past one minute"),
+            at,
         };
+        let minute_ago = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(61))
+            .expect("a clock past one minute");
         assert!(matches!(
-            super::rechecked_grant(&state, &stale, uuid::Uuid::new_v4()).await,
+            super::rechecked_grant(&state, &stale(Some(minute_ago)), uuid::Uuid::new_v4()).await,
             Err(AppError::Unavailable(message)) if message == "Tenant role check is unavailable."
+        ));
+        // With role sync off there is no role to age: the request goes on to the connection.
+        assert!(matches!(
+            super::rechecked_grant(&state, &stale(None), uuid::Uuid::new_v4()).await,
+            Err(AppError::Database(_))
         ));
         Ok(())
     }

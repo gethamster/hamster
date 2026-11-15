@@ -59,7 +59,7 @@ async fn postgres_failed_chief_workspace_route_is_an_honest_mcp_refusal() -> any
         let starting = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
         assert!(starting.to_string().contains("is starting"), "{starting}");
         assert_eq!(starting.into_response().status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
-        // The ask was not kept: the bot calls again with the same key until Chief takes it.
+        // An ask Studio did not keep (a follow-up): the bot calls again with the same key.
         let starting = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
         let response = outcome(&ask, Err(starting));
         let error = &response["structuredContent"]["error"];
@@ -2750,6 +2750,26 @@ fn a_thread_whose_change_was_not_read_says_so() {
         thread_next_step(&status("completed")),
         format!("Delivered. {unread} Supabuild: {studio}")
     );
+}
+
+/// A completed thread whose pull request merged reads `Merged` in its attention; the words a
+/// host reads name the merge from the change itself, whichever stage the attention gives.
+#[test]
+fn a_completed_thread_whose_change_merged_says_merged_as_its_commit() {
+    let studio = "https://studio.example/#thread=t";
+    let review = "https://studio.example/#releases?project=p&change=github%3A9%3A113";
+    let pull = "https://github.com/acme/shop/pull/113";
+    let status = |stage: &str| {
+        json!({
+            "state": "completed", "studioUrl": studio, "pullRequest": pull,
+            "attention": {"stage":stage,"state":"Done","waitingFor":null},
+            "sourceChange": {"id":"github:9:113","provider":"github","state":"merged",
+                "mergeSha":"c82d0d3b33ae144aceda","studioUrl":review},
+        })
+    };
+    let line = format!("Merged as c82d0d3b33ae: {review} Pull request: {pull}.");
+    assert_eq!(thread_next_step(&status("Execution complete")), line);
+    assert_eq!(thread_next_step(&status("Merged")), line);
 }
 
 #[test]

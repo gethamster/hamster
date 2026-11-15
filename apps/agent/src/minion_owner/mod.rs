@@ -31,6 +31,7 @@ mod relay;
 mod route;
 mod sandbox_access;
 mod state;
+mod step_timing;
 #[cfg(test)]
 mod transfer_tests;
 mod tunnel;
@@ -77,7 +78,8 @@ pub fn main(arguments: &[String]) -> i32 {
 /// hop, how long) never reached the service log.
 fn log_warnings() {
     use tracing_subscriber::EnvFilter;
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new(format!("warn,{}=info", step_timing::TARGET)));
     let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(false)
@@ -110,6 +112,10 @@ struct Owner {
     /// Checks in a row that found each environment's generation not serving; they
     /// lengthen the wait before the next one (`recheck_pause`).
     idle_checks: HashMap<String, (i64, u32)>,
+    /// The generation each environment's last check found serving. A provider
+    /// revision Studio reports unapplied for that generation is refreshed at once,
+    /// not at the next check (`Owner::converge`).
+    served: HashMap<String, i64>,
     /// Paces provider refreshes that keep failing, per environment.
     provider_refreshes: providers::RefreshPacing,
     /// Provider installation waits must not hold up another project's startup.
@@ -542,6 +548,7 @@ impl Owner {
             routes,
             next_check: HashMap::new(),
             idle_checks: HashMap::new(),
+            served: HashMap::new(),
             provider_refreshes: providers::RefreshPacing::default(),
             provider_updates: HashMap::new(),
             starting_since: HashMap::new(),
@@ -1219,10 +1226,11 @@ impl Owner {
         if self.settle_promotion(env, &key).await? {
             return Ok(());
         }
-        if !workspace && self.replaced_stops.contains_key(&key) {
-            if let Err(error) = self.stop_replaced_workspace_compute(&key).await {
-                self.store.record(json!({"event":"docker_source_stop_pending","subject":key,"error":error.to_string()}));
-            }
+        if !workspace
+            && self.replaced_stops.contains_key(&key)
+            && let Err(error) = self.stop_replaced_workspace_compute(&key).await
+        {
+            self.store.record(json!({"event":"docker_source_stop_pending","subject":key,"error":error.to_string()}));
         }
         if workspace
             && let Some(record) = self.store.records.get(&key)
@@ -1296,14 +1304,25 @@ impl Owner {
                     });
                 // The desired provider state a failing refresh is paced on.
                 let desired = format!("{}:{revision:?}", env["providerRevision"]);
-                if self
+                let checked = self
                     .check(
                         &key,
                         generation,
                         env["quietSeconds"].as_i64(),
                         env["applicationRevision"].as_str(),
                     )
-                    .await
+                    .await;
+                // A revision Studio reports unapplied, such as a first checkout's
+                // repository access, which the agent waits on. When this generation
+                // served at its last check, it needs no new check: refresh it now. It
+                // costs no access lookup until it changes, as a refresh that this
+                // owner finished is not repeated and a failing one is paced.
+                let unapplied = providers::bindings_changed(env)
+                    && self.served.get(&key) == Some(&generation)
+                    && revision.as_ref().is_some_and(|revision| {
+                        self.checked_provider_bindings.get(&key) != Some(revision)
+                    });
+                if (checked || unapplied)
                     && providers_changed
                     && self.provider_refreshes.due(&key, &desired, Instant::now())
                 {
@@ -1318,10 +1337,12 @@ impl Owner {
             (Want::Stop, false, _) => {
                 self.release_stopped_providers(env, &key).await?;
                 self.next_check.remove(&key);
+                self.served.remove(&key);
                 Ok(())
             }
             (Want::Stop, true, _) | (Want::Retire, true, _) => {
                 self.next_check.remove(&key);
+                self.served.remove(&key);
                 Ok(())
             }
         }
@@ -1873,12 +1894,15 @@ impl Owner {
             )
             .await?;
         }
+        let mut steps = step_timing::Steps::new("stop", thread);
         self.discard_thread_promotion(thread, &record).await?;
         self.unforward(thread).await;
+        steps.mark("discard_promotion_and_unforward");
         let stopped = self
             .placement
             .stop(&self.authority(thread)?, &record.name, &sandbox)
             .await?;
+        steps.mark("placement_stop");
         anyhow::ensure!(
             stopped.id == sandbox && stopped.phase == placement::Phase::Stopped,
             "thread sandbox stop is not confirmed"
@@ -1889,6 +1913,7 @@ impl Owner {
                 "sandboxId": sandbox}),
             )
             .await?;
+        steps.mark("api_stopped_with_draft_checkpoint");
         self.store.record(
             json!({"event": "stopped", "threadId": thread, "sandboxId": sandbox,
             "generation": generation, "phase": format!("{:?}", stopped.phase),
@@ -1934,6 +1959,7 @@ impl Owner {
             record.name.as_str(),
             record.sandbox_id.as_deref().unwrap_or(binding.sandbox_id()),
         );
+        let mut steps = step_timing::Steps::new("boot", key);
         let files = boot::prepare(&self.config, binding, activation)?;
         {
             use std::io::Write;
@@ -1947,6 +1973,7 @@ impl Owner {
             )?;
             environment.sync_all()?;
         }
+        steps.mark("prepare_files");
         // Every start runs the installed release's agent: place it (or confirm the one
         // already there) before any boot file, so the delivered entry consumes this boot.
         let delivered = delivery::deliver(
@@ -1964,6 +1991,7 @@ impl Owner {
                 .map(|agent| agent.digest.clone())
         })
         .flatten();
+        steps.mark("deliver_agent");
         if let Some(digest) = &delivered {
             self.store
                 .record(json!({"event": "agent_delivered", "subject": key,
@@ -1983,6 +2011,7 @@ impl Owner {
             self.placement
                 .upload(&authority, name, id, &files.path(file), &remote)
                 .await?;
+            steps.mark(&format!("upload_{file}"));
         }
         // A replacement sandbox continues the thread's code from its last checkpoint.
         if let Some(thread) = binding.thread_id()
@@ -1991,16 +2020,19 @@ impl Owner {
             self.place_code_checkpoint(thread, &authority, name, id, &files, activation)
                 .await?;
         }
+        steps.mark("code_checkpoint");
         if let Some(thread) = binding.thread_id() {
             self.place_previews(thread, &authority, name, id, &files, activation)
                 .await?;
         }
+        steps.mark("previews");
         // A thread minion starts with the published knowledge tree at its delegation's bound
         // revision (ADR 0008).
         if let Some(thread) = binding.thread_id() {
             let bundle = self
                 .api(json!({"action": "thread_knowledge", "threadId": thread}))
                 .await?;
+            steps.mark("knowledge_fetch");
             if boot::write_knowledge(&files, &bundle)? {
                 self.placement
                     .upload_tree(
@@ -2013,10 +2045,12 @@ impl Owner {
                     .await?;
             }
         }
+        steps.mark("knowledge_upload");
         if let Some(thread) = binding.thread_id() {
             self.place_preparations(thread, &authority, name, id, &files)
                 .await;
         }
+        steps.mark("preparations");
         self.placement
             .upload(
                 &authority,
@@ -2026,6 +2060,7 @@ impl Owner {
                 &format!("{BOOT}/{ready}"),
             )
             .await?;
+        steps.mark("upload_ready");
         Ok(())
     }
 
@@ -2641,8 +2676,10 @@ impl Owner {
             .await;
         let wait = if serving {
             self.idle_checks.remove(key);
+            self.served.insert(key.to_owned(), generation);
             CHECK_INTERVAL
         } else {
+            self.served.remove(key);
             let idle = self.idle_checks.entry(key.to_owned()).or_default();
             *idle = match *idle {
                 (counted, checks) if counted == generation => (generation, checks + 1),
@@ -2911,6 +2948,9 @@ impl Owner {
             self.counted_losses
                 .insert(key.to_owned(), (sandbox.clone(), losses + 1));
         }
+        // A lost sandbox no longer serves, so a pending provider revision waits for
+        // the next check instead of refreshing it at once.
+        self.served.remove(key);
         self.unforward(key).await;
         self.exec_failing_since.remove(key);
         // Each counted loss delays the next boot, and too many with no healthy

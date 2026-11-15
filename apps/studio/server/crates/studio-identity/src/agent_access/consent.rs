@@ -45,19 +45,18 @@ pub(super) async fn page(
         Err(AppError::Unauthorized) if metadata => return Err(AppError::Unauthorized),
         Err(AppError::Unauthorized) => {
             let here = uri.path_and_query().map(|p| p.as_str()).unwrap_or_default();
-            // The dedicated identity service returns here after sign-in. Other sign-in modes
-            // land on Studio's home page, so they sign in beside this page instead.
-            let body = match crate::auth::consent_return(here) {
-                Some(path) if crate::auth::identity::IdentityConfig::from_env()?.is_some() => {
-                    let next: String =
-                        url::form_urlencoded::byte_serialize(path.as_bytes()).collect();
-                    format!(
-                        r#"<h1>Connect {}</h1><p>Sign in to continue.</p><p><a class="button" href="/auth/login?next={}">Sign in</a></p>"#,
-                        escape(&client.name),
-                        escape(&next)
-                    )
+            let identity = crate::auth::identity::IdentityConfig::from_env()?.is_some();
+            let hamster = crate::auth::hamster_provider().is_some();
+            let body = match signed_out(here, identity, hamster) {
+                SignedOut::OpenHamster(location) => {
+                    return Ok(Redirect::to(&location).into_response());
                 }
-                _ => format!(
+                SignedOut::SignInHere(location) => format!(
+                    r#"<h1>Connect {}</h1><p>Sign in to continue.</p><p><a class="button" href="{}">Sign in</a></p>"#,
+                    escape(&client.name),
+                    escape(&location)
+                ),
+                SignedOut::SignInBeside => format!(
                     r#"<h1>Connect {}</h1><p>Sign in, then continue here.</p><p><a class="button" href="/auth/login" target="_blank" rel="noopener noreferrer">Sign in</a></p><button id="continue">Continue</button><script nonce="{nonce}">document.getElementById('continue').onclick=()=>location.reload();</script>"#,
                     escape(&client.name)
                 ),
@@ -114,6 +113,35 @@ pub(super) async fn page(
     Ok(response)
 }
 
+/// Where a signed-out browser goes from an agent's consent page.
+#[derive(Debug, PartialEq, Eq)]
+enum SignedOut {
+    /// Open the instance's Hamster sign-in at once. The Hamster account site decides whether
+    /// its signed-in account may continue; Studio still shows who signed in before Connect.
+    OpenHamster(String),
+    /// Sign in through the dedicated identity service, which returns to this consent.
+    SignInHere(String),
+    /// Other sign-in modes land on Studio's home page, so the person signs in beside this page.
+    SignInBeside,
+}
+
+/// Choose how a signed-out browser signs in for the consent at `here`. Only a path that
+/// [`crate::auth::consent_return`] accepts is sent on as `next`; `/auth/login` checks it again.
+fn signed_out(here: &str, identity: bool, hamster: bool) -> SignedOut {
+    let Some(path) = crate::auth::consent_return(here).filter(|_| identity) else {
+        return SignedOut::SignInBeside;
+    };
+    let next: String = url::form_urlencoded::byte_serialize(path.as_bytes()).collect();
+    if hamster {
+        SignedOut::OpenHamster(format!(
+            "/auth/login?provider={}&next={next}",
+            crate::auth::HAMSTER_PROVIDER
+        ))
+    } else {
+        SignedOut::SignInHere(format!("/auth/login?next={next}"))
+    }
+}
+
 /// Organizations where the member may create a project (`manage_org`), by name.
 async fn admin_organizations(state: &AppState, user: Uuid) -> AppResult<Vec<serde_json::Value>> {
     let orgs: Vec<(Uuid, String)> = sqlx::query_as(
@@ -131,4 +159,48 @@ async fn admin_organizations(state: &AppState, user: Uuid) -> AppResult<Vec<serd
         }
     }
     Ok(admin)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SignedOut, signed_out};
+
+    const CONSENT: &str = "/oauth/authorize?client_id=dcr_x&state=a%20b";
+    const NEXT: &str = "%2Foauth%2Fauthorize%3Fclient_id%3Ddcr_x%26state%3Da%2520b";
+
+    #[test]
+    fn a_hamster_instance_opens_hamster_sign_in_for_this_consent() {
+        assert_eq!(
+            signed_out(CONSENT, true, true),
+            SignedOut::OpenHamster(format!("/auth/login?provider=hamster&next={NEXT}"))
+        );
+    }
+
+    #[test]
+    fn other_identity_instances_keep_the_sign_in_page() {
+        assert_eq!(
+            signed_out(CONSENT, true, false),
+            SignedOut::SignInHere(format!("/auth/login?next={NEXT}"))
+        );
+        assert_eq!(signed_out(CONSENT, false, true), SignedOut::SignInBeside);
+        assert_eq!(signed_out(CONSENT, false, false), SignedOut::SignInBeside);
+    }
+
+    #[test]
+    fn a_return_path_that_is_not_this_consent_is_never_sent_on() {
+        for here in [
+            "/",
+            "/oauth/authorize",
+            "//evil.example/oauth/authorize?x",
+            "/oauth/authorize?x\\evil",
+            "/oauth/authorize?a b",
+            &format!("/oauth/authorize?{}", "a".repeat(5000)),
+        ] {
+            assert_eq!(
+                signed_out(here, true, true),
+                SignedOut::SignInBeside,
+                "{here}"
+            );
+        }
+    }
 }

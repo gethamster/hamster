@@ -3,20 +3,22 @@ import { recoveryNotice, redoesLostWork } from './recovery-notice.mjs';
 /**
  * Text for the shared-work panel. For failed work the server's own message
  * already holds the last progress and the recovery hint, so it replaces the
- * progress in the headline instead of repeating it. Failed or stopped work that
- * reads Merged has its change merged (`team_work/attention.rs` `derive`; a merge
+ * progress in the headline instead of repeating it. Ended work that reads
+ * Merged has its change merged (`team_work/attention.rs` `derive`; a merge
  * ends work that still runs as a stop does): the headline is that stage alone.
- * Below it a failed session's last progress is named as such; a stop's progress
- * already says why the work ended and names its last progress, so it stays as is.
+ * Below it a failed or completed session's last progress, written before the
+ * merge, is named as such; a stop's progress already says why the work ended
+ * and names its last progress, so it stays as it is.
  */
 export function workSummaryText(work) {
   const waiting = work?.attention?.waitingFor;
   const failed = work?.state === 'failed';
+  const lastProgress = failed || work?.state === 'completed';
   const retry = failed && waiting?.kind === 'failed' && waiting.message;
-  const merged = (failed || work?.state === 'stopped') && work.attention?.stage === 'Merged';
+  const merged = ['failed', 'stopped', 'completed'].includes(work?.state) && work.attention?.stage === 'Merged';
   return {
     headline: [work?.attention?.stage, retry || merged ? null : work?.progress].filter(Boolean).join(' · '),
-    detail: retry ? waiting.message : merged && work.progress ? (failed ? `Last progress: ${work.progress}` : work.progress) : null,
+    detail: retry ? waiting.message : merged && work.progress ? (lastProgress ? `Last progress: ${work.progress}` : work.progress) : null,
   };
 }
 
@@ -52,11 +54,24 @@ export function workspaceLine(work) {
 
 /**
  * The latest recovery's notice for the panel. A live one says the agent is redoing work, which
- * happens only while the work is active (`redoesLostWork`), so ended work keeps only a quiet one.
+ * happens only while the work is active (`redoesLostWork`), so ended or blocked work keeps only
+ * a quiet one: its own line says what a person can do.
  */
 export function workRecoveryNotice(work) {
   const notice = recoveryNotice(work?.recovery);
   return notice && (notice.quiet || redoesLostWork(work)) ? notice : null;
+}
+
+/**
+ * Deliveries that ran out of attempts, for the panel's "paused" lines. A failed thread's
+ * continuation held for a retry after a recovery (`replacement_continuation`) was never tried,
+ * so it is not paused: the failure's own line offers the retry.
+ * @template {{ state: string, attempts: number }} D
+ * @param {{ deliveries?: D[] } | null | undefined} work
+ * @returns {D[]}
+ */
+export function pausedDeliveries(work) {
+  return work?.deliveries?.filter(delivery => delivery.state === 'exhausted' && delivery.attempts > 0) ?? [];
 }
 
 /**

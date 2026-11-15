@@ -1,10 +1,15 @@
 //! Browser Chief admission is durable before a workspace or session is ready.
 //! Failed starts retain saved input without erasing an earlier uncertain delivery.
+//! A bot's `create discovery` ask that found Chief's workspace starting waits in the same
+//! queue (`queue_ask`), bounded and under its connection's authority.
 use super::*;
+use crate::integrations::external_agents::{LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED};
 use axum::http::HeaderMap;
 
 const QUEUED_AT: &str = "queuedAt";
 const BROWSER: &str = "browserAdmission";
+/// The connection of a bot's queued ask, whose authority is checked again at dispatch.
+const GRANT: &str = "grantId";
 const OBSERVE_SECONDS: u64 = 25;
 
 pub(super) fn requested(headers: &HeaderMap) -> bool {
@@ -165,11 +170,49 @@ pub(super) async fn pending(
     }).collect())
 }
 
+/// Whether this message operation waits in, or went through, the Chief message queue.
+pub(crate) async fn queued(
+    state: &AppState,
+    org: Uuid,
+    actor: Uuid,
+    operation: &str,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND action='agent_message' AND request->>'browserAdmission'='true')")
+        .bind(org).bind(actor).bind(operation).fetch_one(&state.pool).await?)
+}
+
+/// Queues a bot's ask whose delivery the workspace refused while starting, in its own
+/// reservation row, for `dispatch_one` to send once the route is active, and says whether it
+/// did. Only a `pending` row is queued, one no attempt ever sent (`send_scoped` keeps a
+/// starting refusal of a never-sent ask `pending`), and only once: an uncertain, finished,
+/// failed, queued or in-flight row is left as it is, under the same row lock every delivery
+/// attempt takes.
+pub(crate) async fn queue_ask(
+    state: &AppState,
+    org: Uuid,
+    conversation: Uuid,
+    actor: Uuid,
+    operation: &str,
+    grant: Uuid,
+) -> AppResult<bool> {
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("chief-admit:{conversation}"))
+        .execute(&mut *tx)
+        .await?;
+    let queued = sqlx::query("UPDATE backend_operations SET state='pending',result=NULL,updated_at=now(),request=request||jsonb_build_object('browserAdmission',true,'queuedAt',clock_timestamp(),'grantId',$5::text) WHERE org_id=$1 AND resource_id=$2 AND actor_id=$3 AND operation_id=$4 AND action='agent_message' AND state='pending' AND (lease_until IS NULL OR lease_until<=now()) AND NOT request ? 'browserAdmission'")
+        .bind(org).bind(conversation).bind(actor).bind(operation).bind(grant.to_string())
+        .execute(&mut *tx).await?.rows_affected() == 1;
+    tx.commit().await?;
+    Ok(queued)
+}
+
 /// Dispatches the oldest unsettled browser admission of one available conversation.
 /// Durable timestamps and leases survive Studio restart and concurrent dispatchers.
 pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
     let mut tx = state.pool.begin().await?;
-    let row = sqlx::query("SELECT o.org_id,o.resource_id,o.actor_id,o.operation_id,o.request FROM backend_operations o WHERE o.action='agent_message' AND o.request->>'browserAdmission'='true' AND o.state IN ('pending','dispatching','unknown') AND (o.lease_until IS NULL OR o.lease_until<=now()) AND NOT EXISTS(SELECT 1 FROM backend_operations prior WHERE prior.resource_id=o.resource_id AND prior.action='agent_message' AND prior.request->>'browserAdmission'='true' AND prior.state NOT IN ('complete','rejected') AND ((prior.request->>'queuedAt')::timestamptz,prior.operation_id)<((o.request->>'queuedAt')::timestamptz,o.operation_id)) ORDER BY o.updated_at,o.operation_id FOR UPDATE OF o SKIP LOCKED LIMIT 1")
+    let row = sqlx::query("SELECT o.org_id,o.resource_id,o.actor_id,o.operation_id,o.request,COALESCE(o.request ? 'grantId' AND (o.request->>'queuedAt')::timestamptz<=now()-make_interval(mins=>$1),false) AS expired FROM backend_operations o WHERE o.action='agent_message' AND o.request->>'browserAdmission'='true' AND o.state IN ('pending','dispatching','unknown') AND (o.lease_until IS NULL OR o.lease_until<=now()) AND NOT EXISTS(SELECT 1 FROM backend_operations prior WHERE prior.resource_id=o.resource_id AND prior.action='agent_message' AND prior.request->>'browserAdmission'='true' AND prior.state NOT IN ('complete','rejected') AND ((prior.request->>'queuedAt')::timestamptz,prior.operation_id)<((o.request->>'queuedAt')::timestamptz,o.operation_id)) ORDER BY o.updated_at,o.operation_id FOR UPDATE OF o SKIP LOCKED LIMIT 1")
+        .bind(LOST_AFTER.num_minutes() as i32)
         .fetch_optional(&mut *tx).await?;
     let Some(row) = row else {
         return Ok(false);
@@ -191,7 +234,16 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
         .as_object_mut()
         .expect("validated message object")
         .remove("eventDeliveryId");
+    // A bot's queued ask: sent as the bot's words, under its connection's current
+    // authority, and refused once it has waited `LOST_AFTER`.
+    let grant = payload
+        .as_object_mut()
+        .expect("validated message object")
+        .remove(GRANT)
+        .and_then(|grant| grant.as_str()?.parse::<Uuid>().ok());
+    let expired: bool = row.get("expired");
     let legacy = payload.get("sourceKind").is_none();
+    let source = payload["sourceKind"].as_str().unwrap_or("human").to_owned();
     // Release selection before begin's operation lock. A competing worker can claim this
     // same operation, but only the worker with its live lease can dispatch it.
     tx.commit().await?;
@@ -203,13 +255,46 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
         }
         Err(error) => return Err(error),
     };
+    if grant.is_some() && expired {
+        // The bot reads this ask as failed from now on, so it is never sent later.
+        let (reason, message) = if lease.was_pending() {
+            ("not_sent", NOT_SENT)
+        } else {
+            ("unconfirmed", UNCONFIRMED)
+        };
+        let refused = json!({"error":message,"reason":reason});
+        operations::finish_as(
+            state,
+            org,
+            actor,
+            &operation,
+            &lease,
+            "rejected",
+            Some(&refused),
+        )
+        .await?;
+        return Ok(false);
+    }
     let text = payload["text"]
         .as_str()
         .ok_or_else(|| AppError::Invalid("Invalid stored message.".into()))?;
     let mut delivery_started = false;
+    let mut authority = None;
     let result = async {
-        personal(state, actor, id, "comment").await?;
-        let conversation = load(state, actor, id, "comment").await?;
+        let routed = match grant {
+            Some(grant) => {
+                let (scoped, guard) =
+                    crate::integrations::external_agents::queued_authority(state, grant, id)
+                        .await?;
+                authority = Some(guard);
+                scoped
+            }
+            None => {
+                personal(state, actor, id, "comment").await?;
+                state.clone()
+            }
+        };
+        let conversation = load(&routed, actor, id, "comment").await?;
         let principal = crate::agent_access::local_principal()?;
         let delivery = crate::intelligence::presentation::eve_delivery(
             &principal,
@@ -221,13 +306,13 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
         operations::record_event_delivery(state, org, actor, &operation, &lease, &delivery).await?;
         delivery_started = true;
         send_upstream(
-            state,
+            &routed,
             actor,
             &conversation,
             &operation,
             &json!(text),
             None,
-            "human",
+            &source,
             legacy,
             Sending {
                 dispatch: operations::Dispatch::Queued,
@@ -249,7 +334,7 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
                 Some(receipt),
             )
             .await?;
-            if !legacy {
+            if !legacy && source == "human" {
                 tokio::join!(
                     crate::intelligence::memory::evidence::capture_message(
                         state, org, actor, id, &operation, text
@@ -267,6 +352,10 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
                 | AppError::NotFound
                 | AppError::Invalid(_) => "rejected",
                 AppError::Unavailable(_) if !delivery_started && lease.was_pending() => "pending",
+                // A bot is told the ask failed; the browser keeps its saved message.
+                AppError::WorkspaceStartFailed(_) if grant.is_some() && lease.was_pending() => {
+                    "rejected"
+                }
                 AppError::AgentSessionStarting
                 | AppError::AgentUnreachable
                 | AppError::WorkspaceStartFailed(_)
@@ -286,6 +375,17 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
             if matches!(error, AppError::WorkspaceStartFailed(_)) {
                 result["code"] = json!("workspace_start_failed");
             }
+            if grant.is_some() && status == "rejected" {
+                if matches!(error, AppError::WorkspaceStartFailed(_)) {
+                    result["reason"] = json!("workspace_start_failed");
+                } else {
+                    result = json!({"error":NOT_DELIVERED,"reason":"not_delivered"});
+                    // Only a lost authority is fixed by reconnecting; anything else is asked again.
+                    if !matches!(error, AppError::Invalid(_)) {
+                        result["recovery"] = json!(crate::system_mcp::FORBIDDEN_RECOVERY);
+                    }
+                }
+            }
             operations::finish_as(state, org, actor, &operation, &lease, status, Some(&result))
                 .await?;
             if matches!(error, AppError::WorkspaceStartFailed(_)) {
@@ -295,6 +395,9 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
                     .bind(org).bind(id).bind(actor).bind(&result).execute(&state.pool).await?;
             }
         }
+    }
+    if let Some(guard) = authority {
+        guard.commit().await?;
     }
     Ok(result.is_ok())
 }
