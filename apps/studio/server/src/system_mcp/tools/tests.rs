@@ -2752,6 +2752,26 @@ fn a_thread_whose_change_was_not_read_says_so() {
     );
 }
 
+/// A completed thread whose pull request merged reads `Merged` in its attention; the words a
+/// host reads name the merge from the change itself, whichever stage the attention gives.
+#[test]
+fn a_completed_thread_whose_change_merged_says_merged_as_its_commit() {
+    let studio = "https://studio.example/#thread=t";
+    let review = "https://studio.example/#releases?project=p&change=github%3A9%3A113";
+    let pull = "https://github.com/acme/shop/pull/113";
+    let status = |stage: &str| {
+        json!({
+            "state": "completed", "studioUrl": studio, "pullRequest": pull,
+            "attention": {"stage":stage,"state":"Done","waitingFor":null},
+            "sourceChange": {"id":"github:9:113","provider":"github","state":"merged",
+                "mergeSha":"c82d0d3b33ae144aceda","studioUrl":review},
+        })
+    };
+    let line = format!("Merged as c82d0d3b33ae: {review} Pull request: {pull}.");
+    assert_eq!(thread_next_step(&status("Execution complete")), line);
+    assert_eq!(thread_next_step(&status("Merged")), line);
+}
+
 #[test]
 fn read_root_shows_setup_while_source_or_subscription_is_missing() {
     let shown = |source: Value| {

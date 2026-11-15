@@ -24,9 +24,10 @@ struct Signals {
     question: Option<(Uuid, String, Uuid)>,
     delivery: Option<Delivery>,
     last_delivery: Option<Uuid>,
-    /// Failed or stopped work whose change is merged (`team_work::CHANGE_MERGED`). Read only
-    /// for those states, the ones it changes: failed work whose member approved its change
-    /// anyway, and work a merge ended (`team_work::end_merged_in_tx`) or a member stopped.
+    /// Ended work whose change is merged (`team_work::CHANGE_MERGED`). Read only for ended
+    /// work, the states it changes: completed work whose change was then merged, failed work
+    /// whose member approved its change anyway, and work a merge ended
+    /// (`team_work::end_merged_in_tx`) or a member stopped.
     change_merged: bool,
     execution: Value,
     serving: bool,
@@ -56,7 +57,7 @@ static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
  q.id AS question_id,q.question,q.respondent_id,\
  d.id AS delivery_id,d.state AS delivery_state,d.attempts,d.failure_code,d.next_attempt_at,\
  (SELECT id FROM team_deliveries WHERE thread_id=w.thread_id AND state<>'withdrawn' ORDER BY sequence DESC LIMIT 1) AS last_delivery_id,\
- CASE WHEN w.state IN ('failed','stopped') THEN {CHANGE_MERGED} END AS change_merged \
+ CASE WHEN w.state IN {ENDED} THEN {CHANGE_MERGED} END AS change_merged \
  FROM team_work w \
  LEFT JOIN member_coding_subscriptions s ON s.user_id=w.actor_id \
  LEFT JOIN team_delivery_environments e ON e.thread_id=w.thread_id \
@@ -228,7 +229,7 @@ fn derive_activity(s: &Signals, observed_at: chrono::DateTime<chrono::Utc>) -> V
     let (kind, reason) = if ended(&s.state) {
         (
             "terminal",
-            if matches!(s.state.as_str(), "failed" | "stopped") && s.change_merged {
+            if s.change_merged {
                 "merged"
             } else {
                 s.state.as_str()
@@ -338,17 +339,18 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
             json!({"kind":"knowledge_acceptance","message":format!("{count} proposed knowledge change{} awaiting acceptance or rejection.", if count == 1 { " is" } else { "s are" }),"count":count,"documentIds":s.proposals}),
         );
     }
-    if s.state == "completed" {
-        return json!({"stage":"Execution complete","state":"Done","waitingFor":null});
-    }
     // A member may approve a change whose session failed (Foundry, 12 November 2026: the
     // agent pushed and validated its change, then its last turn ran out of model budget).
     // The work stays `failed`, which is true of the session; the thread reads as its merged
     // change and asks nobody for a retry. A merge ends work that still runs as a stop does
     // (`team_work::end_merged_in_tx`, 14 November 2026: a thread kept running its checks
-    // after its pull request merged), and that work reads as its merged change too.
-    if matches!(s.state.as_str(), "failed" | "stopped") && s.change_merged {
+    // after its pull request merged), and that work reads as its merged change too, as does
+    // completed work whose change is merged after it completed.
+    if ended(&s.state) && s.change_merged {
         return json!({"stage":"Merged","state":"Done","waitingFor":null});
+    }
+    if s.state == "completed" {
+        return json!({"stage":"Execution complete","state":"Done","waitingFor":null});
     }
     if s.state == "stopped" {
         return json!({"stage":"Execution stopped","state":"Done","waitingFor":null});

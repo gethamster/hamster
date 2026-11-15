@@ -644,6 +644,58 @@ fn stopped_work_whose_change_is_merged_reads_as_merged() {
     assert_eq!(derive_activity(&stopped, now)["reason"], "stopped");
 }
 
+/// Claude tenant run, 15 November 2026: a thread completed and opened its pull request, a bot
+/// approved and merged it, and the thread and the thread list still read "Execution complete".
+/// Completed work whose change is merged reads as that change; completed work whose change is
+/// not merged stays complete, and work that still runs is not read as merged.
+#[test]
+fn completed_work_whose_change_is_merged_reads_as_merged() {
+    let (now, viewer) = (chrono::Utc::now(), Uuid::new_v4());
+    let merged = Signals {
+        state: "completed".into(),
+        ..failed(true, true)
+    };
+    let attention = derive(&merged, viewer);
+    assert_eq!(
+        attention,
+        json!({"stage":"Merged","state":"Done","waitingFor":null})
+    );
+    assert_eq!(derive_activity(&merged, now)["reason"], "merged");
+    for execution in [None, Some("completed")] {
+        assert_eq!(
+            crate::workspace::thread_attention(
+                Some(attention.clone()),
+                "discovery",
+                execution,
+                true,
+                false
+            )["stage"],
+            "Merged"
+        );
+    }
+    let open = Signals {
+        state: "completed".into(),
+        ..failed(false, true)
+    };
+    assert_eq!(
+        derive(&open, viewer),
+        json!({"stage":"Execution complete","state":"Done","waitingFor":null})
+    );
+    assert_eq!(derive_activity(&open, now)["reason"], "completed");
+    for state in ["running", "queued"] {
+        let working = Signals {
+            state: state.into(),
+            ..failed(true, true)
+        };
+        assert_ne!(derive(&working, viewer)["stage"], "Merged", "{state}");
+        assert_ne!(
+            derive_activity(&working, now)["kind"],
+            "terminal",
+            "{state}"
+        );
+    }
+}
+
 /// A change that is pending, available, held or absent leaves the retry prompt as it was.
 #[test]
 fn failed_work_whose_change_is_not_merged_asks_for_a_retry() {

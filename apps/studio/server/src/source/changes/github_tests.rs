@@ -120,7 +120,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         sqlx::query("INSERT INTO source_review_operations(id,project_id,actor_id,change_id,head_sha,base_sha,merge_method,stage,head_ref) VALUES($1,$2,$3,$4,'a','b','squash','merged',$5)")
             .bind(Uuid::new_v4()).bind(project_id).bind(actor).bind(format!("github:9:{lifecycle}"))
             .bind(format!("system/{}-earlier", &ended.to_string()[..8])).execute(&pool).await?;
-        settled.push((ended, work_of(&pool, actor, ended).await?));
+        let before = work_of(&pool, actor, ended).await?;
+        // Ended work whose pull request Studio merged reads as that merge.
+        assert_eq!(before["attention"]["stage"], "Merged", "{lifecycle}");
+        settled.push((ended, before));
     }
     let untouched = work_of(&pool, actor, other).await?;
     let fixture = Arc::new(Mutex::new(Fixture {
