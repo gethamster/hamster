@@ -63,10 +63,10 @@ export function AgentConsent() {
       const response = await fetch('/auth/session/end', {
         method: 'POST', credentials: 'same-origin', headers: { 'X-Studio-CSRF': view.csrfToken },
       });
-      if (!response.ok) throw new Error('Studio couldn’t sign you out. Reload the page and try again.');
+      if (!response.ok) throw new Error('Supabuild couldn’t sign you out. Reload the page and try again.');
       window.location.assign(`/auth/login?another_account=true&next=${encodeURIComponent(authorizationUrl)}`);
     } catch (failure) {
-      setError(userMessage(failure, 'Studio couldn’t sign you out. Reload the page and try again.'));
+      setError(userMessage(failure, 'Supabuild couldn’t sign you out. Reload the page and try again.'));
       setBusy(false);
     }
   }
