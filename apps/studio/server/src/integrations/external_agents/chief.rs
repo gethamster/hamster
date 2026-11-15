@@ -657,7 +657,7 @@ pub(crate) async fn invocation(
                     stalled,
                 } => {
                     let mut report = progress(events);
-                    if ask.is_some_and(|a| a.state == "queued") {
+                    if facts.queued {
                         report["summary"] = json!(liveness::WORKSPACE_STARTING);
                     }
                     report["lastActivityAt"] =
@@ -1224,6 +1224,7 @@ mod tests {
             state: "complete".into(),
             at: chrono::Utc::now(),
             eve: format!("eve:browser:eve:op:{operation}"),
+            queued: false,
         };
         let mut deliveries = liveness::Deliveries {
             accepted: vec![delivery("first")],

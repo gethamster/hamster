@@ -34,6 +34,9 @@ pub(super) struct Facts {
     pub last_event: Option<DateTime<Utc>>,
     /// Whether the agent has recorded receiving the ask.
     pub received: bool,
+    /// Studio's dispatcher still owns the ask (`Delivery::queued`) and the agent has not
+    /// recorded receiving it.
+    pub queued: bool,
     pub asked_at: DateTime<Utc>,
 }
 
@@ -45,6 +48,10 @@ pub(super) struct Delivery {
     pub at: DateTime<Utc>,
     /// Eve's delivery ID, as the transcript's `meta.deliveryIds` names it.
     pub eve: String,
+    /// Queued while Chief's workspace starts (`conversations::admission::queue_ask`) and not
+    /// settled, so the dispatcher sends it, or sends it again, until it is delivered or
+    /// refused.
+    pub queued: bool,
 }
 
 /// The conversation's deliveries from its creator that Studio did not refuse, newest first.
@@ -109,7 +116,7 @@ impl Deliveries {
 
 pub(super) async fn deliveries(state: &AppState, conversation: Uuid) -> AppResult<Deliveries> {
     // A queued ask that is not being sent yet reads `queued`, not an unconfirmed `pending`.
-    let rows = sqlx::query("SELECT c.org_id,o.actor_id,o.operation_id,CASE WHEN o.state='pending' AND o.request->>'browserAdmission'='true' THEN 'queued' ELSE o.state END AS state,o.updated_at FROM agent_conversations c JOIN backend_operations o ON o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id WHERE c.id=$1 AND o.action='agent_message' ORDER BY o.updated_at DESC LIMIT 500")
+    let rows = sqlx::query("SELECT c.org_id,o.actor_id,o.operation_id,CASE WHEN o.state='pending' AND o.request->>'browserAdmission'='true' THEN 'queued' ELSE o.state END AS state,COALESCE(o.request->>'browserAdmission'='true',false) AND o.state IN ('pending','dispatching','unknown') AS queued,o.updated_at FROM agent_conversations c JOIN backend_operations o ON o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id WHERE c.id=$1 AND o.action='agent_message' ORDER BY o.updated_at DESC LIMIT 500")
         .bind(conversation)
         .fetch_all(&state.pool)
         .await?;
@@ -139,6 +146,7 @@ pub(super) async fn deliveries(state: &AppState, conversation: Uuid) -> AppResul
                 .unwrap_or_default(),
             operation,
             state,
+            queued: row.get("queued"),
             at: row.get("updated_at"),
         });
     }
@@ -183,10 +191,10 @@ pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
         let message = refusal["error"].as_str().unwrap_or(NOT_DELIVERED);
         return failed(reason, message.into(), recovery);
     }
-    if let Some(("queued", at)) = facts.delivery.as_ref().map(|(s, at)| (s.as_str(), *at)) {
+    if let Some((_, at)) = facts.delivery.as_ref().filter(|_| facts.queued) {
         // The dispatcher refuses it after `LOST_AFTER`, which this read then reports.
         return Verdict::Working {
-            last_activity: at.max(facts.asked_at),
+            last_activity: (*at).max(facts.asked_at),
             stalled: Some(json!({
                 "reason": WORKSPACE_STARTING,
                 "recovery": "Keep reading discovery/<invocationId>; do not ask again.",
@@ -273,7 +281,7 @@ pub(super) async fn facts(
     // Only an end after the ask was delivered stops it. A send in progress ends a lost
     // session itself before starting the next one, so that end is not a failure.
     let sending =
-        ask.is_some_and(|d| matches!(d.state.as_str(), "queued" | "pending" | "dispatching"));
+        ask.is_some_and(|d| d.queued || matches!(d.state.as_str(), "pending" | "dispatching"));
     let ended = row.get::<Option<String>, _>("ended").filter(|_| {
         !sending
             && ended_at
@@ -287,6 +295,7 @@ pub(super) async fn facts(
         ended,
         last_event: row.get("last_event"),
         received,
+        queued: !received && ask.is_some_and(|d| d.queued),
         asked_at: asked_at(ask, created),
     })
 }
@@ -384,6 +393,21 @@ mod tests {
         facts.delivery = None;
         facts.refused = true;
         assert_eq!(failure(&facts)["reason"], "not_delivered");
+    }
+
+    #[test]
+    fn a_queued_ask_reads_as_starting_in_every_unsettled_state() {
+        for state in ["queued", "dispatching", "unknown"] {
+            let facts = Facts {
+                delivery: Some((state.into(), at(90))),
+                queued: true,
+                asked_at: at(90),
+                ..Facts::default()
+            };
+            let stalled = working(&facts).expect("a queued ask says why it waits");
+            assert_eq!(stalled["reason"], WORKSPACE_STARTING, "{state}");
+            assert_ne!(stalled["recovery"], REDELIVER, "{state}");
+        }
     }
 
     #[test]

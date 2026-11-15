@@ -853,3 +853,90 @@ async fn postgres_an_ask_whose_delivery_is_uncertain_is_not_queued_as_unsent() -
     })
     .await
 }
+
+/// What a bot reads while Studio still owns its queued ask: the start-up answer, never an
+/// offer to deliver it now.
+fn reads_as_starting(read: &Value) {
+    assert_eq!(read["status"], "working", "{read}");
+    assert_eq!(
+        read["progress"]["summary"],
+        "Chief's workspace is starting. This can take a few minutes. Studio sends the ask when it is up.",
+        "{read}"
+    );
+    assert_eq!(
+        read["progress"]["stalled"],
+        json!({
+            "reason": "Chief's workspace is starting. This can take a few minutes. Studio sends the ask when it is up.",
+            "recovery": "Keep reading discovery/<invocationId>; do not ask again.",
+        }),
+        "{read}"
+    );
+    assert!(!read.to_string().contains("deliver it now"), "{read}");
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_a_queued_ask_reads_as_starting_while_studio_sends_it() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("startup_ask_sending", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        let asked = accepted(s.create("startup-sending").await);
+        // The dispatcher's attempt holds the row while the workspace still refuses it.
+        sqlx::query("UPDATE backend_operations SET state='dispatching',lease_until=now()+interval '80 seconds' WHERE actor_id=$1 AND action='agent_message'")
+            .bind(s.grant.actor_id)
+            .execute(&pool)
+            .await?;
+        reads_as_starting(&s.read(&asked["invocationId"]).await?);
+        // An attempt that never learned whether the ask arrived; the dispatcher sends it again.
+        sqlx::query("UPDATE backend_operations SET state='unknown',lease_until=NULL WHERE actor_id=$1 AND action='agent_message'")
+            .bind(s.grant.actor_id)
+            .execute(&pool)
+            .await?;
+        reads_as_starting(&s.read(&asked["invocationId"]).await?);
+        assert!(s.sent().is_empty());
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_an_unconfirmed_ask_studio_never_queued_is_redelivered_by_the_same_key()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("startup_ask_redeliver", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        let asked = accepted(s.create("startup-redeliver").await);
+        // A direct attempt with this key sent it and never learned whether it arrived.
+        sqlx::query("UPDATE backend_operations SET state='unknown',lease_until=NULL,request=request-'browserAdmission'-'queuedAt'-'grantId' WHERE actor_id=$1 AND action='agent_message'")
+            .bind(s.grant.actor_id)
+            .execute(&pool)
+            .await?;
+        let read = s.read(&asked["invocationId"]).await?;
+        assert_eq!(read["status"], "working", "{read}");
+        assert_eq!(
+            read["progress"]["stalled"]["reason"],
+            "Delivery to Chief is not confirmed yet, for example after a restart.",
+            "{read}"
+        );
+        assert!(
+            read["progress"]["stalled"]["recovery"]
+                .as_str()
+                .is_some_and(|r| r.contains("same path, key and body to deliver it now")),
+            "{read}"
+        );
+        // What that recovery promises: the same key delivers it, once.
+        s.up().await?;
+        let again = s.create("startup-redeliver").await?;
+        assert_eq!(again["invocationId"], asked["invocationId"]);
+        assert_eq!(s.sent().len(), 1, "{again}");
+        assert!(!crate::integrations::dispatch_chief_message(&s.state).await?);
+        assert_eq!(s.sent().len(), 1);
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}
