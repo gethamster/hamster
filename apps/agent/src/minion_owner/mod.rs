@@ -2932,6 +2932,9 @@ impl Owner {
             self.counted_losses
                 .insert(key.to_owned(), (sandbox.clone(), losses + 1));
         }
+        // A lost sandbox no longer serves, so a pending provider revision waits for
+        // the next check instead of refreshing it at once.
+        self.served.remove(key);
         self.unforward(key).await;
         self.exec_failing_since.remove(key);
         // Each counted loss delays the next boot, and too many with no healthy
