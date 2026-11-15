@@ -52,11 +52,24 @@ export function workspaceLine(work) {
 
 /**
  * The latest recovery's notice for the panel. A live one says the agent is redoing work, which
- * happens only while the work is active (`redoesLostWork`), so ended work keeps only a quiet one.
+ * happens only while the work is active (`redoesLostWork`), so ended or blocked work keeps only
+ * a quiet one: its own line says what a person can do.
  */
 export function workRecoveryNotice(work) {
   const notice = recoveryNotice(work?.recovery);
   return notice && (notice.quiet || redoesLostWork(work)) ? notice : null;
+}
+
+/**
+ * Deliveries that ran out of attempts, for the panel's "paused" lines. A failed thread's
+ * continuation held for a retry after a recovery (`replacement_continuation`) was never tried,
+ * so it is not paused: the failure's own line offers the retry.
+ * @template {{ state: string, attempts: number }} D
+ * @param {{ deliveries?: D[] } | null | undefined} work
+ * @returns {D[]}
+ */
+export function pausedDeliveries(work) {
+  return work?.deliveries?.filter(delivery => delivery.state === 'exhausted' && delivery.attempts > 0) ?? [];
 }
 
 /**

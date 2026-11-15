@@ -492,14 +492,18 @@ async fn authorize_request(
             )
             .await?;
         // A preview port is use: while a tab stays open this is its renewal signal.
-        // `preview::resolve` stamps it too, on a member's open.
+        // `preview::resolve` stamps it too, on a member's open. A dispatch holds the row
+        // while its owner's role sync waits for the organization row held here, so the
+        // wait is bounded (`bound_waits`) and a busy one is 503; the next lease stamps it.
         if input.port.is_some() {
+            crate::team_work::bound_waits(&mut tx).await?;
             sqlx::query(
                 "UPDATE team_delivery_environments SET last_preview_at=now() WHERE thread_id=$1",
             )
             .bind(resource)
             .execute(&mut *tx)
-            .await?;
+            .await
+            .map_err(|error| crate::team_work::busy(error.into()))?;
         }
         let revision: i64 =
             sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1")

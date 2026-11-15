@@ -1276,8 +1276,17 @@ async fn replacement_continuation(
     // A locked dispatch, or one whose receipt is still uncertain, must settle
     // under its original identity before another continuation can be sent. Each
     // withdrawn one reports the state it was in: blocked work reads what held it.
-    let withdrawn: Vec<(String, Option<String>)> = sqlx::query_as("WITH earlier AS (SELECT id,state,failure_code,sequence FROM team_deliveries WHERE thread_id=$1 AND recovery_generation IS NOT NULL AND state NOT IN ('delivered','withdrawn') AND NOT EXISTS (SELECT 1 FROM backend_operations o JOIN team_work w ON w.conversation_id=o.resource_id AND w.org_id=o.org_id AND w.actor_id=o.actor_id WHERE w.thread_id=team_deliveries.thread_id AND o.operation_id='team:'||team_deliveries.id::text AND o.action='agent_message' AND o.state IN ('unknown','dispatching','complete')) FOR UPDATE SKIP LOCKED), superseded AS (UPDATE team_deliveries d SET state='withdrawn',failure_code='superseded' FROM earlier WHERE d.id=earlier.id RETURNING earlier.state,earlier.failure_code,earlier.sequence) SELECT state,failure_code FROM superseded ORDER BY sequence")
+    // An unsent session-ended continuation (`queue_session_continuation`) is withdrawn
+    // the same way, but only when this recovery leaves a continuation in its place:
+    // blocked work gets one only beside a delivery blocked or out of attempts.
+    let replaced = work_state != "blocked"
+        || sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$1 AND state IN ('blocked','exhausted'))")
+            .bind(thread)
+            .fetch_one(&mut **tx)
+            .await?;
+    let withdrawn: Vec<(String, Option<String>)> = sqlx::query_as("WITH earlier AS (SELECT id,state,failure_code,sequence FROM team_deliveries WHERE thread_id=$1 AND (recovery_generation IS NOT NULL OR ($2 AND origin_actor_id IS NULL AND operation_id LIKE 'session-ended:%')) AND state NOT IN ('delivered','withdrawn') AND NOT EXISTS (SELECT 1 FROM backend_operations o JOIN team_work w ON w.conversation_id=o.resource_id AND w.org_id=o.org_id AND w.actor_id=o.actor_id WHERE w.thread_id=team_deliveries.thread_id AND o.operation_id='team:'||team_deliveries.id::text AND o.action='agent_message' AND o.state IN ('unknown','dispatching','complete')) FOR UPDATE SKIP LOCKED), superseded AS (UPDATE team_deliveries d SET state='withdrawn',failure_code='superseded' FROM earlier WHERE d.id=earlier.id RETURNING earlier.state,earlier.failure_code,earlier.sequence) SELECT state,failure_code FROM superseded ORDER BY sequence")
         .bind(thread)
+        .bind(replaced)
         .fetch_all(&mut **tx)
         .await?;
     // Blocked work is released only by a member's retry, unless its block is a spent

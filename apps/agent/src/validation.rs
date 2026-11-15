@@ -315,10 +315,9 @@ impl Diagnostics {
                 self.segment.text.trim_end(),
                 "command not found" | "not found"
             )
+            && self.has_previous
         {
-            if self.has_previous {
-                self.shell = Some(self.previous.name(false));
-            }
+            self.shell = Some(self.previous.name(false));
         }
         if self.python.is_none() && self.in_module {
             self.python = Some(self.module.name(true));

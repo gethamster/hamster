@@ -1219,10 +1219,11 @@ impl Owner {
         if self.settle_promotion(env, &key).await? {
             return Ok(());
         }
-        if !workspace && self.replaced_stops.contains_key(&key) {
-            if let Err(error) = self.stop_replaced_workspace_compute(&key).await {
-                self.store.record(json!({"event":"docker_source_stop_pending","subject":key,"error":error.to_string()}));
-            }
+        if !workspace
+            && self.replaced_stops.contains_key(&key)
+            && let Err(error) = self.stop_replaced_workspace_compute(&key).await
+        {
+            self.store.record(json!({"event":"docker_source_stop_pending","subject":key,"error":error.to_string()}));
         }
         if workspace
             && let Some(record) = self.store.records.get(&key)

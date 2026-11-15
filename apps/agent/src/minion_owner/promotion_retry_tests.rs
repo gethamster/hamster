@@ -473,16 +473,12 @@ async fn owned_target_retry_ambiguous_create_replays_original_request_before_cle
         *h.placement.ambiguous_create.lock().unwrap() = false;
         h.owner.config.policy.version += 1;
         h.owner.config.workspace_policy.version += 1;
-        h.owner
-            .config
-            .standard_policy
-            .as_mut()
-            .map(|policy| policy.version += 1);
-        h.owner
-            .config
-            .standard_workspace_policy
-            .as_mut()
-            .map(|policy| policy.version += 1);
+        if let Some(policy) = h.owner.config.standard_policy.as_mut() {
+            policy.version += 1;
+        }
+        if let Some(policy) = h.owner.config.standard_workspace_policy.as_mut() {
+            policy.version += 1;
+        }
         let mut changed_work = work.clone();
         changed_work["modelProviders"] = json!(["system-provider-changed"]);
         changed_work["githubProviders"] = json!(["system-provider-other"]);
@@ -1286,7 +1282,7 @@ async fn retiring_a_thread_waits_for_its_transfer_then_removes_both_owned_alloca
     assert_eq!(h.owner.store.get(&key).unwrap(), &before);
     assert!(h.sent("activate").await.is_empty());
     let _ = h.owner.converge(&retire).await;
-    assert!(h.owner.store.records.get(&key).is_none());
+    assert!(!h.owner.store.records.contains_key(&key));
     assert!(h.placement.sandboxes.lock().unwrap().is_empty());
     let calls = h.placement.calls();
     assert!(
