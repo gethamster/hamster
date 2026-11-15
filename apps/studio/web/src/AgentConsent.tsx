@@ -129,7 +129,8 @@ export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject 
     const org = view.createProjectIn?.find(item => item.id === createOrg) ?? view.createProjectIn?.[0];
     if (busy || !org || !projectName.trim()) return;
     const id = await onCreateProject(org.id, projectName.trim());
-    if (id) setProject(id);
+    // The button names both steps, so the person's one click also approves the connection.
+    if (id) { setProject(id); onDecide(true, id, []); }
   }
 
   return <>
@@ -141,12 +142,12 @@ export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject 
     <p>This agent will act with your current permissions in each project you select. It can read and update shared work, submit builds, and make decisions you are authorized to make. Content of the selected projects will be sent to the agent’s provider.</p>
     <p>The connection expires in 30 days. You can revoke it at any time in <a href="/#settings/agents" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Settings → Agents</a>.</p>
     {!view.projects.length && !!view.createProjectIn?.length && <form onSubmit={createProject} className="grid gap-4" aria-busy={busy}>
-      <p>You don’t have a project yet. Create one for this agent to work in. Afterwards, connect GitHub and choose its repositories so it can deliver code.</p>
+      <p>You don’t have a project yet. Name one for this agent to work in. Afterwards, connect GitHub and choose its repositories so it can deliver code.</p>
       {view.createProjectIn.length > 1 && <Field label="Organization"><PillPicker variant="field" ariaLabel="Organization" name="organization" required
         value={createOrg || view.createProjectIn[0].id} disabled={busy} onChange={setCreateOrg}
         options={view.createProjectIn.map(item => ({ value: item.id, label: item.name }))} /></Field>}
       <Field label="Project name"><Input required value={projectName} disabled={busy} onChange={event => setProjectName(event.target.value)} placeholder="Product" /></Field>
-      <Button type="submit" className="justify-self-start" disabled={busy || !projectName.trim()}>{busy ? 'Creating…' : 'Create project'}</Button>
+      <Button type="submit" className="justify-self-start" disabled={busy || !projectName.trim()}>{busy ? 'Connecting…' : 'Create project and connect'}</Button>
     </form>}
     {!!view.projects.length && <form onSubmit={submit} className="grid gap-4" aria-busy={busy}>
       <Field label="Project"><PillPicker variant="field" ariaLabel="Project" name="project" required value={project}

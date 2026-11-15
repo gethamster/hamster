@@ -94,7 +94,7 @@ try {
   assert.deepEqual(decisions.at(-1).alsoProjectIds, ['project-a']);
   assert.deepEqual(decisions[0].alsoProjectIds, []);
 
-  // An admin with no project creates one here, then connects the agent to it.
+  // An admin with no project names one here; one click creates it and connects the agent to it.
   mode = 'no-project';
   await page.goto(url);
   await page.getByText('You don’t have a project yet.', { exact: false }).waitFor();
@@ -103,8 +103,7 @@ try {
   await page.getByRole('option', { name: 'Beta', exact: true }).click();
   await page.getByRole('textbox', { name: 'Project name', exact: true }).fill('Storefront');
   if (process.env.AGENT_CONSENT_NO_PROJECT_SCREENSHOT) await page.screenshot({ path: process.env.AGENT_CONSENT_NO_PROJECT_SCREENSHOT });
-  await page.getByRole('button', { name: 'Create project', exact: true }).click();
-  await page.getByRole('button', { name: 'Connect agent', exact: true }).click();
+  await page.getByRole('button', { name: 'Create project and connect', exact: true }).click();
   await page.waitForURL('**/callback?result=approved');
   assert.deepEqual(created, [{ name: 'Storefront' }]);
   assert.equal(decisions.at(-1).projectId, 'project-new');
