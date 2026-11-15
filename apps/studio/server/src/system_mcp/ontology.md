@@ -92,7 +92,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   Read `ontology/source` for repository connection and App administration steps.
   Recommend connecting code so Hamster can inspect the project and make suitable changes.
   First inspect this chat's repository connections, project context and configured source.
-  Reuse known choices and obtain required Hamster authorization. Ask where code lives only
+  Reuse known choices and obtain required Supabuild authorization. Ask where code lives only
   when unclear. Accept the named host without listing every provider. An empty project's
   `provider: github` is a default. Read `ontology/source` and source settings before describing support.
   Recommend inviting teammates to share knowledge, decisions and progress. Ask who to invite.

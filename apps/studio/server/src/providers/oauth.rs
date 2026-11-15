@@ -492,9 +492,9 @@ async fn callback(
         Err(error) => Phase::Error(safe_error(&error)),
     };
     let message = if success {
-        "Connected. You can close this tab and return to System."
+        "Connected. You can close this tab and return to Supabuild."
     } else {
-        "Sign-in could not be completed. Return to System and try again."
+        "Sign-in could not be completed. Return to Supabuild and try again."
     };
     let mut response = Html(format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Provider sign-in</title><p>{message}</p></html>")).into_response();
     response.headers_mut().insert(

@@ -1031,7 +1031,7 @@ fn a_thread_the_owner_stopped_restarting_says_so() {
     for reason in ["sandbox deleted", "starting with no boot in progress"] {
         assert_eq!(
             lost(reason, false),
-            "The delivery environment stopped serving; System is recovering it."
+            "The delivery environment stopped serving; Supabuild is recovering it."
         );
         let signals = Signals {
             environment: Some("lost".into()),

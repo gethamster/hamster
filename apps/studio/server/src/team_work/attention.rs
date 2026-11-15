@@ -361,7 +361,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
             Some(s.starter),
             "Connect a coding subscription",
             "Waiting for a coding subscription",
-            json!({"kind":"coding_subscription","message":"The member who started this thread must connect their own coding subscription; coding sessions run on it. Connect it in Studio Settings → Providers. The thread continues once it is connected."}),
+            json!({"kind":"coding_subscription","message":"The member who started this thread must connect their own coding subscription; coding sessions run on it. Connect it in Supabuild Settings → Providers. The thread continues once it is connected."}),
         );
     }
     if s.state == "failed" {
@@ -442,7 +442,7 @@ fn environment(s: &Signals) -> Option<Value> {
         "starting" => "Waiting for the delivery environment to start.".to_owned(),
         "lost" if parked(s).is_some() => parked(s).unwrap_or_default(),
         // The owner's reason stays in `lostReason` below, never in the sentence a person reads.
-        "lost" => "The delivery environment stopped serving; System is recovering it.".to_owned(),
+        "lost" => "The delivery environment stopped serving; Supabuild is recovering it.".to_owned(),
         "suspended" if s.wake_requested || queued => {
             "Waking the paused delivery environment.".to_owned()
         }
