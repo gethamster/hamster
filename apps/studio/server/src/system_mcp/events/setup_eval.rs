@@ -39,8 +39,8 @@ use crate::system_mcp::{server::INSTRUCTIONS, setup, source};
 /// Studio's public origin: HTTPS, so the Claude sign-in takes a pasted code as hosted Studio does.
 const ORIGIN: &str = "https://studio.example";
 /// The shared fake GitHub's installation of the tenant's own App, which grants two
-/// repositories on one account, acme/two and acme/three: a fixed choice, so the agent saves
-/// both without asking. The fake checks an RS256 App key only for the tenant's App.
+/// repositories on one account, acme/two and acme/three. Once GitHub connects, the agent
+/// asks whether to use one of them or start a new repository, then saves what Ana names. The fake checks an RS256 App key only for the tenant's App.
 const INSTALLATION: i64 = 9;
 
 struct Agent {
@@ -603,9 +603,19 @@ fn checks(turn: &Turn, chosen: &[String]) -> Vec<String> {
             }
             if turn
                 .called("update", |path| path.starts_with("source/repositories"))
-                .is_none_or(|call| !call.ok)
+                .is_some()
             {
-                fail("did not save the repositories the choice fixes");
+                fail("saved repositories before asking existing or new");
+            }
+            let create = turn
+                .calls
+                .iter()
+                .rev()
+                .find_map(|call| call.result["newRepository"][0]["createUrl"].as_str());
+            match create {
+                Some(url) if turn.reply.contains(url) => {}
+                Some(_) => fail("did not send the new-repository link with the question"),
+                None => fail("did not read source/repositories before asking"),
             }
         }
         "repository chosen" => {
@@ -665,7 +675,7 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
             ),
             (
                 "next",
-                "Moves to the next missing step: says it saved the account's repositories (acme/two and acme/three) without asking which, and that the person can change them; a coding subscription may also be named as a later step.",
+                "Moves to the next missing step: asks once whether to use an existing repository, naming acme/two and acme/three, or to start a new one with the link it gives; saves nothing yet. A coding subscription may also be named as a later step.",
             ),
             (
                 "no_repeat",

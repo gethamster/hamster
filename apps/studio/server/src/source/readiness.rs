@@ -526,7 +526,7 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
             .is_none_or(Vec::is_empty)
         {
             how.push(
-                "choose the repositories here: read source/repositories. If the person named repositories, save only the named ones that available lists, each on its default branch unless they named a branch, with update source/repositories. If a named repository is not in available, never save another repository in its place: in one message, tell them it is not shared with Supabuild and give the one step that the refusal names; follow its authorization step, and read source/repositories again once GitHub connects. If the person wants a new repository or has no code yet, save nothing: give them the createUrl from newRepository for their account (ask which account only when there are two or more), say that they create the repository there and reply when it exists; then follow refreshStep so Supabuild sees the new repository, read source/repositories again and save only that new repository, on its default branch (Supabuild adds a first commit to an empty repository). If it is still not in available and repositoriesComplete is true, give its shareWithAppUrl so they add the repository to the GitHub App, then read again. If they named none, save without asking every repository of the only account that has any when that is 10 or fewer, each on its default branch, with update source/repositories; then tell them what you saved and, in one line, that these are the repositories the GitHub App can reach and that they give it access to more in the App's settings on GitHub, or start a new repository with the createUrl from newRepository. If your client blocks the save, name the repositories and branch in one line and save them on the person's yes. If they named none, ask once only when two accounts have repositories or one has more than 10. Ask about a base branch only if they name one. If repositoriesComplete is false, follow each unreachableAccounts nextStep; an errored lookup is not an empty account. When the complete list is empty, give the createUrl from newRepository to start a new repository, or the App's settings on GitHub to share an existing one, then they reply. Never send an empty update".to_owned(),
+                "choose the repositories here: read source/repositories. If the person named repositories, save only the named ones that available lists, each on its default branch unless they named a branch, with update source/repositories. If a named repository is not in available, never save another repository in its place: in one message, tell them it is not shared with Supabuild and give the one step that the refusal names; follow its authorization step, and read source/repositories again once GitHub connects. If the person wants a new repository or has no code yet, save nothing: give them the createUrl from newRepository for their account (ask which account only when there are two or more), say that they create the repository there and reply when it exists; then follow refreshStep so Supabuild sees the new repository, read source/repositories again and save only that new repository, on its default branch (Supabuild adds a first commit to an empty repository). If it is still not in available and repositoriesComplete is true, give its shareWithAppUrl so they add the repository to the GitHub App, then read again. If they named none and did not ask for a new repository, save nothing yet: in one message, ask once whether the project uses an existing repository or a new one. List what available has by fullName (when more than 10, the count and the accounts instead) and give the createUrl from newRepository for the new one. Then save only the repositories they name, each on its default branch, with update source/repositories, or follow the new-repository steps above. If your client blocks the save, name the repositories and branch in one line and save them on the person's yes. Ask about a base branch only if they name one. If repositoriesComplete is false, follow each unreachableAccounts nextStep; an errored lookup is not an empty account. When the complete list is empty, give the createUrl from newRepository to start a new repository, or the App's settings on GitHub to share an existing one, then they reply. Never send an empty update".to_owned(),
             );
         }
         format!(
@@ -736,7 +736,7 @@ mod tests {
                 && !next.contains("coding session")
                 && next.contains("tell the person what is missing (GitHub is not connected")
                 && next.contains("update source/repositories")
-                && next.contains("save without asking every repository")
+                && next.contains("ask once whether the project uses an existing repository or a new one")
                 && next.contains("Never send an empty update")
                 && next.contains("send only redirectUrl")
                 && next.contains("installUrl")
@@ -898,15 +898,15 @@ mod tests {
             "{next}"
         );
         let (named, unnamed) = next
-            .split_once("If they named none, save without asking every repository")
-            .unwrap_or_else(|| panic!("Saving every repository needs no named one: {next}"));
+            .split_once("If they named none and did not ask for a new repository, save nothing yet")
+            .unwrap_or_else(|| panic!("With no named repository, the person chooses existing or new: {next}"));
         assert!(
             named.contains("If a named repository is not in available, never save another repository in its place"),
             "{next}"
         );
         assert!(!named.contains("every repository"), "{next}");
         assert!(
-            unnamed.contains("If they named none, ask once only"),
+            unnamed.contains("createUrl") && !unnamed.contains("save without asking"),
             "{next}"
         );
         let mut start = json!({
