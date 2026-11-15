@@ -970,7 +970,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
                 && message == crate::team_work::workspace::STARTING =>
         {
             format!(
-                "Chief's workspace is still starting, which can take a few minutes. Call {label} again with the same key and body until Chief takes the ask: it is delivered at most once."
+                "Chief's workspace is still starting, which takes about 10 seconds, or a few minutes if it was stopped. Tell the person that in one line. Call {label} again with the same key and body until Chief takes the ask: it is delivered at most once."
             )
         }
         ("unavailable" | "internal", Retry::Key) if route.operation == "chief.start" => format!(

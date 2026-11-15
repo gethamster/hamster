@@ -14,7 +14,21 @@ pub(super) const STALLED_AFTER: Span = Span::minutes(10);
 pub(crate) const LOST_AFTER: Span = Span::minutes(60);
 /// What an ask queued while Chief's workspace starts reports until Studio sends it
 /// (`conversations::admission::queue_ask`).
-pub(super) const WORKSPACE_STARTING: &str = "Chief's workspace is starting. This can take a few minutes. Studio sends the ask when it is up.";
+pub(super) const WORKSPACE_STARTING: &str = "Chief's workspace is starting. This takes about 10 seconds, or a few minutes if it was stopped. Studio sends the ask when it is up.";
+/// Wait after which a starting workspace is slower than a stopped one usually is.
+const WORKSPACE_SLOW_AFTER: Span = Span::minutes(3);
+/// The summary of a queued ask that has waited `waited`: the usual text, then, past
+/// `WORKSPACE_SLOW_AFTER`, that the start is slow. The ask is never reported as sent.
+pub(super) fn workspace_starting_summary(waited: Span) -> String {
+    if waited > WORKSPACE_SLOW_AFTER {
+        format!(
+            "Chief's workspace is taking longer than usual to start: {} seconds so far. It has not failed. Studio sends the ask when it is up.",
+            waited.num_seconds()
+        )
+    } else {
+        WORKSPACE_STARTING.to_owned()
+    }
+}
 /// Why a queued ask was refused; each is recorded once and the ask is never sent later.
 pub(crate) const NOT_DELIVERED: &str = "Studio could not deliver this ask to Chief.";
 pub(crate) const NOT_SENT: &str =
@@ -408,6 +422,17 @@ mod tests {
             assert_eq!(stalled["reason"], WORKSPACE_STARTING, "{state}");
             assert_ne!(stalled["recovery"], REDELIVER, "{state}");
         }
+    }
+
+    #[test]
+    fn a_slow_workspace_start_says_so_and_never_says_it_finished() {
+        assert_eq!(workspace_starting_summary(Span::seconds(30)), WORKSPACE_STARTING);
+        assert!(WORKSPACE_STARTING.contains("about 10 seconds"));
+        let slow = workspace_starting_summary(Span::seconds(300));
+        assert!(
+            slow.contains("longer than usual") && slow.contains("300 seconds") && slow.contains("not failed"),
+            "{slow}"
+        );
     }
 
     #[test]

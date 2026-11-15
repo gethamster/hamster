@@ -1084,3 +1084,23 @@ fn a_workspace_the_owner_stopped_starting_says_so() {
         AppError::Unavailable(_)
     ));
 }
+
+#[test]
+fn a_working_thread_and_a_starting_environment_give_an_estimate() {
+    let working = Signals {
+        state: "running".into(),
+        ..failed(false, true)
+    };
+    let view = derive(&working, Uuid::new_v4());
+    assert!(view["expectation"].as_str().is_some_and(|t| t.contains("about 4 minutes")), "{view}");
+    let signals = Signals {
+        environment: Some("starting".into()),
+        ..working
+    };
+    let waiting = environment(&signals).expect("a starting environment explains the wait");
+    let message = waiting["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("about 2 minutes") && message.contains("longer than usual"),
+        "{message}"
+    );
+}

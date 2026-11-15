@@ -658,7 +658,12 @@ pub(crate) async fn invocation(
                 } => {
                     let mut report = progress(events);
                     if facts.queued {
-                        report["summary"] = json!(liveness::WORKSPACE_STARTING);
+                        report["summary"] = json!(match &facts.delivery {
+                            Some((_, at)) => liveness::workspace_starting_summary(
+                                chrono::Utc::now() - (*at).max(facts.asked_at)
+                            ),
+                            None => liveness::WORKSPACE_STARTING.to_owned(),
+                        });
                     }
                     report["lastActivityAt"] =
                         json!(last_activity.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));

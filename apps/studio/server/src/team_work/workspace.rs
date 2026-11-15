@@ -12,7 +12,7 @@ const WAKING: &str = "The team workspace is waking; retry shortly.";
 /// gives the sandbox four minutes and its agent 150 s more). A Chief pane message and a
 /// bot's new ask stay queued meanwhile; a thread message or a follow-up ask is not
 /// delivered and is sent again.
-pub(crate) const STARTING: &str = "Chief's workspace is starting. This can take a few minutes.";
+pub(crate) const STARTING: &str = "Chief's workspace is starting. This takes about 10 seconds, or a few minutes if it was stopped.";
 const RECOVERING: &str =
     "Chief's workspace is recovering. An automatic start attempt is in progress.";
 /// A workspace that has never started: `phase` is `requested` only before the first start,

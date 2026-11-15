@@ -6,6 +6,9 @@
 use super::*;
 
 const IN_PROGRESS: &str = "Execution in progress";
+/// What the agent tells the person while a thread's agent works with nothing for them to do.
+/// Measured: about 100 seconds of coding, then about 1 minute of repository checks.
+const WORKING_EXPECTATION: &str = "The delivery agent is working. From the start of work to a pull request usually takes about 4 minutes: about 100 seconds of coding, then about 1 minute of repository checks. Tell the person that; if it takes over 10 minutes, tell them it is taking longer than usual. It has not finished.";
 
 /// Stored signals that explain a wait. Read in two statements for any number of threads: the
 /// signals, then which of their starters have a coding subscription.
@@ -414,7 +417,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
             json!({"kind":"message","message":"The delivery agent finished its turn without completing and is waiting for a message."}),
         );
     }
-    json!({"stage":IN_PROGRESS,"state":"Working","waitingFor":null})
+    json!({"stage":IN_PROGRESS,"state":"Working","waitingFor":null,"expectation":WORKING_EXPECTATION})
 }
 
 /// What the person reads once the owner has stopped restarting a lost environment:
@@ -438,8 +441,8 @@ fn environment(s: &Signals) -> Option<Value> {
     let queued = s.delivery.as_ref().is_some_and(|d| d.state == "queued");
     let message = match phase {
         _ if s.held_for_capacity => "Queued: the team is running or keeping as many delivery environments as it may; this one starts when one frees.".to_owned(),
-        "requested" => "Waiting for the delivery environment to be provisioned.".to_owned(),
-        "starting" => "Waiting for the delivery environment to start.".to_owned(),
+        "requested" => "Waiting for the delivery environment to be provisioned. A new environment usually takes about 2 minutes, most of it downloading the thread image. Tell the person that; if it takes over 4 minutes, tell them it is taking longer than usual. It has not finished.".to_owned(),
+        "starting" => "Waiting for the delivery environment to start. A new environment usually takes about 2 minutes, most of it downloading the thread image. Tell the person that; if it takes over 4 minutes, tell them it is taking longer than usual. It has not finished.".to_owned(),
         "lost" if parked(s).is_some() => parked(s).unwrap_or_default(),
         // The owner's reason stays in `lostReason` below, never in the sentence a person reads.
         "lost" => "The delivery environment stopped serving; Supabuild is recovering it.".to_owned(),
