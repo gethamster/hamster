@@ -14,7 +14,7 @@ pub(super) const STALLED_AFTER: Span = Span::minutes(10);
 pub(crate) const LOST_AFTER: Span = Span::minutes(60);
 /// What an ask queued while Chief's workspace starts reports until Studio sends it
 /// (`conversations::admission::queue_ask`).
-pub(super) const WORKSPACE_STARTING: &str = "Chief's workspace is starting. This takes about 10 seconds, or a few minutes if it was stopped. Studio sends the ask when it is up.";
+pub(super) const WORKSPACE_STARTING: &str = "Chief's workspace is starting. This takes about 10 seconds, or a few minutes if it was stopped. Supabuild sends the ask when it is up.";
 /// Wait after which a starting workspace is slower than a stopped one usually is.
 const WORKSPACE_SLOW_AFTER: Span = Span::minutes(3);
 /// The summary of a queued ask that has waited `waited`: the usual text, then, past
@@ -22,7 +22,7 @@ const WORKSPACE_SLOW_AFTER: Span = Span::minutes(3);
 pub(super) fn workspace_starting_summary(waited: Span) -> String {
     if waited > WORKSPACE_SLOW_AFTER {
         format!(
-            "Chief's workspace is taking longer than usual to start: {} seconds so far. It has not failed. Studio sends the ask when it is up.",
+            "Chief's workspace is taking longer than usual to start: {} seconds so far. It has not failed. Supabuild sends the ask when it is up.",
             waited.num_seconds()
         )
     } else {
