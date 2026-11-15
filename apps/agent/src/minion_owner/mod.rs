@@ -110,6 +110,10 @@ struct Owner {
     /// Checks in a row that found each environment's generation not serving; they
     /// lengthen the wait before the next one (`recheck_pause`).
     idle_checks: HashMap<String, (i64, u32)>,
+    /// The generation each environment's last check found serving. A provider
+    /// revision Studio reports unapplied for that generation is refreshed at once,
+    /// not at the next check (`Owner::converge`).
+    served: HashMap<String, i64>,
     /// Paces provider refreshes that keep failing, per environment.
     provider_refreshes: providers::RefreshPacing,
     /// Provider installation waits must not hold up another project's startup.
@@ -542,6 +546,7 @@ impl Owner {
             routes,
             next_check: HashMap::new(),
             idle_checks: HashMap::new(),
+            served: HashMap::new(),
             provider_refreshes: providers::RefreshPacing::default(),
             provider_updates: HashMap::new(),
             starting_since: HashMap::new(),
@@ -1297,14 +1302,25 @@ impl Owner {
                     });
                 // The desired provider state a failing refresh is paced on.
                 let desired = format!("{}:{revision:?}", env["providerRevision"]);
-                if self
+                let checked = self
                     .check(
                         &key,
                         generation,
                         env["quietSeconds"].as_i64(),
                         env["applicationRevision"].as_str(),
                     )
-                    .await
+                    .await;
+                // A revision Studio reports unapplied, such as a first checkout's
+                // repository access, which the agent waits on. When this generation
+                // served at its last check, it needs no new check: refresh it now. It
+                // costs no access lookup until it changes, as a refresh that this
+                // owner finished is not repeated and a failing one is paced.
+                let unapplied = providers::bindings_changed(env)
+                    && self.served.get(&key) == Some(&generation)
+                    && revision.as_ref().is_some_and(|revision| {
+                        self.checked_provider_bindings.get(&key) != Some(revision)
+                    });
+                if (checked || unapplied)
                     && providers_changed
                     && self.provider_refreshes.due(&key, &desired, Instant::now())
                 {
@@ -1319,10 +1335,12 @@ impl Owner {
             (Want::Stop, false, _) => {
                 self.release_stopped_providers(env, &key).await?;
                 self.next_check.remove(&key);
+                self.served.remove(&key);
                 Ok(())
             }
             (Want::Stop, true, _) | (Want::Retire, true, _) => {
                 self.next_check.remove(&key);
+                self.served.remove(&key);
                 Ok(())
             }
         }
@@ -2642,8 +2660,10 @@ impl Owner {
             .await;
         let wait = if serving {
             self.idle_checks.remove(key);
+            self.served.insert(key.to_owned(), generation);
             CHECK_INTERVAL
         } else {
+            self.served.remove(key);
             let idle = self.idle_checks.entry(key.to_owned()).or_default();
             *idle = match *idle {
                 (counted, checks) if counted == generation => (generation, checks + 1),
