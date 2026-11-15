@@ -57,7 +57,8 @@ whole() {
     grep -q "\"generation\":$(cat "$state/boot/ready")[,}]" "$state/boot/binding.json"
 }
 if [ -z "${role:-}" ] && whole; then rm -rf "$state/boot"; fi
-until whole; do sleep 1; done
+# A short poll: the owner writes the ready marker last, and this start proceeds on it.
+until whole; do sleep 0.2 2>/dev/null || sleep 1; done
 rm -rf "$state/current"
 mv "$state/boot" "$state/current"
 chmod 700 "$state/current"

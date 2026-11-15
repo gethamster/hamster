@@ -283,6 +283,7 @@ pub trait Placement: Send + Sync {
         remote: &str,
     ) -> Result<()> {
         let mut pending = vec![local.to_path_buf()];
+        let mut files = Vec::new();
         while let Some(path) = pending.pop() {
             if path.is_dir() {
                 for entry in std::fs::read_dir(&path)? {
@@ -292,19 +293,28 @@ pub trait Placement: Send + Sync {
                 let relative = path.strip_prefix(local)?.to_str().map(str::to_owned);
                 let relative =
                     relative.ok_or_else(|| anyhow::anyhow!("upload path must be UTF-8"))?;
-                self.upload(
-                    authority,
-                    name,
-                    id,
-                    &path,
-                    &format!("{}/{relative}", remote.trim_end_matches('/')),
-                )
-                .await?;
+                files.push((path, format!("{}/{relative}", remote.trim_end_matches('/'))));
             }
+        }
+        // Each file is written atomically to its own path, so they are independent: a
+        // few at once instead of one round trip per file. The first failure fails the
+        // tree and drops the uploads of its batch still running; the caller's boot is
+        // discarded.
+        for batch in files.chunks(TREE_UPLOADS_AT_ONCE) {
+            futures::future::try_join_all(
+                batch
+                    .iter()
+                    .map(|(path, target)| self.upload(authority, name, id, path, target)),
+            )
+            .await?;
         }
         Ok(())
     }
 }
+
+/// How many files of one tree upload the owner places at once. Each is one command
+/// through sandbox access, so this stays small against the tenant's operation limit.
+const TREE_UPLOADS_AT_ONCE: usize = 4;
 
 /// Provider-safe sandbox names: lowercase letters, digits and '-'.
 pub fn valid_name(name: &str) -> bool {

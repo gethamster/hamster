@@ -37,7 +37,7 @@ rm -f "$start"
 rm -rf /sandbox/.system-minion/boot
 echo "waiting for the lifecycle owner to deliver the agent" >&2
 t0=$(date +%s%3N 2>/dev/null || echo 0)
-until [ -s "$start" ]; do sleep 1; done
+until [ -s "$start" ]; do sleep 0.2 2>/dev/null || sleep 1; done
 echo "step_timing bootstrap step=wait_agent_delivery elapsed_ms=$(( $(date +%s%3N 2>/dev/null || echo 0) - t0 ))" >&2
 digest=$(cat "$start")
 cd "$agent"
