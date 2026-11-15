@@ -245,6 +245,7 @@ async fn serve() -> anyhow::Result<()> {
     // Private memory dreaming claims one owner at a time on its own loop.
     let dreaming = tokio::spawn(crate::intelligence::memory::dreaming::run(state.clone()));
     let signals_discovery = crate::signal_discovery::start(state.clone())?;
+    let alerts = crate::alerts::start(state.clone());
     let workspace_state = state.clone();
     let workspace_sweep = tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(
@@ -335,6 +336,7 @@ async fn serve() -> anyhow::Result<()> {
     chief_dispatch.abort();
     transcript_sync.abort();
     dreaming.abort();
+    alerts.abort();
     if let Some(worker) = signals_discovery {
         worker.abort();
     }

@@ -518,6 +518,24 @@ CREATE TABLE public.agent_token_bindings (
 );
 
 --
+-- Name: alert_destinations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.alert_destinations (
+    id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    name text NOT NULL,
+    url text NOT NULL,
+    headers jsonb DEFAULT '{}'::jsonb NOT NULL,
+    body_template jsonb,
+    signing_secret text NOT NULL,
+    request_hash text NOT NULL,
+    revision bigint DEFAULT 1 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: audit_events; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2933,6 +2951,50 @@ CREATE TABLE public.team_workspaces (
 );
 
 --
+-- Name: telemetry_alert_deliveries; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.telemetry_alert_deliveries (
+    id uuid NOT NULL,
+    alert_id uuid NOT NULL,
+    revision bigint NOT NULL,
+    payload jsonb NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    lease_id uuid,
+    lease_until timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT telemetry_alert_deliveries_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'delivered'::text, 'cancelled'::text])))
+);
+
+--
+-- Name: telemetry_alerts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.telemetry_alerts (
+    id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    agent_id uuid,
+    definition jsonb NOT NULL,
+    revision bigint DEFAULT 1 NOT NULL,
+    enabled boolean NOT NULL,
+    last_evaluated_at timestamp with time zone,
+    last_value double precision,
+    breached_since timestamp with time zone,
+    firing boolean DEFAULT false NOT NULL,
+    incident_id uuid,
+    lease_id uuid,
+    lease_until timestamp with time zone,
+    last_delivery_at timestamp with time zone,
+    last_delivery_error text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: thread_source_bindings; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3361,6 +3423,13 @@ ALTER TABLE ONLY public.agent_principals
 
 ALTER TABLE ONLY public.agent_token_bindings
     ADD CONSTRAINT agent_token_bindings_pkey PRIMARY KEY (token_sha256, binding_id);
+
+--
+-- Name: alert_destinations alert_destinations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alert_destinations
+    ADD CONSTRAINT alert_destinations_pkey PRIMARY KEY (id);
 
 --
 -- Name: audit_events audit_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4872,6 +4941,20 @@ ALTER TABLE ONLY public.team_workspaces
     ADD CONSTRAINT team_workspaces_pkey PRIMARY KEY (project_id);
 
 --
+-- Name: telemetry_alert_deliveries telemetry_alert_deliveries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_alert_deliveries
+    ADD CONSTRAINT telemetry_alert_deliveries_pkey PRIMARY KEY (id);
+
+--
+-- Name: telemetry_alerts telemetry_alerts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_alerts
+    ADD CONSTRAINT telemetry_alerts_pkey PRIMARY KEY (id);
+
+--
 -- Name: thread_source_bindings thread_source_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5054,6 +5137,12 @@ CREATE INDEX agent_oauth_registrations_expiry ON public.agent_oauth_registration
 --
 
 CREATE INDEX agent_token_bindings_expiry ON public.agent_token_bindings USING btree (expires_at);
+
+--
+-- Name: alert_destinations_actor_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX alert_destinations_actor_idx ON public.alert_destinations USING btree (actor_id);
 
 --
 -- Name: audit_events_org_cursor; Type: INDEX; Schema: public; Owner: -
@@ -5428,6 +5517,18 @@ CREATE INDEX team_messages_sender_recent ON public.team_messages USING btree (pr
 CREATE UNIQUE INDEX team_workspace_one_active ON public.team_workspace_bindings USING btree (project_id) WHERE (state = 'active'::text);
 
 --
+-- Name: telemetry_alert_deliveries_pending_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX telemetry_alert_deliveries_pending_idx ON public.telemetry_alert_deliveries USING btree (next_attempt_at) WHERE (state = 'pending'::text);
+
+--
+-- Name: telemetry_alerts_actor_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX telemetry_alerts_actor_idx ON public.telemetry_alerts USING btree (actor_id, created_at);
+
+--
 -- Name: thread_source_bindings_project_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5675,6 +5776,13 @@ ALTER TABLE ONLY public.agent_principals
 
 ALTER TABLE ONLY public.agent_token_bindings
     ADD CONSTRAINT agent_token_bindings_agent_principal_id_fkey FOREIGN KEY (agent_principal_id) REFERENCES public.agent_principals(id);
+
+--
+-- Name: alert_destinations alert_destinations_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.alert_destinations
+    ADD CONSTRAINT alert_destinations_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id);
 
 --
 -- Name: audit_events audit_events_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -7642,6 +7750,41 @@ ALTER TABLE ONLY public.team_workspaces
 
 ALTER TABLE ONLY public.team_workspaces
     ADD CONSTRAINT team_workspaces_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
+
+--
+-- Name: telemetry_alert_deliveries telemetry_alert_deliveries_alert_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_alert_deliveries
+    ADD CONSTRAINT telemetry_alert_deliveries_alert_id_fkey FOREIGN KEY (alert_id) REFERENCES public.telemetry_alerts(id) ON DELETE CASCADE;
+
+--
+-- Name: telemetry_alerts telemetry_alerts_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_alerts
+    ADD CONSTRAINT telemetry_alerts_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id);
+
+--
+-- Name: telemetry_alerts telemetry_alerts_agent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_alerts
+    ADD CONSTRAINT telemetry_alerts_agent_id_fkey FOREIGN KEY (agent_id) REFERENCES public.agent_connections(id);
+
+--
+-- Name: telemetry_alerts telemetry_alerts_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_alerts
+    ADD CONSTRAINT telemetry_alerts_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: telemetry_alerts telemetry_alerts_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_alerts
+    ADD CONSTRAINT telemetry_alerts_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
 
 --
 -- Name: thread_source_bindings thread_source_bindings_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

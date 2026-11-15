@@ -153,3 +153,45 @@ Local service and browser tests use a fresh PostgreSQL database and the existing
 On October 2, 2026, installed Claude Code 2.1.263 loaded all five MCP tools and used manually issued credentials for two separate fixture members on one shared document. Alice read the project, thread and document, then edited sequence 0/version 1 to sequence 1/version 2. An identical retry with the same operation ID and original expected sequence returned that saved revision. Bob read Alice's change, edited sequence 1 to sequence 2/version 3, and read back the shared result using the packaged skill and reference. Bob's owner projection retained his restricted permissions. These canaries prove two identities using the same installed client; they do not prove registered-client OAuth, cross-client support, a native embedded view, or a completed build/release.
 
 Codex CLI 0.153.4 rejected the requested `gpt-6.1-sol` model with HTTP 400 before its tool canary could run. That client/model combination remains unqualified, and the test did not fall back to another model. MCP wire qualification uses the implemented `2025-11-25` response contract; clients requesting newer revisions must negotiate a supported revision.
+
+## Telemetry alerts
+
+Instance Settings → Alerts saves a member's telemetry rules and routes each firing
+and recovery to one connected agent or a saved bot destination. The member needs
+`manage_access` on the selected project. A selected agent must belong to that
+member, cover that project, and have a configured webhook. Normal project reads
+remain in the Product telemetry scope. An explicitly configured private Signals
+connection retains its existing System scope.
+
+Rules match an exact log message or an HTTP response status for one service and
+environment. A count must exceed the threshold within its rolling window, with an
+optional duration of consecutive qualifying one-minute evaluations. Evaluation is
+one minute behind ingestion. Empty observation windows break a pending duration
+and leave a firing alert unresolved; failed queries keep the cursor for retry.
+
+Studio stores each delivery before advancing the rule cursor. Deliveries use a
+stable webhook event ID and retry from the database after a restart. The payload
+names `alert.updated`, the `firing` or `recovered` status, incident ID, observed
+value, threshold, and exact time window. Receivers deduplicate using `webhook-id`.
+Changing or disabling a rule cancels pending deliveries from the old revision.
+The settings view reports pending delivery and the latest delivery failure.
+
+`GET /api/v1/alerts` returns the member's rules, eligible projects and destinations.
+`POST /api/v1/alerts` requires a stable `operationId` UUID; repeating the same ID and
+configuration returns the saved rule. `PUT` and `DELETE /api/v1/alerts/{id}` update
+and remove owned rules. Webhook URLs, headers, and signing secrets are write-only
+settings and are excluded from alert payloads and readbacks.
+
+Bot destinations accept HTTPS POST APIs with configurable authentication headers
+and a JSON body template. A whole-value template token keeps its JSON type;
+embedded tokens become JSON-escaped text. Supported tokens are `{{summary}}`,
+`{{event}}`, `{{alert}}`, `{{value}}`, and `{{status}}`. Receiver content is never
+interpreted as another template. Use the receiver's required payload shape and
+credentials from its own setup instructions.
+
+For hosted Grok automations, use the trigger's Standard Webhooks signing secret.
+Cursor automations accept their configured webhook URL and bearer token.
+[Source guides](https://docs.x.ai/grok/automations/webhooks) and
+[Cursor automations](https://cursor.com/docs/cloud-agent/automations) describe those
+receiver contracts. Other public HTTPS POST endpoints can use their own API-key
+headers and JSON templates through the same destination settings.

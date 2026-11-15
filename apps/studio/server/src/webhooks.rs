@@ -290,9 +290,11 @@ impl Sender {
         headers: &[(&str, &str)],
         body: &[u8],
     ) -> Result<Outcome, PostError> {
-        self.post_if(url, id, secret, headers, body, &|| async { Ok(true) })
-            .await
-            .map(|outcome| outcome.expect("unconditional POST"))
+        self.post_if(url, id, secret, headers, body, false, &|| async {
+            Ok(true)
+        })
+        .await
+        .map(|outcome| outcome.expect("unconditional POST"))
     }
 
     async fn post_if<F, Fut>(
@@ -302,6 +304,7 @@ impl Sender {
         secret: &Secret,
         headers: &[(&str, &str)],
         body: &[u8],
+        raw: bool,
         current: &F,
     ) -> Result<Option<Outcome>, PostError>
     where
@@ -322,14 +325,18 @@ impl Sender {
             let url = self
                 .check_url(url)
                 .map_err(|error| PostError::new(Failure::Refused, error))?;
-            let body = receiver_body(&url, body)
-                .map_err(|error| PostError::new(Failure::Refused, error))?;
+            let body = if raw {
+                Cow::Borrowed(body)
+            } else {
+                receiver_body(&url, body)
+                    .map_err(|error| PostError::new(Failure::Refused, error))?
+            };
             let client = self
                 .pinned(&url)
                 .await
                 .map_err(|error| PostError::new(Failure::Refused, error))?;
             let timestamp = chrono::Utc::now().timestamp();
-            let required = receiver_headers(&url);
+            let required = if raw { &[][..] } else { receiver_headers(&url) };
             let mut request = client
                 .post(url)
                 .header("content-type", "application/json")
@@ -469,6 +476,42 @@ impl Sender {
         F: Fn() -> Fut + Sync,
         Fut: Future<Output = crate::error::AppResult<bool>> + Send,
     {
+        self.deliver_formatted_if(url, id, secret, headers, body, false, current)
+            .await
+    }
+
+    /// Send the caller's exact JSON bytes to a custom API, retaining address and retry checks.
+    pub(crate) async fn raw_deliver_if<F, Fut>(
+        &self,
+        url: &str,
+        id: &str,
+        secret: &Secret,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        current: &F,
+    ) -> Option<Delivery>
+    where
+        F: Fn() -> Fut + Sync,
+        Fut: Future<Output = crate::error::AppResult<bool>> + Send,
+    {
+        self.deliver_formatted_if(url, id, secret, headers, body, true, current)
+            .await
+    }
+
+    async fn deliver_formatted_if<F, Fut>(
+        &self,
+        url: &str,
+        id: &str,
+        secret: &Secret,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        raw: bool,
+        current: &F,
+    ) -> Option<Delivery>
+    where
+        F: Fn() -> Fut + Sync,
+        Fut: Future<Output = crate::error::AppResult<bool>> + Send,
+    {
         if body.len() > MAX_BODY {
             tracing::warn!(
                 id,
@@ -493,13 +536,25 @@ impl Sender {
             if let Some(trace) = crate::system_mcp::telemetry::Trace::current() {
                 trace.attribute("mcp.retry_count", serde_json::json!(attempt));
             }
-            match self.post_if(url, id, secret, headers, body, current).await {
+            match self
+                .post_if(url, id, secret, headers, body, raw, current)
+                .await
+            {
                 Ok(None) => return None,
                 Ok(Some(Outcome::Delivered(_))) => return Some(Delivery::Delivered),
                 Ok(Some(Outcome::Rejected(410))) => return Some(Delivery::Gone),
                 Ok(Some(Outcome::Rejected(_))) => return Some(Delivery::TooLarge),
                 Err(error) => {
-                    tracing::warn!(id, attempt, %error, "webhook delivery failed");
+                    if raw {
+                        tracing::warn!(
+                            id,
+                            attempt,
+                            failure = error.failure.describe(),
+                            "webhook delivery failed"
+                        );
+                    } else {
+                        tracing::warn!(id, attempt, %error, "webhook delivery failed");
+                    }
                     last = error.failure;
                 }
             }
