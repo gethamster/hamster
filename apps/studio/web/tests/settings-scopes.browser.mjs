@@ -298,7 +298,7 @@ try {
   await pages.click();
   await page.getByRole('option', { name: 'Appearance', exact: true }).waitFor();
   const options = await page.getByRole('option').allTextContents();
-  assert.equal(options.length, 4 + 3 + 4 + 8);
+  assert.equal(options.length, 4 + 4 + 4 + 8);
   assert.equal(new Set(options).size, options.length);
   assert.ok(options.includes('Source') && options.includes('Project · Source'));
   await page.getByRole('option', { name: 'Project · Variables and secrets', exact: true }).click();
