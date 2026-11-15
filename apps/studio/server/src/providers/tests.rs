@@ -11,7 +11,7 @@ fn exhausted_provider_admission_reports_installation_recovery() {
         panic!("provider exhaustion must be unavailable");
     };
     assert!(message.contains("operation limit"));
-    assert!(message.contains("recovery"));
+    assert!(message.contains("try again"));
     assert!(!message.contains("credentials"));
 }
 

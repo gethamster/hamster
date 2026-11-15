@@ -232,13 +232,13 @@ pub(super) fn connection_error(error: crate::sandbox_access::Error) -> AppError 
             "This provider uses a different execution scope. Disconnect it and create a new connection for this installation.".to_owned()
         }
         Error::Status(Code::ResourceExhausted) => {
-            "OpenShell has reached its operation limit. The installation needs recovery before this provider can connect.".to_owned()
+            "The sandbox gateway has reached its operation limit. Wait a minute and try again. If it keeps failing, contact support@tryhamster.com with the instance address.".to_owned()
         }
         Error::Unavailable | Error::Status(Code::Unavailable | Code::DeadlineExceeded | Code::Aborted | Code::Cancelled) => {
             "Could not save the credentials: the sandbox gateway did not respond. Retry in a moment.".to_owned()
         }
         Error::ProfileRefused => {
-            "Could not save the credentials: the sandbox gateway refused this provider's setup. Report this to your administrator; signing in again will not help.".to_owned()
+            "Could not save the credentials: the sandbox gateway refused this provider's setup. Contact support@tryhamster.com with the instance address. Signing in again will not help.".to_owned()
         }
         Error::NotConfigured | Error::Status(Code::Unauthenticated | Code::PermissionDenied) => {
             "Could not save the credentials: this installation's sandbox access is not set up. An administrator needs to check sandbox access.".to_owned()
