@@ -265,14 +265,20 @@ async fn routes_require_session_csrf_and_return_redacted_configuration() -> anyh
     use axum::http::Request;
     use tower::ServiceExt;
     studio_db::test_util::isolated("bot_destination_http", |pool| async move {
-        let actor=Uuid::new_v4();
-        sqlx::query("INSERT INTO users(id,name,google_subject) VALUES($1,'Bot owner','bot-http-test')").bind(actor).execute(&pool).await?;
-        let token="test-session-token";let csrf="test-csrf";
-        sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,$4,'google',now()+interval '1 hour')")
-            .bind(Uuid::new_v4()).bind(actor).bind(hex::encode(Sha256::digest(token.as_bytes()))).bind(csrf).execute(&pool).await?;
-        let state=state(pool).await;
-        let cookie=format!("studio-session-{}={token}",hex::encode(Sha256::digest(state.config.public_origin.as_bytes()))[..12].to_owned());
-        let app=router().with_state(state);
+        let mut state=state(pool).await;
+        Arc::make_mut(&mut state.config).smoke_token=Some("bot-destination-http-smoke-token-32chars".into());
+        let app=crate::router(state);
+        let login=app.clone().oneshot(Request::builder().method("POST").uri("/auth/smoke")
+            .header("content-type","application/json").header("x-studio-smoke-token","bot-destination-http-smoke-token-32chars")
+            .body(Body::from(json!({"identity":"bot-destination-http"}).to_string()))?).await?;
+        assert_eq!(login.status(),StatusCode::OK);
+        let cookie=login.headers().get_all("set-cookie").iter().find_map(|value| {
+            let text=value.to_str().ok()?;text.contains("studio-session-").then(||text.split(';').next().unwrap().to_owned())
+        }).unwrap();
+        let session=app.clone().oneshot(Request::builder().uri("/auth/session").header("cookie",&cookie).body(Body::empty())?).await?;
+        assert_eq!(session.status(),StatusCode::OK);
+        let session:Value=serde_json::from_slice(&to_bytes(session.into_body(),65536).await?)?;
+        let csrf=session["csrfToken"].as_str().unwrap();
         let id=Uuid::new_v4();
         let payload=json!({"id":id,"name":"Ops","url":"https://example.com/private?key=hidden","headers":{"X-Api-Key":"secret"}});
         let make=|authorized:bool,csrf_header:bool| {
@@ -302,4 +308,11 @@ fn embedded_object_serializes_as_data() {
     )
     .unwrap();
     assert_eq!(rendered, "Details: {\"name\":\"{{value}}\"}");
+}
+
+#[test]
+fn repeated_template_values_stay_within_payload_bound() {
+    let template = json!(["{{summary}}", "{{summary}}", "{{summary}}"]);
+    let payload = json!({"summary":"x".repeat(100_000)});
+    assert!(render(&template, &payload, 0).is_err());
 }

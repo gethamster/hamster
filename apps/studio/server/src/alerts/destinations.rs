@@ -131,6 +131,16 @@ fn blocked_header(name: &str) -> bool {
 }
 
 fn render(template: &Value, payload: &Value, depth: usize) -> AppResult<Value> {
+    let mut budget = crate::webhooks::MAX_BODY;
+    render_bounded(template, payload, depth, &mut budget)
+}
+
+fn render_bounded(
+    template: &Value,
+    payload: &Value,
+    depth: usize,
+    budget: &mut usize,
+) -> AppResult<Value> {
     if depth > 24 {
         return Err(invalid("Use a body template with fewer nested values."));
     }
@@ -138,11 +148,18 @@ fn render(template: &Value, payload: &Value, depth: usize) -> AppResult<Value> {
         Value::String(text) => {
             let tokens = ["summary", "event", "alert", "value", "status"];
             if let Some(key) = tokens.iter().find(|key| text == &format!("{{{{{key}}}}}")) {
-                return Ok(payload
+                let value = payload
                     .get(*key)
                     .or_else(|| (*key == "event").then(|| payload.get("name")).flatten())
                     .cloned()
-                    .unwrap_or(Value::Null));
+                    .unwrap_or(Value::Null);
+                let size = serde_json::to_vec(&value)
+                    .map_err(|_| invalid("The alert body could not be encoded."))?
+                    .len();
+                *budget = budget
+                    .checked_sub(size)
+                    .ok_or_else(|| invalid("The alert body is too large."))?;
+                return Ok(value);
             }
             let mut result = String::new();
             let mut remaining = text.as_str();
@@ -168,24 +185,35 @@ fn render(template: &Value, payload: &Value, depth: usize) -> AppResult<Value> {
                         .map(str::to_owned)
                         .unwrap_or_else(|| value.to_string()),
                 );
+                if result.len() > *budget {
+                    return Err(invalid("The alert body is too large."));
+                }
                 remaining = tail;
             }
             if remaining.contains("}}") {
                 return Err(invalid("Open each body template variable with two braces."));
             }
             result.push_str(remaining);
+            *budget = budget
+                .checked_sub(result.len())
+                .ok_or_else(|| invalid("The alert body is too large."))?;
             Value::String(result)
         }
         Value::Array(values) => Value::Array(
             values
                 .iter()
-                .map(|v| render(v, payload, depth + 1))
+                .map(|v| render_bounded(v, payload, depth + 1, budget))
                 .collect::<AppResult<_>>()?,
         ),
         Value::Object(values) => Value::Object(
             values
                 .iter()
-                .map(|(key, value)| Ok((key.clone(), render(value, payload, depth + 1)?)))
+                .map(|(key, value)| {
+                    Ok((
+                        key.clone(),
+                        render_bounded(value, payload, depth + 1, budget)?,
+                    ))
+                })
                 .collect::<AppResult<_>>()?,
         ),
         value => value.clone(),
