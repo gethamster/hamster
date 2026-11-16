@@ -205,8 +205,8 @@ pub struct ThreadKey {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sources: BTreeMap<String, String>,
     /// Stopped work whose status reads as its merged change (`activity.reason` is `merged`,
-    /// `team_work::attention`): a merge ended it (`team_work::end_merged_in_tx`), whether or
-    /// not its change could be read this time.
+    /// `team_work::attention`): a merge ended it, or Studio recorded its change's merge after
+    /// a member stopped it. Once set, the thread has said merged.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub merge_ended: bool,
 }
@@ -321,6 +321,11 @@ impl ThreadKey {
             merge_ended: false,
         };
         let before = previous.unwrap_or(&queued);
+        // A merge the thread has not said yet: neither its stopped work nor its change said it.
+        let merge_news = now.merge_ended
+            && !before.merge_ended
+            && before.source != "merged"
+            && !(!before.sources.is_empty() && before.sources.values().all(|s| s == "merged"));
         let mut out = Vec::new();
         if now.questions.iter().any(|q| !before.questions.contains(q)) {
             out.push("question");
@@ -339,18 +344,8 @@ impl ThreadKey {
                 "blocked" => out.push("blocked"),
                 "completed" => out.push("completed"),
                 "failed" => out.push("failed"),
-                // A merge ends work that still runs (`team_work::end_merged_in_tx`), and the
-                // status says so: no member stopped anything. The change's own event says
-                // merged; when none does this time (its change unread), this one does.
-                "stopped" if now.merge_ended => {
-                    let change_says_it = (now.source == "merged" && before.source != "merged")
-                        || now.sources.iter().any(|(id, source)| {
-                            source == "merged" && before.sources.get(id) != Some(source)
-                        });
-                    if !change_says_it {
-                        out.push("merged");
-                    }
-                }
+                // No member's stop: the merge says so below.
+                "stopped" if merge_news => {}
                 "stopped" => out.push("stopped"),
                 _ => {}
             }
@@ -363,6 +358,16 @@ impl ThreadKey {
                 "merged" if before.merge_ended => {}
                 source => out.extend(source_event(source)),
             }
+        }
+        // The change's own event says merged; when none does this time (its change unread),
+        // the thread does.
+        let change_says_it = (now.source == "merged" && before.source != "merged")
+            || now
+                .sources
+                .iter()
+                .any(|(id, source)| source == "merged" && before.sources.get(id) != Some(source));
+        if merge_news && !change_says_it {
+            out.push("merged");
         }
         if out.is_empty()
             && now.sources == before.sources
@@ -377,8 +382,8 @@ impl ThreadKey {
 
 impl ThreadKey {
     /// The change events of a thread that spans several repositories: one per change that
-    /// moved, with that change's ID. A change read as merged only after its merge ended the
-    /// work is no news: the work's end said merged.
+    /// moved, with that change's ID. A change read as merged after the thread said merged
+    /// (`merge_ended`) is no news.
     pub fn moved_changes(previous: Option<&Self>, now: &Self) -> Vec<(&'static str, String)> {
         let said_merged = previous.is_some_and(|p| p.merge_ended);
         now.sources
@@ -1636,6 +1641,38 @@ mod tests {
         assert_eq!(ThreadKey::changes(Some(&working), &unread), vec!["merged"]);
         assert!(ThreadKey::changes(Some(&unread), &ended).is_empty());
         assert!(ThreadKey::moved_changes(Some(&unread), &ended).is_empty());
+    }
+
+    /// A member stops the thread, and Studio records its change's merge later: the status
+    /// then reads as the merge, and the thread says merged once, whether or not the sweep
+    /// that first sees it can read the change. A member's stop of a thread whose change
+    /// already said merged is a stop. Keys stored before `merge_ended` existed send nothing
+    /// new for a merge already said.
+    #[test]
+    fn a_member_stop_then_a_merge_says_merged_once() {
+        let key = |state: &str, change: &str, reason: &str| {
+            ThreadKey::of(
+                &json!({"state":state,"activity":{"reason":reason},"sourceChange":{"id":"submission:s","state":change}}),
+            )
+        };
+        let stopped = key("stopped", "approved", "stopped");
+        let unread = key("stopped", "approved", "merged");
+        let read = key("stopped", "merged", "merged");
+        assert_eq!(ThreadKey::changes(Some(&stopped), &unread), vec!["merged"]);
+        assert!(ThreadKey::changes(Some(&unread), &read).is_empty());
+        assert_eq!(ThreadKey::changes(Some(&stopped), &read), vec!["merged"]);
+        let follow_up = key("running", "merged", "running");
+        assert_eq!(ThreadKey::changes(Some(&follow_up), &read), vec!["stopped"]);
+        // A key stored before the field existed keeps its shape and sends no second merged.
+        let legacy: ThreadKey = serde_json::from_value(
+            json!({"state":"stopped","questions":[],"results":0,"source":"merged"}),
+        )
+        .unwrap();
+        assert!(ThreadKey::changes(Some(&legacy), &read).is_empty());
+        assert_eq!(
+            serde_json::to_value(&stopped).unwrap(),
+            json!({"state":"stopped","questions":[],"results":0,"source":"approved"})
+        );
     }
 
     #[test]
