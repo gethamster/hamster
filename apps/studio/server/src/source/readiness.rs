@@ -34,10 +34,13 @@ pub(crate) async fn delivery(
         } else {
             vec![OUR_GIT_UNAVAILABLE]
         };
+        let exports = super::export::targets(&mut *pool.acquire().await?, project).await?;
         return Ok(json!({
             "ready": true,
             "sourceReady": active,
             "provider": "our_git",
+            // Copies of the base branch on other Git hosts, with each one's state.
+            "exports": exports,
             "githubConnected": null,
             "appConfigured": null,
             "repositories": repositories(our_git.into_iter().map(|(name, branch, _)| (name, branch)).collect()),

@@ -2503,6 +2503,30 @@ CREATE TABLE public.signals_discovery_jobs (
 );
 
 --
+-- Name: source_export_targets; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_export_targets (
+    repository_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    kind text NOT NULL,
+    remote text NOT NULL,
+    secret_reference text NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    pushed_sha text,
+    revision_sha text,
+    attempted_at timestamp with time zone,
+    failures integer DEFAULT 0 NOT NULL,
+    claimed_until timestamp with time zone,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_export_targets_kind_check CHECK ((kind = ANY (ARRAY['github'::text, 'gitlab'::text, 'bitbucket'::text, 'gitea'::text]))),
+    CONSTRAINT source_export_targets_remote_check CHECK (((length(remote) >= 12) AND (length(remote) <= 2048))),
+    CONSTRAINT source_export_targets_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'current'::text, 'diverged'::text, 'failed'::text])))
+);
+
+--
 -- Name: source_merged_revisions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4666,6 +4690,13 @@ ALTER TABLE ONLY public.signals_discovery_jobs
 
 ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_thread_id_key UNIQUE (thread_id);
+
+--
+-- Name: source_export_targets source_export_targets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_targets
+    ADD CONSTRAINT source_export_targets_pkey PRIMARY KEY (repository_id);
 
 --
 -- Name: source_merged_revisions source_merged_revisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -7379,6 +7410,27 @@ ALTER TABLE ONLY public.signals_discovery_jobs
 
 ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.workspace_threads(id) ON DELETE SET NULL;
+
+--
+-- Name: source_export_targets source_export_targets_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_targets
+    ADD CONSTRAINT source_export_targets_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id);
+
+--
+-- Name: source_export_targets source_export_targets_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_targets
+    ADD CONSTRAINT source_export_targets_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: source_export_targets source_export_targets_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_targets
+    ADD CONSTRAINT source_export_targets_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.our_git_repositories(id) ON DELETE CASCADE;
 
 --
 -- Name: source_merged_revisions source_merged_revisions_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

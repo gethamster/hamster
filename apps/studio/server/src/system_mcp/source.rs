@@ -314,6 +314,10 @@ async fn readiness_as(
         }
         tx.commit().await?;
         result["repositories"] = json!(repositories);
+        // Export targets name every repository of the project, so only an administrator reads them.
+        if let Some(fields) = result.as_object_mut() {
+            fields.remove("exports");
+        }
     }
     if result["provider"] == "github" {
         let authorized = match reached {

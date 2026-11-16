@@ -2,6 +2,7 @@
 //! does not depend on enabling managed builds, publication, or deployment.
 mod config;
 mod create;
+mod export;
 pub use config::{Provider, RepositoryBinding};
 pub use create::converge_policies;
 mod bindings;
@@ -57,6 +58,10 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions/{id}", get(submissions::detail))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions", get(submissions::list).post(submissions::submit))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions/{id}/approve", post(submissions::approve))
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export",
+            put(export::save).delete(export::remove),
+        )
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/source/github/refresh",
             post(github_observer::refresh),

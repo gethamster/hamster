@@ -257,6 +257,51 @@ any newly selected repository with installation access. **Connect by name** and
 **Connect repository** (with a delivery token) remain for repositories the
 listing does not show.
 
+## Export to another Git host
+
+An Our Git repository can keep a copy on GitHub, GitLab, Bitbucket, Gitea or
+Forgejo. Our Git owns the base branch. Studio pushes it to the other host after
+each merge and never reads a change back, so a commit made directly on the other
+host is not part of the project.
+
+An organization administrator connects the copy with
+`PUT /api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export`.
+The request contains `kind` (`github`, `gitlab`, `bitbucket` or `gitea`; use
+`gitea` for Forgejo), `remote` (the repository's HTTPS address, with no
+credential in it) and `token` (an access token that can write to that
+repository). Studio reads the repository with the token before it stores
+anything, so a wrong address, or a token that cannot read the repository, is
+refused at once. A token that can read but not write is found at the first push,
+which reports `failed`. `DELETE` on the same
+path removes the copy's connection and revokes the stored token; the repository
+on the other host is not changed.
+
+The token is kept in the project secret store (`STUDIO_PROJECT_SECRETS_GCLOUD`
+and `STUDIO_PROJECT_SECRETS_PROJECT`), never in PostgreSQL. An installation
+without that store reports `exportAvailable: false` in the Source status and
+refuses the request. Studio accepts only a host whose every address is public,
+and connects Git to the address it checked. Only the selected repository of a
+project that is not archived is pushed. A hosted tenant's Studio reaches
+public addresses on port 443 only, so a host on another port works only on an
+installation with open outbound access. For a Git host on a developer's own
+machine, `STUDIO_DEV_SOURCE_EXPORT=loopback` admits a loopback address, and only
+while Studio itself is bound to a loopback address with a local origin.
+
+The Source status lists each copy under `exports` with its `state`:
+
+- `pending`: connected, and the first push has not finished.
+- `current`: the other host has the newest merged revision.
+- `failed`: the push did not complete. Studio tries again after one minute, then
+  waits twice as long after each failure, up to about one hour. Check the address
+  and that the token can write. Saving the target again starts a push at once.
+- `diverged`: the branch on the other host has commits that Our Git does not
+  have. Studio never forces a push. Remove those commits on the other host, or
+  connect an empty repository. Studio tries again every ten minutes.
+
+Protect the base branch on the other host so that only the token can write to
+it. A commit that reaches Our Git outside a Supabuild merge is pushed with the
+next merge.
+
 ## Commit authorship
 
 Thread commits are authored as the member who started the thread, for both
