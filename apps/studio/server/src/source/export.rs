@@ -34,6 +34,7 @@ mod tests;
 const DIVERGED: &str = "The branch on the other Git host has commits that Our Git does not have. Remove those commits there, or connect an empty repository.";
 const FAILED: &str =
     "Studio could not push to the other Git host. Check its address and access token in Settings.";
+const PULLS_FAILING: &str = "Studio could not open or update a pull request on the other Git host. Check that the access token can write pull requests. Studio tries again.";
 const UNREADABLE: &str = "Studio could not read this repository with this access token. Check the address and that the token can write to the repository.";
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -319,18 +320,24 @@ fn projection(row: &sqlx::postgres::PgRow) -> Value {
         "failed" => Some(FAILED),
         _ => None,
     };
+    // The base branch can be current while pull requests fail, for example with a
+    // token that may push but not write pull requests.
+    let pulls = (row.get::<i64, _>("pulls_failing") > 0).then_some(PULLS_FAILING);
     json!({
         "repositoryId": row.get::<Uuid, _>("repository_id"),
         "kind": row.get::<String, _>("kind"),
         "remote": row.get::<String, _>("remote"),
         "state": state,
         "detail": detail,
+        "pullRequestDetail": pulls,
         "pushedSha": row.get::<Option<String>, _>("pushed_sha"),
         "updatedAt": row.get::<chrono::DateTime<chrono::Utc>, _>("updated_at"),
     })
 }
 
-const COLUMNS: &str = "repository_id,kind,remote,state,pushed_sha,updated_at";
+const COLUMNS: &str = "repository_id,kind,remote,state,pushed_sha,updated_at,
+    (SELECT count(*) FROM source_export_pulls x
+     WHERE x.repository_id=source_export_targets.repository_id AND x.failures>0) AS pulls_failing";
 
 /// The project's export targets, for Source status. No credential is in them.
 pub(super) async fn targets(tx: &mut sqlx::PgConnection, project: Uuid) -> AppResult<Vec<Value>> {

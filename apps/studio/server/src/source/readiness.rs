@@ -531,6 +531,13 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
 /// The coding subscription connects beside the code, in parallel, not after it.
 const SUBSCRIPTION_WHEN_NEEDED: &str = " Connect the coding subscription in the same step as the code, not after it. Start the subscription sign-in now and tell the person once that they can finish both browser sign-ins while each one waits. Reuse an existing connection.";
 
+/// GitHub is one way to connect code, not a requirement: what a team without it does.
+fn without_github(url: &str) -> String {
+    format!(
+        " If the team does not use GitHub, they need no GitHub connection: in Supabuild at {url} they can create a repository in Our Git, or import one from GitLab, Bitbucket, Gitea or another Git host with its HTTPS address and an access token. Never ask for that token in chat."
+    )
+}
+
 fn source_next(readiness: &Value, admin: bool, url: &str, hosted: bool) -> String {
     // Without the hosted model the subscription is the other setup step to continue with.
     let carry_on = if hosted {
@@ -554,7 +561,9 @@ fn source_next(readiness: &Value, admin: bool, url: &str, hosted: bool) -> Strin
         } else {
             "An installation administrator must sign in to Supabuild and check Integrations > GitHub App. If Create your own App or Use an existing App is available, they can configure it there. If not, ask the operator to check App configuration and sandbox access support. Organization-admin permission alone does not grant this browser action."
         };
-        let alternative = if super::our_git::installation_base().is_ok() {
+        let alternative = if super::create::available() {
+            without_github(url)
+        } else if super::our_git::installation_base().is_ok() {
             format!(" An organization admin can connect Our Git at {url}.")
         } else {
             String::new()
@@ -572,11 +581,8 @@ fn source_next(readiness: &Value, admin: bool, url: &str, hosted: bool) -> Strin
                 "choose the repositories here: read source/repositories. If the person named repositories, save only the named ones that available lists, each on its default branch unless they named a branch, with update source/repositories. If a named repository is not in available, never save another repository in its place: in one message, tell them it is not shared with Supabuild and give the one step that the refusal names; follow its authorization step, and read source/repositories again once GitHub connects. If the person wants a new repository or has no code yet, save nothing: give them the createUrl from newRepository for their account (ask which account only when there are two or more), say that they create the repository there and reply when it exists; then follow newRepositoryRefresh so Supabuild sees it: it starts a new GitHub authorization, so send its code with its link (otherwise its connect link) and wait with read source?wait=github; read source/repositories again and save only that new repository, on its default branch (Supabuild adds a first commit to an empty repository). If it is still not in available and repositoriesComplete is true, give its shareWithAppUrl so they add the repository to the GitHub App, then read again. If they named none and did not ask for a new repository, save nothing yet: in one message, ask once whether the project uses an existing repository or a new one. List what available has by fullName (when more than 10, the count and the accounts instead) and give the createUrl from newRepository for the new one. Then save only the repositories they name, each on its default branch, with update source/repositories, or follow the new-repository steps above. If your client blocks the save, name the repositories and branch in one line and save them on the person's yes. Ask about a base branch only if they name one. If repositoriesComplete is false, follow each unreachableAccounts nextStep; an errored lookup is not an empty account. When the complete list is empty, give the createUrl from newRepository to start a new repository, or the App's settings on GitHub to share an existing one, then they reply. Never send an empty update".to_owned(),
             );
         }
-        // GitHub is one way to connect code, not a requirement.
         let without_github = if super::create::available() {
-            format!(
-                " If the team does not use GitHub, they need no GitHub connection: in Supabuild at {url} they can create a repository in Our Git, or import one from GitLab, Bitbucket, Gitea or another Git host with its HTTPS address and an access token. Never ask for that token in chat."
-            )
+            without_github(url)
         } else {
             String::new()
         };

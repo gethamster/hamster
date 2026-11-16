@@ -30,13 +30,16 @@ export function SourceSettings(props:ProjectSettingsProps) {
  </ProjectSettings>;
 }
 
+/** A project with no repository yet opens on Our Git where this installation can create one: GitHub is a choice, not a requirement. */
+const firstView=(source:Source):Provider=>source.provider==='github'&&!source.repositories.length&&!!source.ourGitAvailable&&!!source.ourGitCreationAvailable?'our_git':source.provider;
+
 /** A project uses one source provider. Open on its current provider. */
 function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
  const [source,setSource]=useState<Source|null>(null);const [error,setError]=useState('');
  const [view,setView]=useState<Provider|null>(null);
  /** Reloads the source on screen. A refusal replaces it; any other failure calls `report`, if given. Resolves false when it failed. */
  const refresh=async(report?:(failure:unknown)=>void)=>{try{setSource(await request<Source>(path(orgId,projectId)));return true}catch(e){if(isAccessRefusal(e))setError(userMessage(e));else report?.(e);return false}};
- useEffect(()=>{const control=new AbortController();request<Source>(path(orgId,projectId),{signal:control.signal}).then(next=>{setSource(next);setView(next.provider)}).catch(e=>{if(!control.signal.aborted)setError(userMessage(e))});return()=>control.abort()},[orgId,projectId]);
+ useEffect(()=>{const control=new AbortController();request<Source>(path(orgId,projectId),{signal:control.signal}).then(next=>{setSource(next);setView(firstView(next))}).catch(e=>{if(!control.signal.aborted)setError(userMessage(e))});return()=>control.abort()},[orgId,projectId]);
  // GitHub settings load independently, so a failed source status still leaves them usable.
  if(error)return <div className="grid gap-5"><p role="alert" className="text-sm text-destructive">{error}</p><GitHubProject orgId={orgId} projectId={projectId}/></div>;
  if(!source||!view)return <LoadingPulse label="Loading source…" />;

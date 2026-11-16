@@ -11,7 +11,7 @@ import {DividedList} from './components/DividedList';
 import {runAction} from './run-action';
 
 export type ExportKind = 'github'|'gitlab'|'bitbucket'|'gitea';
-export type SourceExportState = {repositoryId:string;kind:ExportKind;remote:string;state:'pending'|'current'|'failed'|'diverged';detail:string|null;pushedSha:string|null;updatedAt:string};
+export type SourceExportState = {repositoryId:string;kind:ExportKind;remote:string;state:'pending'|'current'|'failed'|'diverged';detail:string|null;pullRequestDetail?:string|null;pushedSha:string|null;updatedAt:string};
 type Refresh = (report?:(failure:unknown)=>void)=>Promise<boolean>;
 
 export const kindLabel:Record<ExportKind,string> = {github:'GitHub',gitlab:'GitLab',bitbucket:'Bitbucket',gitea:'Gitea or Forgejo'};
@@ -54,6 +54,7 @@ function ExportRow({path,name,current,refresh}:{path:string;name:string;current?
   {current.state==='pending'&&<div role="status">First push in progress…</div>}
   {current.state==='current'&&<div>Up to date{current.pushedSha&&<> ({current.pushedSha.slice(0,7)})</>}</div>}
   {(current.state==='failed'||current.state==='diverged')&&current.detail&&<div role="alert" className="text-destructive">{current.detail}</div>}
+  {current.pullRequestDetail&&<div role="alert" className="text-destructive">{current.pullRequestDetail}</div>}
  </>;
  const actions=current&&!form&&!removing&&<><Button variant="ghost" size="sm" disabled={busy} onClick={()=>{setError('');setKind(current.kind);setRemote(current.remote);setToken('');setForm(true)}}>Replace</Button><Button variant="ghost" size="sm" disabled={busy} onClick={()=>setRemoving(true)}>Remove</Button></>;
  return <DetailRow icon={<Upload size={16}/>} title={name} meta={meta||'Not exported'} actions={actions}
