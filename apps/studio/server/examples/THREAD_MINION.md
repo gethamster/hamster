@@ -192,7 +192,8 @@ stopped thread is refused. Delivered messages and the thread's history stay. Wit
 it, a thread no agent completes is recovered and re-dispatched for as long as its
 sandbox keeps being lost. When Studio records the merge of a thread's change while the
 thread still works (`team_work::end_merged_in_tx`), that work ends in the same way, with
-no member's `execute` check, and the thread reads Merged.
+no member's `execute` check, its deliveries withdrawn as `failure_code='change_merged'`,
+and the thread reads Merged.
 
 The runtime directory holds `execution.json`, the owner's records
 (`owner-state.json`) and its credential-free journal (`owner-journal.jsonl`).
