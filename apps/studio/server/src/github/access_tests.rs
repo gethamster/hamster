@@ -236,24 +236,29 @@ impl SandboxAccessStandIn {
             .route(wire::route::MEMBER, delete(unlink))
             .route(wire::route::INSTALLATION, get(installation))
             .route(wire::route::REPOSITORIES, get(repositories))
-            .route(wire::route::DEVICE_LINK, post(
-                |State(stand_in): State<Arc<Inner>>| async move {
+            .route(
+                wire::route::DEVICE_LINK,
+                post(|State(stand_in): State<Arc<Inner>>| async move {
                     if let Some(state) = *stand_in.device_state.lock().expect("device state") {
                         let refusal = if state == wire::DeviceState::Refused {
                             Refusal::CodeRefused
                         } else {
                             Refusal::DevicePending
                         };
-                        return (refusal.status(), Json(serde_json::json!({
-                            "error": {"code": refusal.code(), "deviceState": state}
-                        }))).into_response();
+                        return (
+                            refusal.status(),
+                            Json(serde_json::json!({
+                                "error": {"code": refusal.code(), "deviceState": state}
+                            })),
+                        )
+                            .into_response();
                     }
                     match *stand_in.status.lock().expect("status") {
                         Some((status, code)) => instead(status, code),
                         None => refused(Refusal::DevicePending),
                     }
-                },
-            ))
+                }),
+            )
             .route(
                 wire::route::TOKENS,
                 post(
@@ -684,23 +689,31 @@ async fn device_absence_and_pending_are_typed_not_terminal_refusals() {
     let member = Uuid::new_v4();
     *stand_in.inner.device_state.lock().expect("device state") = Some(wire::DeviceState::NotHeld);
     assert!(matches!(
-        app.authority.device_link("opaque", member, Uuid::new_v4()).await,
+        app.authority
+            .device_link("opaque", member, Uuid::new_v4())
+            .await,
         Ok(DeviceAnswer::NotHeldByThisProcess)
     ));
     *stand_in.inner.device_state.lock().expect("device state") = None;
     stand_in.answer_with(Some((409, Some(Refusal::DevicePending.code()))));
     assert!(matches!(
-        app.authority.device_link("opaque", member, Uuid::new_v4()).await,
+        app.authority
+            .device_link("opaque", member, Uuid::new_v4())
+            .await,
         Ok(DeviceAnswer::Pending { interval: None })
     ));
     stand_in.answer_with(Some((409, Some(Refusal::CodeRefused.code()))));
     assert!(matches!(
-        app.authority.device_link("opaque", member, Uuid::new_v4()).await,
+        app.authority
+            .device_link("opaque", member, Uuid::new_v4())
+            .await,
         Ok(DeviceAnswer::NotHeldByThisProcess)
     ));
     *stand_in.inner.device_state.lock().expect("device state") = Some(wire::DeviceState::Refused);
     assert!(matches!(
-        app.authority.device_link("opaque", member, Uuid::new_v4()).await,
+        app.authority
+            .device_link("opaque", member, Uuid::new_v4())
+            .await,
         Err(AppError::ReauthenticationRequired)
     ));
 }

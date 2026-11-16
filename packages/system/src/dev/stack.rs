@@ -216,6 +216,8 @@ fn vertex_binding() -> Value {
 fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command {
     let mut studio = command(&artifacts.studio);
     studio.env("STUDIO_DEV_WEBHOOKS", "loopback");
+    // A Git host on this machine can receive a Source export.
+    studio.env("STUDIO_DEV_SOURCE_EXPORT", "loopback");
     if let Some(path) = env::var_os("SYSTEM_TEAM_IMPORT_CODEX") {
         studio.env("SYSTEM_TEAM_IMPORT_CODEX", path);
     }
@@ -245,6 +247,8 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
     }
     for name in model_settings.into_iter().chain([
         "STUDIO_BACKEND_CREDENTIALS_JSON",
+        "STUDIO_PROJECT_SECRETS_GCLOUD",
+        "STUDIO_PROJECT_SECRETS_PROJECT",
         "STUDIO_SIGNALS_URL",
         "STUDIO_SIGNALS_DIAGNOSIS_BINDINGS_JSON",
         "STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON",

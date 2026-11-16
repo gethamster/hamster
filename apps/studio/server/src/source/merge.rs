@@ -15,7 +15,11 @@ use uuid::Uuid;
 
 pub async fn run(state: AppState) {
     // Approved merges never wait behind a slow pass over delivery threads.
-    tokio::join!(merges(&state), current_threads(&state));
+    tokio::join!(
+        merges(&state),
+        current_threads(&state),
+        super::export::run(&state)
+    );
 }
 
 async fn merges(state: &AppState) {

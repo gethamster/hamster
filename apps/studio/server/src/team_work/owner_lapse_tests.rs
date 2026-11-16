@@ -50,12 +50,10 @@ impl Fixture {
             .grant_invited_member_in_tx(&mut tx, org, owner)
             .await?;
         // The owner's coding subscription is connected, so attention is the work's own.
-        sqlx::query(
-            crate::providers::TEST_LEGACY_CLAUDE,
-        )
-        .bind(owner)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query(crate::providers::TEST_LEGACY_CLAUDE)
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
         let project = Uuid::new_v4();
         sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Delivery',$1::text)")
             .bind(project)

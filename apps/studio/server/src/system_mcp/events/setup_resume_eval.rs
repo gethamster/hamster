@@ -68,12 +68,10 @@ async fn resume(pool: PgPool) -> anyhow::Result<()> {
     turns.push(says(&state, &vertex, &mut first, "asks before setup", ask).await?);
 
     // Dee leaves; her sign-in finishes with no chat open.
-    sqlx::query(
-        crate::providers::TEST_LEGACY_CLAUDE,
-    )
-    .bind(dee.actor_id)
-    .execute(&pool)
-    .await?;
+    sqlx::query(crate::providers::TEST_LEGACY_CLAUDE)
+        .bind(dee.actor_id)
+        .execute(&pool)
+        .await?;
 
     let mut second = chat(&dee);
     let back = "Hi, I'm back. I connected my coding subscription in Settings.";
@@ -194,12 +192,10 @@ async fn no_repository(pool: PgPool) -> anyhow::Result<()> {
         std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1/");
     }
     let fay = member(&state, "Fay").await?;
-    sqlx::query(
-        crate::providers::TEST_LEGACY_CLAUDE,
-    )
-    .bind(fay.actor_id)
-    .execute(&pool)
-    .await?;
+    sqlx::query(crate::providers::TEST_LEGACY_CLAUDE)
+        .bind(fay.actor_id)
+        .execute(&pool)
+        .await?;
     let readiness = source::readiness(&state, &fay).await?;
     anyhow::ensure!(
         readiness["sourceReady"] == false && readiness["codingSubscription"] == true,

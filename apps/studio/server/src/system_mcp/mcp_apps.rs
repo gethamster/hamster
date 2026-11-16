@@ -193,7 +193,8 @@ pub fn decides(host: &agent_access::Host) -> bool {
 
 /// What a card call or the view's read returns when classifying the connection failed: the
 /// card exists, so a retry can succeed.
-pub const UNCLASSIFIED: &str = "Supabuild couldn't check this connection just now. Try again shortly.";
+pub const UNCLASSIFIED: &str =
+    "Supabuild couldn't check this connection just now. Try again shortly.";
 
 pub fn unclassified() -> Value {
     tools::result(

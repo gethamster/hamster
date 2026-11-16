@@ -666,7 +666,10 @@ pub(super) static ROUTES: [Route; 81] = [
     },
     Route {
         verb: Verb::Update,
-        ..base(&[Seg::Lit("webhook"), Seg::Lit("removal")], "webhook.remove")
+        ..base(
+            &[Seg::Lit("webhook"), Seg::Lit("removal")],
+            "webhook.remove",
+        )
     },
     // The project's vocabulary: its own names for its concepts (ADR 0012). Read-only here.
     Route {

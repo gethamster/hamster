@@ -24,14 +24,12 @@ const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | tr
 pub async fn main() -> anyhow::Result<()> {
     crate::platform_telemetry::resolve_source_revision();
     tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::fmt::layer().with_filter(
-                EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                    // `system_identity` says why an identity call failed; `studio` does not match it.
-                    EnvFilter::new("studio=info,studio_db=info,tower_http=info,system_identity=warn")
-                }),
-            ),
-        )
+        .with(tracing_subscriber::fmt::layer().with_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                // `system_identity` says why an identity call failed; `studio` does not match it.
+                EnvFilter::new("studio=info,studio_db=info,tower_http=info,system_identity=warn")
+            }),
+        ))
         .with(
             crate::platform_telemetry::ErrorLayer
                 .with_filter(tracing_subscriber::filter::LevelFilter::WARN),

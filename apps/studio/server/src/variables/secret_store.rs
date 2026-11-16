@@ -26,7 +26,7 @@ fn configuration() -> AppResult<(PathBuf, String)> {
     }
     Ok((command, project))
 }
-pub(super) fn available() -> bool {
+pub(crate) fn available() -> bool {
     configuration().is_ok()
 }
 
@@ -71,7 +71,7 @@ async fn run(args: &[&str], input: Option<&str>) -> AppResult<Vec<u8>> {
 
 /// Each replacement gets a fresh immutable resource; ambiguous creates can be
 /// inspected by ID without overwriting any earlier credential version.
-pub(super) async fn store(project: Uuid, version: Uuid, value: &str) -> AppResult<String> {
+pub(crate) async fn store(project: Uuid, version: Uuid, value: &str) -> AppResult<String> {
     let name = format!("system-project-{project}-{version}");
     run(
         &[
@@ -103,7 +103,7 @@ pub(crate) async fn read(project: Uuid, reference: &str) -> AppResult<String> {
     .await?;
     String::from_utf8(bytes).map_err(|_| unavailable())
 }
-pub(super) async fn revoke(project: Uuid, reference: &str) -> AppResult<()> {
+pub(crate) async fn revoke(project: Uuid, reference: &str) -> AppResult<()> {
     validate(project, reference)?;
     run(
         &[

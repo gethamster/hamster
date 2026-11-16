@@ -204,7 +204,9 @@ pub(super) fn prepare_oauth(
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(payload)
         .map_err(|_| {
-            AppError::Invalid("Cursor sent a token Supabuild cannot use. Start sign-in again.".into())
+            AppError::Invalid(
+                "Cursor sent a token Supabuild cannot use. Start sign-in again.".into(),
+            )
         })?;
     let claims: Value = serde_json::from_slice(&bytes).map_err(|_| {
         AppError::Invalid("Cursor sent a token Supabuild cannot use. Start sign-in again.".into())

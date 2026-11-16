@@ -205,6 +205,21 @@ pub(crate) struct Progress {
     /// A retry of the turn's completion composes the same summary from them, because
     /// Studio compares the summary when it replays `team.complete`.
     unattached: Option<(u32, Vec<String>)>,
+    /// The newest message sequence System had for this thread when the round started.
+    /// A later one arrived while the session worked and has not reached it.
+    seen_sequence: Option<i64>,
+}
+
+/// The newest message sequence in a `team.get` status, delivered or still queued.
+fn newest_message(status: &Value) -> i64 {
+    status["deliveries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|delivery| matches!(delivery["state"].as_str(), Some("delivered" | "queued")))
+        .filter_map(|delivery| delivery["sequence"].as_i64())
+        .max()
+        .unwrap_or(0)
 }
 
 impl Progress {
@@ -1182,6 +1197,13 @@ async fn after<E: Effects>(
         let problem = format!("The work cannot be completed yet: {error:#}.");
         return Ok(fix(effects, progress, "The work is not published yet", problem).await);
     }
+    // Staging, 16 November 2026, thread 7a970964: a member wrote "hold off, use SQLite" while
+    // the session worked. The message reached this agent's inbox, but this call completed
+    // the thread first, so the session never saw it and the change shipped as first asked.
+    if newest_message(&effects.status().await?) > progress.seen_sequence.unwrap_or(0) {
+        return Ok(Step::Done(json!({"state":"messageWaiting",
+            "next":"A member sent a message while the session worked, and the session has not seen it. The work is not complete. Read the message, then call delivery_run with a new operationId and the member's words as message."})));
+    }
     // Before completion: on GitHub, Studio adds the thread's screenshots to the pull request
     // once the thread completes. A retry of this turn's completion sends what the first
     // attempt composed, whatever its uploads would do this time.
@@ -1238,6 +1260,10 @@ pub(crate) async fn run<E: Effects>(
     }
     let deadline = tokio::time::Instant::now() + limit;
     let mut progress = effects.load().for_round(&input.operation_id);
+    if progress.seen_sequence.is_none() {
+        progress.seen_sequence = Some(newest_message(&status));
+        effects.save(&progress)?;
+    }
     let places = match places(effects, input).await? {
         Ok(places) => places,
         Err(choose) => return Ok(choose),
