@@ -287,6 +287,44 @@ impl ModelCredentialSource for GatewaySource {
     reason = "Preserve Adam model errors at the adapter boundary."
 )]
 fn install_provider() -> ModelResult<()> {
+    let endpoint = endpoint()?;
+    adam::model::resolve::install_host_model_factory(Some(Arc::new(move |instance| {
+        if instance.provider != "google.vertex.chat" {
+            return crate::model_selection::attached_model(instance);
+        }
+        validate_instance(instance)?;
+        Ok(Arc::new(native_model(
+            &instance.model_id,
+            &endpoint,
+            Arc::new(GatewaySource),
+        )?) as SharedModel)
+    })));
+    Ok(())
+}
+
+/// Whether OpenShell's Vertex provider puts the credential on this sandbox's model calls.
+pub(crate) fn gateway() -> bool {
+    std::env::var("GOOGLE_VERTEX_AI_TOKEN").is_ok_and(|token| !token.is_empty())
+}
+
+/// The hosted model as this sandbox's turns call it through OpenShell's Vertex provider.
+#[expect(
+    clippy::result_large_err,
+    reason = "Preserve Adam model errors at the adapter boundary."
+)]
+pub(crate) fn gateway_model(model_id: &str) -> ModelResult<SharedModel> {
+    Ok(Arc::new(native_model(
+        model_id,
+        &endpoint()?,
+        Arc::new(GatewaySource),
+    )?) as SharedModel)
+}
+
+#[expect(
+    clippy::result_large_err,
+    reason = "Preserve Adam model errors at the adapter boundary."
+)]
+fn endpoint() -> ModelResult<String> {
     let project =
         std::env::var("GOOGLE_CLOUD_PROJECT").unwrap_or_else(|_| "oss-tenant-team-systems".into());
     let location = std::env::var("VERTEX_AI_REGION").unwrap_or_else(|_| "global".into());
@@ -307,20 +345,9 @@ fn install_provider() -> ModelResult<()> {
     } else {
         format!("{location}-aiplatform.googleapis.com")
     };
-    let endpoint =
-        format!("https://{host}/v1/projects/{project}/locations/{location}/publishers/google");
-    adam::model::resolve::install_host_model_factory(Some(Arc::new(move |instance| {
-        if instance.provider != "google.vertex.chat" {
-            return crate::model_selection::attached_model(instance);
-        }
-        validate_instance(instance)?;
-        Ok(Arc::new(native_model(
-            &instance.model_id,
-            &endpoint,
-            Arc::new(GatewaySource),
-        )?) as SharedModel)
-    })));
-    Ok(())
+    Ok(format!(
+        "https://{host}/v1/projects/{project}/locations/{location}/publishers/google"
+    ))
 }
 
 /// Install a descriptor-bound provider without credential files or a metadata request at startup.
