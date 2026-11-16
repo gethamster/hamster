@@ -50,6 +50,8 @@ pub(super) async fn get(
         "ourGitEnrollmentAvailable":enrollment_available,
         "ourGitCreations":pending,
         "ourGitRepositories":choices,
+        "exportAvailable":crate::variables::secret_store::available(),
+        "exports":super::export::targets(&mut tx, project).await?,
     });
     if !selected.is_empty() {
         let mut repositories = Vec::with_capacity(selected.len());

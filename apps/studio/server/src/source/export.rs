@@ -1,0 +1,633 @@
+//! A copy of an Our Git repository on another Git host. Our Git owns the base
+//! branch: Studio pushes it there after each merge, fast-forward only, and never
+//! reads a change back. The host's access token stays in the project secret store.
+use super::{
+    git::{hardened, our_git_token},
+    our_git::merge_tip,
+};
+use crate::{
+    AppState,
+    auth::CurrentUser,
+    authz::Authorization,
+    error::{AppError, AppResult},
+    variables::secret_store,
+};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::Row;
+use std::{
+    net::{IpAddr, SocketAddr},
+    process::Stdio,
+    time::Duration,
+};
+use uuid::Uuid;
+
+#[cfg(test)]
+#[path = "export_tests.rs"]
+mod tests;
+
+const DIVERGED: &str = "The branch on the other Git host has commits that Our Git does not have. Remove those commits there, or connect an empty repository.";
+const FAILED: &str =
+    "Studio could not push to the other Git host. Check its address and access token in Settings.";
+const UNREADABLE: &str = "Studio could not read this repository with this access token. Check the address and that the token can write to the repository.";
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Kind {
+    Github,
+    Gitlab,
+    Bitbucket,
+    Gitea,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Github => "github",
+            Self::Gitlab => "gitlab",
+            Self::Bitbucket => "bitbucket",
+            Self::Gitea => "gitea",
+        }
+    }
+
+    pub(super) fn parse(name: &str) -> Option<Self> {
+        [Self::Github, Self::Gitlab, Self::Bitbucket, Self::Gitea]
+            .into_iter()
+            .find(|kind| kind.name() == name)
+    }
+
+    /// The user name each host expects beside an access token over HTTPS.
+    fn user(self) -> &'static str {
+        match self {
+            Self::Github => "x-access-token",
+            Self::Gitlab => "oauth2",
+            Self::Bitbucket => "x-token-auth",
+            Self::Gitea => "token",
+        }
+    }
+
+    pub(super) fn authorization(self, token: &str) -> String {
+        use base64::Engine;
+        format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode(format!("{}:{token}", self.user()))
+        )
+    }
+}
+
+/// cargo dev opts in to a Git host on this machine; only a loopback-bound,
+/// local-origin Studio honors it, as for webhooks.
+pub(super) fn development(state: &AppState) -> bool {
+    studio_core::env::var("STUDIO_DEV_SOURCE_EXPORT").as_deref() == Ok("loopback")
+        && state.config.bind.ip().is_loopback()
+        && url::Url::parse(state.config.origin()).is_ok_and(|origin| loopback_host(&origin))
+}
+
+fn loopback_host(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+/// An HTTPS repository address with no credential in it.
+pub(super) fn parse_remote(remote: &str, development: bool) -> AppResult<url::Url> {
+    let invalid = || {
+        AppError::Invalid(
+            "Enter the repository's HTTPS address, for example https://gitlab.com/team/app.git."
+                .into(),
+        )
+    };
+    if remote.len() > 2048 {
+        return Err(invalid());
+    }
+    let url = url::Url::parse(remote).map_err(|_| invalid())?;
+    let scheme =
+        url.scheme() == "https" || (development && url.scheme() == "http" && loopback_host(&url));
+    if !scheme
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path().len() < 2
+        || url.host_str().is_some_and(|host| host.ends_with('.'))
+    {
+        return Err(invalid());
+    }
+    Ok(url)
+}
+
+fn allowed(ip: IpAddr, development: bool) -> bool {
+    crate::webhooks::is_public(ip) || (development && ip.is_loopback())
+}
+
+/// Every address the host has must be public. For a host name, the one checked address
+/// to connect to, so a second lookup cannot change it; an address needs none.
+pub(super) async fn vetted(url: &url::Url, development: bool) -> AppResult<Option<SocketAddr>> {
+    let refused =
+        || AppError::Invalid("Studio cannot reach this address. Use a public Git host.".into());
+    let port = url.port_or_known_default().ok_or_else(refused)?;
+    let literal = |ip: IpAddr| allowed(ip, development).then_some(None).ok_or_else(refused);
+    let host = match url.host().ok_or_else(refused)? {
+        url::Host::Domain(host) => host,
+        url::Host::Ipv4(ip) => return literal(ip.into()),
+        url::Host::Ipv6(ip) => return literal(ip.into()),
+    };
+    let addresses: Vec<SocketAddr> =
+        tokio::time::timeout(QUICK, tokio::net::lookup_host((host, port)))
+            .await
+            .map_err(|_| refused())?
+            .map_err(|_| refused())?
+            .collect();
+    if !addresses
+        .iter()
+        .all(|address| allowed(address.ip(), development))
+    {
+        return Err(refused());
+    }
+    let address = addresses
+        .iter()
+        .find(|address| address.is_ipv4())
+        .or(addresses.first());
+    address.copied().map(Some).ok_or_else(refused)
+}
+
+/// The Git setting that pins a host name to its checked address.
+pub(super) async fn pinned(url: &url::Url, development: bool) -> AppResult<Option<String>> {
+    Ok(vetted(url, development).await?.map(|address| {
+        let ip = match address.ip() {
+            IpAddr::V4(ip) => ip.to_string(),
+            IpAddr::V6(ip) => format!("[{ip}]"),
+        };
+        let host = url.host_str().unwrap_or_default();
+        format!("http.curloptResolve={host}:{}:{ip}", address.port())
+    }))
+}
+
+/// `args` behind the pin, when the host has one.
+pub(super) fn with_pin<'a>(pin: &'a Option<String>, args: &[&'a str]) -> Vec<&'a str> {
+    let mut all: Vec<&str> = pin.iter().flat_map(|pin| ["-c", pin.as_str()]).collect();
+    all.extend(args);
+    all
+}
+
+/// The limit for a command that only lists branches, and for a fetch or a push.
+pub(super) const QUICK: Duration = Duration::from_secs(30);
+pub(super) const TRANSFER: Duration = Duration::from_secs(600);
+
+/// One `git` command in `directory`; its exit code and standard output. Error text
+/// from Git is dropped, so no credential or host detail reaches a log or a person.
+pub(super) async fn git(
+    directory: &std::path::Path,
+    authorization: &str,
+    limit: Duration,
+    args: &[&str],
+) -> AppResult<(i32, String)> {
+    let output = tokio::time::timeout(
+        // ponytail: ten minutes for a fetch or a push; raise it if large repositories time out.
+        limit,
+        hardened(directory, Some(authorization))
+            // A host that accepts the connection and then sends nothing ends the command.
+            .args([
+                "-c",
+                "http.lowSpeedLimit=1000",
+                "-c",
+                "http.lowSpeedTime=30",
+            ])
+            .args(args)
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output(),
+    )
+    .await
+    .map_err(|_| AppError::Unavailable("The Git operation timed out.".into()))?
+    .map_err(|error| AppError::Internal(error.into()))?;
+    Ok((
+        output.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    ))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Pushed {
+    Current(String),
+    Diverged,
+    Failed,
+}
+
+/// Fetch all of one Our Git branch into a new repository in `directory`, as
+/// `refs/heads/export`; returns its tip.
+/// ponytail: a full fetch each time; keep a mirror per repository if large ones are slow.
+pub(super) async fn fetch_ours(
+    directory: &std::path::Path,
+    our_remote: &str,
+    reference: &str,
+) -> AppResult<String> {
+    let ours = format!("Bearer {}", our_git_token()?);
+    let source = format!("+{reference}:refs/heads/export");
+    for args in [
+        vec!["init", "--bare", "--quiet"],
+        vec!["fetch", "--quiet", "--no-tags", our_remote, &source],
+    ] {
+        if git(directory, &ours, TRANSFER, &args).await?.0 != 0 {
+            return Err(AppError::Unavailable(
+                "Our Git could not be read. Studio retries the export.".into(),
+            ));
+        }
+    }
+    let (_, tip) = git(directory, &ours, QUICK, &["rev-parse", "refs/heads/export"]).await?;
+    Ok(tip.trim().to_owned())
+}
+
+/// Push the base branch to the other host without force. The other host's branch is
+/// read first: a host Studio cannot read fails at once, and a branch that already has
+/// the Our Git tip needs no fetch.
+async fn push(
+    our_remote: &str,
+    branch: &str,
+    kind: Kind,
+    remote: &url::Url,
+    token: &str,
+    development: bool,
+) -> AppResult<Pushed> {
+    let pin = pinned(remote, development).await?;
+    let theirs = kind.authorization(token);
+    let directory = tempfile::tempdir().map_err(|error| AppError::Internal(error.into()))?;
+    let target = format!("refs/heads/{branch}");
+    let (code, listed) = git(
+        directory.path(),
+        &theirs,
+        QUICK,
+        &with_pin(&pin, &["ls-remote", remote.as_str(), &target]),
+    )
+    .await?;
+    if code != 0 {
+        return Ok(Pushed::Failed);
+    }
+    let tip = merge_tip(our_remote, branch).await?;
+    if listed.split_whitespace().next() == Some(tip.as_str()) {
+        return Ok(Pushed::Current(tip));
+    }
+    let tip = fetch_ours(directory.path(), our_remote, &target).await?;
+    let (code, output) = git(
+        directory.path(),
+        &theirs,
+        TRANSFER,
+        &with_pin(
+            &pin,
+            &[
+                "push",
+                "--porcelain",
+                remote.as_str(),
+                &format!("refs/heads/export:{target}"),
+            ],
+        ),
+    )
+    .await?;
+    Ok(outcome(code, &output, tip))
+}
+
+/// Git reports a branch it would not fast-forward as `[rejected]`; a host that
+/// refuses the push itself reports `[remote rejected]`, which is a failure.
+fn outcome(code: i32, porcelain: &str, tip: String) -> Pushed {
+    if code == 0 {
+        Pushed::Current(tip)
+    } else if porcelain
+        .lines()
+        .any(|line| line.starts_with('!') && line.contains("\t[rejected]"))
+    {
+        Pushed::Diverged
+    } else {
+        Pushed::Failed
+    }
+}
+
+fn projection(row: &sqlx::postgres::PgRow) -> Value {
+    let state: String = row.get("state");
+    let detail = match state.as_str() {
+        "diverged" => Some(DIVERGED),
+        "failed" => Some(FAILED),
+        _ => None,
+    };
+    json!({
+        "repositoryId": row.get::<Uuid, _>("repository_id"),
+        "kind": row.get::<String, _>("kind"),
+        "remote": row.get::<String, _>("remote"),
+        "state": state,
+        "detail": detail,
+        "pushedSha": row.get::<Option<String>, _>("pushed_sha"),
+        "updatedAt": row.get::<chrono::DateTime<chrono::Utc>, _>("updated_at"),
+    })
+}
+
+const COLUMNS: &str = "repository_id,kind,remote,state,pushed_sha,updated_at";
+
+/// The project's export targets, for Source status. No credential is in them.
+pub(super) async fn targets(tx: &mut sqlx::PgConnection, project: Uuid) -> AppResult<Vec<Value>> {
+    let rows = sqlx::query(&format!(
+        "SELECT {COLUMNS} FROM source_export_targets WHERE project_id=$1 ORDER BY created_at"
+    ))
+    .bind(project)
+    .fetch_all(tx)
+    .await?;
+    Ok(rows.iter().map(projection).collect())
+}
+
+/// The repository must be an active Our Git repository of this project. The row lock
+/// makes two first saves of one repository run one after the other.
+async fn repository(
+    tx: &mut sqlx::PgConnection,
+    org: Uuid,
+    project: Uuid,
+    repository: Uuid,
+) -> AppResult<()> {
+    let found: Option<Uuid> = sqlx::query_scalar(
+        "SELECT r.id FROM our_git_repositories r JOIN provider_connections c ON c.id=r.id
+         JOIN projects p ON p.id=r.project_id
+         WHERE r.id=$1 AND p.id=$2 AND p.org_id=$3 AND p.archived_at IS NULL
+           AND c.library_id='our-git' AND c.state='active' FOR UPDATE OF r",
+    )
+    .bind(repository)
+    .bind(project)
+    .bind(org)
+    .fetch_optional(tx)
+    .await?;
+    found.map(|_| ()).ok_or(AppError::NotFound)
+}
+
+/// An access token is printable ASCII, so it is safe in a request header.
+pub(super) fn access_token(token: &str) -> AppResult<()> {
+    if token.is_empty() || token.len() > 4096 || !token.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return Err(AppError::Invalid("Enter the access token.".into()));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Target {
+    kind: Kind,
+    remote: String,
+    token: String,
+}
+
+/// Connect or replace the repository's export target. The token is checked against the
+/// host before it is stored, so a wrong address or token fails here, not after a merge.
+pub(super) async fn save(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
+    Json(input): Json<Target>,
+) -> AppResult<Json<Value>> {
+    state
+        .authz
+        .check(user.user_id, org, org, "manage_org")
+        .await?;
+    if !secret_store::available() {
+        return Err(AppError::Unavailable(
+            "This installation has no credential storage, so it cannot keep an access token for another Git host.".into(),
+        ));
+    }
+    access_token(&input.token)?;
+    let development = development(&state);
+    let remote = parse_remote(&input.remote, development)?;
+    let pin = pinned(&remote, development).await?;
+    let scratch = tempfile::tempdir().map_err(|error| AppError::Internal(error.into()))?;
+    let (code, _) = git(
+        scratch.path(),
+        &input.kind.authorization(&input.token),
+        QUICK,
+        &with_pin(&pin, &["ls-remote", "--heads", remote.as_str()]),
+    )
+    .await?;
+    if code != 0 {
+        return Err(AppError::Invalid(UNREADABLE.into()));
+    }
+    // A repository that is not this project's fails before any token is stored.
+    repository(&mut *state.pool.acquire().await?, org, project, id).await?;
+    let reference = secret_store::store(project, Uuid::new_v4(), &input.token).await?;
+    let stored = store(
+        &state, &user, org, project, id, input.kind, &remote, &reference,
+    )
+    .await;
+    let revoke = match &stored {
+        // The replaced token is unreachable now; a save that failed keeps the old one.
+        Ok((_, prior)) => prior.clone(),
+        Err(_) => Some(reference),
+    };
+    if let Some(unused) = revoke {
+        // A failed revoke only leaves an unreachable token stored.
+        if let Err(error) = secret_store::revoke(project, &unused).await {
+            tracing::warn!(%error, "an unused source export token was not revoked");
+        }
+    }
+    Ok(Json(stored?.0))
+}
+
+/// Record the target in one transaction; returns it with the reference it replaced.
+#[allow(clippy::too_many_arguments)]
+async fn store(
+    state: &AppState,
+    user: &CurrentUser,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+    kind: Kind,
+    remote: &url::Url,
+    reference: &str,
+) -> AppResult<(Value, Option<String>)> {
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .await?;
+    repository(&mut tx, org, project, id).await?;
+    let prior: Option<String> = sqlx::query_scalar(
+        "SELECT secret_reference FROM source_export_targets WHERE repository_id=$1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    // The pull requests of a replaced target are on the old host. A new token for the
+    // same repository keeps them, so they still close.
+    sqlx::query(
+        "DELETE FROM source_export_pulls x USING source_export_targets t
+         WHERE x.repository_id=$1 AND t.repository_id=x.repository_id
+           AND (t.kind<>$2 OR t.remote<>$3)",
+    )
+    .bind(id)
+    .bind(kind.name())
+    .bind(remote.as_str())
+    .execute(&mut *tx)
+    .await?;
+    let row = sqlx::query(&format!(
+        "INSERT INTO source_export_targets(repository_id,project_id,kind,remote,secret_reference,created_by)
+         VALUES($1,$2,$3,$4,$5,$6)
+         ON CONFLICT(repository_id) DO UPDATE SET kind=excluded.kind,remote=excluded.remote,
+           secret_reference=excluded.secret_reference,state='pending',pushed_sha=NULL,
+           revision_sha=NULL,attempted_at=NULL,failures=0,claimed_until=NULL,updated_at=now()
+         RETURNING {COLUMNS}"
+    ))
+    .bind(id)
+    .bind(project)
+    .bind(kind.name())
+    .bind(remote.as_str())
+    .bind(reference)
+    .bind(user.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        user.user_id,
+        project,
+        "source.export.save",
+        json!({"repositoryId":id,"kind":kind.name(),"remote":remote.as_str()}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok((projection(&row), prior))
+}
+
+pub(super) async fn remove(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
+) -> AppResult<StatusCode> {
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .await?;
+    let reference: Option<String> = sqlx::query_scalar(
+        "DELETE FROM source_export_targets t USING projects p
+         WHERE t.repository_id=$1 AND t.project_id=$2 AND p.id=t.project_id AND p.org_id=$3
+         RETURNING t.secret_reference",
+    )
+    .bind(id)
+    .bind(project)
+    .bind(org)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let reference = reference.ok_or(AppError::NotFound)?;
+    Authorization::bump_in_tx(
+        &mut tx,
+        org,
+        user.user_id,
+        project,
+        "source.export.remove",
+        json!({"repositoryId":id}),
+    )
+    .await?;
+    tx.commit().await?;
+    if let Err(error) = secret_store::revoke(project, &reference).await {
+        tracing::warn!(%error, "a removed source export token was not revoked");
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Every 15 seconds, push one repository whose newest merge the other host does not have.
+pub(super) async fn run(state: &AppState) {
+    let mut ticks = tokio::time::interval(Duration::from_secs(15));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        if let Err(error) = reconcile(state).await {
+            tracing::warn!(%error, "a source export remains pending");
+        }
+        if let Err(error) = super::export_pulls::reconcile(state).await {
+            tracing::warn!(%error, "a pull request on another Git host remains pending");
+        }
+    }
+}
+
+/// A new target is pushed at once. After that, a push follows each merged revision.
+/// A failed push is retried after one minute, then two, up to about an hour; a diverged
+/// branch every ten minutes. The claim is a lease, so no transaction is open during the
+/// push and a Studio that stops mid-push releases the target when the lease ends.
+/// ponytail: a commit that reaches Our Git outside a Supabuild merge waits for the next merge.
+pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
+    let row = sqlx::query(
+        "WITH due AS (
+           SELECT t.repository_id,r.base_branch,c.public_config->>'remote' AS our_remote,
+                  latest.commit_sha
+           FROM source_export_targets t
+           JOIN our_git_repositories r ON r.id=t.repository_id AND r.selected
+           JOIN projects p ON p.id=t.project_id AND p.archived_at IS NULL
+           JOIN provider_connections c ON c.id=r.id AND c.state='active'
+           LEFT JOIN LATERAL (
+             SELECT m.commit_sha FROM source_merged_revisions m
+             WHERE m.project_id=t.project_id AND m.provider='our_git'
+               AND m.repository_id=t.repository_id::text
+               AND m.branch_ref='refs/heads/'||r.base_branch
+             ORDER BY m.observed_at DESC,m.id DESC LIMIT 1
+           ) latest ON true
+           WHERE (t.claimed_until IS NULL OR t.claimed_until < now())
+             AND (t.state<>'current' OR latest.commit_sha IS DISTINCT FROM t.revision_sha)
+             AND (t.attempted_at IS NULL OR t.attempted_at < now() - CASE t.state
+                   WHEN 'diverged' THEN interval '10 minutes'
+                   WHEN 'failed' THEN interval '30 seconds' * power(2, least(t.failures,7))
+                   ELSE interval '0' END)
+           ORDER BY t.attempted_at NULLS FIRST
+           FOR UPDATE OF t SKIP LOCKED LIMIT 1
+         )
+         UPDATE source_export_targets t SET claimed_until=now() + interval '30 minutes'
+         FROM due WHERE t.repository_id=due.repository_id
+         RETURNING t.repository_id,t.project_id,t.kind,t.remote,t.secret_reference,
+                   due.base_branch,due.our_remote,due.commit_sha",
+    )
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(row) = row else { return Ok(()) };
+    let pushed = attempt(&row, development(state)).await;
+    let (state_name, tip) = match &pushed {
+        Ok(Pushed::Current(tip)) => ("current", Some(tip.as_str())),
+        Ok(Pushed::Diverged) => ("diverged", None),
+        Ok(Pushed::Failed) | Err(_) => ("failed", None),
+    };
+    // Only a completed push records the revision, so a failure is tried again. A target
+    // that was replaced during the push keeps its new, pending state.
+    sqlx::query(
+        "UPDATE source_export_targets SET state=$2,attempted_at=now(),updated_at=now(),
+           claimed_until=NULL,failures=CASE WHEN $2='failed' THEN failures+1 ELSE 0 END,
+           pushed_sha=COALESCE($3,pushed_sha),
+           revision_sha=CASE WHEN $3 IS NULL THEN revision_sha ELSE $4 END
+         WHERE repository_id=$1 AND secret_reference=$5",
+    )
+    .bind(row.get::<Uuid, _>("repository_id"))
+    .bind(state_name)
+    .bind(tip)
+    .bind(row.get::<Option<String>, _>("commit_sha"))
+    .bind(row.get::<String, _>("secret_reference"))
+    .execute(&state.pool)
+    .await?;
+    pushed.map(|_| ())
+}
+
+async fn attempt(row: &sqlx::postgres::PgRow, development: bool) -> AppResult<Pushed> {
+    let kind = Kind::parse(row.get("kind")).ok_or(AppError::Forbidden)?;
+    let remote = parse_remote(row.get("remote"), development)?;
+    let our_remote: Option<String> = row.get("our_remote");
+    let our_remote = our_remote.ok_or(AppError::Forbidden)?;
+    let token = secret_store::read(row.get("project_id"), row.get("secret_reference")).await?;
+    push(
+        &our_remote,
+        row.get("base_branch"),
+        kind,
+        &remote,
+        &token,
+        development,
+    )
+    .await
+}

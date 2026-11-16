@@ -21,6 +21,8 @@ pub(super) struct Creation {
     name: String,
     #[serde(default = "default_branch")]
     base_branch: String,
+    /// Copy this branch from a repository on another Git host, not a first commit.
+    from: Option<super::import_remote::Import>,
 }
 fn default_branch() -> String {
     "main".into()
@@ -416,6 +418,15 @@ pub(super) async fn create(
         return Err(AppError::Invalid("Provide a creation operation ID.".into()));
     }
     let label = name(&input.name)?;
+    if input.from.is_some() && !super::config::valid_branch(&input.base_branch) {
+        return Err(AppError::Invalid(
+            "Enter the name of the branch to copy.".into(),
+        ));
+    }
+    let import = match &input.from {
+        Some(from) => Some(from.check(&state, &input.base_branch).await?),
+        None => None,
+    };
     let full_name = format!(
         "system-{}/{}-{}",
         org.simple(),
@@ -477,30 +488,34 @@ pub(super) async fn create(
             .bind(input.operation_id)
             .fetch_one(&state.pool)
             .await?;
-    let blob = git
-        .run(
-            &["hash-object", "-w", "--stdin"],
-            Some(&format!("# {label}\n")),
-            None,
-        )
-        .await?;
-    let tree = git
-        .run(
-            &["mktree"],
-            Some(&format!("100644 blob {blob}\tREADME.md\n")),
-            None,
-        )
-        .await?;
-    let seed = git
-        .run(
-            &["commit-tree", &tree],
-            Some(&format!(
-                "Initialize Source repository {} for project {project}\n",
-                input.operation_id
-            )),
-            Some(&created.to_rfc3339()),
-        )
-        .await?;
+    let seed = match &import {
+        Some(source) => source.fetch(git.path(), &enrollment.base_branch).await?,
+        None => {
+            let blob = git
+                .run(
+                    &["hash-object", "-w", "--stdin"],
+                    Some(&format!("# {label}\n")),
+                    None,
+                )
+                .await?;
+            let tree = git
+                .run(
+                    &["mktree"],
+                    Some(&format!("100644 blob {blob}\tREADME.md\n")),
+                    None,
+                )
+                .await?;
+            git.run(
+                &["commit-tree", &tree],
+                Some(&format!(
+                    "Initialize Source repository {} for project {project}\n",
+                    input.operation_id
+                )),
+                Some(&created.to_rfc3339()),
+            )
+            .await?
+        }
+    };
     let refs = git
         .run(&["ls-remote", "--refs", "origin"], None, None)
         .await?;
@@ -518,18 +533,16 @@ pub(super) async fn create(
     }
     checked(&state.pool, input.operation_id).await?;
     if refs.is_empty() {
-        git.run(
-            &[
-                "push",
-                "--porcelain",
-                &format!("--force-with-lease=refs/heads/{}:", enrollment.base_branch),
-                "origin",
-                &format!("{seed}:refs/heads/{}", enrollment.base_branch),
-            ],
-            None,
-            None,
-        )
-        .await?;
+        let lease = format!("--force-with-lease=refs/heads/{}:", enrollment.base_branch);
+        let pushed = format!("{seed}:refs/heads/{}", enrollment.base_branch);
+        let push = ["push", "--porcelain", &lease, "origin", &pushed];
+        match &import {
+            // A whole branch needs more time than a first commit.
+            Some(_) => super::import_remote::push(git.path(), &push).await?,
+            None => {
+                git.run(&push, None, None).await?;
+            }
+        }
     }
     our_git::activate(&state, user, org, project, enrollment, prepared).await
 }

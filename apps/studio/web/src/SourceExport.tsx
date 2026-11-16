@@ -1,0 +1,70 @@
+import {useEffect,useId,useRef,useState} from 'react';
+import {Upload} from 'lucide-react';
+import {request} from './api';
+import {Field, formClass} from './admin/AdminControls';
+import {Button} from './components/ui/button';
+import {Input} from './components/ui/input';
+import {PillPicker} from './components/PillPicker';
+import {ConfirmInline} from './components/ConfirmInline';
+import {DetailRow} from './components/DetailRow';
+import {DividedList} from './components/DividedList';
+import {runAction} from './run-action';
+
+export type ExportKind = 'github'|'gitlab'|'bitbucket'|'gitea';
+export type SourceExportState = {repositoryId:string;kind:ExportKind;remote:string;state:'pending'|'current'|'failed'|'diverged';detail:string|null;pushedSha:string|null;updatedAt:string};
+type Refresh = (report?:(failure:unknown)=>void)=>Promise<boolean>;
+
+export const kindLabel:Record<ExportKind,string> = {github:'GitHub',gitlab:'GitLab',bitbucket:'Bitbucket',gitea:'Gitea or Forgejo'};
+export const kinds = Object.keys(kindLabel) as ExportKind[];
+const POLL_MS = 4000;
+
+/** Export of each selected Our Git repository to another Git host. Shows nothing without repositories. */
+export function SourceExports({base,repositories,available,exports,refresh}:{base:string;repositories:{repositoryId:string;fullName:string}[];available:boolean;exports:SourceExportState[];refresh:Refresh}) {
+ const pending = exports.some(item=>item.state==='pending');
+ // Re-reads the status until no export is pending. A failed background read says nothing.
+ // `refresh` is a new function on each render; the ref keeps one timer running across renders.
+ const latest=useRef(refresh);latest.current=refresh;
+ useEffect(()=>{if(!pending)return;const timer=setInterval(()=>void latest.current(),POLL_MS);return()=>clearInterval(timer)},[pending]);
+ if(!repositories.length)return null;
+ if(!available)return <p className="text-sm text-muted-foreground">Export to another Git host is not available on this installation.</p>;
+ return <section className="grid gap-2" aria-label="Export to another Git host"><h3 className="text-sm font-medium">Export to another Git host</h3>
+  <DividedList card>{repositories.map(repo=><ExportRow key={repo.repositoryId} path={`${base}/our-git/repositories/${repo.repositoryId}/export`} name={repo.fullName} current={exports.find(item=>item.repositoryId===repo.repositoryId)} refresh={refresh}/>)}</DividedList>
+ </section>;
+}
+
+function ExportRow({path,name,current,refresh}:{path:string;name:string;current?:SourceExportState;refresh:Refresh}) {
+ const [form,setForm]=useState(false);const [removing,setRemoving]=useState(false);const [busy,setBusy]=useState(false);const [error,setError]=useState('');
+ const [kind,setKind]=useState<ExportKind>(current?.kind??'github');const [remote,setRemote]=useState(current?.remote??'');const [token,setToken]=useState('');
+ const errorId=useId();
+ const showForm=form||!current;
+ async function connect(){
+  setBusy(true);setError('');
+  const outcome=await runAction(async()=>{await request(path,{method:'PUT',body:JSON.stringify({kind,remote:remote.trim(),token})})},{onFormError:setError});
+  if(outcome==='ok'){setToken('');setForm(false);await refresh()}
+  setBusy(false);
+ }
+ async function remove(){
+  setBusy(true);
+  const outcome=await runAction(async()=>{await request(path,{method:'DELETE'})},{toastId:'source:export-remove'});
+  if(outcome==='ok'){setRemoving(false);setRemote('');setKind('github');await refresh()}
+  setBusy(false);
+ }
+ const meta=current&&<>
+  <div>{kindLabel[current.kind]}: {current.remote}</div>
+  {current.state==='pending'&&<div role="status">First push in progress…</div>}
+  {current.state==='current'&&<div>Up to date{current.pushedSha&&<> ({current.pushedSha.slice(0,7)})</>}</div>}
+  {(current.state==='failed'||current.state==='diverged')&&current.detail&&<div role="alert" className="text-destructive">{current.detail}</div>}
+ </>;
+ const actions=current&&!form&&!removing&&<><Button variant="ghost" size="sm" disabled={busy} onClick={()=>{setError('');setKind(current.kind);setRemote(current.remote);setToken('');setForm(true)}}>Replace</Button><Button variant="ghost" size="sm" disabled={busy} onClick={()=>setRemoving(true)}>Remove</Button></>;
+ return <DetailRow icon={<Upload size={16}/>} title={name} meta={meta||'Not exported'} actions={actions}
+  panel={removing&&<ConfirmInline label="Remove export" message={`Studio stops pushing ${name} to this host. The repository there stays as it is.`} confirmLabel="Remove export" busy={busy} onCancel={()=>setRemoving(false)} onConfirm={()=>void remove()}/>}>
+  {showForm&&<form className={formClass} onSubmit={e=>{e.preventDefault();void connect()}}>
+   <Field label="Host"><PillPicker variant="field" ariaLabel="Git host" value={kind} onChange={value=>setKind(value as ExportKind)} options={kinds.map(value=>({value,label:kindLabel[value]}))}/></Field>
+   <Field label="Repository address"><Input required type="url" autoComplete="off" placeholder="https://gitlab.com/team/app.git" value={remote} onChange={e=>setRemote(e.target.value)} disabled={busy} aria-describedby={error?errorId:undefined}/></Field>
+   <Field label="Access token"><Input required type="password" autoComplete="off" value={token} onChange={e=>setToken(e.target.value)} disabled={busy} aria-describedby={error?errorId:undefined}/></Field>
+   <p className="text-sm text-muted-foreground">Our Git keeps the base branch. Studio pushes it to this repository after each merge and never reads changes back. Protect the branch there so only this token can write.</p>
+   {error&&<p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
+   <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>{current?'Replace export':'Connect'}</Button>{current&&<Button variant="ghost" size="sm" type="button" disabled={busy} onClick={()=>{setForm(false);setError('');setToken('')}}>Cancel</Button>}</div>
+  </form>}
+ </DetailRow>;
+}
