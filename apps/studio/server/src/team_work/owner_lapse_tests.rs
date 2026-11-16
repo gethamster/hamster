@@ -308,35 +308,66 @@ async fn postgres_each_lapse_gets_its_own_continuation() -> anyhow::Result<()> {
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
 async fn postgres_a_lapse_seen_while_suspending_blocks_alike() -> anyhow::Result<()> {
-    probe("team_owner_lapse_quiet", |pool| async move {
-        let f = Fixture::new(&pool).await?;
-        let suspend = || {
-            sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,updated_at) VALUES($1,'openshell','suspend_requested',1,'lapse-1','tm-lapse',now()-interval '1 minute') ON CONFLICT(thread_id) DO UPDATE SET phase='suspend_requested',updated_at=now()-interval '1 minute'")
-                .bind(f.thread)
-        };
-        suspend().execute(&pool).await?;
+    probe("team_owner_lapse_quiet", |pool| suspending_lapse(pool, false)).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_lost_execute_seen_while_suspending_blocks_alike() -> anyhow::Result<()> {
+    probe("team_owner_execute_quiet", |pool| suspending_lapse(pool, true)).await
+}
+
+/// An owner who left the organization, or one who keeps the grant but loses execute on the
+/// thread, blocks a suspending thread as `reconcile_one` blocks a running one.
+async fn suspending_lapse(pool: PgPool, execute_only: bool) -> anyhow::Result<()> {
+    let f = Fixture::new(&pool).await?;
+    let suspend = || {
+        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,updated_at) VALUES($1,'openshell','suspend_requested',1,'lapse-1','tm-lapse',now()-interval '1 minute') ON CONFLICT(thread_id) DO UPDATE SET phase='suspend_requested',updated_at=now()-interval '1 minute'")
+            .bind(f.thread)
+    };
+    suspend().execute(&pool).await?;
+    if execute_only {
+        drop_roles(&f, &["Executor"]).await?;
+    } else {
         f.member(false).await?;
-        assert!(minion::reconcile_one(&f.state).await?);
-        let phase: String =
-            sqlx::query_scalar("SELECT phase FROM team_delivery_environments WHERE thread_id=$1")
-                .bind(f.thread)
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(phase, "quiesced");
-        let (work, progress, _) = f.work().await?;
-        assert_eq!((work.as_str(), progress.as_str()), ("blocked", AUTHORITY_BLOCKED));
-        let continuations = f.continuations().await?;
-        assert_eq!(
-            continuations
-                .iter()
-                .map(|(_, state, failure, text)| (state.as_str(), failure.as_deref(), text.as_str()))
-                .collect::<Vec<_>>(),
-            [("blocked", Some("authority_or_session"), LAPSE_CONTINUATION)]
-        );
-        // Observing quiescence again changes only running work, so it adds nothing.
-        suspend().execute(&pool).await?;
-        assert!(minion::reconcile_one(&f.state).await?);
-        assert_eq!(f.continuations().await?, continuations);
+    }
+    assert!(minion::reconcile_one(&f.state).await?);
+    let phase: String =
+        sqlx::query_scalar("SELECT phase FROM team_delivery_environments WHERE thread_id=$1")
+            .bind(f.thread)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(phase, "quiesced");
+    let (work, progress, _) = f.work().await?;
+    assert_eq!((work.as_str(), progress.as_str()), ("blocked", AUTHORITY_BLOCKED));
+    let continuations = f.continuations().await?;
+    assert_eq!(
+        continuations
+            .iter()
+            .map(|(_, state, failure, text)| (state.as_str(), failure.as_deref(), text.as_str()))
+            .collect::<Vec<_>>(),
+        [("blocked", Some("authority_or_session"), LAPSE_CONTINUATION)]
+    );
+    // Observing quiescence again changes only running work, so it adds nothing.
+    suspend().execute(&pool).await?;
+    assert!(minion::reconcile_one(&f.state).await?);
+    assert_eq!(f.continuations().await?, continuations);
+    Ok(())
+}
+
+/// A store failure while reading the work's grant before the transaction stays a store
+/// failure; it is not reported as the owner's access.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_store_failure_before_the_owner_check_stays_one() -> anyhow::Result<()> {
+    probe("team_owner_store_failure", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        let owner = OwnerRecheck {
+            grant: None,
+            rechecked: Err(AppError::Database(sqlx::Error::PoolTimedOut)),
+        };
+        let result = owner_can_run(&f.state, owner, f.grant, f.thread).await;
+        assert!(matches!(result, Err(AppError::Database(_))), "{result:?}");
         Ok(())
     })
     .await
@@ -1492,7 +1523,9 @@ async fn postgres_owner_recheck_waits_out_a_concurrent_role_sync() -> anyhow::Re
 /// as another build) is neither blocked nor left to read `ready`: System's approval ends that
 /// session, keeping its transcript, and queues one continuation, which the next dispatch sends
 /// to a new session seeded with the transcript. Both parked histories: a bare turn, and one
-/// that also completed its turn and waits (`turn.completed`, `session.waiting`).
+/// that also completed its turn and waits (`turn.completed`, `session.waiting`); a pass whose
+/// observation loses to another writer of the work; and a member's delivery whose key is the
+/// continuation's.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
 async fn postgres_an_approval_for_an_ended_session_continues_the_work() -> anyhow::Result<()> {
@@ -1505,7 +1538,12 @@ async fn postgres_an_approval_for_an_ended_session_continues_the_work() -> anyho
     let harness = Harness::default();
     let (runtime, server) = harness.serve().await?;
     let result = probe("team_limit_ended_session", |pool| async move {
-        for (case, waiting) in [(0, false), (1, true)] {
+        for (case, waiting, touched, member) in [
+            (0, false, false, false),
+            (1, true, false, false),
+            (2, false, false, true),
+            (3, false, true, false),
+        ] {
             let f = Fixture::new(&pool).await?;
             // SAFETY: database tests run one per process; `_environment` restores these on drop.
             unsafe {
@@ -1538,7 +1576,43 @@ async fn postgres_an_approval_for_an_ended_session_continues_the_work() -> anyho
             harness.sessions.lock().unwrap().insert(parked.clone(), events);
             // The agent restarted as another build: the session refuses the approval.
             harness.end_sessions();
-            assert!(reconcile_one(&f.state).await?, "case {case}");
+            if member {
+                // Its text is the first delivery's, so `continuations` leaves it out.
+                sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,state,origin_actor_id,operation_id) VALUES($1,$2,'Use the shared Button.','delivered',$3,$4)")
+                    .bind(Uuid::new_v4()).bind(f.thread).bind(f.owner).bind(format!("{SESSION_ENDED_KEY}{parked}")).execute(&pool).await?;
+            }
+            let passed = if touched {
+                // Another writer touches the work while the pass reads its history.
+                let mut writer = pool.begin().await?;
+                sqlx::query("SELECT 1 FROM team_work WHERE thread_id=$1 FOR UPDATE")
+                    .bind(f.thread)
+                    .execute(&mut *writer)
+                    .await?;
+                let pass = tokio::spawn({
+                    let state = f.state.clone();
+                    async move { reconcile_one(&state).await }
+                });
+                let mut observing = false;
+                for _ in 0..200 {
+                    observing = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'UPDATE team_work SET state=$2,progress=COALESCE%')")
+                        .fetch_one(&pool)
+                        .await?;
+                    if observing {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                anyhow::ensure!(observing, "case {case}: the pass reaches its observation");
+                sqlx::query("UPDATE team_work SET updated_at=now() WHERE thread_id=$1")
+                    .bind(f.thread)
+                    .execute(&mut *writer)
+                    .await?;
+                writer.commit().await?;
+                pass.await??
+            } else {
+                reconcile_one(&f.state).await?
+            };
+            assert!(passed, "case {case}");
             let (work, progress, _) = f.work().await?;
             assert_eq!(
                 (work.as_str(), progress.as_str()),

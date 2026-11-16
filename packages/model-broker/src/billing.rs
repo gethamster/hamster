@@ -61,8 +61,11 @@ impl Billing {
         }))
     }
     /// Delivers receipts a billing outage or a broker restart left pending, until `until`.
+    /// A refusal is logged by the outbox, once per receipt; only another failure is a retry.
     pub async fn deliver_pending(&self, until: Instant) {
-        if self.flush(until).await.is_err() {
+        if let Err(error) = self.flush(until).await
+            && !crate::authority::is_refusal(&error)
+        {
             tracing::warn!("Hosted inference receipt delivery requires retry");
         }
     }
@@ -261,9 +264,11 @@ mod tests {
         let logs = Logs::capture();
         let later = || Instant::now() + std::time::Duration::from_secs(60);
         for _ in 0..3 {
-            assert!(billing.flush(later()).await.is_err());
+            billing.deliver_pending(later()).await;
         }
         drop(refusing);
+        let retried = logs.lines("requires retry");
+        assert!(retried.is_empty(), "{retried:#?}");
         let refused = logs.lines("The authority refused a receipt");
         assert_eq!(refused.len(), 1, "{refused:#?}");
         assert!(

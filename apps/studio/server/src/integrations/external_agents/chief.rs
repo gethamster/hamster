@@ -57,26 +57,18 @@ fn message(args: &Value) -> AppResult<String> {
         .ok_or_else(|| AppError::Invalid("message is required.".into()))
 }
 
-/// Whether a `create discovery` call starts a new ask: no follow-up, and its key has never
-/// been sent. A workspace refusal of such an ask proves that nothing reached Chief.
-pub(super) async fn unsent(state: &AppState, grant: &Grant, args: &Value) -> AppResult<bool> {
-    if args
+/// Whether a `create discovery` call may start a new ask: no follow-up, and a key. Whether
+/// its key was ever sent is `queue_ask`'s to decide, under the `chief-admit` lock.
+pub(super) fn new_ask(args: &Value) -> bool {
+    !args
         .get("continueInvocationId")
         .is_some_and(|v| !v.is_null())
-    {
-        return Ok(false);
-    }
-    let Some(Ok((_, send))) = args["idempotencyKey"]
-        .as_str()
-        .map(|key| operations(grant.project_id, key))
-    else {
-        return Ok(false);
-    };
-    Ok(!sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3)")
-        .bind(grant.org_id).bind(grant.actor_id).bind(&send).fetch_one(&state.pool).await?)
+        && args["idempotencyKey"]
+            .as_str()
+            .is_some_and(|key| crate::integrations::operations::validate_operation(key).is_ok())
 }
 
-/// Keeps an `unsent` ask whose every delivery attempt found Chief's workspace starting:
+/// Keeps a `new_ask` whose every delivery attempt found Chief's workspace starting:
 /// Studio's Chief message dispatcher sends it once the route is up, and the ask reads
 /// `working` until then. `None` when nothing was queued (`queue_ask`): the caller keeps
 /// its refusal.

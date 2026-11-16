@@ -308,9 +308,17 @@ async fn postgres_a_thread_pull_request_is_its_github_change_for_an_administrato
     studio_db::test_util::isolated("github_thread_change", thread_change).await
 }
 
-/// An organization with project `owner/repo` (id 9, base `main`) selected through GitHub App
-/// installation 1: its state, administrator, organization and project.
-async fn github_project(pool: &sqlx::PgPool) -> anyhow::Result<(AppState, Uuid, Uuid, Uuid)> {
+/// A GitHub repository as the fixtures select it: installation, repository id, full name.
+type Repo = (i64, i64, &'static str);
+/// `owner/repo` (id 9, base `main`) through GitHub App installation 1.
+const OWNER_REPO: Repo = (1, 9, "owner/repo");
+
+/// An organization with project `repo` selected (base `main`): its state, administrator,
+/// organization and project.
+async fn github_project(
+    pool: &sqlx::PgPool,
+    (installation, id, name): Repo,
+) -> anyhow::Result<(AppState, Uuid, Uuid, Uuid)> {
     let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
     let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
     let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
@@ -322,8 +330,10 @@ async fn github_project(pool: &sqlx::PgPool) -> anyhow::Result<(AppState, Uuid, 
     .bind(org)
     .execute(pool)
     .await?;
-    sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type,connected_by) VALUES($1,1,'owner','Organization',$2)").bind(org).bind(actor).execute(pool).await?;
-    sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,1,9,'owner/repo','main',$3)").bind(project).bind(org).bind(actor).execute(pool).await?;
+    sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type,connected_by) VALUES($1,$2,$3,'Organization',$4)")
+        .bind(org).bind(installation).bind(name.split('/').next()).bind(actor).execute(pool).await?;
+    sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch,added_by) VALUES($1,$2,$3,$4,$5,'main',$6)")
+        .bind(project).bind(org).bind(installation).bind(id).bind(name).bind(actor).execute(pool).await?;
     Ok((state, actor, org, project))
 }
 
@@ -358,12 +368,13 @@ async fn add_member(
     Ok(member)
 }
 
-/// A thread of `project` that checked out `owner/repo`.
+/// A thread of `project` that checked out `repo`.
 async fn github_thread(
     pool: &sqlx::PgPool,
     actor: Uuid,
     org: Uuid,
     project: Uuid,
+    (_, id, name): Repo,
 ) -> anyhow::Result<Uuid> {
     let thread = Uuid::new_v4();
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
@@ -372,7 +383,7 @@ async fn github_thread(
         .bind(thread).bind(org).bind(project).bind(actor).bind(json!({"title":"Green button"})).execute(pool).await?;
     sqlx::query("INSERT INTO thread_source_bindings(thread_id,project_id,repositories) VALUES($1,$2,$3)")
         .bind(thread).bind(project)
-        .bind(json!([{"provider":"github","repositoryId":"9","fullName":"owner/repo","defaultBranch":"main"}]))
+        .bind(json!([{"provider":"github","repositoryId":id.to_string(),"fullName":name,"defaultBranch":"main"}]))
         .execute(pool).await?;
     Ok(thread)
 }
@@ -381,7 +392,7 @@ async fn github_thread(
 /// repositories, and only a member with `manage_org` reads it, as on the Releases page. Any
 /// other member who reads the thread gets the address of the pull request on its own branch.
 async fn thread_change(pool: sqlx::PgPool) -> anyhow::Result<()> {
-    let (state, actor, org, project) = github_project(&pool).await?;
+    let (state, actor, org, project) = github_project(&pool, OWNER_REPO).await?;
     for (url, change) in [
         ("https://github.com/owner/repo/pull/7", Some((9, 7))),
         ("https://github.com/Owner/Repo/pull/42", Some((9, 42))),
@@ -434,7 +445,7 @@ async fn thread_change(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     // The address alone: the pull request GitHub lists on the thread's own branch, open or
     // merged, never another thread's branch, a fork's or a branch naming no thread.
-    let thread = github_thread(&pool, actor, org, project).await?;
+    let thread = github_thread(&pool, actor, org, project, OWNER_REPO).await?;
     let own = &thread.to_string()[..8];
     let pull = |number: u64, branch: &str, head_repo: i64, merged: bool| {
         json!({"number":number,"html_url":format!("https://github.com/owner/repo/pull/{number}"),
@@ -502,8 +513,8 @@ async fn postgres_a_pull_request_is_a_change_or_an_address() -> anyhow::Result<(
 /// summary's link. Studio reads both as the GitHub App, which this process lacks: a lookup
 /// shows as its failure, never as a skip.
 async fn change_or_address(pool: sqlx::PgPool) -> anyhow::Result<()> {
-    let (state, actor, org, project) = github_project(&pool).await?;
-    let thread = github_thread(&pool, actor, org, project).await?;
+    let (state, actor, org, project) = github_project(&pool, OWNER_REPO).await?;
+    let thread = github_thread(&pool, actor, org, project, OWNER_REPO).await?;
     let linked = ["https://github.com/owner/repo/pull/7".to_owned()];
     // The administrator's change carries the address: no address list.
     let (changes, addresses) =
@@ -532,8 +543,8 @@ async fn postgres_a_thread_reader_hears_its_pull_request_was_unread() -> anyhow:
 /// from GitHub, so a lookup that fails tells them so, as it tells an administrator, and never
 /// gives them the change.
 async fn thread_reader(pool: sqlx::PgPool) -> anyhow::Result<()> {
-    let (state, actor, org, project) = github_project(&pool).await?;
-    let thread = github_thread(&pool, actor, org, project).await?;
+    let (state, actor, org, project) = github_project(&pool, OWNER_REPO).await?;
+    let thread = github_thread(&pool, actor, org, project, OWNER_REPO).await?;
     let linked = "https://github.com/owner/repo/pull/7";
     for reader in [
         add_member(&pool, org, "Git reader", &["read", "git_read"]).await?,
@@ -556,6 +567,56 @@ async fn thread_reader(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_thread_reader_of_a_gone_pull_request_reads_what_an_administrator_reads()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("github_thread_gone", thread_gone).await
+}
+
+/// GitHub answers 404 for the thread's pull requests: an administrator reading the change
+/// and a reader reading its address both get nothing, and neither is told the read failed.
+async fn thread_gone(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use system_github_authority::fake;
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_GITHUB_APP_ID",
+        "STUDIO_GITHUB_APP_SLUG",
+        "STUDIO_GITHUB_CLIENT_ID",
+        "STUDIO_GITHUB_CLIENT_SECRET",
+        "STUDIO_GITHUB_PRIVATE_KEY",
+        "STUDIO_GITHUB_API_URL",
+    ]);
+    let (github, api) = fake::GitHub::serve().await?;
+    crate::system_mcp::events::roleplay_eval::setup_eval::github_app(&github, &api).await?;
+    // The fake's tenant App installation 9 holds `acme/two` (id 2).
+    let acme_two = (9, 2, "acme/two");
+    let (state, actor, org, project) = github_project(&pool, acme_two).await?;
+    // The binder's linked account: the fake's `writer`, who pushes everywhere.
+    sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login) VALUES($1,$2,'writer')")
+        .bind(actor)
+        .bind(fake::USER_ID as i64)
+        .execute(&pool)
+        .await?;
+    let thread = github_thread(&pool, actor, org, project, acme_two).await?;
+    let linked = "https://github.com/acme/two/pull/7";
+    let reader = add_member(&pool, org, "Reader", &["read"]).await?;
+    for (member, role) in [(actor, "administrator"), (reader, "reader")] {
+        let mut status = json!({"pullRequest": linked, "pullRequests": [linked]});
+        crate::team_work::add_source_changes(&state, member, org, project, thread, &mut status)
+            .await;
+        assert!(
+            status[crate::team_work::CHANGE_UNAVAILABLE].is_null(),
+            "{role}: {status}"
+        );
+        assert_eq!(status["sourceChanges"], json!([]), "{role}: {status}");
+    }
+    assert!(
+        !github.calls("GET", "acme/two/pulls").is_empty(),
+        "the reader's addresses were looked up"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
 async fn postgres_a_github_merge_ends_only_its_own_threads_work() -> anyhow::Result<()> {
     studio_db::test_util::isolated("github_merge_own_thread", merge_own_thread).await
 }
@@ -565,7 +626,7 @@ async fn postgres_a_github_merge_ends_only_its_own_threads_work() -> anyhow::Res
 /// follow-up still reaches running work, `wake_for_follow_up`): merging thread A's pull
 /// request leaves B as it was, with nothing for the events sweep to read.
 async fn merge_own_thread(pool: sqlx::PgPool) -> anyhow::Result<()> {
-    let (state, actor, org, project) = github_project(&pool).await?;
+    let (state, actor, org, project) = github_project(&pool, OWNER_REPO).await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
         .bind(project).bind(org).bind(actor).execute(&pool).await?;
     let own = working_thread(&pool, actor, org, project, "running").await?;

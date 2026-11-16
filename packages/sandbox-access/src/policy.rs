@@ -62,7 +62,8 @@ pub struct Policy {
     owner: OwnerRules,
 }
 
-/// Operator-pinned placements and installation credentials for the lifecycle owner.
+/// Operator-pinned placements, with a tenant's accepted policies beside them, and
+/// installation credentials for the lifecycle owner.
 #[derive(Clone, Default)]
 pub struct OwnerRules {
     pub runtime: crate::runtime::Runtime,

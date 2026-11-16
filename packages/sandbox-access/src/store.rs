@@ -267,7 +267,7 @@ pub struct Store {
     profile: crate::config::DeploymentProfile,
     instance_id: Option<String>,
     pub mutation: Arc<Mutation>,
-    /// Tenants whose stored owner policies this process has refused and warned of.
+    /// Tenants whose stored owner policies are refused and were reported since they last loaded.
     refused_owner_policies: Arc<std::sync::Mutex<BTreeSet<String>>>,
 }
 impl Store {
@@ -684,13 +684,20 @@ impl Store {
             &serde_json::to_vec(policies)?,
         )
     }
-    /// Whether this is the first refusal of the tenant's stored owner policies in
-    /// this process, so its warning is logged once.
+    /// Whether this is the first refusal of the tenant's stored owner policies since they
+    /// last loaded, so it is reported once.
     pub(crate) fn first_owner_policies_refusal(&self, tenant: &str) -> bool {
         self.refused_owner_policies
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(tenant.to_owned())
+    }
+    /// The tenant's stored owner policies loaded, so their next refusal is reported again.
+    pub(crate) fn clear_owner_policies_refusal(&self, tenant: &str) {
+        self.refused_owner_policies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(tenant);
     }
     fn github_path(&self, tenant: &str) -> anyhow::Result<PathBuf> {
         self.validate_tenant(tenant)?;

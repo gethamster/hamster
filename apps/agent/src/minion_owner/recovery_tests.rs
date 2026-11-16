@@ -1016,6 +1016,43 @@ async fn thread_capacity_refusal_retains_identity_without_delete_or_create_churn
     assert_eq!(activations[0]["sandboxId"], id);
 }
 
+/// A suspended thread that wakes into a pool still making room for its own sandbox waits for
+/// it as a first launch does: no stop, no delete, so its files survive (`recover`).
+#[tokio::test]
+async fn a_waking_thread_waits_for_its_own_sandbox_to_be_placed() {
+    let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("activate", 409)]).await;
+    let mut first = desired("run", "requested");
+    first["generation"] = json!(0);
+    let id = format!("{NAME}-id");
+    *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
+    *h.placement.unschedulable.lock().unwrap() = true;
+    *h.placement.stop_transition.lock().unwrap() = Some((
+        id.clone(),
+        Phase::Provisioning,
+        tonic::Code::FailedPrecondition,
+    ));
+    assert!(h.owner.converge(&first).await.is_err());
+    // It booted once and was suspended; its wake finds the pool scaling again.
+    h.owner
+        .store
+        .update(THREAD, |r| Record {
+            generation: Some(1),
+            ..r
+        })
+        .unwrap();
+    let mut wake = desired("run", "suspended");
+    wake["generation"] = json!(1);
+    let _ = h.owner.converge(&wake).await;
+    assert_eq!(
+        h.placement.calls(),
+        [format!("create {NAME}")],
+        "no stop, no delete, no second create"
+    );
+    let record = &h.owner.store.records[THREAD];
+    assert_eq!(record.sandbox_id.as_deref(), Some(id.as_str()));
+    assert!(record.replaced.is_empty());
+}
+
 /// The wait is bounded: a launch past its capacity or startup window is replaced
 /// as before.
 #[tokio::test]
@@ -3945,6 +3982,25 @@ async fn a_stopping_owner_starts_no_generation() {
         .filter(|event| event["event"] == "start_deferred")
         .count();
     assert_eq!(deferred, 6);
+}
+
+/// A workspace step that finishes while the owner stops boots no generation either.
+#[tokio::test]
+async fn a_stopping_owner_boots_no_workspace_after_a_step() {
+    let mut h = Harness::thread(Some(Phase::Stopped), vec![]).await;
+    let key = standard_workspace(&mut h);
+    let mut work = active_workspace();
+    work["phase"] = json!("suspended");
+    h.owner.converge(&work).await.unwrap();
+    assert!(h.owner.workspace_steps.contains_key(&key));
+    h.owner.drain.finish(Duration::ZERO).await;
+    complete_workspace_steps(&mut h, &work).await.unwrap();
+    assert!(h.sent("workspace_activate").await.is_empty());
+    let journal = std::fs::read_to_string(h._root.path().join("owner-journal.jsonl")).unwrap();
+    assert!(
+        journal.lines().any(|line| line.contains("\"start_deferred\"")),
+        "{journal}"
+    );
 }
 
 #[tokio::test]

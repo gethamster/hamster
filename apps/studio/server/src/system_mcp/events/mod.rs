@@ -789,6 +789,6 @@ mod conformance_tests;
 #[cfg(test)]
 mod liveness_tests;
 #[cfg(test)]
-mod roleplay_eval;
+pub(crate) mod roleplay_eval;
 #[cfg(test)]
 pub(super) mod tests;

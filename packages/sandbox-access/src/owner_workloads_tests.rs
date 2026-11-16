@@ -602,9 +602,9 @@ impl Logs {
 const MARKER: &str = "MARKER_7f3c";
 
 /// A stored record Access can no longer accept adds nothing and refuses nothing:
-/// the tenant is served exactly as with no record, a warning names the tenant
-/// and the reason's `class` once, never the record's text, and the provisioner's
-/// next good assignment applies again.
+/// the tenant is served exactly as with no record, an error names the tenant
+/// and the reason's `class` once until the record loads again, never the record's
+/// text, and the provisioner's next good assignment applies again.
 async fn a_bad_record_leaves_the_operators_policies(record: &[u8], class: &str) {
     let mut fixture = with_owner().await;
     with_normal_runtime(&mut fixture);
@@ -632,7 +632,7 @@ async fn a_bad_record_leaves_the_operators_policies(record: &[u8], class: &str) 
     assert_eq!(warned.len(), 1, "{text}");
     let warning = &warned[0];
     assert!(
-        warning.contains("WARN") && warning.contains("tenant=tenant-a"),
+        warning.contains("ERROR") && warning.contains("tenant=tenant-a"),
         "{warning}"
     );
     // The reason's class, never the record's text.
@@ -659,11 +659,11 @@ async fn a_bad_record_leaves_the_operators_policies(record: &[u8], class: &str) 
         StatusCode::OK
     );
     assert!(admits(&fixture, "tenant-a", "thread-minion", &release));
-    // The warning stays once per tenant per process: a good assignment does not
-    // re-arm it.
+    // A record that loaded re-arms the report: the next refusal is reported again.
     std::fs::write(policies_file(&fixture), record).expect("stored record");
     assert!(!admits(&fixture, "tenant-a", "thread-minion", &release));
-    assert_eq!(warnings(&logs.text()).len(), 1);
+    assert!(!admits(&fixture, "tenant-a", "thread-minion", &release));
+    assert_eq!(warnings(&logs.text()).len(), 2);
 }
 
 #[tokio::test]

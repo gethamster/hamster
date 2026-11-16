@@ -509,26 +509,15 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
     Ok(true)
 }
 
-/// The thread's observed lifecycle, or `None` when its owner's access lapsed. An ended
-/// grant ends its turns, as in `team_work::reconcile_one`: the work is blocked, and
-/// nothing is left to wait for.
+/// The thread's observed lifecycle, or `None` when its owner's access lapsed
+/// (`team_work::owner_scope`). The work is blocked, and nothing is left to wait for.
 async fn quiescence(
     state: &AppState,
     row: &sqlx::postgres::PgRow,
 ) -> AppResult<Option<&'static str>> {
-    let grant = match super::thread_grant(state, row.get("grant_id"), row.get("thread_id")).await {
-        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => {
-            return Ok(None);
-        }
-        other => other?,
-    };
-    let scoped = AppState {
-        authz: Arc::new(
-            state
-                .authz
-                .within_project(grant.org_id, grant.project_id, grant.id),
-        ),
-        ..state.clone()
+    let Some(scoped) = super::owner_scope(state, row.get("grant_id"), row.get("thread_id")).await?
+    else {
+        return Ok(None);
     };
     let history =
         conversations::history_as(&scoped, row.get("actor_id"), row.get("conversation_id")).await?;
@@ -1289,7 +1278,7 @@ async fn replacement_continuation(
             .bind(thread)
             .fetch_one(&mut **tx)
             .await?;
-    let withdrawn: Vec<(String, Option<String>)> = sqlx::query_as("WITH earlier AS (SELECT id,state,failure_code,sequence FROM team_deliveries WHERE thread_id=$1 AND (recovery_generation IS NOT NULL OR ($2 AND origin_actor_id IS NULL AND operation_id LIKE 'session-ended:%')) AND state NOT IN ('delivered','withdrawn') AND NOT EXISTS (SELECT 1 FROM backend_operations o JOIN team_work w ON w.conversation_id=o.resource_id AND w.org_id=o.org_id AND w.actor_id=o.actor_id WHERE w.thread_id=team_deliveries.thread_id AND o.operation_id='team:'||team_deliveries.id::text AND o.action='agent_message' AND o.state IN ('unknown','dispatching','complete')) FOR UPDATE SKIP LOCKED), superseded AS (UPDATE team_deliveries d SET state='withdrawn',failure_code='superseded' FROM earlier WHERE d.id=earlier.id RETURNING earlier.state,earlier.failure_code,earlier.sequence) SELECT state,failure_code FROM superseded ORDER BY sequence")
+    let withdrawn: Vec<(String, Option<String>)> = sqlx::query_as(&format!("WITH earlier AS (SELECT d.id,d.state,d.failure_code,d.sequence FROM team_deliveries d WHERE d.thread_id=$1 AND (d.recovery_generation IS NOT NULL OR ($2 AND {})) AND d.state NOT IN ('delivered','withdrawn') AND NOT EXISTS (SELECT 1 FROM backend_operations o JOIN team_work w ON w.conversation_id=o.resource_id AND w.org_id=o.org_id AND w.actor_id=o.actor_id WHERE w.thread_id=d.thread_id AND o.operation_id='team:'||d.id::text AND o.action='agent_message' AND o.state IN ('unknown','dispatching','complete')) FOR UPDATE SKIP LOCKED), superseded AS (UPDATE team_deliveries d SET state='withdrawn',failure_code='superseded' FROM earlier WHERE d.id=earlier.id RETURNING earlier.state,earlier.failure_code,earlier.sequence) SELECT state,failure_code FROM superseded ORDER BY sequence", super::IS_SESSION_ENDED_CONTINUATION))
         .bind(thread)
         .bind(replaced)
         .fetch_all(&mut **tx)

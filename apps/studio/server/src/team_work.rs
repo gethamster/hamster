@@ -34,7 +34,8 @@ const SESSION_FAILED: &str = "session_failed";
 const NEXT_DELIVERY: &str = "SELECT d.id,d.text,d.thread_id,d.question_id,d.origin_actor_id,d.origin_grant_id,d.attempts,d.retry_after_attempt,d.next_attempt_at,w.grant_id,w.actor_id,w.conversation_id,w.org_id,w.project_id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id WHERE d.state='queued' AND d.next_attempt_at<=now() AND NOT EXISTS(SELECT 1 FROM team_deliveries prior WHERE prior.thread_id=d.thread_id AND prior.sequence<d.sequence AND prior.state NOT IN ('delivered','withdrawn')) ORDER BY d.next_attempt_at,d.sequence FOR UPDATE OF d SKIP LOCKED LIMIT 1";
 const DELIVERY_ATTEMPTS: i32 = 5;
 /// Undelivered deliveries `team.retry` sends again as they are: they spent their retry
-/// budget, or their authority or session needed the reconciliation a retry performs.
+/// budget, their authority or session needed the reconciliation a retry performs, or they
+/// are a failed thread's recovery continuation, recorded `exhausted` unsent.
 const RETRYABLE: &str =
     "(state='exhausted' OR (state='blocked' AND failure_code='authority_or_session'))";
 /// Lifecycle states no delivery, answer or question moves work out of: failed work
@@ -109,6 +110,22 @@ async fn thread_project(state: &AppState, thread: Uuid) -> AppResult<Uuid> {
         .fetch_optional(&state.pool)
         .await?
         .ok_or(AppError::NotFound)
+}
+/// The owner's state scoped to `thread`'s project, or `None` when their access lapsed: their
+/// grant, or their execute on the thread, as dispatch checks them.
+async fn owner_scope(state: &AppState, grant: Uuid, thread: Uuid) -> AppResult<Option<AppState>> {
+    let scoped = async {
+        let grant = thread_grant(state, grant, thread).await?;
+        let scoped = AppState {
+            authz: Arc::new(state.authz.within_project(grant.org_id, grant.project_id, grant.id)),
+            ..state.clone()
+        };
+        authorize(&scoped, &grant, thread, "execute").await.map(|()| scoped)
+    };
+    match scoped.await {
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => Ok(None),
+        other => other.map(Some),
+    }
 }
 /// The thread owner's role, rechecked before the request's transaction (`owner_can_run`).
 pub(crate) struct OwnerRecheck {
@@ -2116,7 +2133,7 @@ async fn dispatch_one_observed(state: &AppState) -> AppResult<bool> {
 async fn restore_uncertain_continuations(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> AppResult<()> {
-    sqlx::query("UPDATE team_deliveries SET state='queued',failure_code=NULL,retry_after_attempt=attempts,next_attempt_at=now() WHERE id IN (SELECT d.id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id JOIN backend_operations o ON o.org_id=w.org_id AND o.resource_id=w.conversation_id AND o.actor_id=w.actor_id AND o.operation_id='team:'||d.id::text AND o.action='agent_message' WHERE d.state='withdrawn' AND d.failure_code='superseded' AND (d.recovery_generation IS NOT NULL OR (d.origin_actor_id IS NULL AND d.operation_id LIKE 'session-ended:%')) AND w.state NOT IN ('failed','completed','stopped') AND o.state IN ('unknown','dispatching','complete') FOR UPDATE OF d SKIP LOCKED)")
+    sqlx::query(&format!("UPDATE team_deliveries SET state='queued',failure_code=NULL,retry_after_attempt=attempts,next_attempt_at=now() WHERE id IN (SELECT d.id FROM team_deliveries d JOIN team_work w ON w.thread_id=d.thread_id JOIN backend_operations o ON o.org_id=w.org_id AND o.resource_id=w.conversation_id AND o.actor_id=w.actor_id AND o.operation_id='team:'||d.id::text AND o.action='agent_message' WHERE d.state='withdrawn' AND d.failure_code='superseded' AND (d.recovery_generation IS NOT NULL OR ({IS_SESSION_ENDED_CONTINUATION})) AND w.state NOT IN ('failed','completed','stopped') AND o.state IN ('unknown','dispatching','complete') FOR UPDATE OF d SKIP LOCKED)"))
         .execute(&mut **tx)
         .await?;
     Ok(())
@@ -2172,11 +2189,13 @@ pub(crate) const OWNER_UNCONFIRMED: &str = "Studio could not confirm the access 
 pub(crate) const THREAD_BUSY: &str = "This thread is busy with another update, so Studio did not take this request. Try again in a moment.";
 
 /// Bounds every later lock wait of a transaction that holds its organization's authorization
-/// row (`check_in_tx`, `FOR UPDATE`). An agent send takes that row too
-/// (`conversations::send_upstream_once`) while its dispatch holds the thread's environment
-/// and delivery, so an unbounded wait here for either would never end and would stop every
-/// guarded change in the organization. The wait for the organization row itself stays
-/// unbounded: the transaction holds nothing then.
+/// row (`check_in_tx`, `FOR SHARE` or `FOR UPDATE`). A dispatch holds the thread's
+/// environment and delivery while it waits for that row on another connection, through
+/// its agent send (`conversations::send_upstream_once`) or its owner's role sync
+/// (`FOR UPDATE`), so an unbounded wait here for any row a dispatch holds can be a cycle
+/// PostgreSQL cannot see: it would never end and would stop every guarded change in the
+/// organization. The wait for the organization row itself stays unbounded: the
+/// transaction holds nothing then.
 pub(crate) async fn bound_waits(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> AppResult<()> {
     sqlx::query("SET LOCAL lock_timeout = '5s'")
         .execute(&mut **tx)
@@ -2205,6 +2224,10 @@ const LAPSE_CONTINUATION: &str = "System paused this thread's work because the a
 /// What the agent is sent after its session ended while it waited for System's approval of
 /// another token window; the new session is seeded with the thread's earlier turns.
 const SESSION_ENDED_CONTINUATION: &str = "System started a new agent session for this thread because the earlier one ended while it waited for another token window. Continue from where you stopped in this conversation's history; do not repeat steps you already finished.";
+/// The operation key of a session-ended continuation, before the ended session's id.
+const SESSION_ENDED_KEY: &str = "session-ended:";
+/// A session-ended continuation, System's, under `SESSION_ENDED_KEY`; for `team_deliveries d`.
+const IS_SESSION_ENDED_CONTINUATION: &str = "d.origin_actor_id IS NULL AND d.operation_id LIKE 'session-ended:%'";
 
 /// Queues the continuation of running work whose session ended while it waited for
 /// System's token-limit approval, in the transaction that observed it, once per ended
@@ -2215,8 +2238,8 @@ async fn queue_session_continuation(
     thread: Uuid,
     session: &str,
 ) -> AppResult<()> {
-    let operation = format!("session-ended:{session}");
-    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,operation_id) SELECT $1,$2,$3,$4 WHERE NOT EXISTS(SELECT 1 FROM team_deliveries WHERE thread_id=$2 AND operation_id=$4)")
+    let operation = format!("{SESSION_ENDED_KEY}{session}");
+    sqlx::query(&format!("INSERT INTO team_deliveries(id,thread_id,text,operation_id) SELECT $1,$2,$3,$4 WHERE EXISTS(SELECT 1 FROM team_work WHERE thread_id=$2 AND state='running') AND NOT EXISTS(SELECT 1 FROM team_deliveries d WHERE d.thread_id=$2 AND d.operation_id=$4 AND {IS_SESSION_ENDED_CONTINUATION})"))
         .bind(Uuid::new_v4())
         .bind(thread)
         .bind(SESSION_ENDED_CONTINUATION)
@@ -2289,18 +2312,20 @@ async fn owner_can_run(
 
 /// The owner check itself, from committed rows only: the owner's role was re-read before
 /// the request's transaction (`recheck_owner`), so nothing here can sync it and wait on the
-/// organization row that transaction holds. A recheck for another grant than the work's
-/// (work that appeared after it) is unconfirmed.
+/// organization row that transaction holds. A failed recheck stays what it is (`owner_can_run`
+/// passes a store failure on); one for another grant than the work's (work that appeared
+/// after it) is unconfirmed.
 async fn owner_may_execute(
     state: &AppState,
     owner: OwnerRecheck,
     grant: Uuid,
     thread: Uuid,
 ) -> AppResult<()> {
+    let rechecked = owner.rechecked?;
     if owner.grant != Some(grant) {
         return Err(AppError::Unavailable(OWNER_UNCONFIRMED.into()));
     }
-    let owner = rechecked_thread_grant(state, &owner.rechecked?, thread).await?;
+    let owner = rechecked_thread_grant(state, &rechecked, thread).await?;
     in_project(state, &owner, thread).await?;
     state
         .authz
@@ -2443,35 +2468,15 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
         return Ok(false);
     };
     let thread: Uuid = row.get("thread_id");
-    // The owner's grant and their execute on the thread, as dispatch checks them: losing
-    // either is a lapse, so this thread blocks rather than holding up the others.
-    let scoped = match thread_grant(state, row.get("grant_id"), thread).await {
-        Ok(grant) => {
-            let scoped = AppState {
-                authz: Arc::new(state.authz.within_project(
-                    grant.org_id,
-                    grant.project_id,
-                    grant.id,
-                )),
-                ..state.clone()
-            };
-            authorize(&scoped, &grant, thread, "execute")
-                .await
-                .map(|()| scoped)
-        }
-        Err(error) => Err(error),
-    };
-    let lapsed = matches!(
-        scoped,
-        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound)
-    );
+    // A lapse blocks this thread rather than holding up the others.
+    let scoped = owner_scope(state, row.get("grant_id"), thread).await?;
+    let lapsed = scoped.is_none();
     // A session that ended while it waited for System's approval: its work continues in a
     // new session, queued in the transaction that records this observation.
     let mut ended_session = None;
     let (lifecycle, progress) = match scoped {
-        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => ("blocked", None),
-        Err(error) => return Err(error),
-        Ok(scoped) => {
+        None => ("blocked", None),
+        Some(scoped) => {
             let history = match conversations::history_as(
                 &scoped,
                 row.get("actor_id"),
@@ -2569,9 +2574,9 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
     if lapsed && observed.rows_affected() == 1 {
         record_owner_lapse(&mut tx, thread).await?;
     }
-    if let Some(session) = ended_session.as_deref()
-        && observed.rows_affected() == 1
-    {
+    // The ended session is already cleared, so its continuation is queued even when another
+    // writer won the observation; `queue_session_continuation` queues it only for running work.
+    if let Some(session) = ended_session.as_deref() {
         queue_session_continuation(&mut tx, thread, session).await?;
     }
     tx.commit().await?;

@@ -146,22 +146,17 @@ impl App {
                     .map(std::io::Error::kind),
             )),
         };
-        if let Some((reason, io_error)) = refusal
-            && self.store.first_owner_policies_refusal(tenant)
-        {
-            match io_error {
-                Some(io_error) => tracing::warn!(
+        match refusal {
+            None => self.store.clear_owner_policies_refusal(tenant),
+            Some((reason, io_error)) if self.store.first_owner_policies_refusal(tenant) => {
+                tracing::error!(
                     %tenant,
                     %reason,
-                    ?io_error,
+                    io_error = ?io_error,
                     "stored owner policies refused; the operator's policies alone apply"
-                ),
-                None => tracing::warn!(
-                    %tenant,
-                    %reason,
-                    "stored owner policies refused; the operator's policies alone apply"
-                ),
+                );
             }
+            Some(_) => {}
         }
         Ok(app)
     }

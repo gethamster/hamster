@@ -381,7 +381,10 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
                 } else {
                     result = json!({"error":NOT_DELIVERED,"reason":"not_delivered"});
                     // Only a lost authority is fixed by reconnecting; anything else is asked again.
-                    if !matches!(error, AppError::Invalid(_)) {
+                    if matches!(
+                        error,
+                        AppError::Forbidden | AppError::Unauthorized | AppError::NotFound
+                    ) {
                         result["recovery"] = json!(crate::system_mcp::FORBIDDEN_RECOVERY);
                     }
                 }

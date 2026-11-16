@@ -612,7 +612,8 @@ pub(crate) async fn thread_changes(
 ) -> AppResult<(AppResult<Vec<ThreadChange>>, AppResult<Vec<String>>)> {
     let member = crate::member_state(state).await?;
     let permissions = authorize(&member, actor, org, project).await;
-    // Without an answer, or for a project that is gone, no address is looked up.
+    // Without an answer, or for a project that is gone, no address is looked up, unless the
+    // member holds no permission there: `authorize` refuses that first.
     let addressed = matches!(
         permissions,
         Ok(Permissions { github: false, .. }) | Err(AppError::Forbidden)
@@ -684,20 +685,9 @@ async fn read_changes(
                 .map(|result| result.map(Some)),
         );
     }
-    let mut changes = Vec::new();
-    let mut failure = None;
-    for result in results {
-        match result {
-            Ok(Some(change)) => changes.push(change),
-            Ok(None) | Err(AppError::NotFound | AppError::Forbidden) => {}
-            Err(error) => {
-                tracing::warn!(%thread, %error, "A repository change could not be read");
-                failure.get_or_insert(error);
-            }
-        }
-    }
+    let changes = gather(thread, results, "A repository change could not be read")?;
     if changes.is_empty() {
-        return failure.map_or(Ok(Vec::new()), Err);
+        return Ok(Vec::new());
     }
     let permissions = authorize(member, actor, org, project).await?;
     let name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=$1 AND org_id=$2")
@@ -717,6 +707,32 @@ async fn read_changes(
         }
     }
     Ok(visible)
+}
+
+/// What each repository's read found. A repository that is gone or forbidden finds nothing;
+/// another failure is logged as `unread`, and the first one fails the read only when no
+/// repository found anything.
+fn gather<T>(
+    thread: Uuid,
+    results: impl IntoIterator<Item = AppResult<impl IntoIterator<Item = T>>>,
+    unread: &str,
+) -> AppResult<Vec<T>> {
+    let mut found = Vec::new();
+    let mut failure = None;
+    for result in results {
+        match result {
+            Ok(items) => found.extend(items),
+            Err(AppError::NotFound | AppError::Forbidden) => {}
+            Err(error) => {
+                tracing::warn!(%thread, %error, "{unread}");
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    match failure {
+        Some(error) if found.is_empty() => Err(error),
+        _ => Ok(found),
+    }
 }
 
 #[cfg(test)]

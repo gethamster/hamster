@@ -146,7 +146,9 @@ pub struct Config {
     /// Authentication for read-only export of the pinned thread image.
     #[serde(default)]
     pub image_read: Option<crate::image_registry::ReadAuth>,
-    /// Canonical policy bytes per template name, loaded once at startup.
+    /// Canonical policy bytes per template name: the operator's, loaded at startup,
+    /// and in a tenant's view its accepted policies beside them
+    /// ([`Config::with_owner_policies`]).
     #[serde(skip)]
     pub owner_policies: Vec<(String, Vec<u8>)>,
     /// Installation providers the owner may attach to any placement (e.g. Vertex);

@@ -148,22 +148,7 @@ pub(super) async fn thread_pull_requests(
         .buffered(4)
         .collect::<Vec<_>>()
         .await;
-    // As `thread_changes`: a repository that couldn't be read fails the read only when no
-    // other repository named a pull request.
-    let mut addresses = Vec::new();
-    let mut failure = None;
-    for result in results {
-        match result {
-            Ok(found) => addresses.extend(found),
-            Err(error) => {
-                failure.get_or_insert(error);
-            }
-        }
-    }
-    match failure {
-        Some(error) if addresses.is_empty() => Err(error),
-        _ => Ok(addresses),
-    }
+    super::gather(thread, results, "A pull request address could not be read")
 }
 
 async fn thread_repository_pull_requests(

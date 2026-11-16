@@ -401,8 +401,8 @@ async fn covered(state: &AppState, id: Uuid, project: Uuid) -> AppResult<Grant> 
 }
 
 /// The member behind a connection, whose tenant role was confirmed before this request
-/// opened a transaction: re-read, or taken from a read under `AGENT_RECHECK` old
-/// (`recheck_agent`). Only `recheck_member` makes one.
+/// opened a transaction: re-read, or taken from a read under half of `AGENT_RECHECK` old
+/// (`tenant_roles::reusable`). Only `recheck_member` makes one.
 pub struct RoleRechecked {
     grant: Uuid,
     actor: Uuid,
@@ -415,17 +415,17 @@ pub struct RoleRechecked {
 /// the role sync may lock the bootstrap organization row on another connection.
 pub async fn recheck_member(state: &AppState, id: Uuid) -> AppResult<RoleRechecked> {
     let actor = connection(state, id).await?.actor_id;
-    let confirmed = crate::auth::tenant_roles::recheck_agent(state, actor).await?;
+    let at = crate::auth::tenant_roles::recheck_agent(state, actor).await?;
     Ok(RoleRechecked {
         grant: id,
         actor,
-        at: confirmed.then(std::time::Instant::now),
+        at,
     })
 }
 
 /// `active_grant` for a member whose role `recheck_member` re-read: it reads the connection
 /// and live Studio policy only, never the tenant role, so it is safe inside a transaction
-/// that holds an organization row. A recheck taken `AGENT_RECHECK` or more ago is refused.
+/// that holds an organization row. A role confirmed `AGENT_RECHECK` or more ago is refused.
 pub async fn rechecked_grant(
     state: &AppState,
     rechecked: &RoleRechecked,

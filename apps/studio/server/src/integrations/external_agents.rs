@@ -89,7 +89,7 @@ where
 {
     let started = tokio::time::Instant::now();
     let deadline = started + wait;
-    let unsent = operation == "chief.start" && chief::unsent(state, grant, arguments).await?;
+    let new_ask = operation == "chief.start" && chief::new_ask(arguments);
     let mut first = perform(state, guard, grant, operation, arguments).await;
     // Readiness rejections certify that no input was delivered. Each retry uses the
     // same operation and releases its revocation guard before waiting again.
@@ -114,7 +114,7 @@ where
     // A new ask the workspace refused at every try while starting is kept, not dropped:
     // Studio's Chief message dispatcher sends it once the route is up. One it did not
     // queue keeps its refusal.
-    if unsent
+    if new_ask
         && first.as_ref().is_err_and(|error| {
             matches!(error, AppError::Unavailable(_))
                 && crate::team_work::workspace::is_starting(error)

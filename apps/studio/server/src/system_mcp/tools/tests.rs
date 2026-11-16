@@ -59,7 +59,7 @@ async fn postgres_failed_chief_workspace_route_is_an_honest_mcp_refusal() -> any
         let starting = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
         assert!(starting.to_string().contains("is starting"), "{starting}");
         assert_eq!(starting.into_response().status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
-        // An ask Studio did not keep (a follow-up): the bot calls again with the same key.
+        // The refusal for an ask Studio did not queue: the bot calls again with the same key.
         let starting = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
         let response = outcome(&ask, Err(starting));
         let error = &response["structuredContent"]["error"];
