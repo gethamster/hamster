@@ -48,6 +48,9 @@ pub(super) async fn execute(
         PROJECT_CREATE => {
             create_project(state, grant, args["body"].as_str().unwrap_or_default()).await
         }
+        op if super::models::OPERATIONS.contains(&op) => {
+            super::models::execute(state, grant, op, args).await
+        }
         _ => Err(AppError::Invalid("Unsupported setup operation.".into())),
     }
 }

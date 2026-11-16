@@ -16,7 +16,7 @@ pub const CHANGES_SUBMIT: &str = "changes.submit";
 pub const CHANGES_APPROVE: &str = "changes.approve";
 pub const CHANGES_REJECT: &str = "changes.reject";
 
-pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 11] = [
+pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 12] = [
     // `delete` is no longer a listed tool: ending a thing is an update to its end state.
     (
         Verb::Delete,
@@ -47,6 +47,12 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 11] = [
         &[Seg::Lit("grants"), ACCESS_GRANT],
         None,
         "update with path grants/<grantId>/removal",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("models"), Seg::Lit("defaults"), JOB],
+        None,
+        "update with path models/defaults/<job>/removal?scope=personal|instance",
     ),
     (
         Verb::Delete,
@@ -217,6 +223,10 @@ const ACCESS_GRANT: Seg = Seg::Id {
     name: "grantId",
     arg: "grantId",
 };
+const JOB: Seg = Seg::Name {
+    name: "job",
+    arg: "job",
+};
 const START_AT: Query = Query::Text("start", "start");
 const END_AT: Query = Query::Text("end", "end");
 const SCOPE: Query = Query::Text("scope", "scope");
@@ -244,7 +254,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 81] = [
+pub(super) static ROUTES: [Route; 85] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -641,6 +651,43 @@ pub(super) static ROUTES: [Route; 81] = [
                 Seg::Lit("code"),
             ],
             crate::system_mcp::setup::SUBSCRIPTION_CODE,
+        )
+    },
+    // Settings > Models: the model each job runs on (`models.rs`). Setting or clearing the same
+    // choice again changes nothing more, so these need no key.
+    base(&[Seg::Lit("models")], crate::system_mcp::models::SETTINGS),
+    base(
+        &[
+            Seg::Lit("models"),
+            Seg::Lit("connections"),
+            Seg::Id {
+                name: "connectionId",
+                arg: "connectionId",
+            },
+            Seg::Lit("catalog"),
+        ],
+        crate::system_mcp::models::CATALOG,
+    ),
+    Route {
+        verb: Verb::Update,
+        body: Body::Required("body"),
+        query: &[SCOPE, Query::Text("connection", "connectionId")],
+        ..base(
+            &[Seg::Lit("models"), Seg::Lit("defaults"), JOB],
+            crate::system_mcp::models::SAVE,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        query: &[SCOPE],
+        ..base(
+            &[
+                Seg::Lit("models"),
+                Seg::Lit("defaults"),
+                JOB,
+                Seg::Lit("removal"),
+            ],
+            crate::system_mcp::models::CLEAR,
         )
     },
     // Same name in the organization returns the existing project. Not `projects`:
