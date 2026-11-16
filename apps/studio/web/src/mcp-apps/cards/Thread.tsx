@@ -3,7 +3,7 @@ import { GitPullRequest, MessageCircleQuestion, Network, Truck } from "lucide-re
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { SubmitField } from "@/components/SubmitField";
-import { cardModel, changeStep, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
+import { cardModel, changeStep, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { EmptyList } from "@/components/EmptyList";
 import { Actions, CardFrame, ExpandButton, Heading, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
@@ -236,7 +236,7 @@ function ThreadDetail({ card }: { card: ThreadCard }) {
       <Gallery card={card} />
       <Changes card={card} />
       <SourceChangeLinks card={card} />
-      {card.progress && <Section label="Progress"><p className="mcp-apps-prose" dir="auto">{card.progress}</p></Section>}
+      {card.progress && <Section label="Progress"><p className="mcp-apps-prose" dir="auto">{threadProgress(card)}</p></Section>}
       {card.questions.length > 0 && <Section label="Questions">
         <Rows>{card.questions.map(question => <ListRow key={question.id} icon={<MessageCircleQuestion size={16} />} title={question.question}
           subtitle={question.answer || undefined} trailing={<StatusPill>{question.answer ? "Answered" : "Open"}</StatusPill>} />)}</Rows>

@@ -4,9 +4,10 @@
     "title": "Green Get started button on the home page",
     "state": "completed",
     "attention": {
-      "stage": "Execution complete",
+      "stage": "Merged",
       "state": "Done",
-      "waitingFor": null
+      "waitingFor": null,
+      "progressBeforeMerge": true
     },
     "progress": "Validation ran npm run lint and npm run build (both passed). The walkthrough shows the button before and after, and on a phone; the web preview is open on port 3000.",
     "questions": [],

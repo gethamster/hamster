@@ -30,6 +30,7 @@ let buildsFailure=false;
 const queuedAt=1_700_000_000, startedAt=queuedAt+600, finishedAt=startedAt+600;
 const builds=[{id,state:'succeeded',queued_at:queuedAt,started_at:startedAt,finished_at:finishedAt,source:{commit_sha:commit,tree_sha:'c'.repeat(40),branch_ref:'refs/heads/main'},configuration:{recipe:'release.json',platform:'linux/amd64'},change:{title:'Quote the decision',files:['apps/studio/web/src/ReleaseBuilds.tsx','apps/studio/server/src/managed_releases.rs']}}];
 await page.route('**/api/v1/**', route => reply(route, []));
+await page.route('**/api/v1/organizations/org-1/projects/*/build-connection', route => reply(route, {connectionId:null,connections:[]}));
 await page.route('**/auth/session', route=>reply(route,{
  user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],
  projects:[{id:'project-1',orgId:'org-1',name:'First project'},{id:'project-2',orgId:'org-1',name:'Second project'},{id:'project-3',orgId:'org-1',name:'New project'}],
@@ -172,7 +173,10 @@ try{
  variablesChanged=true;
  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
  await page.getByText('Build settings are managed by this installation.',{exact:true}).waitFor();
- assert.equal(await page.getByRole('button',{name:'Build settings',exact:true}).count(),0);
+ await page.getByRole('button',{name:'Build settings',exact:true}).click();
+ await page.getByRole('combobox',{name:'Build provider',exact:true}).waitFor();
+ assert.equal(await page.getByLabel('Recipe',{exact:true}).count(),0);
+ await page.getByRole('button',{name:'Close build settings',exact:true}).click();
  assert.equal(await page.getByText('Build settings have changed. Open Build settings to apply them.',{exact:true}).count(),0);
  assert.equal(await page.getByText('Build passed',{exact:true}).count(),1);
  repositories=[{repositoryId:'example/app',name:'example/app'},{repositoryId:'example/other',name:'example/other'}];

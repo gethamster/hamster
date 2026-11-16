@@ -59,6 +59,8 @@ export type ThreadCard = {
   waiting: string;
   actionRequired: boolean;
   progress: string;
+  /** Its progress was written before its change merged (`attention.progressBeforeMerge`). */
+  progressBeforeMerge: boolean;
   questions: ThreadQuestion[];
   openQuestions: ThreadQuestion[];
   deliveries: ThreadDelivery[];
@@ -152,6 +154,7 @@ export function changeStep(change: SourceChange | null): { act: "" | "submit" | 
 export function changeAct(card: ThreadCard): "" | "submit" | "approve";
 export function threadActionPlan(card: ThreadCard): ThreadAction[];
 export function threadMeta(card: ThreadCard): string;
+export function threadProgress(card: ThreadCard): string;
 export function changesMerged(card: ThreadCard): boolean;
 export function threadComposer(card: ThreadCard): ThreadComposer;
 export function threadsCard(data: unknown): ThreadsCard;

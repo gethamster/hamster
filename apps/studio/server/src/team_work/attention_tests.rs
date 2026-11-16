@@ -384,7 +384,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(status["state"], "failed", "{status}");
     assert_eq!(
         status["attention"],
-        json!({"stage":"Merged","state":"Done","waitingFor":null}),
+        json!({"stage":"Merged","state":"Done","waitingFor":null,"progressBeforeMerge":true}),
         "{status}"
     );
     let view = crate::workspace::project_thread(&state, actor, thread).await?;
@@ -454,7 +454,8 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     .bind(pull)
     .execute(&pool)
     .await?;
-    let merged = json!({"stage":"Merged","state":"Done","waitingFor":null});
+    let merged =
+        json!({"stage":"Merged","state":"Done","waitingFor":null,"progressBeforeMerge":true});
     let status = super::status(&state, actor, org, thread).await?;
     assert_eq!(status["state"], "failed", "{status}");
     assert_eq!(status["attention"], merged, "{status}");
@@ -627,7 +628,8 @@ fn failed(change_merged: bool, can_code: bool) -> Signals {
 #[test]
 fn failed_work_whose_change_is_merged_reads_as_merged() {
     let viewer = Uuid::new_v4();
-    let merged = json!({"stage":"Merged","state":"Done","waitingFor":null});
+    let merged =
+        json!({"stage":"Merged","state":"Done","waitingFor":null,"progressBeforeMerge":true});
     assert_eq!(derive(&failed(true, true), viewer), merged);
     // Its starter is not asked to connect a subscription for a session nobody needs.
     assert_eq!(derive(&failed(true, false), viewer), merged);
@@ -653,9 +655,10 @@ fn stopped_work_whose_change_is_merged_reads_as_merged() {
         state: "stopped".into(),
         ..failed(true, true)
     };
+    // A stop's progress already says why the work ended, so it is not named as the last.
     assert_eq!(
         derive(&ended, Uuid::new_v4()),
-        json!({"stage":"Merged","state":"Done","waitingFor":null})
+        json!({"stage":"Merged","state":"Done","waitingFor":null,"progressBeforeMerge":false})
     );
     assert_eq!(derive_activity(&ended, now)["reason"], "merged");
     let stopped = Signals {
@@ -683,7 +686,7 @@ fn completed_work_whose_change_is_merged_reads_as_merged() {
     let attention = derive(&merged, viewer);
     assert_eq!(
         attention,
-        json!({"stage":"Merged","state":"Done","waitingFor":null})
+        json!({"stage":"Merged","state":"Done","waitingFor":null,"progressBeforeMerge":true})
     );
     assert_eq!(derive_activity(&merged, now)["reason"], "merged");
     for execution in [None, Some("completed")] {

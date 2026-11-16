@@ -2964,7 +2964,8 @@ CREATE TABLE public.team_work (
     workspace_id uuid DEFAULT gen_random_uuid() NOT NULL,
     workspace_observation jsonb,
     scope_binding jsonb,
-    agent_principal_id uuid
+    agent_principal_id uuid,
+    ended_by text
 );
 
 --

@@ -25,7 +25,7 @@ export function Infrastructure({ kind }: { kind: Kind }) {
   const [address, setAddress] = useState('');
   const [clientKey, setClientKey] = useState('');
   const [native, setNative] = useState(false);
-  const [nativeFields, setNativeFields] = useState<Record<string,string>>({nativePort:'22', sshUser:'builder', sshHostAlias:'build-mac', workRoot:'/Users/builder/builds', workerPath:'/Users/builder/bin/releases', adapter:'/Users/builder/bin/native-adapter', nativeCache:'/Users/builder/cache'});
+  const [nativeFields, setNativeFields] = useState<Record<string,string>>({nativePort:'22'});
   const [sshKey, setSshKey] = useState('');
   const [knownHosts, setKnownHosts] = useState('');
   const [projects, setProjects] = useState<string[]>([]);
@@ -70,8 +70,9 @@ export function Infrastructure({ kind }: { kind: Kind }) {
       </> : <>
         <Choice label="Network" value={network} items={networks.map(n => ({id:n.id,name:n.name}))} onValueChange={setNetwork} />
         <Field label="Dagger port"><Input required type="number" min={1} max={65535} value={port} onChange={e => setPort(e.target.value)} /></Field>
+        <p className="text-sm text-muted-foreground">Connect a standard Dagger engine on Linux or in a Linux VM on macOS. Enter the port served by its Network connection.</p>
         <fieldset className="grid gap-2"><legend>Projects</legend>{session?.projects.map(project => <label key={project.id} className="flex gap-2"><input type="checkbox" checked={projects.includes(project.id)} onChange={e => setProjects(e.target.checked ? [...projects,project.id] : projects.filter(id => id !== project.id))} />{project.name}</label>)}</fieldset>
-        <label className="flex gap-2"><input type="checkbox" checked={native} onChange={e => setNative(e.target.checked)} />Native macOS builds</label>
+        <label className="flex gap-2"><input type="checkbox" checked={native} onChange={e => setNative(e.target.checked)} />Also compile macOS ARM64 artifacts over SSH</label>
         {native && <>
           {Object.entries({nativePort:'SSH port',sshUser:'Build account',sshHostAlias:'SSH host name',workRoot:'Build directory',workerPath:'Releases executable',workerSha256:'Releases SHA-256',adapter:'Native adapter',adapterSha256:'Adapter SHA-256',nativeCache:'Native cache directory'}).map(([key,label]) => <Field key={key} label={label}><Input required value={nativeFields[key] ?? ''} onChange={e => setNativeFields({...nativeFields,[key]:e.target.value})} /></Field>)}
           <Field label="SSH private key"><textarea required className="w-full rounded-md border p-2" rows={4} value={sshKey} autoComplete="off" spellCheck={false} onChange={e => setSshKey(e.target.value)} /></Field>
@@ -80,7 +81,7 @@ export function Infrastructure({ kind }: { kind: Kind }) {
       </>}
       <div className="settings-form-actions"><Button type="submit" size="sm" disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button></div>
     </form>}
-    <DividedList card>{rows.map(row => <DetailRow icon={null} key={row.id} title={row.name} meta={kind === 'networks' ? 'Tailcat' : 'Dagger and optional native macOS'} actions={<Button size="sm" variant="secondary" disabled={busy} onClick={() => setRemoving(row.id)}>Disconnect</Button>} panel={removing === row.id && <ConfirmInline label={`Disconnect ${row.name}`} message={`Disconnect ${row.name}? Assigned builds will wait until another connection is selected.`} confirmLabel="Disconnect" busy={busy} onConfirm={() => void revoke(row)} onCancel={() => setRemoving(undefined)} />} />)}</DividedList>
+    <DividedList card>{rows.map(row => <DetailRow icon={null} key={row.id} title={row.name} meta={kind === 'networks' ? 'Tailcat' : 'Dagger'} actions={<Button size="sm" variant="secondary" disabled={busy} onClick={() => setRemoving(row.id)}>Disconnect</Button>} panel={removing === row.id && <ConfirmInline label={`Disconnect ${row.name}`} message={`Disconnect ${row.name}? Assigned builds will wait until another connection is selected.`} confirmLabel="Disconnect" busy={busy} onConfirm={() => void revoke(row)} onCancel={() => setRemoving(undefined)} />} />)}</DividedList>
     {loaded && !adding && !rows.length && !error && <p className="text-sm text-muted-foreground">No {kind === 'networks' ? 'networks' : 'build providers'} connected.</p>}
   </section>;
 }

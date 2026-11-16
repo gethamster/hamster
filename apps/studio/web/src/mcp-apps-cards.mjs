@@ -439,6 +439,7 @@ const DELIVERY_PROBLEMS = {
   origin_revoked: "Its sender can no longer run this thread",
   superseded: "Replaced by a newer recovery notice",
   stopped: "Stopped by a member",
+  change_merged: "Its change was merged, so its work ended",
 };
 
 // Stages that only restate the state beside them; the card then shows the state alone.
@@ -536,6 +537,7 @@ export function threadCard(data, meta) {
     waiting: text(waiting.message),
     actionRequired: waiting.actionRequired === true,
     progress: text(source.progress),
+    progressBeforeMerge: attention.progressBeforeMerge === true,
     questions,
     openQuestions,
     deliveries,
@@ -652,6 +654,12 @@ export function threadActionPlan(card) {
     }
   })();
   return plan.slice(0, 2).map((action, index) => ({ ...action, primary: index === 0 }));
+}
+
+/** The agent's progress as the card shows it: progress written before its change merged is the last progress
+ * (`attention.progressBeforeMerge`), named as Studio's shared-work panel names it. */
+export function threadProgress(card) {
+  return card.progressBeforeMerge && card.progress ? `Last progress: ${card.progress}` : card.progress;
 }
 
 /** The muted line under the title: what the pill doesn't say. With a change: Delivered, the screenshots, then the

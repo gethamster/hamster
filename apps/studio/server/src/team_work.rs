@@ -52,13 +52,13 @@ fn ended(state: &str) -> bool {
 
 /// Whether the change of thread `w` (a `team_work` row) is merged, with nobody retrying the
 /// work after that merge, from stored state alone, so the thread list, a thread's detail,
-/// its status and the end of its work on a merge (`end_merged_in_tx`) agree without
-/// reading Git or GitHub. In each Our Git repository the thread submitted to, its latest
-/// submission is merged (`source::changes::our_git_change` reads the same rows). A thread
-/// with no submission is merged when Studio merged a GitHub pull request whose head branch
-/// is the thread's (`delivery_branch`, stated again here); Studio records that branch when
-/// it merges (`source/changes/github.rs` `finish`). A pull request merged on GitHub itself
-/// is recorded nowhere and stays unseen here.
+/// its status and the end of an Our Git thread's work on a merge (`end_merged_in_tx`)
+/// agree without reading Git or GitHub. In each Our Git repository the thread submitted
+/// to, its latest submission is merged (`source::changes::our_git_change` reads the same
+/// rows). A thread with no submission is merged when Studio merged a GitHub pull request
+/// whose head branch is the thread's (`delivery_branch`, stated again here); Studio
+/// records that branch when it merges (`source/changes/github.rs` `finish`). A pull
+/// request merged on GitHub itself is recorded nowhere and stays unseen here.
 pub(crate) const CHANGE_MERGED: &str = "COALESCE(\
  (SELECT bool_and(l.state='merged' AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>l.updated_at)) FROM (SELECT DISTINCT ON (repository_id) state,updated_at FROM source_submissions WHERE thread_id=w.thread_id AND project_id=w.project_id ORDER BY repository_id,created_at DESC,id DESC) l),\
  EXISTS(SELECT 1 FROM source_review_operations o WHERE o.project_id=w.project_id AND o.stage='merged' AND (starts_with(o.head_ref,'system/'||left(w.thread_id::text,8)||'-') OR position(w.thread_id::text in o.head_ref)>0) AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>o.updated_at)))";
@@ -894,7 +894,7 @@ async fn stop_in_tx(
         _ => {}
     }
     let lead = format!("Stopped by {}.", member_name(tx, actor).await?);
-    end_in_tx(tx, thread, &lead).await
+    end_in_tx(tx, thread, &lead, "stopped").await
 }
 
 /// The change whose merge Studio has just recorded, by what names the one thread that made it.
@@ -951,30 +951,40 @@ pub(crate) async fn end_merged_in_tx(
     .fetch_all(&mut **tx)
     .await?;
     for thread in threads {
-        end_in_tx(tx, thread, "Its change was merged, so its work ended.").await?;
+        end_in_tx(
+            tx,
+            thread,
+            "Its change was merged, so its work ended.",
+            "change_merged",
+        )
+        .await?;
     }
     Ok(())
 }
 
 /// Ends delivery work for good. Its work becomes `stopped` with `lead` before its last
-/// progress, every delivery not yet sent is withdrawn (`failure_code='stopped'`), coding
-/// sessions are closed, and the environment's bindings are revoked, so the runtime's
-/// calls are refused at once and the lifecycle owner retires the environment
-/// (`minion::desired`). Delivered messages, progress and results stay.
+/// progress and records why it ended in `ended_by` (`failure_code`: `stopped` by a member,
+/// or `change_merged`), every delivery not yet sent is withdrawn with that code, coding
+/// sessions are closed, and the environment's bindings are revoked, so the runtime's calls
+/// are refused at once and the lifecycle owner retires the environment (`minion::desired`).
+/// Delivered messages, progress and results stay.
 async fn end_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
     lead: &str,
+    failure_code: &str,
 ) -> AppResult<()> {
-    sqlx::query("UPDATE team_work SET state='stopped',progress=$2||CASE WHEN progress='' THEN '' ELSE ' Last progress: '||progress END,updated_at=now() WHERE thread_id=$1")
+    sqlx::query("UPDATE team_work SET state='stopped',ended_by=$3,progress=$2||CASE WHEN progress='' THEN '' ELSE ' Last progress: '||progress END,updated_at=now() WHERE thread_id=$1")
         .bind(thread)
         .bind(lead)
+        .bind(failure_code)
         .execute(&mut **tx)
         .await?;
     // A delivery a dispatch holds is skipped; that dispatch withdraws it unless it was
     // delivered (`withdraw_if_stopped`).
-    sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code='stopped' WHERE id IN (SELECT id FROM team_deliveries WHERE thread_id=$1 AND state NOT IN ('delivered','withdrawn') FOR UPDATE SKIP LOCKED)")
+    sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code=$2 WHERE id IN (SELECT id FROM team_deliveries WHERE thread_id=$1 AND state NOT IN ('delivered','withdrawn') FOR UPDATE SKIP LOCKED)")
         .bind(thread)
+        .bind(failure_code)
         .execute(&mut **tx)
         .await?;
     sqlx::query(&format!(
@@ -2121,8 +2131,9 @@ async fn withdraw_if_stopped(
     delivery: Uuid,
     thread: Uuid,
 ) -> AppResult<()> {
-    // An archived project's thread never runs again (`delivery_archive`).
-    let ended: Option<String> = sqlx::query_scalar("SELECT CASE WHEN w.state='stopped' THEN 'stopped' WHEN p.archived_at IS NOT NULL THEN 'project_archived' END FROM team_work w JOIN projects p ON p.id=w.project_id WHERE w.thread_id=$1 FOR UPDATE OF w")
+    // An archived project's thread never runs again (`delivery_archive`). A stop names the
+    // cause `end_in_tx` recorded; work that ended before it recorded one was a member's stop.
+    let ended: Option<String> = sqlx::query_scalar("SELECT CASE WHEN w.state='stopped' THEN COALESCE(w.ended_by,'stopped') WHEN p.archived_at IS NOT NULL THEN 'project_archived' END FROM team_work w JOIN projects p ON p.id=w.project_id WHERE w.thread_id=$1 FOR UPDATE OF w")
         .bind(thread)
         .fetch_one(&mut **tx)
         .await?;
@@ -3073,6 +3084,8 @@ mod delegation_tests;
 #[cfg(test)]
 mod delivery_tests;
 pub(crate) mod knowledge_bundle;
+#[cfg(test)]
+mod merge_race_tests;
 pub mod minion;
 pub mod oauth_vault;
 #[cfg(test)]
