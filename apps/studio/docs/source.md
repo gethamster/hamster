@@ -257,6 +257,24 @@ any newly selected repository with installation access. **Connect by name** and
 **Connect repository** (with a delivery token) remain for repositories the
 listing does not show.
 
+## Import from another Git host
+
+A project needs no GitHub connection. An organization administrator can start
+its Our Git repository as a copy of a repository on GitHub, GitLab, Bitbucket,
+Gitea or Forgejo: `POST …/source/our-git/create` takes an optional `from` with
+`kind`, `remote` (the repository's HTTPS address) and `token` (an access token
+that can read it). Studio copies the branch named by `baseBranch`, with its
+history, into the new repository. Studio reads the branch with the token before
+it creates anything, so a wrong address, branch or token leaves no repository.
+The address rules are the same as for an export. The token is used for this one
+copy and is not stored. To keep the other host updated after each merge, connect
+it as an export target; the Settings form offers this in the same step.
+
+The copy runs inside the request, for at most ten minutes for each of the fetch
+and the push. If the copy fails after the repository was reserved, import again
+with a new name; an unfinished repository that is resumed gets a first commit,
+not the copy.
+
 ## Export to another Git host
 
 An Our Git repository can keep a copy on GitHub, GitLab, Bitbucket, Gitea or

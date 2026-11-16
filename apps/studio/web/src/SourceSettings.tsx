@@ -14,7 +14,7 @@ import {FolderGit2,GitBranch} from 'lucide-react';
 import {RepositoryPicker,type PickedRepository} from './components/RepositoryPicker';
 import { isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { runAction } from './run-action';
-import {SourceExports,type SourceExportState} from './SourceExport';
+import {SourceExports,kindLabel,kinds,type ExportKind,type SourceExportState} from './SourceExport';
 
 type Provider = 'github'|'our_git';
 type Creation = {operationId:string;name:string;baseBranch:string};
@@ -50,9 +50,10 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
 }
 
 function OurGit({org,project,source:data,refresh}:{org:string;project:string;source:Source;refresh:(report?:(failure:unknown)=>void)=>Promise<boolean>}) {
- const [error,setError]=useState('');const [notice,setNotice]=useState('');const [busy,setBusy]=useState(false);const [form,setForm]=useState<'connect'|'create'|null>(null);
+ const [error,setError]=useState('');const [notice,setNotice]=useState('');const [busy,setBusy]=useState(false);const [form,setForm]=useState<'connect'|'create'|'import'|null>(null);
  const [name,setName]=useState('');const [branch,setBranch]=useState('main');const [token,setToken]=useState('');const [operation,setOperation]=useState(()=>crypto.randomUUID());
  const [installationAccess,setInstallationAccess]=useState(false);
+ const [hostKind,setHostKind]=useState<ExportKind>('github');const [remote,setRemote]=useState('');const [keepUpdated,setKeepUpdated]=useState(true);
  const [available,setAvailable]=useState<string[]|null>(null);const [listError,setListError]=useState('');
  const [editing,setEditing]=useState(false);
  // A retried connection of the same repository and branch keeps its operation identity.
@@ -95,7 +96,18 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
   try{const result=await request<{repositoryId:string}>(path(org,project)+'/our-git/create',{method:'POST',body:JSON.stringify(input)});await choose(result.repositoryId);setForm(null);setOperation(crypto.randomUUID());setNotice('Repository created.');}
   catch(error){await refresh();throw error;}
  }
- function openForm(next:'connect'|'create',installation=false){setForm(next);setEditing(false);setInstallationAccess(installation);setName('');setBranch('main');setToken('');setOperation(crypto.randomUUID());}
+ // The copy succeeds even when keeping the other host updated fails; that failure shows after the repository is connected.
+ async function importRepository(){
+  const from={kind:hostKind,remote:remote.trim(),token};
+  let repositoryId:string;
+  try{repositoryId=(await request<{repositoryId:string}>(path(org,project)+'/our-git/create',{method:'POST',body:JSON.stringify({operationId:operation,name,baseBranch:branch,from})})).repositoryId}
+  catch(error){await refresh();throw error;}
+  let exportError='';
+  if(data.exportAvailable&&keepUpdated){try{await request(path(org,project)+'/our-git/repositories/'+repositoryId+'/export',{method:'PUT',body:JSON.stringify(from)})}catch(e){exportError=userMessage(e)}}
+  await choose(repositoryId);setToken('');setRemote('');setForm(null);setOperation(crypto.randomUUID());setNotice('Repository imported.');
+  if(exportError)setError(exportError);
+ }
+ function openForm(next:'connect'|'create'|'import',installation=false){setForm(next);setHostKind('github');setRemote('');setKeepUpdated(true);setEditing(false);setInstallationAccess(installation);setName('');setBranch('main');setToken('');setOperation(crypto.randomUUID());}
  if(!data.ourGitAvailable)return <SettingsStatus label="Our Git" description="Not configured" />;
  const current=data.provider==='our_git'?data.repositories:[];
  // Connected repositories (by name, with the branch they were connected on) and the rest the installation can see.
@@ -113,11 +125,21 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
   </DetailRow></DividedList>
   {!!data.ourGitCreations?.length&&<section className="grid gap-2" aria-label="Unfinished repositories"><h3 className="text-sm font-medium">Finish creating a repository</h3><DividedList card>{data.ourGitCreations.map(item=><DetailRow key={item.operationId} icon={<GitBranch size={16}/>} title={item.name} meta={item.baseBranch} actions={<Button variant="outline" size="sm" disabled={busy||!data.ourGitCreationAvailable} onClick={()=>void act(()=>createRepository(item),'source:resume')}>Resume creation</Button>}/>)}</DividedList></section>}
   {data.provider==='our_git'&&<SourceExports base={path(org,project)} repositories={current} available={!!data.exportAvailable} exports={data.exports??[]} refresh={refresh}/>}
-  <div className="flex flex-wrap gap-2">{data.ourGitCreationAvailable&&<Button size="sm" disabled={busy} onClick={()=>openForm('create')}>Create repository</Button>}{enrollment&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('connect',true)}>Connect by name</Button>}<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('connect')}>Connect repository</Button></div>
+  <div className="flex flex-wrap gap-2">{data.ourGitCreationAvailable&&<Button size="sm" disabled={busy} onClick={()=>openForm('create')}>Create repository</Button>}{data.ourGitCreationAvailable&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('import')}>Import repository</Button>}{enrollment&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('connect',true)}>Connect by name</Button>}<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('connect')}>Connect repository</Button></div>
   {form==='create'&&<form className={formClass} onSubmit={e=>{e.preventDefault();void act(()=>createRepository({operationId:operation,name,baseBranch:branch}))}}>
    <Field label="Repository name"><Input required autoFocus placeholder="my-project" maxLength={64} pattern={"[a-zA-Z0-9][a-zA-Z0-9_\\-]*"} value={name} onChange={e=>{setName(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    <Field label="Base branch"><Input required value={branch} onChange={e=>{setBranch(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>Create and use repository</Button><Button variant="ghost" size="sm" type="button" disabled={busy} onClick={()=>setForm(null)}>Cancel</Button></div>
+  </form>}
+  {form==='import'&&<form className={formClass} onSubmit={e=>{e.preventDefault();void act(importRepository)}}>
+   <Field label="Repository name"><Input required autoFocus placeholder="my-project" maxLength={64} pattern={"[a-zA-Z0-9][a-zA-Z0-9_\\-]*"} value={name} onChange={e=>{setName(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
+   <Field label="Host"><PillPicker variant="field" ariaLabel="Git host" value={hostKind} onChange={value=>{setHostKind(value as ExportKind);setOperation(crypto.randomUUID())}} options={kinds.map(value=>({value,label:kindLabel[value]}))}/></Field>
+   <Field label="Repository address"><Input required type="url" autoComplete="off" placeholder="https://gitlab.com/team/app.git" value={remote} onChange={e=>{setRemote(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
+   <Field label="Branch"><Input required value={branch} onChange={e=>{setBranch(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
+   <Field label="Access token"><Input required type="password" autoComplete="off" value={token} onChange={e=>setToken(e.target.value)} disabled={busy}/></Field>
+   <p className="text-sm text-muted-foreground">Studio copies this branch into a new Our Git repository. The token needs read access. Studio does not keep it unless you keep the other host updated.</p>
+   {data.exportAvailable&&<div className="grid gap-1"><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={keepUpdated} onChange={e=>setKeepUpdated(e.target.checked)} disabled={busy} aria-describedby="import-keep-hint"/>Keep that repository updated after each merge</label><p id="import-keep-hint" className="text-sm text-muted-foreground">The token must also be able to write to it.</p></div>}
+   <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>{busy?'Importing…':'Import'}</Button><Button variant="ghost" size="sm" type="button" disabled={busy} onClick={()=>{setForm(null);setToken('')}}>Cancel</Button></div>
   </form>}
   {form==='connect'&&<form className={formClass} onSubmit={e=>{e.preventDefault();void act(connect)}}>
    <Field label="Repository"><Input required placeholder="owner/repository" value={name} onChange={e=>setName(e.target.value)} disabled={busy}/></Field>

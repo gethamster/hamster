@@ -5,6 +5,7 @@ mod create;
 mod export;
 mod export_hosts;
 mod export_pulls;
+mod import_remote;
 pub use config::{Provider, RepositoryBinding};
 pub use create::converge_policies;
 mod bindings;

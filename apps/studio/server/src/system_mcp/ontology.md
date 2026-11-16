@@ -302,7 +302,10 @@ with the conversation's permissions, and threads can check them out as needed. A
 organization admin connects the requested source and chooses repositories. Reuse selected
 repositories. Establish the host before starting authorization when none are selected.
 GitHub can be connected through the paths below. Our Git is configured in the project's
-Source settings at the returned `studioUrl`. Read the available settings before describing
+Source settings at the returned `studioUrl`: an organization admin can create a repository
+there, or import one from GitLab, Bitbucket, Gitea or another Git host with its HTTPS
+address and an access token, so a project needs no GitHub connection. Never ask for that
+token in chat. Read the available settings before describing
 other hosts as supported or unavailable. A missing MCP path does not establish what the
 installation's browser settings support.
 Each member connects their own coding subscription to run coding sessions; an admin's does

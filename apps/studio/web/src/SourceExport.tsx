@@ -14,8 +14,8 @@ export type ExportKind = 'github'|'gitlab'|'bitbucket'|'gitea';
 export type SourceExportState = {repositoryId:string;kind:ExportKind;remote:string;state:'pending'|'current'|'failed'|'diverged';detail:string|null;pushedSha:string|null;updatedAt:string};
 type Refresh = (report?:(failure:unknown)=>void)=>Promise<boolean>;
 
-const kindLabel:Record<ExportKind,string> = {github:'GitHub',gitlab:'GitLab',bitbucket:'Bitbucket',gitea:'Gitea or Forgejo'};
-const kinds = Object.keys(kindLabel) as ExportKind[];
+export const kindLabel:Record<ExportKind,string> = {github:'GitHub',gitlab:'GitLab',bitbucket:'Bitbucket',gitea:'Gitea or Forgejo'};
+export const kinds = Object.keys(kindLabel) as ExportKind[];
 const POLL_MS = 4000;
 
 /** Export of each selected Our Git repository to another Git host. Shows nothing without repositories. */
