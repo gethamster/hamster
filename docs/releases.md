@@ -31,6 +31,24 @@ any manually created matching resources into OpenTofu state before applying
 the system module. These identities publish the Releases service's own image;
 System component releases use Foundry.
 
+## Project build providers
+
+Instance administrators connect build providers in Settings and choose each
+provider's concurrency (1–32 jobs, default 1) and supported target platforms.
+Linux targets use Dagger; macOS ARM64 requires the configured native SSH worker.
+Project settings keep an ordered list of authorized providers. Controllers try
+compatible ready providers in that order; unavailable providers remain visible
+in Settings and are excluded from execution candidates.
+
+The trusted execution endpoint retains its first-provider fields and adds an
+ordered `connections` list with `binding`, `capacity_key`, `concurrency`,
+`platforms`, `network`, `dagger`, and `native`. An unconfigured project returns
+`null`; a configured project with no available providers returns an empty list.
+Capacity keys hash the Tailcat server address, so Dagger/native jobs and provider
+aliases on the same host share slots. Give aliases the same concurrency limit.
+Existing single-provider selections remain valid. Settings accepts ordered
+`connectionIds` or the previous `connectionId`, but not both.
+
 ## Tenant iteration
 
 Commit the smallest complete change to canonical `main` through the existing

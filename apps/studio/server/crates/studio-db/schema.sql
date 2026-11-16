@@ -2206,6 +2206,17 @@ CREATE TABLE public.platform_telemetry_windows (
 );
 
 --
+-- Name: project_build_candidates; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.project_build_candidates (
+    project_id uuid NOT NULL,
+    connection_id uuid NOT NULL,
+    "position" integer NOT NULL,
+    CONSTRAINT project_build_candidates_position_check CHECK ((("position" >= 0) AND ("position" < 32)))
+);
+
+--
 -- Name: project_build_connections; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4592,6 +4603,20 @@ ALTER TABLE ONLY public.intelligence_outbound_connections
 
 ALTER TABLE ONLY public.platform_telemetry_windows
     ADD CONSTRAINT platform_telemetry_windows_pkey PRIMARY KEY (window_start);
+
+--
+-- Name: project_build_candidates project_build_candidates_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_candidates
+    ADD CONSTRAINT project_build_candidates_pkey PRIMARY KEY (project_id, connection_id);
+
+--
+-- Name: project_build_candidates project_build_candidates_project_id_position_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_candidates
+    ADD CONSTRAINT project_build_candidates_project_id_position_key UNIQUE (project_id, "position");
 
 --
 -- Name: project_build_connections project_build_connections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -7256,6 +7281,20 @@ ALTER TABLE ONLY public.our_git_repositories
 
 ALTER TABLE ONLY public.intelligence_outbound_connections
     ADD CONSTRAINT outbound_organization_connection FOREIGN KEY (org_id, organization_connection_id) REFERENCES public.intelligence_organization_outbound_connections(org_id, id) DEFERRABLE INITIALLY DEFERRED;
+
+--
+-- Name: project_build_candidates project_build_candidates_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_candidates
+    ADD CONSTRAINT project_build_candidates_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.provider_connections(id);
+
+--
+-- Name: project_build_candidates project_build_candidates_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_candidates
+    ADD CONSTRAINT project_build_candidates_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
 
 --
 -- Name: project_build_connections project_build_connections_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
