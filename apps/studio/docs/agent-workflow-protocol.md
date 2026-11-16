@@ -122,6 +122,16 @@ audited as an agent operation (`system_mcp/people.rs`):
   right to delegate each of the role's actions on the resource). Studio has no single role per
   member, so a role change is a grant and a removal.
 
+A member's agent chooses the model each job runs on through the same Studio functions as
+Settings > Models (`provider_models::{settings_for, catalog_for, save_default}`), audited as an
+agent operation (`system_mcp/models.rs`): `read models`, `read
+models/connections/<connectionId>/catalog`, `update
+models/defaults/<job>?scope=personal|instance&connection=<connectionId>` with the model ID as
+body, and `update models/defaults/<job>/removal?scope=personal|instance`. Every member changes
+their own `personal` choice. The `instance` scope needs the installation administrator role
+(`identity_administrators`); the agent has no browser session, so the check is the role alone,
+not the page's current-session match. Others get `forbidden` with recovery to `scope=personal`.
+
 Two invitation steps stay with the person, and the agent gets `forbidden` with the
 `handoff` of `read invitations` before anything is called. Creating a new identity account
 needs an installation admin's browser sign-in within the last five minutes
@@ -260,7 +270,9 @@ recorded activity (`stalled`). If a stalled ask later finishes,
 starting reads `working` while Studio keeps it and sends it once the workspace is up; do not
 ask again. It fails instead when the workspace could not start (`workspace_start_failed`),
 did not start within an hour (`not_sent`), when Chief never confirmed it (`unconfirmed`), or
-when the connection lost its access first (`not_delivered`); it is never sent after that.
+when Studio refused to send it, for example after the connection lost its access
+(`not_delivered`); it is never sent after that, so a same-key retry cannot send it: follow
+the returned `error.recovery`.
 
 ## Knowledge: published OKF Markdown
 
@@ -497,7 +509,7 @@ instructions a Studio-configured routine is given.
   once per conversation, and the steps after a yes. `read /` returns the same `suggestion`
   and a `messageDeliveryNextStep` (`action` and `routes`). It always returns
   `pendingMessages`, including zero. The offer does not wait for setup: `read /` writes
-  the missing setup (`## Setup still missing`) first and the offer in the same read. Setup starts the coding subscription sign-in in the chat (`update providers/subscription`) and links Settings > Providers only when that sign-in cannot start there.
+  the missing setup (`## Connections for coding work`) after the offer, in the same read. Without a hosted model, setup starts the coding subscription sign-in in the chat (`update providers/subscription`) and links Settings > Providers only when that sign-in cannot start there.
   For `none` (`set_up_message_delivery`), the steps after a yes create a webhook routine,
   then call `update webhook`. An `openai` connection (ChatGPT)
   subscribes itself in a ChatGPT Work chat (web, or desktop with Cloud selected) or a dot,

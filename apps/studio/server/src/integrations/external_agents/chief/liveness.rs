@@ -29,7 +29,7 @@ pub(super) fn workspace_starting_summary(waited: Span) -> String {
         WORKSPACE_STARTING.to_owned()
     }
 }
-/// Why a queued ask was refused; each is recorded once and the ask is never sent later.
+/// Why an ask was refused or failed; each queued one is recorded once and never sent later.
 pub(crate) const NOT_DELIVERED: &str = "Studio could not deliver this ask to Chief.";
 pub(crate) const NOT_SENT: &str =
     "Chief's workspace did not start within an hour, so this ask was not sent.";
@@ -129,8 +129,7 @@ impl Deliveries {
 }
 
 pub(super) async fn deliveries(state: &AppState, conversation: Uuid) -> AppResult<Deliveries> {
-    // A queued ask that is not being sent yet reads `queued`, not an unconfirmed `pending`.
-    let rows = sqlx::query("SELECT c.org_id,o.actor_id,o.operation_id,CASE WHEN o.state='pending' AND o.request->>'browserAdmission'='true' THEN 'queued' ELSE o.state END AS state,COALESCE(o.request->>'browserAdmission'='true',false) AND o.state IN ('pending','dispatching','unknown') AS queued,o.updated_at FROM agent_conversations c JOIN backend_operations o ON o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id WHERE c.id=$1 AND o.action='agent_message' ORDER BY o.updated_at DESC LIMIT 500")
+    let rows = sqlx::query("SELECT c.org_id,o.actor_id,o.operation_id,o.state,COALESCE(o.request->>'browserAdmission'='true',false) AND o.state IN ('pending','dispatching','unknown') AS queued,o.updated_at FROM agent_conversations c JOIN backend_operations o ON o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id WHERE c.id=$1 AND o.action='agent_message' ORDER BY o.updated_at DESC LIMIT 500")
         .bind(conversation)
         .fetch_all(&state.pool)
         .await?;
@@ -236,7 +235,7 @@ pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
         if now - since >= LOST_AFTER {
             return failed(
                 "not_delivered",
-                "Chief never confirmed receiving this ask.".into(),
+                UNCONFIRMED.into(),
                 REDELIVER,
             );
         }
@@ -411,7 +410,7 @@ mod tests {
 
     #[test]
     fn a_queued_ask_reads_as_starting_in_every_unsettled_state() {
-        for state in ["queued", "dispatching", "unknown"] {
+        for state in ["pending", "dispatching", "unknown"] {
             let facts = Facts {
                 delivery: Some((state.into(), at(90))),
                 queued: true,

@@ -30,15 +30,19 @@ const RENEW_FOR: Duration = Duration::from_secs(20 * 60);
 /// expiry and succeeds only with `RENEW_FOR` of life. A refused renewal still stores the
 /// primary's refreshed copy of the same upstream token, whose expiry moves by seconds.
 const RENEWAL_MOVES: Duration = Duration::from_secs(RENEW_FOR.as_secs() - RENEW_WHEN.as_secs());
+/// The least life a sandbox's relay asks the primary for
+/// (`packages/sandbox-credential-relay/src/lib.rs:28-33`).
+const RELAY_MINIMUM: Duration = Duration::from_secs(300);
 /// The primary's whole message when it refreshed a due token but the shared upstream token
 /// has not rotated, quoted from oss-openshell v0.1.6-system.6
 /// `crates/openshell-server/src/grpc/provider_credentials.rs:303-305`. Its other
 /// `FailedPrecondition`s, such as a failed refresh (sanitised at :129-136), are failures.
 const NOT_ROTATED: &str = "credential cannot meet the requested remaining lifetime";
-/// Consecutive failed passes after which a tenant's failure is logged as an error, once
-/// per streak: five minutes, leaving ten of the `RENEW_WHEN` window before a due token
-/// expires.
-const FAILING_PASSES: u32 = 5;
+/// How long a tenant's passes may fail in a row before it is logged as an error, once per
+/// streak (`FAILING_PASSES`): leaving ten minutes of the `RENEW_WHEN` window before a due
+/// token expires.
+const FAILING_AFTER: Duration = Duration::from_secs(5 * 60);
+const FAILING_PASSES: u32 = (FAILING_AFTER.as_secs() / PASS.as_secs()) as u32;
 /// Time between two mirror passes.
 const PASS: Duration = Duration::from_secs(60);
 /// Consecutive refusals after which a tenant's refusal is logged as an error, once per
@@ -52,8 +56,7 @@ const REFUSED_PASSES: u32 = (2 * RENEW_WHEN.as_secs() / PASS.as_secs()) as u32;
 /// each install: `expiry - min(remaining / 5, 300 s)` (oss-openshell at dc8262187,
 /// `crates/openshell-supervisor/src/provider_readiness.rs:26,138-145`). Installed when the
 /// previous renewal was copied, about an hour ahead, that is 300 seconds before expiry:
-/// just when the relay stops serving the token, as it asks the primary for 300 seconds
-/// (`packages/sandbox-credential-relay/src/lib.rs:31-33`, the same as `RENEWAL_MOVES`),
+/// just when the relay stops serving the token, as it asks the primary for `RELAY_MINIMUM`,
 /// and before the shared upstream token rotates, observed 269 to 295 seconds before
 /// expiry. That fetch fails and revokes all of the sandbox's credentials until it rotates.
 /// So while a renewal is refused, the standard record is written once per expiry, with its
@@ -67,7 +70,7 @@ const REFUSED_PASSES: u32 = (2 * RENEW_WHEN.as_secs() / PASS.as_secs()) as u32;
 ///
 /// The least life left at the write: the relay's minimum, plus three passes for the
 /// supervisor's poll, a late pass and the seconds the primary's held copy moves.
-const NUDGE_UNTIL: Duration = Duration::from_secs(RENEWAL_MOVES.as_secs() + 3 * PASS.as_secs());
+const NUDGE_UNTIL: Duration = Duration::from_secs(RELAY_MINIMUM.as_secs() + 3 * PASS.as_secs());
 /// The most life left at the write: three passes after `NUDGE_UNTIL`, so a pass that is
 /// late or skipped twice still makes it. `NUDGE_FROM / 5` stays under the rotation's lead.
 const NUDGE_FROM: Duration = Duration::from_secs(NUDGE_UNTIL.as_secs() + 3 * PASS.as_secs());
@@ -379,10 +382,10 @@ pub(crate) async fn mirror(app: &App, binding: &Binding) -> Result<(), Missed> {
         // primary holds a placeholder in 1970, and a sandbox's fetch against an expired
         // credential fails and revokes its credentials.
         // While a renewal fails, an expiry with less life left than a sandbox's relay asks
-        // (300 seconds, the same as `RENEWAL_MOVES`) is not copied either: the fetch it
-        // causes is refused, and that revokes the sandbox's credentials.
+        // (`RELAY_MINIMUM`) is not copied either: the fetch it causes is refused, and that
+        // revokes the sandbox's credentials.
         let copy = live(&expiry)
-            && (unrenewed.is_none() || expiry.seconds >= now() + RENEWAL_MOVES.as_secs() as i64)
+            && (unrenewed.is_none() || expiry.seconds >= now() + RELAY_MINIMUM.as_secs() as i64)
             && match record.credential_expiration_times.get(KEY) {
                 None => true,
                 // Without a renewal, the expiry read before it is copied only when it moved
@@ -576,6 +579,7 @@ pub async fn follow_hosted_vertex_renewals(app: App) {
     let mut nudged = HashMap::new();
     loop {
         interval.tick().await;
+        let started = std::time::Instant::now();
         nudged.retain(|_, expiry: &mut i64| *expiry > now());
         let tenants = match app.store.principals() {
             Ok(tenants) => tenants,
@@ -646,6 +650,16 @@ pub async fn follow_hosted_vertex_renewals(app: App) {
                     }
                 }
             }
+        }
+        // Each tenant is visited once per pass; a walk longer than a pass skips the next
+        // tick, and the nudge window and failure streaks assume about one pass a `PASS`.
+        if started.elapsed() > PASS {
+            tracing::warn!(
+                tenants = tenants.len(),
+                walked_ms = started.elapsed().as_millis() as u64,
+                pass_seconds = PASS.as_secs(),
+                "hosted Vertex expiry mirror pass outlasted its interval"
+            );
         }
     }
 }
@@ -1545,7 +1559,7 @@ mod tests {
     /// earliest rotation observed, 269 seconds before expiry, and before expiry.
     #[test]
     fn nudge_window_lands_between_the_relay_minimum_and_the_rotation() {
-        let relay = super::RENEWAL_MOVES.as_secs();
+        let relay = super::RELAY_MINIMUM.as_secs();
         assert_eq!(
             (super::NUDGE_UNTIL.as_secs(), super::NUDGE_FROM.as_secs()),
             (480, 660)

@@ -59,7 +59,7 @@ async fn postgres_failed_chief_workspace_route_is_an_honest_mcp_refusal() -> any
         let starting = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
         assert!(starting.to_string().contains("is starting"), "{starting}");
         assert_eq!(starting.into_response().status(), axum::http::StatusCode::SERVICE_UNAVAILABLE);
-        // An ask Studio did not keep (a follow-up): the bot calls again with the same key.
+        // The refusal for an ask Studio did not queue: the bot calls again with the same key.
         let starting = crate::team_work::workspace::route(&state, chief).await.err().unwrap();
         let response = outcome(&ask, Err(starting));
         let error = &response["structuredContent"]["error"];
@@ -346,7 +346,9 @@ fn effect(operation: &str) -> Effect {
         | "signals.credentials"
         | "incidents.list"
         | "incidents.get"
-        | "members.list" => Effect::Read,
+        | "members.list"
+        | "models.settings"
+        | "models.catalog" => Effect::Read,
         // Starts the thread Discovery suggested from the project's Signals.
         "signals.start" => Effect::StartsAgentWork,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
@@ -368,6 +370,9 @@ fn effect(operation: &str) -> Effect {
         | "providers.subscription.start"
         | "providers.subscription.code"
         | "projects.create"
+        // Settings > Models under the member's own role.
+        | "models.save"
+        | "models.clear"
         // A message word for word to teammates: it starts no agent turn and steers no thread.
         | "messages.send"
         | "messages.respond"
@@ -487,6 +492,8 @@ fn search_and_read_split_queries_from_lookups() {
             "github.connect",
             "providers.subscription.start",
             "providers.subscription.code",
+            "models.save",
+            "models.clear",
             "webhook.save",
             "webhook.remove",
             "memory.remember",
@@ -1296,6 +1303,28 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "providers.subscription.status",
             json!({"attemptId":I}),
+        ),
+        (Verb::Read, "models".into(), None, "models.settings", json!({})),
+        (
+            Verb::Read,
+            format!("models/connections/{I}/catalog"),
+            None,
+            "models.catalog",
+            json!({"connectionId":I}),
+        ),
+        (
+            Verb::Update,
+            format!("models/defaults/delivery?scope=personal&connection={I}"),
+            Some("anthropic/claude-sonnet-5-5"),
+            "models.save",
+            json!({"job":"delivery","scope":"personal","connectionId":I,"body":"anthropic/claude-sonnet-5-5"}),
+        ),
+        (
+            Verb::Update,
+            "models/defaults/discovery/removal?scope=instance".into(),
+            None,
+            "models.clear",
+            json!({"job":"discovery","scope":"instance"}),
         ),
         (
             Verb::Update,

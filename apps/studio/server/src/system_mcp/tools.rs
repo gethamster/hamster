@@ -59,14 +59,14 @@ impl Verb {
                 "Search Supabuild by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), the team's terms a text names (vocabulary?q=…), or your own private facts by words (memory?q=…). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON."
             }
             Verb::Read => {
-                r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in Supabuild by path: delivery threads, outstanding decisions and questions, Discovery asks, published knowledge, the team's vocabulary, your own private memory, members, messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a Supabuild link where the item has one."#
+                r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in Supabuild by path: delivery threads, outstanding decisions and questions, Discovery asks, published knowledge, the team's vocabulary, your own private memory, members, messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a Supabuild link where the item has one."#
             }
             Verb::Create => {
                 "Save useful project context as shared knowledge. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people when authorized. Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, start a thread Signals suggested, create a project (source/project), invite a person (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback with this project (feedback, with the report as body), report a problem with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
             }
             Verb::Update => concat!(
                 "Move shared work forward by recording the person's decisions and answering outstanding questions. Read the current item first and preserve its context. ",
-                "Change something that exists in Supabuild by path, with the change as body: answer a delivery thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close an incident (incidents/<incidentId>/closure), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, invitations/<invitationId>/revocation, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, providers/subscription), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
+                "Change something that exists in Supabuild by path, with the change as body: answer a delivery thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close an incident (incidents/<incidentId>/closure), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, invitations/<invitationId>/revocation, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, providers/subscription), choose or clear the model a job runs on (models/defaults/<job>?scope=personal|instance), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
                 "Use this when the person answers a question, decides on a proposal or corrects a record. ",
                 people_decide!(),
                 ". Returns the result as JSON, with a Supabuild link where the item has one."
@@ -508,6 +508,22 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             crate::system_mcp::setup::PROJECT_CREATE,
             object(json!({"body": text()}), &["body"]),
+        ),
+        (crate::system_mcp::models::SETTINGS, object(json!({}), &[])),
+        (
+            crate::system_mcp::models::CATALOG,
+            object(json!({"connectionId": uuid()}), &["connectionId"]),
+        ),
+        (
+            crate::system_mcp::models::SAVE,
+            object(
+                json!({"job": text(), "scope": text(), "connectionId": uuid(), "body": text()}),
+                &["job", "scope", "connectionId", "body"],
+            ),
+        ),
+        (
+            crate::system_mcp::models::CLEAR,
+            object(json!({"job": text(), "scope": text()}), &["job", "scope"]),
         ),
         (signals::SOURCES, object(json!({}), &[])),
         (signals::TRACES, filters(&[crate::telemetry::TRACE_QUERY])),
@@ -996,6 +1012,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("forbidden", _) if route.operation == route::CHANGES_APPROVE => "Approval was refused under the person's own Git permissions. Read access.approve and project state. Request a project role with teammates?grantors=git_merge only when Our Git lacks Merge Git on this project and has no separate repository access project, after the person's yes. Reviewer does not grant Merge Git; Content steward is broader and its other actions must be explained before confirmation. If the repository belongs to another access project, or the right is still missing after a project grant, do not ask again: this route does not apply. An administrator of that access project must change access in Settings > Access. A GitHub pull request instead requires organization administration. Nothing changed.".into(),
         ("forbidden", _) if route.entity() == "changes" => "The member's own Git permissions do not allow this: reading needs Read Git, submitting or rejecting Write Git, approving Merge Git on the project and the repository (organization admin for a GitHub pull request). Tell the person who can grant it; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "source" => "Only an organization admin may change the project's source or repository choices. Read source for the current setup status and githubNextStep; nothing changed.".into(),
+        ("forbidden", _) if route.entity() == "models" => "Only an installation administrator may change the instance's models. Change the person's own choice with scope=personal, or ask an installation administrator; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "github" => "Only an organization admin may perform this GitHub operation. Read source for the current setup status and githubNextStep; nothing changed.".into(),
         ("forbidden", _) => FORBIDDEN_RECOVERY.into(),
         ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),

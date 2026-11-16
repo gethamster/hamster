@@ -15,6 +15,7 @@ pub(crate) use selection::{
 };
 use serde_json::{Value, json};
 pub use settings::router;
+pub(crate) use settings::{Save, catalog_for, save_default, settings_for};
 use sqlx::{Row, postgres::PgRow};
 use uuid::Uuid;
 fn tenant() -> AppResult<String> {
@@ -52,6 +53,18 @@ async fn instance_admin(state: &AppState, user: &CurrentUser) -> AppResult<bool>
         return Ok(false);
     };
     crate::auth::identity::installation_admin(&state.pool, user, &config.issuer).await
+}
+/// Whether `user` holds the installation administrator role, without the recent browser
+/// sign-in Settings > Models checks: an agent connection has no browser session.
+pub(crate) async fn installation_administrator(state: &AppState, user: Uuid) -> AppResult<bool> {
+    let Some(config) = crate::auth::identity::IdentityConfig::from_env()? else {
+        return Ok(false);
+    };
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id WHERE e.user_id=$1 AND e.issuer=$2)")
+        .bind(user)
+        .bind(&config.issuer)
+        .fetch_one(&state.pool)
+        .await?)
 }
 fn visible(row: &PgRow, user: Uuid) -> bool {
     row.get::<String, _>("scope") == "instance"

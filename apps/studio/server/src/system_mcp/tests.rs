@@ -2717,3 +2717,142 @@ async fn admission_http(
         .oneshot(request.body(Body::from(serde_json::to_vec(&body)?))?)
         .await?)
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_member_chooses_each_jobs_model_through_their_agent() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_models", models_per_job).await
+}
+
+/// A member's agent reads Settings > Models, sets and clears their own Delivery model, and is
+/// refused the instance's defaults without the installation administrator role, a model the
+/// provider does not take, and another member's provider.
+async fn models_per_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{member, state_for};
+    // Each database case runs in its own process.
+    unsafe { std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "mcp-models-test") };
+    let state = state_for(pool.clone()).await?;
+    let mine = member(&state, "Ada").await?;
+    let other = viewer(&state, &mine, "Grace").await?;
+    let connect = |owner: uuid::Uuid| {
+        let pool = pool.clone();
+        async move {
+            let id = uuid::Uuid::new_v4();
+            let name = id.simple().to_string();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'mcp-models-test','openrouter','oauth','openrouter','personal',$2,$2,'Mine',$3,$4,'active',true)")
+                .bind(id).bind(owner).bind(system_provider_library::connection_name(&name)).bind(system_provider_library::profile_name(&name)).execute(&pool).await?;
+            anyhow::Ok(id)
+        }
+    };
+    let (connection, theirs) = (
+        connect(mine.actor_id).await?,
+        connect(other.actor_id).await?,
+    );
+    let call = |name: &'static str, path: String, body: Option<&str>| {
+        let (state, grant) = (state.clone(), mine.clone());
+        let mut arguments = json!({"path": path});
+        if let Some(body) = body {
+            arguments["body"] = json!(body);
+        }
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), name, arguments).await?;
+            anyhow::Ok(response["result"]["structuredContent"].clone())
+        }
+    };
+    let set = |scope: &str, id: uuid::Uuid| {
+        format!("models/defaults/delivery?scope={scope}&connection={id}")
+    };
+
+    let saved = call(
+        "update",
+        set("personal", connection),
+        Some("openai/test-model:free"),
+    )
+    .await?;
+    assert_eq!(saved["saved"], true, "{saved}");
+    let read = call("read", "models".into(), None).await?;
+    assert_eq!(read["canManageInstance"], false, "{read}");
+    assert_eq!(
+        read["defaults"],
+        json!([{"role":"delivery","scope":"personal","connectionId":connection,"modelId":"openai/test-model:free"}]),
+        "{read}"
+    );
+
+    let instance = call(
+        "update",
+        set("instance", connection),
+        Some("openai/test-model:free"),
+    )
+    .await?;
+    assert_eq!(instance["error"]["code"], "forbidden", "{instance}");
+    let bad = call("update", set("personal", connection), Some("not a model")).await?;
+    assert_eq!(bad["error"]["code"], "invalid_input", "{bad}");
+    let foreign = call(
+        "update",
+        set("personal", theirs),
+        Some("openai/test-model:free"),
+    )
+    .await?;
+    assert_eq!(foreign["error"]["code"], "not_found", "{foreign}");
+
+    let chief = call(
+        "update",
+        "models/defaults/chief/removal?scope=personal".into(),
+        None,
+    )
+    .await?;
+    assert!(
+        chief["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("system, discovery or delivery"),
+        "{chief}"
+    );
+
+    // An installation administrator changes the instance's defaults, with an instance provider.
+    unsafe {
+        std::env::set_var("STUDIO_OIDC_ISSUER", "https://identity.example.test");
+        std::env::set_var("STUDIO_ZITADEL_API_URL", "https://identity.example.test");
+        std::env::set_var("STUDIO_OIDC_CLIENT_ID", "studio");
+        std::env::set_var("STUDIO_ZITADEL_ORG_ID", "installation");
+    }
+    let identity = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,'https://identity.example.test','ada')")
+        .bind(identity).bind(mine.actor_id).execute(&pool).await?;
+    sqlx::query("INSERT INTO identity_administrators(identity_id) VALUES($1)")
+        .bind(identity)
+        .execute(&pool)
+        .await?;
+    let shared = uuid::Uuid::new_v4();
+    let name = shared.simple().to_string();
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'mcp-models-test','openrouter','oauth','openrouter','instance',NULL,$2,'Team',$3,$4,'active',true)")
+        .bind(shared).bind(mine.actor_id).bind(system_provider_library::connection_name(&name)).bind(system_provider_library::profile_name(&name)).execute(&pool).await?;
+    let read = call("read", "models".into(), None).await?;
+    assert_eq!(read["canManageInstance"], true, "{read}");
+    let instance = call(
+        "update",
+        set("instance", shared),
+        Some("openai/test-model:free"),
+    )
+    .await?;
+    assert_eq!(instance["saved"], true, "{instance}");
+    let cleared = call(
+        "update",
+        "models/defaults/delivery/removal?scope=instance".into(),
+        None,
+    )
+    .await?;
+    assert_eq!(cleared["cleared"], true, "{cleared}");
+
+    let cleared = call(
+        "update",
+        "models/defaults/delivery/removal?scope=personal".into(),
+        None,
+    )
+    .await?;
+    assert_eq!(cleared["cleared"], true, "{cleared}");
+    let read = call("read", "models".into(), None).await?;
+    assert_eq!(read["defaults"], json!([]), "{read}");
+    Ok(())
+}

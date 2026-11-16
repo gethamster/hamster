@@ -137,7 +137,7 @@ pub async fn move_idle(state: &AppState) -> AppResult<u64> {
             "SELECT c.id,c.harness_session_id FROM agent_conversations c
              WHERE c.org_id=$1 AND c.application_id='system-agent'
                AND (c.runtime_url<>$2 OR c.application_revision IS DISTINCT FROM $3)
-               AND NOT EXISTS(SELECT 1 FROM backend_operations o WHERE o.resource_id=c.id AND o.action='agent_message' AND (o.state IN ('pending','dispatching') OR (o.state='unknown' AND (o.request->>'browserAdmission'='true' OR o.updated_at>now()-make_interval(mins=>$5)))))
+               AND NOT EXISTS(SELECT 1 FROM backend_operations o WHERE o.resource_id=c.id AND o.action='agent_message' AND (o.state='dispatching' OR (o.state='pending' AND o.request->>'browserAdmission'='true') OR (o.state='unknown' AND (o.request->>'browserAdmission'='true' OR o.updated_at>now()-make_interval(mins=>$5)))))
                AND NOT EXISTS(SELECT 1 FROM conversation_sessions s WHERE s.conversation_id=c.id AND s.state='active' AND s.last_activity_at>now()-make_interval(mins=>$4))
                AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions n WHERE n.conversation_id=c.id)
                AND NOT EXISTS(SELECT 1 FROM team_work w WHERE w.conversation_id=c.id)

@@ -23,7 +23,7 @@ export const SURFACES: Surface[];
 /** The shape of src/flows/*.json (one flow per file) and src/flows/bots.json; see src/flows/README.md. */
 /** Claude Duet is Claude's messaging-style app (claude.ai/duet): its own thread, bubbles and widgets, so its own frame.
  * Grok is xAI's chat on grok.com, a different product from Grok Bot. */
-export type Bot = "Grok Bot" | "Grok" | "Claude" | "Claude Duet" | "ChatGPT";
+export type Bot = (typeof BOT_NAMES)[number];
 /** A place a bot is used: ChatGPT has three (a normal chat, Work, dots), the others one each. */
 export type Platform = { id: string; label: string; bot: Bot };
 /** One row per platform, named as the platform switch names it; `note` is the evidence. */
@@ -103,6 +103,7 @@ export type IndexView = {
 export function parseIndexHash(hash: string): IndexView | null;
 export function indexHash(view: IndexView): string;
 export const BROWSER: "browser";
+export const BOT_NAMES: readonly ["Grok Bot", "Grok", "Claude", "Claude Duet", "ChatGPT"];
 export function fillBot(text: string, platforms: Platform[], options?: { cast?: string; selected?: Platform }): string;
 export function flowCast(flow: Flow): string | undefined;
 export function illustrated(flow: Flow): boolean;

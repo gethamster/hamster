@@ -1256,19 +1256,11 @@ impl Owner {
             self.refused_boots.remove(&key);
         }
         let (want, phase) = (want(env)?, text(env, "phase")?);
-        // A stopping owner starts no generation: one it began could be cut by the
-        // exit. The next owner starts it from System's unchanged phase.
-        if self.drain.is_stopping()
-            && want == Want::Run
-            && matches!(
-                (workspace, phase),
-                (false, "requested" | "suspended" | "lost")
-                    | (true, "requested" | "lost" | "suspended")
-            )
+        // Every arm below that starts a generation, thread or workspace.
+        if want == Want::Run
+            && matches!(phase, "requested" | "suspended" | "lost")
+            && self.defer_start(&key, env)
         {
-            self.store
-                .record(json!({"event": "start_deferred", "subject": key,
-                "phase": phase, "generation": env["generation"]}));
             return Ok(());
         }
         match (want, workspace, phase) {
@@ -1387,16 +1379,17 @@ impl Owner {
                 self.presence(&prior).await
             };
             let running = matches!(presence, Presence::Ready);
-            // A launch whose sandbox has never booted waits for it as a workspace's
-            // launch does (`resume_launch`), until its window closes. Restarting it
-            // instead deleted it while it provisioned (Test Instance 2, 14 Nov 2026:
-            // eight sandboxes in 85 s while the scheduler made room for the first).
+            // A sandbox with no loss counted against it, a first launch or a suspended
+            // thread's wake, is waited for as a workspace's launch is (`resume_launch`),
+            // until its window closes. Restarting it instead deleted it while it provisioned
+            // (Test Instance 2, 14 Nov 2026: eight sandboxes in 85 s while the scheduler made
+            // room for the first), and a wake lost the files `recover` keeps.
             let launching = match presence {
                 Presence::Starting(_) => Some(false),
                 Presence::Unschedulable => Some(true),
                 _ => None,
             }
-            .filter(|_| prior.generation.is_none());
+            .filter(|_| self.losses(thread) == 0);
             if let Some(unschedulable) = launching {
                 let (_, expired, _) = self.not_serving_window(thread, unschedulable);
                 if !expired {
@@ -2388,6 +2381,19 @@ impl Owner {
             .filter(|_| signed.is_some() && signed == record.execution_revision.as_deref());
         boot::Grant::read(&self.config.root)
             .is_ok_and(|current| current.replaces(record.execution_sha256.as_deref(), scope))
+    }
+
+    /// Whether this owner is stopping and so defers, and records, the start of `env`'s next
+    /// generation, which the exit could cut: the next owner starts it from System's unchanged
+    /// phase. `converge` asks before placing anything; `advance_workspace_step` asks after a
+    /// placement step, so there only the boot is deferred.
+    fn defer_start(&self, key: &str, env: &Value) -> bool {
+        if !self.drain.is_stopping() {
+            return false;
+        }
+        self.store.record(json!({"event": "start_deferred", "subject": key,
+            "phase": env["phase"], "generation": env["generation"]}));
+        true
     }
 
     /// How recovery reuses the environment's recorded sandbox (see `InPlace::after`).

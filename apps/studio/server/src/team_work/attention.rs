@@ -99,7 +99,7 @@ async fn signals(
         std::collections::HashSet::new()
     };
     // Settings → Providers connections count; an imported legacy sign-in still counts. One
-    // statement answers every starter the legacy columns don't.
+    // statement answers every starter with no imported legacy sign-in in `provider_connections`.
     let mut starters: Vec<(Uuid, Uuid)> = rows
         .iter()
         .filter(|_| !hosted)

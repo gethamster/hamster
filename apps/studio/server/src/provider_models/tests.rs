@@ -413,7 +413,7 @@ async fn postgres_chief_on_a_revoked_discovery_connection_uses_the_default_model
     .await
 }
 
-/// When the Default row is unusable too, Chief is refused as before.
+/// When the Default row is unusable too, Chief is refused.
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_chief_with_discovery_and_default_unusable_is_refused() -> anyhow::Result<()> {

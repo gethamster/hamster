@@ -2,7 +2,9 @@
 //! envelope and the connection-era revisions); each tool call routes its path to a Studio
 //! operation, and the ontology is also a resource. Card hosts also get the card tools and
 //! their view (`mcp_apps.rs`).
-use super::{Access, feedback, links, mcp_apps, people, prompts, setup, signals, source, tools};
+use super::{
+    Access, feedback, links, mcp_apps, models, people, prompts, setup, signals, source, tools,
+};
 use crate::{
     AppState,
     agent_access::{self, Host},
@@ -608,7 +610,8 @@ impl SystemMcp {
                     setup::SUBSCRIPTION_STATUS,
                     setup::PROJECT_CREATE,
                 ]
-                .contains(&call.operation()) =>
+                .contains(&call.operation())
+                    || models::OPERATIONS.contains(&call.operation()) =>
             {
                 tools::outcome(&call, self.setup(&call, access).await?)
             }

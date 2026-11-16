@@ -375,7 +375,7 @@ async fn notify(state: &AppState, member: Uuid, step: &str, detail: &str) -> any
 
 /// Studio's GitHub App, pointed at the fake, as the tenant's own App with a key made for
 /// this run and registered with the fake.
-async fn github_app(
+pub(crate) async fn github_app(
     github: &system_github_authority::fake::GitHub,
     api: &str,
 ) -> anyhow::Result<()> {

@@ -266,7 +266,7 @@ To start a thread, `create discovery` with the delivery request in the body.
 
 ## changes
 
-The project's Source changes: each delivery thread's branch in an Our Git repository, the
+The project's Source changes. They are each delivery thread's branch in an Our Git repository, the
 submissions frozen from them, GitHub pull requests on the project's repositories, and
 recently merged revisions. A change's `id` is `thread:<threadId>[:<repositoryId>]` (a live
 branch, not yet submitted), `submission:<id>` (one exact commit frozen for approval),
@@ -417,7 +417,7 @@ merely to record a concern.
 
 ## vocabulary
 
-Your team's own names for its product's concepts: each term's preferred name, other
+Your team's own names for its product's concepts. Each term has its preferred name, other
 names it answers to, names to avoid, a short definition and where it lives in code. Use
 a term's preferred name and never an avoided one when you write for this team. Supabuild
 learns and reviews the vocabulary from the team's conversations and code; people undo or
@@ -502,7 +502,7 @@ message was sent in. A reply arrives as a new message, sent in the same project.
 
 ## signals
 
-The project's Signals, as the Signals page in Supabuild shows them: telemetry the project's
+The project's Signals, as the Signals page shows them. They are telemetry the project's
 software sends (traces, metrics and errors), model inference calls, issues found in that
 telemetry, and threads Discovery suggests from it. Every call acts as the member this
 connection signed in as, with their own read permission in this project. Values come
@@ -868,6 +868,23 @@ attempt.
 | update | `providers/subscription` | `claude`, `codex` or `cursor` | Starts sign-in. Returns `attemptId`, `authorizationUrl`, `userCode` (a code the person enters on the provider's page, or null) and `codeEntry` (true when the person pastes a code back). |
 | read | `providers/subscription/<attemptId>` | none | `pending`, `connected`, `error` or `cancelled`. |
 | update | `providers/subscription/code?attempt=<attemptId>` | the pasted code | Only when `codeEntry` is true. Gives that code to the sign-in. `pending` means it was accepted and is still finishing; `retry` means open the new `authorizationUrl` and paste the new code. |
+
+## models
+
+The model each job runs on. As Settings > Models shows, the jobs are `system` (Default, used
+by every job without its own choice), `discovery` and `delivery`. A `personal` choice is the person's own
+and comes before the `instance` one. Every member changes their own; only an installation
+administrator changes the instance's (`canManageInstance`). Use the scope the person named;
+ask when unknown. Take `connection` from `connections` whose `state` is `active`, with `selected` and
+`usable` true; any other is refused. Take the model ID from that connection's catalog; when the catalog is empty, use the exact ID the
+person gives.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| read | `models` | none | `defaults` (each `role`, `scope`, `connectionId`, `modelId`), `connections`, `unusable` providers and why, `canManageInstance` and `installationDefault`. |
+| read | `models/connections/<connectionId>/catalog` | none | The model IDs that connection offers; empty when it takes any exact ID. |
+| update | `models/defaults/<job>?scope=personal\|instance&connection=<connectionId>` | the exact model ID | Sets that job's model. `instance` needs an instance provider. |
+| update | `models/defaults/<job>/removal?scope=personal\|instance` | none | Clears that job's choice, so it falls back to Default, then the instance, then the installation default. |
 
 ## webhook
 

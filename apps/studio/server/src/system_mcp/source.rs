@@ -398,9 +398,7 @@ async fn readiness_as(
         }
         if answer.unavailable {
             result["githubUnavailable"] = json!(true);
-            missing.push(json!(
-                "GitHub source availability could not be checked.".to_string()
-            ));
+            missing.push(json!("GitHub source availability could not be checked."));
         }
         if !missing.is_empty() {
             result["sourceReady"] = json!(false);

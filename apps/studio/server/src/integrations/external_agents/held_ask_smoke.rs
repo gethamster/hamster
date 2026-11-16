@@ -940,3 +940,88 @@ async fn postgres_an_unconfirmed_ask_studio_never_queued_is_redelivered_by_the_s
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_a_stranded_ask_is_queued_by_the_same_key() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("startup_ask_stranded", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        let asked = accepted(s.create("startup-stranded").await);
+        // An earlier create's row stayed `pending` and was never queued.
+        sqlx::query("UPDATE backend_operations SET request=request-'browserAdmission'-'queuedAt'-'grantId' WHERE actor_id=$1 AND action='agent_message'")
+            .bind(s.grant.actor_id)
+            .execute(&pool)
+            .await?;
+        let again = accepted(s.create("startup-stranded").await);
+        assert_eq!(again["invocationId"], asked["invocationId"]);
+        s.up().await?;
+        assert!(crate::integrations::dispatch_chief_message(&s.state).await?);
+        assert_eq!(s.sent().len(), 1, "sent once the route is active");
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}
+
+/// A direct send that Chief's starting workspace refused stays `pending` for another
+/// attempt with its key, and nothing retries it: the conversation is idle, so it still
+/// moves to the organization's current owner.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_a_refused_direct_send_leaves_the_conversation_free_to_move() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("startup_direct_refused", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        accepted(s.create("startup-direct").await);
+        s.up().await?;
+        assert!(crate::integrations::dispatch_chief_message(&s.state).await?);
+        let conversation: Uuid = sqlx::query_scalar("SELECT resource_id FROM backend_operations WHERE actor_id=$1 AND action='agent_message'")
+            .bind(s.grant.actor_id)
+            .fetch_one(&pool)
+            .await?;
+        // The workspace starts again, and a direct send reaches it meanwhile.
+        sqlx::query("UPDATE team_workspaces SET phase='starting' WHERE project_id=$1")
+            .bind(s.grant.project_id)
+            .execute(&pool)
+            .await?;
+        let scoped = super::scoped_state(&s.state, &s.grant);
+        let refused = crate::integrations::conversations::send_system(
+            &scoped,
+            s.grant.actor_id,
+            conversation,
+            "direct-while-starting",
+            "Check the build.",
+        )
+        .await;
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(crate::team_work::workspace::is_starting),
+            "{refused:?}"
+        );
+        let left: String = sqlx::query_scalar("SELECT state FROM backend_operations WHERE operation_id='direct-while-starting'")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(left, "pending");
+        // Idle, on an owner the organization no longer runs.
+        sqlx::query("UPDATE agent_conversations SET runtime_url='http://127.0.0.1:17316/',application_revision='source:retained' WHERE id=$1")
+            .bind(conversation)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE conversation_sessions SET last_activity_at=now()-interval '1 hour' WHERE conversation_id=$1")
+            .bind(conversation)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            crate::integrations::current_owner::move_idle(&s.state).await?,
+            1
+        );
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}

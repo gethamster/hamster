@@ -88,9 +88,9 @@ export function threadChangeLinks(projectId, work) {
 }
 
 /**
- * The thread's own pull request, or null without one. The server sends `pullRequest` as an
- * address alone, and only an https one (`source/changes/github.rs` `address`,
- * `team_work/completion.rs` `pull_requests`).
+ * `work.pullRequest` as a link, or null without one. The server sends there the thread's own
+ * pull request, else the one its summary links, as an https address alone
+ * (`source/changes/github.rs` `address`, `team_work/completion.rs` `pull_requests`).
  */
 export function threadPullRequest(work) {
   return work?.pullRequest ? { label: 'Pull request', href: work.pullRequest } : null;

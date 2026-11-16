@@ -276,8 +276,8 @@ impl Engine<'_> {
             }
             Err(error) => {
                 if waiting(&error) {
-                    // Nothing was installed or stopped: the release stays checked, and a
-                    // nightly update may try again tonight.
+                    // Nothing was installed or stopped. The phase reads `checked`, though this
+                    // path stores no release to install; a nightly update may try again tonight.
                     settings.status.phase = "checked".into();
                     settings.last_night = prior_night;
                 } else {

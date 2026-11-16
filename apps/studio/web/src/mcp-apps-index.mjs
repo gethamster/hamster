@@ -183,6 +183,9 @@ export function indexHash(view) {
 /** The key of `observed` for runs recorded in a browser or in Studio, the same whatever bot the person uses. */
 export const BROWSER = "browser";
 
+/** The bots the page draws, each with a mark in `BOT_GLYPHS` (`McpAppsIndex.tsx`). */
+export const BOT_NAMES = ["Grok Bot", "Grok", "Claude", "Claude Duet", "ChatGPT"];
+
 /** Our journey's words with its bot filled in: `{bot}` is the step's cast bot, `{bot:<platform id>}` that platform's
  * bot, and either reads as the selected platform's bot when one is selected. */
 export function fillBot(text, platforms, { cast, selected } = {}) {
