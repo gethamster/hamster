@@ -30,6 +30,10 @@ await page.route('**/api/v1/infrastructure/*', route => {
   }
   return reply(route, { connections: connections[kind] });
 });
+await page.route('**/api/v1/infrastructure/networks/*/revoke', route => {
+  connections.networks.length = 0;
+  return reply(route, {});
+});
 await page.route('**/api/v1/organizations/org/projects/project/build-connection', route => {
   if (route.request().method() === 'PUT') selected = route.request().postDataJSON().connectionId;
   return reply(route, { connectionId: selected, connections: [{ id: 'builder', name: 'Mac builder' }] });
@@ -42,6 +46,7 @@ try {
   await page.getByLabel('Client key', { exact: true }).fill('{"fixture":"client"}');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await page.getByText('Build network', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Address', { exact: true }).count(), 0);
   assert.deepEqual(writes[0].configuration, {});
   assert.deepEqual(writes[0].secrets, { address: 'tcFixture', client_key: { fixture: 'client' } });
   for (const name of ['Linux builder', 'Mac builder']) {
@@ -73,6 +78,9 @@ try {
   await page.getByRole('option', { name: 'Installation default', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('[aria-label="Build provider"]')?.textContent.includes('Installation default'));
   assert.equal(selected, null);
+  await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await page.getByRole('button', { name: 'Disconnect', exact: true }).last().click();
+  await page.getByText('No networks connected.', { exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log('Network and Linux/Mac Dagger provider settings use the same portable payload. Native paths require explicit input.');
 } finally {
