@@ -1340,11 +1340,16 @@ pub(crate) async fn run<E: Effects>(
 }
 
 /// Whether a built-in coding session can start here: Studio offers it (`hostedCoding`), and
-/// this agent sends hosted Vertex calls through the sandbox relay, as the session does.
+/// this agent sends hosted Vertex calls as the session does: through the sandbox relay, or
+/// through OpenShell's Vertex provider (hosted instances).
 fn hosted_coding() -> bool {
-    crate::provider_environment::hosted_coding()
-        && std::env::var("SYSTEM_AGENT_MODEL_BROKER_RELAY").as_deref() == Ok("1")
-        && std::env::var("SYSTEM_AGENT_MODEL_PROVIDER").as_deref() == Ok("vertex")
+    crate::provider_environment::hosted_coding() && hosted_route(|name| std::env::var(name).ok())
+}
+
+fn hosted_route(read: impl Fn(&str) -> Option<String>) -> bool {
+    read("SYSTEM_AGENT_MODEL_PROVIDER").as_deref() == Some("vertex")
+        && (read("SYSTEM_AGENT_MODEL_BROKER_RELAY").as_deref() == Some("1")
+            || read("GOOGLE_VERTEX_AI_TOKEN").is_some_and(|token| !token.is_empty()))
 }
 
 /// Whether Studio's `model.selection` answer leaves the Delivery model on the packaged hosted

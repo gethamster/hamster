@@ -133,6 +133,71 @@ impl Relay {
 }
 
 #[async_trait::async_trait]
+impl Hosted for Box<dyn Hosted> {
+    fn model(&self) -> &str {
+        (**self).model()
+    }
+    async fn generate(&self, request: ModelRequest) -> Result<GenerateResult, Failure> {
+        (**self).generate(request).await
+    }
+}
+
+/// The session's model in this sandbox: the relay where the sandbox has one, else
+/// OpenShell's Vertex provider, as the supervisor's own calls go in each.
+pub(crate) fn from_environment(scope: Option<&Value>) -> anyhow::Result<Box<dyn Hosted>> {
+    if std::env::var("SYSTEM_AGENT_MODEL_BROKER_RELAY").as_deref() == Ok("1") {
+        return Ok(Box::new(Relay::from_environment(scope)?));
+    }
+    Ok(Box::new(Gateway::from_environment()?))
+}
+
+/// One call may think and write for this long before the session sends it again.
+const GATEWAY_CALL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The hosted model through OpenShell's Vertex provider, which puts the credential on the
+/// request outside the sandbox (hosted instances).
+// ponytail: no Studio reservation on this route, as the supervisor's own calls have none
+// here; reserve `class: "coding"` when this route gets native budgets.
+pub(crate) struct Gateway {
+    model: SharedModel,
+}
+
+impl Gateway {
+    pub(crate) fn from_environment() -> anyhow::Result<Self> {
+        ensure!(
+            crate::vertex::gateway()
+                && std::env::var("SYSTEM_AGENT_MODEL_PROVIDER").as_deref() == Ok("vertex"),
+            "This sandbox has no hosted Vertex model"
+        );
+        let model_id =
+            std::env::var("SYSTEM_AGENT_MODEL_ID").context("No hosted model is named")?;
+        let model =
+            crate::vertex::gateway_model(&model_id).map_err(|error| anyhow::anyhow!("{error}"))?;
+        Ok(Self { model })
+    }
+}
+
+#[async_trait::async_trait]
+impl Hosted for Gateway {
+    fn model(&self) -> &str {
+        self.model.model_id()
+    }
+
+    async fn generate(&self, request: ModelRequest) -> Result<GenerateResult, Failure> {
+        let call = async {
+            let stream = self.model.stream(request).await?;
+            adam::model::collect_stream(stream).await
+        };
+        match tokio::time::timeout(GATEWAY_CALL, call).await {
+            Ok(result) => result.map_err(classify),
+            Err(_) => Err(Failure::Transient(
+                "The hosted model did not answer in time.".into(),
+            )),
+        }
+    }
+}
+
+#[async_trait::async_trait]
 impl Hosted for Relay {
     fn model(&self) -> &str {
         self.model.model_id()

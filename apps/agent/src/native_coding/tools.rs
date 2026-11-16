@@ -31,6 +31,10 @@ pub(crate) const SESSION_ONLY: &[&str] = &[
     "SYSTEM_AGENT_NATIVE_BUDGETS",
     "SYSTEM_AGENT_MODEL_PROVIDER",
     "SYSTEM_AGENT_MODEL_ID",
+    // OpenShell's Vertex provider, where the sandbox has no relay.
+    "GOOGLE_VERTEX_AI_TOKEN",
+    "GOOGLE_CLOUD_PROJECT",
+    "VERTEX_AI_REGION",
 ];
 
 /// What a coding harness's commands get beyond the sandbox defaults: Git and GitHub reach

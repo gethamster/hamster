@@ -2338,6 +2338,28 @@ async fn the_built_in_session_is_not_offered_when_settings_chose_another_deliver
 }
 
 #[test]
+fn the_built_in_session_needs_a_hosted_vertex_route() {
+    let route = |pairs: &[(&str, &str)]| {
+        hosted_route(|name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        })
+    };
+    let vertex = ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex");
+    assert!(route(&[vertex, ("SYSTEM_AGENT_MODEL_BROKER_RELAY", "1")]));
+    // Hosted instances: OpenShell's Vertex provider, no relay.
+    assert!(route(&[vertex, ("GOOGLE_VERTEX_AI_TOKEN", "placeholder")]));
+    assert!(!route(&[vertex]));
+    assert!(!route(&[vertex, ("GOOGLE_VERTEX_AI_TOKEN", "")]));
+    assert!(!route(&[
+        ("SYSTEM_AGENT_MODEL_PROVIDER", "anthropic"),
+        ("GOOGLE_VERTEX_AI_TOKEN", "placeholder"),
+    ]));
+}
+
+#[test]
 fn only_no_settings_choice_or_the_packaged_vertex_model_keeps_the_built_in_session() {
     use super::hosted_selection;
     assert!(hosted_selection(&Value::Null, "gemini-x"));

@@ -139,7 +139,7 @@ pub fn main(args: &[String]) -> i32 {
 
 async fn run(arguments: Arguments, events: events::Events) -> i32 {
     let started = async {
-        let relay = hosted::Relay::from_environment(arguments.scope.as_ref())?;
+        let relay = hosted::from_environment(arguments.scope.as_ref())?;
         let workspace = std::env::current_dir().context("The session has no working directory")?;
         let tools = tools::Tools::new(workspace, shell_environment(std::env::vars()));
         anyhow::Ok((relay, tools))
