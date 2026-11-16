@@ -163,12 +163,10 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let grant = Uuid::new_v4();
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Contract',$5,now()+interval '1 hour')")
         .bind(grant).bind(actor).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
-    sqlx::query(
-        crate::providers::TEST_LEGACY_CLAUDE,
-    )
-    .bind(actor)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query(crate::providers::TEST_LEGACY_CLAUDE)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     let scope = (org, project, actor, grant);
 
@@ -201,11 +199,15 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     .fetch_one(&pool)
     .await?;
     assert_eq!(reason.as_deref(), Some("capacity"));
-    let waiting = crate::team_work::attention::projections_in_tx(&mut *pool.acquire().await?, &[first], actor)
-        .await?
-        .0
-        .remove(&first)
-        .expect("team work");
+    let waiting = crate::team_work::attention::projections_in_tx(
+        &mut *pool.acquire().await?,
+        &[first],
+        actor,
+    )
+    .await?
+    .0
+    .remove(&first)
+    .expect("team work");
     assert_eq!(waiting["state"], "Working", "{waiting}");
     assert_eq!(waiting["waitingFor"]["kind"], "environment");
     assert!(
@@ -224,11 +226,15 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     .await?;
     assert_eq!(want(&state, first).await?, "run");
     assert_eq!(want(&state, unfinished).await?, "stop");
-    let waiting = crate::team_work::attention::projections_in_tx(&mut *pool.acquire().await?, &[first], actor)
-        .await?
-        .0
-        .remove(&first)
-        .expect("team work");
+    let waiting = crate::team_work::attention::projections_in_tx(
+        &mut *pool.acquire().await?,
+        &[first],
+        actor,
+    )
+    .await?
+    .0
+    .remove(&first)
+    .expect("team work");
     assert_eq!(waiting["waitingFor"]["phase"], "requested");
     assert!(
         !waiting["waitingFor"]["message"]

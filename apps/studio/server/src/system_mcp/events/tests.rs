@@ -2826,7 +2826,10 @@ async fn grantors_own(pool: PgPool) -> anyhow::Result<()> {
         .bind(sender.project_id)
         .fetch_one(&state.pool)
         .await?;
-    assert_eq!(received["sentIn"]["path"], json!(format!("projects/{slug}/")));
+    assert_eq!(
+        received["sentIn"]["path"],
+        json!(format!("projects/{slug}/"))
+    );
     let trusted = crate::team_messages::execute(
         &scoped(&state, &admin),
         &admin,

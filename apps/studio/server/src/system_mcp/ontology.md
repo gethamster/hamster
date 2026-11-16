@@ -111,6 +111,9 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   document, record it with `update knowledge/<documentId>/decision`: it runs under their own
   approve permission, and adapts to the document (reference text is promoted and accepted, a
   rejected accepted record is retired, a document already decided that way is left as is).
+  When the item shows `ownProposal: true`, the person wrote it: before recording their
+  decision, say once that nobody else has reviewed it, and offer to ask a teammate who can
+  approve (`teammates?grantors=approve`) or to invite one when none is listed.
 - **Move a change only as the person asks.** With the person's Write Git you can submit or
   reject a thread's change, and with their Merge Git you can approve one, which merges it
   into the base branch: `update changes/<changeId>/approval` needs no card and no trip to
@@ -357,7 +360,7 @@ Read outstanding choices directly, without starting Discovery or Delivery. `mine
 contains unresolved proposals and questions awaiting you, `waitingOnOthers` shows
 readable requests awaiting other people, and `recent` contains recorded choices.
 Assignment describes whose input is awaited; `canDecide` reports approval authority
-separately. Proposed documents of every type are included. Reference knowledge with
+separately; `ownProposal` is true when you wrote the proposal yourself, so nobody else has reviewed it. Proposed documents of every type are included. Reference knowledge with
 an attributed outcome (`capture_id` and `source`) is recorded knowledge, not a
 proposal or evidence of formal approval. Vocabulary records are not decisions.
 

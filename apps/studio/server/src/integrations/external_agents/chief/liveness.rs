@@ -426,11 +426,16 @@ mod tests {
 
     #[test]
     fn a_slow_workspace_start_says_so_and_never_says_it_finished() {
-        assert_eq!(workspace_starting_summary(Span::seconds(30)), WORKSPACE_STARTING);
+        assert_eq!(
+            workspace_starting_summary(Span::seconds(30)),
+            WORKSPACE_STARTING
+        );
         assert!(WORKSPACE_STARTING.contains("about 10 seconds"));
         let slow = workspace_starting_summary(Span::seconds(300));
         assert!(
-            slow.contains("longer than usual") && slow.contains("300 seconds") && slow.contains("not failed"),
+            slow.contains("longer than usual")
+                && slow.contains("300 seconds")
+                && slow.contains("not failed"),
             "{slow}"
         );
     }

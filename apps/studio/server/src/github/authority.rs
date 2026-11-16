@@ -361,11 +361,18 @@ impl Authority {
         match self {
             Self::Key(key) => {
                 let (token, linked) = match KEY_DEVICES.link(key, handle, "", member).await {
-                    Ok(authority::DeviceLink::NotHeld) => return Ok(DeviceAnswer::NotHeldByThisProcess),
-                    Ok(authority::DeviceLink::Pending { state: wire::DeviceState::SlowDown, interval }) =>
-                        return Ok(DeviceAnswer::SlowDown { interval }),
-                    Ok(authority::DeviceLink::Pending { interval, .. }) =>
-                        return Ok(DeviceAnswer::Pending { interval: Some(interval) }),
+                    Ok(authority::DeviceLink::NotHeld) => {
+                        return Ok(DeviceAnswer::NotHeldByThisProcess);
+                    }
+                    Ok(authority::DeviceLink::Pending {
+                        state: wire::DeviceState::SlowDown,
+                        interval,
+                    }) => return Ok(DeviceAnswer::SlowDown { interval }),
+                    Ok(authority::DeviceLink::Pending { interval, .. }) => {
+                        return Ok(DeviceAnswer::Pending {
+                            interval: Some(interval),
+                        });
+                    }
                     Ok(authority::DeviceLink::Linked(token, linked)) => (token, linked),
                     Err(authority::Error::Unavailable) => {
                         return Err(github(authority::Error::Unavailable));

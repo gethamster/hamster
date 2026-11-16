@@ -55,7 +55,9 @@ pub(crate) async fn progress(
     org: Uuid,
     member: Uuid,
 ) -> AppResult<Option<Progress>> {
-    Ok(authorization(pool, org, member).await?.map(|(progress, _)| progress))
+    Ok(authorization(pool, org, member)
+        .await?
+        .map(|(progress, _)| progress))
 }
 
 /// Observe the current row's handle, effective state, and expiry together.
@@ -74,8 +76,13 @@ pub(crate) async fn authorization(
     org: Uuid,
     member: Uuid,
 ) -> AppResult<Option<(Progress, DateTime<Utc>)>> {
-    let row = sqlx::query("SELECT status,detail,expires_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2")
-        .bind(org).bind(member).fetch_optional(pool).await?;
+    let row = sqlx::query(
+        "SELECT status,detail,expires_at FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+    )
+    .bind(org)
+    .bind(member)
+    .fetch_optional(pool)
+    .await?;
     Ok(row.map(|row| (effective(&row), row.get("expires_at"))))
 }
 
@@ -130,9 +137,14 @@ pub(super) async fn renew(
     expected: DateTime<Utc>,
     lease: std::time::Duration,
 ) -> AppResult<Option<DateTime<Utc>>> {
-    let mut connection = tokio::time::timeout(
-        system_github_authority::DEVICE_POLL_ACQUIRE, pool.acquire(),
-    ).await.map_err(|_| crate::error::AppError::Unavailable("GitHub device lease connection timed out".into()))??;
+    let mut connection =
+        tokio::time::timeout(system_github_authority::DEVICE_POLL_ACQUIRE, pool.acquire())
+            .await
+            .map_err(|_| {
+                crate::error::AppError::Unavailable(
+                    "GitHub device lease connection timed out".into(),
+                )
+            })??;
     Ok(sqlx::query_scalar(
         "WITH held AS (
            SELECT org_id,user_id FROM github_device_codes
@@ -142,11 +154,22 @@ pub(super) async fn renew(
          UPDATE github_device_codes c SET next_poll_at=clock_timestamp()+make_interval(secs=>$5)
          FROM held WHERE c.org_id=held.org_id AND c.user_id=held.user_id
          RETURNING c.next_poll_at",
-    ).bind(code.org).bind(code.member).bind(&code.handle).bind(expected)
-        .bind(lease.as_secs_f64()).fetch_optional(&mut *connection).await?)
+    )
+    .bind(code.org)
+    .bind(code.member)
+    .bind(&code.handle)
+    .bind(expected)
+    .bind(lease.as_secs_f64())
+    .fetch_optional(&mut *connection)
+    .await?)
 }
 
-pub(super) async fn reschedule(pool: &PgPool, code: &Due, expected: DateTime<Utc>, interval: Option<u64>) -> AppResult<()> {
+pub(super) async fn reschedule(
+    pool: &PgPool,
+    code: &Due,
+    expected: DateTime<Utc>,
+    interval: Option<u64>,
+) -> AppResult<()> {
     sqlx::query(
         "UPDATE github_device_codes SET poll_seconds=COALESCE($5,poll_seconds),
            next_poll_at=LEAST(expires_at,clock_timestamp()+make_interval(secs=>COALESCE($5,poll_seconds)))
@@ -171,15 +194,17 @@ pub(super) async fn end(
     ended: Ended<'_>,
 ) -> AppResult<bool> {
     let done = match ended {
-        Ended::Connected => sqlx::query(
-            "DELETE FROM github_device_codes
+        Ended::Connected => {
+            sqlx::query(
+                "DELETE FROM github_device_codes
              WHERE org_id=$1 AND user_id=$2 AND handle=$3 AND status='waiting'",
-        )
-        .bind(org)
-        .bind(member)
-        .bind(handle)
-        .execute(pool)
-        .await?,
+            )
+            .bind(org)
+            .bind(member)
+            .bind(handle)
+            .execute(pool)
+            .await?
+        }
         Ended::Expired | Ended::Failed(_) => {
             let (status, detail) = match ended {
                 Ended::Failed(detail) => ("failed", detail),

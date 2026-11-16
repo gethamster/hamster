@@ -145,6 +145,23 @@ fn delivery_never_asks_members_about_missing_platform_capabilities() {
 }
 
 #[test]
+fn chief_checks_conflicts_asks_real_questions_and_speaks_plainly() {
+    // Staging, 16 November 2026, Todo App: Chief delegated a backend with passwords while an
+    // open Brief left login to the team, asked a clarifying question only in prose, and
+    // answered with file paths and revision IDs.
+    let chief = flat("agent/instructions.md");
+    for needle in [
+        "Before create_thread, check the request against work in flight",
+        "ask with ask_question and give two to four concrete options",
+        "leave file paths, document or revision IDs and timestamps out of replies",
+        "offer to invite someone to review it first",
+        "Do not decide your own proposal for the member.",
+    ] {
+        assert!(chief.contains(needle), "{needle}");
+    }
+}
+
+#[test]
 fn captured_screenshots_go_to_the_thread_with_or_without_a_pull_request() {
     // Foundry, 12 November 2026, thread 78749e9f: the coding session captured Before and
     // After screenshots of a change to a repository on Studio's own Git, then wrote "there

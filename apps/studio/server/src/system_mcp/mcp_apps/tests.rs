@@ -114,7 +114,10 @@ fn card_tools_are_complete_and_explicit() {
         assert!(meta.get("anthropic/alwaysLoad").is_none(), "{name}");
         let description = tool["description"].as_str().unwrap();
         assert!(description.chars().count() <= 1024, "{name}");
-        assert!(tool.get("outputSchema").is_none(), "{name}: the schema is not listed");
+        assert!(
+            tool.get("outputSchema").is_none(),
+            "{name}: the schema is not listed"
+        );
         let refusal = tools::result(tools::error("invalid_input", 400, "No.", "Fix it."), true);
         assert_eq!(conforms(card, &refusal), Ok(()), "a refusal conforms");
         assert!(

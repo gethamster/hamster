@@ -15,7 +15,10 @@ use axum::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-pub(crate) async fn installations(state: &AppState, org: Uuid) -> AppResult<Vec<(i64, String, String)>> {
+pub(crate) async fn installations(
+    state: &AppState,
+    org: Uuid,
+) -> AppResult<Vec<(i64, String, String)>> {
     Ok(sqlx::query_as(
         "SELECT installation_id,account_login,account_type FROM github_installations WHERE org_id=$1 ORDER BY account_login",
     )
