@@ -29,10 +29,8 @@ struct Signals {
     question: Option<(Uuid, String, Uuid)>,
     delivery: Option<Delivery>,
     last_delivery: Option<Uuid>,
-    /// Ended work whose change is merged (`team_work::CHANGE_MERGED`). Read only for ended
-    /// work, the states it changes: completed work whose change was then merged, failed work
-    /// whose member approved its change anyway, and work a merge ended
-    /// (`team_work::end_merged_in_tx`) or a member stopped.
+    /// Ended work whose change is merged (`team_work::CHANGE_MERGED`); work that has not
+    /// ended is never asked, so it is false.
     change_merged: bool,
     execution: Value,
     serving: bool,
