@@ -1014,6 +1014,8 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             }
             activation["restoreRepositories"] = restore;
             activation["gitAuthor"] = crate::source::git_author(&mut tx, actor).await?;
+            // The owner publishes it with the boot, so the first coding call sees it.
+            activation["hostedCoding"] = json!(crate::provider_models::hosted_coding());
             activation["codexAccountId"] = json!(
                 crate::providers::selected_codex_account(
                     &state.pool,

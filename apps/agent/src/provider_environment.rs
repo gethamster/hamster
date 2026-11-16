@@ -184,7 +184,21 @@ fn read_coding(path: &Path) -> bool {
 /// Whether Studio offers this thread the built-in coding session. Absent until an owner
 /// that knows the flag publishes it, which reads as not offered.
 pub(crate) fn hosted_coding() -> bool {
-    read_coding(Path::new(CODING_PATH))
+    let boot = crate::minion::boot_file("coding.json").ok().flatten();
+    offered(Path::new(CODING_PATH), boot.as_deref())
+}
+
+/// The flag a provider refresh published, else the one this generation booted with: a
+/// thread's first coding call can come before its first refresh.
+fn offered(published: &Path, boot: Option<&Path>) -> bool {
+    if fs::symlink_metadata(published).is_ok() {
+        return read_coding(published);
+    }
+    // The owner placed the boot file, like `session.json`, which is read the same way.
+    boot.and_then(|path| fs::read(path).ok())
+        .filter(|bytes| bytes.len() <= 1024)
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|value| value["hostedCoding"] == true)
 }
 
 fn read(path: &Path, key: &str) -> Result<Option<Option<String>>> {
@@ -296,6 +310,25 @@ mod tests {
             "a file others can write is not trusted"
         );
         assert!(super::main(&["--hosted-coding".into(), "yes".into()]).is_err());
+    }
+
+    #[test]
+    fn the_boot_flag_offers_the_session_until_a_refresh_publishes_its_own() {
+        let root = tempfile::tempdir().unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let (published, boot) = (
+            root.path().join("coding.json"),
+            root.path().join("boot.json"),
+        );
+        assert!(!offered(&published, None));
+        assert!(!offered(&published, Some(&boot)), "no boot file");
+        fs::write(&boot, br#"{"hostedCoding":true}"#).unwrap();
+        assert!(offered(&published, Some(&boot)));
+        write_coding(&published, false).unwrap();
+        assert!(!offered(&published, Some(&boot)), "the refresh wins");
+        fs::write(&boot, br#"{"hostedCoding":false}"#).unwrap();
+        write_coding(&published, true).unwrap();
+        assert!(offered(&published, Some(&boot)));
     }
 
     #[test]

@@ -136,6 +136,8 @@ agent on the hosted model. Studio sends `hostedCoding: true` in a thread's desir
 environment only when the off-switch is not set and model calls use the hosted transport
 with a Vertex binding (`STUDIO_VERTEX_TRANSPORT=broker`); otherwise it is `false`, and
 the agent does not start the built-in coding session.
+Studio sends the same value in a thread's activation, and the owner places it in the
+boot, so a coding call that comes before the first provider refresh sees it.
 
 The operator's off-switch is `STUDIO_HOSTED_CODING`. Absent, `1` or `true` is on; `0`
 or `false` is off; any other value stays on and Studio logs a warning. Off, every thread
