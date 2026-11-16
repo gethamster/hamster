@@ -109,5 +109,23 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         failure_code(&pool, held).await?,
         ("withdrawn".to_owned(), Some("stopped".to_owned()))
     );
+
+    // Work that ended before `ended_by` existed has none recorded: it was a member's stop.
+    let (earlier, held) = working(&pool, actor, org, project).await?;
+    let mut dispatch = pool.begin().await?;
+    sqlx::query("SELECT 1 FROM team_deliveries WHERE id=$1 FOR UPDATE")
+        .bind(held)
+        .execute(&mut *dispatch)
+        .await?;
+    sqlx::query("UPDATE team_work SET state='stopped',ended_by=NULL WHERE thread_id=$1")
+        .bind(earlier)
+        .execute(&pool)
+        .await?;
+    withdraw_if_stopped(&mut dispatch, held, earlier).await?;
+    dispatch.commit().await?;
+    assert_eq!(
+        failure_code(&pool, held).await?,
+        ("withdrawn".to_owned(), Some("stopped".to_owned()))
+    );
     Ok(())
 }

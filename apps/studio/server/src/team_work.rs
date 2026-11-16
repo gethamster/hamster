@@ -951,30 +951,33 @@ pub(crate) async fn end_merged_in_tx(
     .fetch_all(&mut **tx)
     .await?;
     for thread in threads {
-        end_in_tx(tx, thread, MERGE_ENDED, "change_merged").await?;
+        end_in_tx(
+            tx,
+            thread,
+            "Its change was merged, so its work ended.",
+            "change_merged",
+        )
+        .await?;
     }
     Ok(())
 }
 
-/// The progress lead of work a merge ended (`end_merged_in_tx`). A member's stop leads with
-/// "Stopped by", so `withdraw_if_stopped` tells the two apart by it.
-const MERGE_ENDED: &str = "Its change was merged, so its work ended.";
-
 /// Ends delivery work for good. Its work becomes `stopped` with `lead` before its last
-/// progress, every delivery not yet sent is withdrawn with `failure_code` (why it ended:
-/// `stopped` by a member, or `change_merged`), coding sessions are closed, and the
-/// environment's bindings are revoked, so the runtime's calls are refused at once and the
-/// lifecycle owner retires the environment (`minion::desired`). Delivered messages,
-/// progress and results stay.
+/// progress and records why it ended in `ended_by` (`failure_code`: `stopped` by a member,
+/// or `change_merged`), every delivery not yet sent is withdrawn with that code, coding
+/// sessions are closed, and the environment's bindings are revoked, so the runtime's calls
+/// are refused at once and the lifecycle owner retires the environment (`minion::desired`).
+/// Delivered messages, progress and results stay.
 async fn end_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
     lead: &str,
     failure_code: &str,
 ) -> AppResult<()> {
-    sqlx::query("UPDATE team_work SET state='stopped',progress=$2||CASE WHEN progress='' THEN '' ELSE ' Last progress: '||progress END,updated_at=now() WHERE thread_id=$1")
+    sqlx::query("UPDATE team_work SET state='stopped',ended_by=$3,progress=$2||CASE WHEN progress='' THEN '' ELSE ' Last progress: '||progress END,updated_at=now() WHERE thread_id=$1")
         .bind(thread)
         .bind(lead)
+        .bind(failure_code)
         .execute(&mut **tx)
         .await?;
     // A delivery a dispatch holds is skipped; that dispatch withdraws it unless it was
@@ -2128,11 +2131,10 @@ async fn withdraw_if_stopped(
     delivery: Uuid,
     thread: Uuid,
 ) -> AppResult<()> {
-    // An archived project's thread never runs again (`delivery_archive`). A stop names its
-    // cause as `end_in_tx` did: a merge's progress leads with `MERGE_ENDED`.
-    let ended: Option<String> = sqlx::query_scalar("SELECT CASE WHEN w.state='stopped' THEN CASE WHEN starts_with(w.progress,$2) THEN 'change_merged' ELSE 'stopped' END WHEN p.archived_at IS NOT NULL THEN 'project_archived' END FROM team_work w JOIN projects p ON p.id=w.project_id WHERE w.thread_id=$1 FOR UPDATE OF w")
+    // An archived project's thread never runs again (`delivery_archive`). A stop names the
+    // cause `end_in_tx` recorded; work that ended before it recorded one was a member's stop.
+    let ended: Option<String> = sqlx::query_scalar("SELECT CASE WHEN w.state='stopped' THEN COALESCE(w.ended_by,'stopped') WHEN p.archived_at IS NOT NULL THEN 'project_archived' END FROM team_work w JOIN projects p ON p.id=w.project_id WHERE w.thread_id=$1 FOR UPDATE OF w")
         .bind(thread)
-        .bind(MERGE_ENDED)
         .fetch_one(&mut **tx)
         .await?;
     if let Some(code) = ended {
