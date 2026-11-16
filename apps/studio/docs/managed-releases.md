@@ -149,3 +149,27 @@ existing artifacts. Scripts must reconcile that operation ID with the destinatio
 before repeating an uncertain effect. The next attempt does not rerun build or
 checks. Disabling managed Releases stops new step dispatch and credential leases.
 The existing installation promotion and release-track policies are unchanged.
+
+## Networks and build providers
+
+Instance administrators connect Tailcat in **Settings → Networks**, then create
+an external Dagger build provider using that Network. Only explicitly authorized
+projects can select it in **Build settings**. The project choice also applies to
+dependency preparation, independent of whether application releases are enabled.
+An optional native macOS endpoint uses SSH over the same Network. Tailscale and
+other provider capabilities are not part of this first implementation.
+
+These connections share provider identity and lifecycle metadata. Network and
+SSH secrets use the installation's existing Secret Manager configuration
+(`STUDIO_PROJECT_SECRETS_GCLOUD` and `STUDIO_PROJECT_SECRETS_PROJECT`), never
+OpenShell or browser readback. The native host key is pinned. Replacing a
+connection creates a new entry and explicit project selection; disconnecting
+leaves selections visible and unavailable rather than silently falling back.
+
+Operators install the matching external controller and enable
+`RELEASES_BUILD_CONNECTIONS=true` on both Releases services before assigning a
+project. The controller requests `/v1/managed/{tenant}/{project}/execution`;
+Releases resolves it through Studio's private
+`/internal/managed-releases/{tenant}/{project}/execution` route. Existing scoped
+service credentials authorize the lookup. The response and claim binding never
+enter a sandbox. See the SRE managed-releases runbook for runtime setup.

@@ -70,7 +70,9 @@ reasonable assumption, ask team_question with waitForAnswer false: explain the
 alternatives, your recommendation, the trade-offs and the working assumption,
 then go on. Keep the unanswered choice visible in progress. Honor an explicit
 request to wait. Routine implementation choices that preserve the outcome are
-the session's and need no question. An answer is clarification, not acceptance.
+the session's and need no question. An answer is clarification, not acceptance. Never ask whether the platform can provide a tool or capability this
+thread lacks (a live preview, a runtime): deliver what you can, say which part
+could not be done, and complete or fail the thread instead of waiting on a question.
 
 A completed thread is delivered, not approved or released. When you are waiting
 for an answer or have no further authorized work and no coding session is

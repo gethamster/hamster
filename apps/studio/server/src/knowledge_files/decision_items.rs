@@ -96,6 +96,14 @@ async fn read_authorized(state: &AppState, authority: Authority<'_>) -> AppResul
             .and_then(|h| h.first())
             .cloned()
             .unwrap_or(Value::Null);
+        // Staging, 16 November 2026: a member could accept the proposal they wrote with
+        // nothing telling them that nobody else had reviewed it.
+        item["ownProposal"] = json!(
+            concept.status.is_some()
+                && item["standing"] == "proposed"
+                && item["recordedBy"]["actorId"].as_str()
+                    == Some(authority.actor_id.to_string().as_str())
+        );
         let receipts = acceptance::receipts(state, authority.project_id, node.id).await?;
         // Only receipts for this record, never receipts accepting another, possibly private,
         // record that superseded it.

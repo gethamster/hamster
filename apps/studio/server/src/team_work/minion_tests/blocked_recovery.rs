@@ -13,7 +13,10 @@ pub(super) async fn stays_blocked(state: &AppState, pool: &PgPool, ids: Ids) -> 
         .bind(ids.2).fetch_one(pool).await?;
     let subscribed = !held;
     if subscribed {
-        sqlx::query(crate::providers::TEST_LEGACY_CLAUDE).bind(ids.2).execute(pool).await?;
+        sqlx::query(crate::providers::TEST_LEGACY_CLAUDE)
+            .bind(ids.2)
+            .execute(pool)
+            .await?;
     }
     let (s, p) = (state, pool);
     let outcomes = [
@@ -47,10 +50,12 @@ pub(super) async fn stays_blocked(state: &AppState, pool: &PgPool, ids: Ids) -> 
         ),
     ];
     if subscribed {
-        sqlx::query("DELETE FROM provider_connections WHERE owner_user_id=$1 AND legacy_kind='claude'")
-            .bind(ids.2)
-            .execute(pool)
-            .await?;
+        sqlx::query(
+            "DELETE FROM provider_connections WHERE owner_user_id=$1 AND legacy_kind='claude'",
+        )
+        .bind(ids.2)
+        .execute(pool)
+        .await?;
     }
     let failures: Vec<String> = outcomes
         .into_iter()

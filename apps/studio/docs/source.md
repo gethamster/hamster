@@ -257,6 +257,95 @@ any newly selected repository with installation access. **Connect by name** and
 **Connect repository** (with a delivery token) remain for repositories the
 listing does not show.
 
+## Import from another Git host
+
+A project needs no GitHub connection. An organization administrator can start
+its Our Git repository as a copy of a repository on GitHub, GitLab, Bitbucket,
+Gitea or Forgejo: `POST …/source/our-git/create` takes an optional `from` with
+`kind`, `remote` (the repository's HTTPS address) and `token` (an access token
+that can read it). Studio copies the branch named by `baseBranch`, with its
+history, into the new repository. Studio reads the branch with the token before
+it creates anything, so a wrong address, branch or token leaves no repository.
+The address rules are the same as for an export. The token is used for this one
+copy and is not stored. To keep the other host updated after each merge, connect
+it as an export target; the Settings form offers this in the same step.
+
+The copy runs inside the request, for at most ten minutes for each of the fetch
+and the push. If the copy fails after the repository was reserved, import again
+with a new name; an unfinished repository that is resumed gets a first commit,
+not the copy.
+
+## Export to another Git host
+
+An Our Git repository can keep a copy on GitHub, GitLab, Bitbucket, Gitea or
+Forgejo. Our Git owns the base branch. Studio pushes it to the other host after
+each merge and never reads a change back, so a commit made directly on the other
+host is not part of the project.
+
+An organization administrator connects the copy with
+`PUT /api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export`.
+The request contains `kind` (`github`, `gitlab`, `bitbucket` or `gitea`; use
+`gitea` for Forgejo), `remote` (the repository's HTTPS address, with no
+credential in it) and `token` (an access token that can write to that
+repository). Studio reads the repository with the token before it stores
+anything, so a wrong address, or a token that cannot read the repository, is
+refused at once. A token that can read but not write is found at the first push,
+which reports `failed`. `DELETE` on the same
+path removes the copy's connection and revokes the stored token; the repository
+on the other host is not changed.
+
+The token is kept in the project secret store (`STUDIO_PROJECT_SECRETS_GCLOUD`
+and `STUDIO_PROJECT_SECRETS_PROJECT`), never in PostgreSQL. An installation
+without that store reports `exportAvailable: false` in the Source status and
+refuses the request. Studio accepts only a host whose every address is public,
+and connects Git to the address it checked. Only the selected repository of a
+project that is not archived is pushed. A hosted tenant's Studio reaches
+public addresses on port 443 only, so a host on another port works only on an
+installation with open outbound access. For a Git host on a developer's own
+machine, `STUDIO_DEV_SOURCE_EXPORT=loopback` admits a loopback address, and only
+while Studio itself is bound to a loopback address with a local origin.
+
+The Source status lists each copy under `exports` with its `state`:
+
+- `pending`: connected, and the first push has not finished.
+- `current`: the other host has the newest merged revision.
+- `failed`: the push did not complete. Studio tries again after one minute, then
+  waits twice as long after each failure, up to about one hour. Check the address
+  and that the token can write. Saving the target again starts a push at once.
+- `diverged`: the branch on the other host has commits that Our Git does not
+  have. Studio never forces a push. Remove those commits on the other host, or
+  connect an empty repository. Studio tries again every ten minutes.
+
+### Pull requests on the other host
+
+When a change is submitted for approval, Studio pushes the thread's branch
+(`threads/<thread>`) to the other host and opens a pull request there into the
+base branch. The pull request is a copy for people who work on that host. Its
+text links to the thread, and the change in Supabuild shows `url`, the pull
+request's address. Review, approval and merge stay in Supabuild; Studio reads
+nothing back from the pull request.
+
+- A new submission of the same thread updates the same branch and pull request.
+- A rejected change closes its pull request.
+- After the merge in Supabuild, the base branch push brings the same commits to
+  the other host. GitHub, GitLab and Bitbucket then show the pull request as
+  merged. Gitea and Forgejo do not, so Studio adds a note with the merge commit
+  and closes it.
+
+The token must be able to write pull requests as well as repository contents.
+Studio calls the host's own API with it: `api.github.com` for GitHub, `/api/v3`
+on a GitHub Enterprise host, `/api/v4` on a GitLab host, `api.bitbucket.org` for
+Bitbucket Cloud and `/api/v1` on a Gitea or Forgejo host. Bitbucket Server and a
+GitLab under a path prefix get the base branch but no pull requests. A call that
+fails is tried again after one minute, then with longer waits up to about one
+hour. Replacing or removing the export target leaves the pull requests on the
+old host as they are.
+
+Protect the base branch on the other host so that only the token can write to
+it. Do not merge the pull request there: a commit that only the other host has
+makes the copy `diverged`. A commit that reaches Our Git outside a Supabuild merge is pushed with the
+next merge.
+
 ## Commit authorship
 
 Thread commits are authored as the member who started the thread, for both

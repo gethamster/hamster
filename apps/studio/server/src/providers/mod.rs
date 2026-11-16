@@ -1,5 +1,6 @@
-//! One scoped provider registry; secrets and token refresh belong to OpenShell.
+//! One scoped provider registry; each capability retains its credential owner.
 mod credentials;
+mod infrastructure;
 mod migration;
 mod mutations;
 mod oauth;
@@ -26,7 +27,9 @@ pub(crate) use repository::can_detach;
 pub(crate) use repository::{
     authorize_credential, coding_subscriptions, selected, selected_codex_account,
 };
-pub use routes::router;
+pub fn router() -> axum::Router<AppState> {
+    routes::router().merge(infrastructure::router())
+}
 use serde_json::{Value, json};
 use sqlx::{Row, postgres::PgRow};
 use uuid::Uuid;

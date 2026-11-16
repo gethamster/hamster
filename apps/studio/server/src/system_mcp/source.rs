@@ -314,6 +314,10 @@ async fn readiness_as(
         }
         tx.commit().await?;
         result["repositories"] = json!(repositories);
+        // Export targets name every repository of the project, so only an administrator reads them.
+        if let Some(fields) = result.as_object_mut() {
+            fields.remove("exports");
+        }
     }
     if result["provider"] == "github" {
         let authorized = match reached {
@@ -433,7 +437,9 @@ fn append_recovery(result: &mut Value, advices: &[String]) {
     };
     for advice in advices {
         // The first sentence only says why; the steps after it are what must not repeat.
-        let steps = advice.split_once(". ").map_or(advice.as_str(), |(_, rest)| rest);
+        let steps = advice
+            .split_once(". ")
+            .map_or(advice.as_str(), |(_, rest)| rest);
         if !next.contains(steps) {
             next.push(' ');
             next.push_str(advice);
@@ -759,7 +765,11 @@ mod tests {
                 "sourceMissing": [waiting_line("acme/web", Waiting::InstallationGone)],
             });
             let advice = crate::source::readiness::github_repository_recovery(
-                Waiting::InstallationGone, None, uuid::Uuid::new_v4(), &result, true,
+                Waiting::InstallationGone,
+                None,
+                uuid::Uuid::new_v4(),
+                &result,
+                true,
             )
             .advice;
             crate::source::readiness::for_member(&mut result, true);
@@ -768,7 +778,10 @@ mod tests {
             let missing = result["sourceMissing"][0].as_str().unwrap();
             assert_eq!(next.matches(instruction).count(), 1, "{next}");
             assert!(!missing.contains(instruction), "{missing}");
-            assert!(missing.starts_with("acme/web waits: GitHub no longer has the App"), "{missing}");
+            assert!(
+                missing.starts_with("acme/web waits: GitHub no longer has the App"),
+                "{missing}"
+            );
         }
     }
 
@@ -1277,7 +1290,10 @@ mod tests {
         } else if step["tool"] == "update" && step["path"] == "github/installations" {
             AuthorizationAction::Start
         } else if step["tool"] == "read"
-            && matches!(step["path"].as_str(), Some("source" | "source/repositories"))
+            && matches!(
+                step["path"].as_str(),
+                Some("source" | "source/repositories")
+            )
         {
             AuthorizationAction::Retry
         } else {
@@ -1306,21 +1322,37 @@ mod tests {
             || lower.contains("read source again")
             || lower.contains("try reading source again")
             || lower.contains("try again in a minute");
-        assert!(!starts || expected == AuthorizationAction::Start, "{cell}: {advice}");
-        assert!(!waits || expected == AuthorizationAction::Wait, "{cell}: {advice}");
-        assert!(!retries || expected == AuthorizationAction::Retry, "{cell}: {advice}");
+        assert!(
+            !starts || expected == AuthorizationAction::Start,
+            "{cell}: {advice}"
+        );
+        assert!(
+            !waits || expected == AuthorizationAction::Wait,
+            "{cell}: {advice}"
+        );
+        assert!(
+            !retries || expected == AuthorizationAction::Retry,
+            "{cell}: {advice}"
+        );
         match expected {
             AuthorizationAction::Start => assert!(!required || starts, "{cell}: {advice}"),
             AuthorizationAction::Wait => assert!(!required || waits, "{cell}: {advice}"),
             AuthorizationAction::Retry => {
                 let github = crate::source::readiness::without_subscription_sign_in(advice);
                 for forbidden in [
-                    "github/installations", "userCode", "verificationUri", "redirectUrl",
-                    "authorize GitHub", "connect GitHub",
+                    "github/installations",
+                    "userCode",
+                    "verificationUri",
+                    "redirectUrl",
+                    "authorize GitHub",
+                    "connect GitHub",
                 ] {
                     assert!(!github.contains(forbidden), "{cell}: {advice}");
                 }
-                assert!(!required || retries || lower.contains("read source"), "{cell}: {advice}");
+                assert!(
+                    !required || retries || lower.contains("read source"),
+                    "{cell}: {advice}"
+                );
             }
             AuthorizationAction::None => {
                 assert!(!starts && !waits && !retries, "{cell}: {advice}");
@@ -1462,7 +1494,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
     async fn postgres_authorization_precedence_unknown_expired() -> anyhow::Result<()> {
-        authorization_precedence_matrix("github_unknown_expired", Some(("unknown", "expired"))).await
+        authorization_precedence_matrix("github_unknown_expired", Some(("unknown", "expired")))
+            .await
     }
 
     #[tokio::test]

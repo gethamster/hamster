@@ -53,7 +53,6 @@ const IMAGE_TYPES: [(&str, &str); 4] = [
     ("image/gif", "gif"),
 ];
 
-
 fn input_schema() -> Value {
     let text =
         |description: &str| json!({"type":"string","maxLength":TEXT_MAX,"description":description});

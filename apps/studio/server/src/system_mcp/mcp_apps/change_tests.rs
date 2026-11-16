@@ -693,7 +693,9 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(thread)
         .execute(&pool)
         .await?;
-    for (missing, reject_projection, card, path, before, after_card, after_path) in permission_results {
+    for (missing, reject_projection, card, path, before, after_card, after_path) in
+        permission_results
+    {
         assert_eq!(after_card, before, "card refusal missing {missing}: {card}");
         assert_eq!(after_path, before, "path refusal missing {missing}: {path}");
         assert_eq!(

@@ -13,6 +13,7 @@ import { SettingsRow, SettingsSection } from "./components/SettingsSection";
 import { setAppearance } from "./appearance.mjs";
 import { useAppearanceMode } from "./useAppearanceMode";
 import "./settings-panel.css";
+import { Infrastructure } from "./Infrastructure";
 import { Providers } from "./Providers";
 import { Models } from "./Models";
 import { PillPicker } from "./components/PillPicker";
@@ -30,7 +31,8 @@ import { ProjectVariables } from "./ProjectVariables";
 import { DependencyPreparations } from "./DependencyPreparations";
 import { useAuth } from "./auth/AuthBoundary";
 
-export type SettingsPage = "source" | "dependencies" | "variables" | "telemetry" | "alerts" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "sign-in" | "integrations" | "agents" | "providers" | "models" | OrganizationPage;
+export type SettingsPage = "source" | "dependencies" | "variables" | "telemetry" | "alerts" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "sign-in" | "integrations" | "agents" | "providers" | "networks" | "build-providers" | "models" | OrganizationPage;
+
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
@@ -56,6 +58,8 @@ const projectPages: SettingsNavItem[] = [
 ];
 const instancePages: SettingsNavItem[] = [
   { id: "alerts", label: "Alerts", icon: Bell },
+  { id: "networks", label: "Networks", icon: Plug },
+  { id: "build-providers", label: "Build providers", icon: Package },
   { id: "providers", label: "Providers", icon: Cpu },
   { id: "models", label: "Models", icon: SlidersHorizontal },
   { id: "integrations", label: "Integrations", icon: Plug },
@@ -139,7 +143,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const orgPages = orgId ? organizationPages.filter(item => item.id === "access" ? canManageAccess : managesOrg) : [];
   // Every project member reads Dependencies and Telemetry; their actions check project permissions.
   const projPages = !orgId || !hasProject ? [] : managesOrg ? projectPages : projectPages.filter(p => p.id === "dependencies" || p.id === "telemetry");
-  const instPages = instancePages.filter(p => p.id === "updates" ? session.canManageInstance : p.id === "integrations" ? !!orgId && managesOrg : true);
+  const instPages = instancePages.filter(p => ["updates", "networks", "build-providers"].includes(p.id) ? session.canManageInstance : p.id === "integrations" ? !!orgId && managesOrg : true);
   const visible = [...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id);
   const selectedProjectPage = projectPages.some(item => item.id === selected);
   const page: SettingsPage = visible.includes(selected) && (!selectedProjectPage || !unknownProject) ? selected : "appearance";
@@ -203,6 +207,8 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "security" && <AccountSecurity />}
             {open && page === "sign-in" && orgId && <SignInSettings orgId={orgId} />}
             {open && page === "providers" && <Providers />}
+            {open && page === "networks" && <Infrastructure key="networks" kind="networks" />}
+            {open && page === "build-providers" && <Infrastructure key="builds" kind="builds" />}
             {open && page === "models" && <Models onOpenProviders={()=>setPage("providers")} />}
             {open && page === "agents" && <AgentConnections orgId={orgId} />}
             {open && page === "github" && <GitHubAccount />}

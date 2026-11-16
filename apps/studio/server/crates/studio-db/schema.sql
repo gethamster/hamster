@@ -781,6 +781,15 @@ CREATE TABLE public.browser_sessions (
 );
 
 --
+-- Name: build_connection_projects; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.build_connection_projects (
+    connection_id uuid NOT NULL,
+    project_id uuid NOT NULL
+);
+
+--
 -- Name: business_units; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2197,6 +2206,17 @@ CREATE TABLE public.platform_telemetry_windows (
 );
 
 --
+-- Name: project_build_connections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.project_build_connections (
+    project_id uuid NOT NULL,
+    connection_id uuid NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: project_dependency_preparations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2372,6 +2392,7 @@ CREATE TABLE public.provider_connections (
     legacy_kind text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    secret_reference text,
     CONSTRAINT provider_connections_check CHECK ((((scope = 'personal'::text) AND (owner_user_id IS NOT NULL) AND (org_id IS NULL)) OR ((scope = 'instance'::text) AND (owner_user_id IS NULL) AND (org_id IS NULL)) OR ((scope = 'organization'::text) AND (owner_user_id IS NULL) AND (org_id IS NOT NULL)))),
     CONSTRAINT provider_connections_check1 CHECK (((NOT selected) OR (state = 'active'::text))),
     CONSTRAINT provider_connections_label_check CHECK (((length(label) >= 1) AND (length(label) <= 120))),
@@ -2502,6 +2523,47 @@ CREATE TABLE public.signals_discovery_jobs (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT signals_discovery_jobs_kind_check CHECK ((kind = ANY (ARRAY['incident'::text, 'feedback'::text, 'trace'::text, 'metric'::text]))),
     CONSTRAINT signals_discovery_jobs_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'suggested'::text, 'insufficient_evidence'::text, 'thread_pending'::text, 'started'::text, 'failed'::text])))
+);
+
+--
+-- Name: source_export_pulls; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_export_pulls (
+    repository_id uuid NOT NULL,
+    thread_id uuid NOT NULL,
+    head_sha text,
+    number text,
+    url text,
+    open boolean DEFAULT false NOT NULL,
+    failures integer DEFAULT 0 NOT NULL,
+    attempted_at timestamp with time zone,
+    claimed_until timestamp with time zone,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: source_export_targets; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_export_targets (
+    repository_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    kind text NOT NULL,
+    remote text NOT NULL,
+    secret_reference text NOT NULL,
+    state text DEFAULT 'pending'::text NOT NULL,
+    pushed_sha text,
+    revision_sha text,
+    attempted_at timestamp with time zone,
+    failures integer DEFAULT 0 NOT NULL,
+    claimed_until timestamp with time zone,
+    created_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_export_targets_kind_check CHECK ((kind = ANY (ARRAY['github'::text, 'gitlab'::text, 'bitbucket'::text, 'gitea'::text]))),
+    CONSTRAINT source_export_targets_remote_check CHECK (((length(remote) >= 12) AND (length(remote) <= 2048))),
+    CONSTRAINT source_export_targets_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'current'::text, 'diverged'::text, 'failed'::text])))
 );
 
 --
@@ -3596,6 +3658,13 @@ ALTER TABLE ONLY public.browser_sessions
     ADD CONSTRAINT browser_sessions_session_hash_key UNIQUE (session_hash);
 
 --
+-- Name: build_connection_projects build_connection_projects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_connection_projects
+    ADD CONSTRAINT build_connection_projects_pkey PRIMARY KEY (connection_id, project_id);
+
+--
 -- Name: business_units business_units_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4524,6 +4593,13 @@ ALTER TABLE ONLY public.platform_telemetry_windows
     ADD CONSTRAINT platform_telemetry_windows_pkey PRIMARY KEY (window_start);
 
 --
+-- Name: project_build_connections project_build_connections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_connections
+    ADD CONSTRAINT project_build_connections_pkey PRIMARY KEY (project_id);
+
+--
 -- Name: project_dependency_preparations project_dependency_preparations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4697,6 +4773,20 @@ ALTER TABLE ONLY public.signals_discovery_jobs
 
 ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_thread_id_key UNIQUE (thread_id);
+
+--
+-- Name: source_export_pulls source_export_pulls_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_pulls
+    ADD CONSTRAINT source_export_pulls_pkey PRIMARY KEY (repository_id, thread_id);
+
+--
+-- Name: source_export_targets source_export_targets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_targets
+    ADD CONSTRAINT source_export_targets_pkey PRIMARY KEY (repository_id);
 
 --
 -- Name: source_merged_revisions source_merged_revisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6026,6 +6116,20 @@ ALTER TABLE ONLY public.browser_sessions
     ADD CONSTRAINT browser_sessions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 --
+-- Name: build_connection_projects build_connection_projects_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_connection_projects
+    ADD CONSTRAINT build_connection_projects_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.provider_connections(id);
+
+--
+-- Name: build_connection_projects build_connection_projects_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_connection_projects
+    ADD CONSTRAINT build_connection_projects_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
+
+--
 -- Name: business_units business_units_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7153,6 +7257,27 @@ ALTER TABLE ONLY public.intelligence_outbound_connections
     ADD CONSTRAINT outbound_organization_connection FOREIGN KEY (org_id, organization_connection_id) REFERENCES public.intelligence_organization_outbound_connections(org_id, id) DEFERRABLE INITIALLY DEFERRED;
 
 --
+-- Name: project_build_connections project_build_connections_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_connections
+    ADD CONSTRAINT project_build_connections_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.provider_connections(id);
+
+--
+-- Name: project_build_connections project_build_connections_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_connections
+    ADD CONSTRAINT project_build_connections_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
+
+--
+-- Name: project_build_connections project_build_connections_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_connections
+    ADD CONSTRAINT project_build_connections_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.users(id);
+
+--
 -- Name: project_dependency_preparations project_dependency_preparations_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7410,6 +7535,34 @@ ALTER TABLE ONLY public.signals_discovery_jobs
 
 ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.workspace_threads(id) ON DELETE SET NULL;
+
+--
+-- Name: source_export_pulls source_export_pulls_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_pulls
+    ADD CONSTRAINT source_export_pulls_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.source_export_targets(repository_id) ON DELETE CASCADE;
+
+--
+-- Name: source_export_targets source_export_targets_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_targets
+    ADD CONSTRAINT source_export_targets_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id);
+
+--
+-- Name: source_export_targets source_export_targets_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_targets
+    ADD CONSTRAINT source_export_targets_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: source_export_targets source_export_targets_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_targets
+    ADD CONSTRAINT source_export_targets_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.our_git_repositories(id) ON DELETE CASCADE;
 
 --
 -- Name: source_merged_revisions source_merged_revisions_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

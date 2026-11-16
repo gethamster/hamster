@@ -116,36 +116,57 @@ impl Client {
             .await
     }
 
-    pub(crate) async fn device_link(&self, handle: &str, member: Uuid) -> AppResult<super::authority::DeviceAnswer> {
+    pub(crate) async fn device_link(
+        &self,
+        handle: &str,
+        member: Uuid,
+    ) -> AppResult<super::authority::DeviceAnswer> {
         let request = wire::DeviceLinkRequest {
             handle: handle.to_owned(),
             member,
         };
         use super::authority::DeviceAnswer;
-        match self.access.github(Method::POST, wire::route::DEVICE_LINK, Some(&request)).await {
+        match self
+            .access
+            .github(Method::POST, wire::route::DEVICE_LINK, Some(&request))
+            .await
+        {
             Ok(linked) => Ok(DeviceAnswer::Linked(linked)),
-            Err(Error::Http { code: Some(code), device_state, interval, .. })
-                if Refusal::from_code(&code) == Some(Refusal::DevicePending) => {
-                    let state = device_state.and_then(|state|
-                        serde_json::from_value::<wire::DeviceState>(serde_json::Value::String(state)).ok());
-                    Ok(match (state, interval) {
-                        (Some(wire::DeviceState::NotHeld), _) => DeviceAnswer::NotHeldByThisProcess,
-                        (Some(wire::DeviceState::SlowDown), Some(interval)) => DeviceAnswer::SlowDown { interval },
-                        _ => DeviceAnswer::Pending { interval },
-                    })
-                }
-            Err(Error::Http { code: Some(code), device_state, .. })
-                if Refusal::from_code(&code) == Some(Refusal::CodeRefused) => {
-                    let state = device_state.and_then(|state|
-                        serde_json::from_value::<wire::DeviceState>(serde_json::Value::String(state)).ok());
-                    if state == Some(wire::DeviceState::Refused) {
-                        Err(AppError::ReauthenticationRequired)
-                    } else {
-                        // Legacy holders used this refusal for both a lost secret
-                        // and GitHub's rejection; only the stored deadline is conclusive.
-                        Ok(DeviceAnswer::NotHeldByThisProcess)
+            Err(Error::Http {
+                code: Some(code),
+                device_state,
+                interval,
+                ..
+            }) if Refusal::from_code(&code) == Some(Refusal::DevicePending) => {
+                let state = device_state.and_then(|state| {
+                    serde_json::from_value::<wire::DeviceState>(serde_json::Value::String(state))
+                        .ok()
+                });
+                Ok(match (state, interval) {
+                    (Some(wire::DeviceState::NotHeld), _) => DeviceAnswer::NotHeldByThisProcess,
+                    (Some(wire::DeviceState::SlowDown), Some(interval)) => {
+                        DeviceAnswer::SlowDown { interval }
                     }
+                    _ => DeviceAnswer::Pending { interval },
+                })
+            }
+            Err(Error::Http {
+                code: Some(code),
+                device_state,
+                ..
+            }) if Refusal::from_code(&code) == Some(Refusal::CodeRefused) => {
+                let state = device_state.and_then(|state| {
+                    serde_json::from_value::<wire::DeviceState>(serde_json::Value::String(state))
+                        .ok()
+                });
+                if state == Some(wire::DeviceState::Refused) {
+                    Err(AppError::ReauthenticationRequired)
+                } else {
+                    // Legacy holders used this refusal for both a lost secret
+                    // and GitHub's rejection; only the stored deadline is conclusive.
+                    Ok(DeviceAnswer::NotHeldByThisProcess)
                 }
+            }
             Err(error) => Err(failed(wire::route::DEVICE_LINK, error)),
         }
     }
@@ -235,10 +256,7 @@ pub(super) fn from_refusal(refusal: Refusal) -> AppError {
 fn answer(status: u16, code: Option<&str>) -> AppError {
     let Some(refusal) = code.and_then(Refusal::from_code) else {
         if matches!(status, 401 | 429) || status >= 500 {
-            tracing::warn!(
-                status,
-                "sandbox access could not answer a GitHub request"
-            );
+            tracing::warn!(status, "sandbox access could not answer a GitHub request");
             return unavailable();
         }
         tracing::error!(

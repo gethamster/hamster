@@ -411,7 +411,14 @@ pub(crate) struct Gateway {
     calls: Arc<Mutex<Vec<(String, String)>>>,
     code: Arc<AtomicI32>,
     identity: system_identity::test_util::IdentityFixture,
-    providers: Arc<Mutex<std::collections::HashMap<(String, String), system_sandbox_access::proto::openshell::datamodel::v1::Provider>>>,
+    providers: Arc<
+        Mutex<
+            std::collections::HashMap<
+                (String, String),
+                system_sandbox_access::proto::openshell::datamodel::v1::Provider,
+            >,
+        >,
+    >,
 }
 
 /// A unary gRPC answer: the empty message on success, then the status trailer.
@@ -444,8 +451,12 @@ impl Gateway {
                     .path()
                     .trim_start_matches("/openshell.v1.OpenShell/")
                     .to_owned();
-                let runtime = request.headers().get("x-openshell-runtime")
-                    .and_then(|value| value.to_str().ok()).unwrap_or("docker").to_owned();
+                let runtime = request
+                    .headers()
+                    .get("x-openshell-runtime")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("docker")
+                    .to_owned();
                 let body = axum::body::to_bytes(request.into_body(), 1 << 20)
                     .await
                     .unwrap_or_default();
@@ -461,13 +472,32 @@ impl Gateway {
                 let code = answer.load(Ordering::SeqCst);
                 if code == 0 && matches!(method.as_str(), "CreateProvider" | "UpdateProvider") {
                     use prost::Message;
-                    use system_sandbox_access::proto::openshell::v1::{CreateProviderRequest, UpdateProviderRequest};
+                    use system_sandbox_access::proto::openshell::v1::{
+                        CreateProviderRequest, UpdateProviderRequest,
+                    };
                     let provider = match method.as_str() {
-                        "CreateProvider" => CreateProviderRequest::decode(&body[5..]).expect("valid provider frame").provider,
-                        _ => UpdateProviderRequest::decode(&body[5..]).expect("valid provider frame").provider,
-                    }.expect("provider write");
-                    let name = provider.metadata.as_ref().expect("provider metadata").name.clone();
-                    stored.lock().expect("providers").insert((runtime, name), provider);
+                        "CreateProvider" => {
+                            CreateProviderRequest::decode(&body[5..])
+                                .expect("valid provider frame")
+                                .provider
+                        }
+                        _ => {
+                            UpdateProviderRequest::decode(&body[5..])
+                                .expect("valid provider frame")
+                                .provider
+                        }
+                    }
+                    .expect("provider write");
+                    let name = provider
+                        .metadata
+                        .as_ref()
+                        .expect("provider metadata")
+                        .name
+                        .clone();
+                    stored
+                        .lock()
+                        .expect("providers")
+                        .insert((runtime, name), provider);
                 }
                 seen.lock().expect("calls").push((method, named));
                 let mut frames = VecDeque::new();
@@ -525,9 +555,18 @@ impl Gateway {
     }
 
     pub(crate) fn credential(&self, member: Uuid) -> Option<String> {
-        self.providers.lock().expect("providers")
-            .get(&("docker".to_owned(), system_github_authority::user_provider(member)))
-            .and_then(|provider| provider.credentials.get(system_github_authority::USER_CREDENTIAL))
+        self.providers
+            .lock()
+            .expect("providers")
+            .get(&(
+                "docker".to_owned(),
+                system_github_authority::user_provider(member),
+            ))
+            .and_then(|provider| {
+                provider
+                    .credentials
+                    .get(system_github_authority::USER_CREDENTIAL)
+            })
             .cloned()
     }
 }

@@ -466,7 +466,9 @@ pub(super) fn failure_code(error: &AppError) -> &'static str {
 /// A safe failure cause, without authorization instructions or internal errors.
 pub(super) fn failure_cause(code: &str) -> &'static str {
     match code {
-        "not-installed" => "This GitHub account has write access to no repository the App is installed on. Install the App on the account or organization that owns the repository, or add the repository to the App's repository list. Then try again.",
+        "not-installed" => {
+            "This GitHub account has write access to no repository the App is installed on. Install the App on the account or organization that owns the repository, or add the repository to the App's repository list. Then try again."
+        }
         "expired" => "The GitHub code or connect link expired or was already used.",
         "forbidden" => {
             "This GitHub user needs write access to a repository in the installation, and the member must be an organization admin."

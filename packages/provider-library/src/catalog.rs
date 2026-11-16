@@ -23,6 +23,7 @@ pub struct Entry {
     pub id: &'static str,
     pub name: &'static str,
     pub category: &'static str,
+    pub capability: &'static str,
     pub slot: &'static str,
     pub methods: Vec<Method>,
 }
@@ -73,6 +74,7 @@ fn api(id: &'static str, name: &'static str, slot: &'static str) -> Entry {
         id,
         name,
         category: "API",
+        capability: "inference",
         slot,
         methods: vec![method(
             "api-key",
@@ -88,6 +90,7 @@ pub fn catalog() -> Vec<Entry> {
             id: "claude-code",
             name: "Claude",
             category: "Subscription",
+            capability: "inference",
             slot: "claude-code",
             methods: vec![sign_in("subscription", vec![field("token", "Token", true)])],
         },
@@ -95,6 +98,7 @@ pub fn catalog() -> Vec<Entry> {
             id: "codex",
             name: "Codex",
             category: "Subscription",
+            capability: "inference",
             slot: "codex",
             methods: vec![sign_in(
                 "subscription",
@@ -105,6 +109,7 @@ pub fn catalog() -> Vec<Entry> {
             id: "cursor",
             name: "Cursor",
             category: "Subscription",
+            capability: "inference",
             slot: "cursor",
             methods: vec![sign_in(
                 "subscription",
@@ -122,16 +127,16 @@ pub fn catalog() -> Vec<Entry> {
             .insert(0, sign_in("oauth", vec![field("apiKey", "API key", true)]));
     }
     entries.extend([
-        Entry { id: "bedrock", name: "Amazon Bedrock", category: "Cloud", slot: "bedrock", methods: vec![
+        Entry { id: "bedrock", name: "Amazon Bedrock", category: "Cloud", capability: "inference", slot: "bedrock", methods: vec![
             method("api-key", "API key", "", vec![field("apiKey", "API key", true), region()]),
             method("aws-credentials", "AWS credentials", "", vec![field("accessKeyId", "Access key ID", true), field("secretAccessKey", "Secret access key", true), Field { required: false, ..field("sessionToken", "Session token", true) }, region()]),
         ] },
-        Entry { id: "gcp", name: "GCP Agent Platform", category: "Cloud", slot: "gcp", methods: vec![
+        Entry { id: "gcp", name: "GCP Agent Platform", category: "Cloud", capability: "inference", slot: "gcp", methods: vec![
             method("service-account", "Service account", "", vec![json("credentialsJson", "Service account JSON"), Field { default_value: "global", ..field("location", "Location", false) }]),
             method("adc", "Application default credentials", "Use the application_default_credentials.json created by gcloud auth application-default login.", vec![json("credentialsJson", "Credentials JSON"), field("project", "Project", false), Field { default_value: "global", ..field("location", "Location", false) }]),
         ] },
-        Entry { id: "azure", name: "Azure AI Foundry", category: "Cloud", slot: "azure", methods: vec![method("api-key", "API key", "", vec![field("endpoint", "Endpoint", false), field("apiKey", "API key", true)])] },
-        Entry { id: "openai-compatible", name: "OpenAI-compatible", category: "API", slot: "openai", methods: vec![method("api-key", "API key", "", vec![field("endpoint", "Base URL", false), field("apiKey", "API key", true)])] },
+        Entry { id: "azure", name: "Azure AI Foundry", category: "Cloud", capability: "inference", slot: "azure", methods: vec![method("api-key", "API key", "", vec![field("endpoint", "Endpoint", false), field("apiKey", "API key", true)])] },
+        Entry { id: "openai-compatible", name: "OpenAI-compatible", category: "API", capability: "inference", slot: "openai", methods: vec![method("api-key", "API key", "", vec![field("endpoint", "Base URL", false), field("apiKey", "API key", true)])] },
     ]);
     entries
 }

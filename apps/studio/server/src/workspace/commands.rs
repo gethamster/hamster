@@ -1083,7 +1083,7 @@ pub(crate) async fn review_in_transaction(
 mod external_human_tests {
     #[test]
     fn committed_message_permission_does_not_depend_on_delivery_marker() {
-        use super::{committed_message_error, AppError};
+        use super::{AppError, committed_message_error};
 
         for permission in [Some("comment"), Some("execute"), None] {
             for message_committed in [false, true] {

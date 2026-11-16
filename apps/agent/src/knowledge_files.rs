@@ -366,8 +366,13 @@ fn delta(base: &[File], local: &[File]) -> (Vec<File>, Vec<uuid::Uuid>) {
 }
 
 /// Rebuild the draft list from disk. A file keeps its stable ID through its
-/// frontmatter `id`, or its earlier path; a new file gets a new ID.
-async fn rescan(sandbox: &dyn RuntimeSandboxSession, copy: &mut Copy) -> anyhow::Result<()> {
+/// frontmatter `id`, or its earlier path; a new file gets a new ID. `published` are the
+/// IDs of the shared revision's documents.
+async fn rescan(
+    sandbox: &dyn RuntimeSandboxSession,
+    copy: &mut Copy,
+    published: &[uuid::Uuid],
+) -> anyhow::Result<()> {
     // Commands run at the workspace root, whether or not /workspace is literal.
     let listing = sandbox
         .run(adam::sandbox::SandboxRunOptions::shell(
@@ -391,6 +396,7 @@ async fn rescan(sandbox: &dyn RuntimeSandboxSession, copy: &mut Copy) -> anyhow:
         .map(|rest| format!("{DRAFTS}/{rest}"))
         .collect();
     let mut files = Vec::new();
+    let mut reissued = Vec::new();
     for found in paths {
         let relative = found
             .strip_prefix(&format!("{DRAFTS}/"))
@@ -409,9 +415,18 @@ async fn rescan(sandbox: &dyn RuntimeSandboxSession, copy: &mut Copy) -> anyhow:
         let declared = frontmatter(&content)
             .get("id")
             .and_then(|id| uuid::Uuid::parse_str(id).ok());
+        let known =
+            |id: &uuid::Uuid| published.contains(id) || copy.files.iter().any(|f| f.id == *id);
+        // Staging, 16 November 2026: Chief wrote IDs such as 4c8e9b2a-7d3f-4a1e-9b5c-1f2e3d4c5b6a
+        // for new documents. An ID nothing issued is replaced with a random one.
+        let invented = declared.filter(|id| !known(id));
         let id = declared
+            .filter(|id| known(id))
             .or_else(|| copy.files.iter().find(|f| f.path == relative).map(|f| f.id))
             .unwrap_or_else(uuid::Uuid::new_v4);
+        if let Some(invented) = invented {
+            reissued.push((invented, id));
+        }
         if files.iter().any(|f: &File| f.id == id) {
             anyhow::bail!("Two draft files declare id {id}; give each concept its own id");
         }
@@ -420,6 +435,16 @@ async fn rescan(sandbox: &dyn RuntimeSandboxSession, copy: &mut Copy) -> anyhow:
             path: relative,
             content,
         });
+    }
+    for file in &mut files {
+        let content = reissue(&file.content, &reissued);
+        if content != file.content {
+            sandbox
+                .write_text_file(&format!("{DRAFTS}/{}", file.path), content.clone())
+                .await
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            file.content = content;
+        }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     let mut previous = copy.files.clone();
@@ -430,6 +455,15 @@ async fn rescan(sandbox: &dyn RuntimeSandboxSession, copy: &mut Copy) -> anyhow:
         save(sandbox, copy).await?;
     }
     Ok(())
+}
+
+/// `content` with each invented ID replaced by the one issued for it, in frontmatter and links.
+fn reissue(content: &str, reissued: &[(uuid::Uuid, uuid::Uuid)]) -> String {
+    reissued
+        .iter()
+        .fold(content.to_owned(), |text, (invented, issued)| {
+            text.replace(&invented.to_string(), &issued.to_string())
+        })
 }
 
 /// Durable checkpoint of the whole draft tree after each change (ADR 0007), so an
@@ -632,7 +666,13 @@ pub async fn execute(
         input,
         Input::Edit { .. } | Input::Move { .. } | Input::Delete { .. }
     ) {
-        rescan(sandbox.as_ref(), &mut copy).await?;
+        let published: Vec<uuid::Uuid> = shared["files"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|file| file["id"].as_str()?.parse().ok())
+            .collect();
+        rescan(sandbox.as_ref(), &mut copy, &published).await?;
     }
     if matches!(input, Input::Suspend {}) {
         // Flush and verify all permitted draft bytes before stopping compute.
@@ -1200,6 +1240,17 @@ pub struct Status {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_invented_id_is_replaced_in_frontmatter_and_links() {
+        let invented: uuid::Uuid = "4c8e9b2a-7d3f-4a1e-9b5c-1f2e3d4c5b6a".parse().unwrap();
+        let issued = uuid::Uuid::new_v4();
+        let linking = format!("---\nid: {invented}\nlinks:\n  - target: {invented}\n---\n");
+        let changed = super::reissue(&linking, &[(invented, issued)]);
+        assert!(!changed.contains(&invented.to_string()));
+        assert_eq!(changed.matches(&issued.to_string()).count(), 2);
+        assert_eq!(super::reissue("no ids", &[(invented, issued)]), "no ids");
+    }
+
     use super::*;
     #[test]
     fn a_suspension_outside_a_turn_names_the_copy_last_saved() {
