@@ -122,6 +122,16 @@ audited as an agent operation (`system_mcp/people.rs`):
   right to delegate each of the role's actions on the resource). Studio has no single role per
   member, so a role change is a grant and a removal.
 
+A member's agent chooses the model each job runs on through the same Studio functions as
+Settings > Models (`provider_models::{settings_for, catalog_for, save_default}`), audited as an
+agent operation (`system_mcp/models.rs`): `read models`, `read
+models/connections/<connectionId>/catalog`, `update
+models/defaults/<job>?scope=personal|instance&connection=<connectionId>` with the model ID as
+body, and `update models/defaults/<job>/removal?scope=personal|instance`. Every member changes
+their own `personal` choice. The `instance` scope needs the installation administrator role
+(`identity_administrators`); the agent has no browser session, so the check is the role alone,
+not the page's current-session match. Others get `forbidden` with recovery to `scope=personal`.
+
 Two invitation steps stay with the person, and the agent gets `forbidden` with the
 `handoff` of `read invitations` before anything is called. Creating a new identity account
 needs an installation admin's browser sign-in within the last five minutes

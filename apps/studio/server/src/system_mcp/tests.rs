@@ -2796,6 +2796,55 @@ async fn models_per_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?;
     assert_eq!(foreign["error"]["code"], "not_found", "{foreign}");
 
+    let chief = call(
+        "update",
+        "models/defaults/chief/removal?scope=personal".into(),
+        None,
+    )
+    .await?;
+    assert!(
+        chief["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("system, discovery or delivery"),
+        "{chief}"
+    );
+
+    // An installation administrator changes the instance's defaults, with an instance provider.
+    unsafe {
+        std::env::set_var("STUDIO_OIDC_ISSUER", "https://identity.example.test");
+        std::env::set_var("STUDIO_ZITADEL_API_URL", "https://identity.example.test");
+        std::env::set_var("STUDIO_OIDC_CLIENT_ID", "studio");
+        std::env::set_var("STUDIO_ZITADEL_ORG_ID", "installation");
+    }
+    let identity = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,'https://identity.example.test','ada')")
+        .bind(identity).bind(mine.actor_id).execute(&pool).await?;
+    sqlx::query("INSERT INTO identity_administrators(identity_id) VALUES($1)")
+        .bind(identity)
+        .execute(&pool)
+        .await?;
+    let shared = uuid::Uuid::new_v4();
+    let name = shared.simple().to_string();
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'mcp-models-test','openrouter','oauth','openrouter','instance',NULL,$2,'Team',$3,$4,'active',true)")
+        .bind(shared).bind(mine.actor_id).bind(system_provider_library::connection_name(&name)).bind(system_provider_library::profile_name(&name)).execute(&pool).await?;
+    let read = call("read", "models".into(), None).await?;
+    assert_eq!(read["canManageInstance"], true, "{read}");
+    let instance = call(
+        "update",
+        set("instance", shared),
+        Some("openai/test-model:free"),
+    )
+    .await?;
+    assert_eq!(instance["saved"], true, "{instance}");
+    let cleared = call(
+        "update",
+        "models/defaults/delivery/removal?scope=instance".into(),
+        None,
+    )
+    .await?;
+    assert_eq!(cleared["cleared"], true, "{cleared}");
+
     let cleared = call(
         "update",
         "models/defaults/delivery/removal?scope=personal".into(),

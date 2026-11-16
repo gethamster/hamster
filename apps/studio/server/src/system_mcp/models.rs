@@ -38,6 +38,15 @@ pub(super) async fn execute(
                     "Give the exact model ID as body, from read models/connections/<connectionId>/catalog.".into(),
                 ));
             }
+            if !matches!(
+                args["job"].as_str(),
+                Some("system" | "discovery" | "delivery")
+            ) || !matches!(args["scope"].as_str(), Some("personal" | "instance"))
+            {
+                return Err(AppError::Invalid(
+                    "Use models/defaults/<job> with job system, discovery or delivery, and ?scope=personal or ?scope=instance.".into(),
+                ));
+            }
             let input = Save {
                 scope: text(args, "scope")?.to_owned(),
                 role: text(args, "job")?.to_owned(),

@@ -2661,6 +2661,58 @@
     },
     {
       "server": "instance",
+      "name": "read models",
+      "description": "Lists the model each job (Default, Discovery, Delivery) runs on for you and for the instance, your usable providers, connected providers that cannot serve the agent and why, and whether you may change the instance's defaults. The instance bearer token must be valid, unexpired and unrevoked.",
+      "kind": "read",
+      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Shows only instance providers and your own personal providers.",
+      "journeySteps": [],
+      "surface": "path",
+      "cardOnly": false,
+      "verb": "read",
+      "path": "models",
+      "availability": []
+    },
+    {
+      "server": "instance",
+      "name": "read models/connections/<connectionId>/catalog",
+      "description": "Lists the model IDs a provider connection offers; empty when the connection takes any exact model ID. The instance bearer token must be valid, unexpired and unrevoked.",
+      "kind": "read",
+      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. The connection must be an instance provider or your own personal provider.",
+      "journeySteps": [],
+      "surface": "path",
+      "cardOnly": false,
+      "verb": "read",
+      "path": "models/connections/<connectionId>/catalog",
+      "availability": []
+    },
+    {
+      "server": "instance",
+      "name": "update models/defaults/<job>?scope=personal|instance&connection=<connectionId>",
+      "description": "Sets the model a job runs on, with the exact model ID as body. The provider must take that model ID; an instance default needs an instance provider. The instance bearer token must be valid, unexpired and unrevoked.",
+      "kind": "write",
+      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Any member may set their own personal model. Instance defaults require the installation administrator role.",
+      "journeySteps": [],
+      "surface": "path",
+      "cardOnly": false,
+      "verb": "update",
+      "path": "models/defaults/<job>?scope=personal|instance&connection=<connectionId>",
+      "availability": []
+    },
+    {
+      "server": "instance",
+      "name": "update models/defaults/<job>/removal?scope=personal|instance",
+      "description": "Clears a job's model, so the job falls back to Default, then the instance's choice, then the installation default. The instance bearer token must be valid, unexpired and unrevoked.",
+      "kind": "write",
+      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Any member may clear their own personal model. Instance defaults require the installation administrator role.",
+      "journeySteps": [],
+      "surface": "path",
+      "cardOnly": false,
+      "verb": "update",
+      "path": "models/defaults/<job>/removal?scope=personal|instance",
+      "availability": []
+    },
+    {
+      "server": "instance",
       "name": "create source/project",
       "description": "Creates an organization project and covers it with this connection, or returns an existing same-named project without widening coverage. A name body is required. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "handoff",
@@ -3402,6 +3454,16 @@
         "instance:read messages[?box=inbox|sent][&state=pending|replied|acknowledged][&limit=1-100][&offset=<offset>]",
         "instance:read messages/<messageId>",
         "instance:update messages/<messageId>?key=<key>"
+      ]
+    },
+    {
+      "id": "models-per-job",
+      "name": "Models per job",
+      "operations": [
+        "instance:read models",
+        "instance:read models/connections/<connectionId>/catalog",
+        "instance:update models/defaults/<job>?scope=personal|instance&connection=<connectionId>",
+        "instance:update models/defaults/<job>/removal?scope=personal|instance"
       ]
     },
     {
