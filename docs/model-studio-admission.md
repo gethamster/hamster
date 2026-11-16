@@ -133,20 +133,29 @@ until it completes or its 30-minute deadline passes, for OpenRouter and Vertex a
 
 A delivery thread's built-in coding session (coding harness `native`) runs inside the
 agent on the hosted model. Studio sends `hostedCoding: true` in a thread's desired
-environment only when model calls use the hosted transport with a Vertex binding
-(`STUDIO_VERTEX_TRANSPORT=broker`); otherwise it is `false`, and the agent does not
-start the built-in coding session. The owner carries the flag into a running sandbox only
+environment only when the off-switch is not set and model calls use the hosted transport
+with a Vertex binding (`STUDIO_VERTEX_TRANSPORT=broker`); otherwise it is `false`, and
+the agent does not start the built-in coding session.
+
+The operator's off-switch is `STUDIO_HOSTED_CODING`. Absent, `1` or `true` is on; `0`
+or `false` is off; any other value stays on and Studio logs a warning. Off, every thread
+gets `hostedCoding: false` and Studio refuses `class: "coding"` (403) on every path,
+brokered Vertex included. A change applies at the next Studio start, and the
+`providerRevision` raise below carries it into running sandboxes. It is a temporary
+switch: remove it once the built-in coding session is proven on a hosted instance.
+Release setup for release-test tenants sets it from the optional `vertex.hosted_coding`
+boolean of its configuration (on when absent). A hosted instance gets its Studio
+environment from the hosted blueprint, outside this repository. The owner carries the flag into a running sandbox only
 on a provider refresh, so when the flag changes Studio raises each live thread
 environment's `providerRevision` once (`team_delivery_environments.hosted_coding` holds
 the value last sent).
 
 The coding session's `budget.reserve` carries `"class": "coding"`. Without `class`, a
 reservation is a conversation call, as before. Any other value is refused (403), and
-so is `class: "coding"` for a conversation that is not a thread's delivery
-conversation (it has no `team_work` row), and on every path but brokered Vertex: the
-native transport, the non-Vertex hosted broker (`STUDIO_MODEL_*`), and a Settings choice
-of another provider. Like every
-reservation, it is tied to the conversation's current harness session and the thread's
+so is `class: "coding"` in three cases: the off-switch is set; the conversation is
+not a thread's delivery conversation (it has no `team_work` row); or the path is not
+brokered Vertex (the native transport, the non-Vertex hosted broker `STUDIO_MODEL_*`, or a
+Settings choice of another provider). Like every reservation, it is tied to the conversation's current harness session and the thread's
 active binding, not to a running turn, so the coding process can reserve after the
 supervising turn has ended. A coding call charges its own budget:
 
@@ -188,6 +197,9 @@ refusals as the conversation's: `conversation_model_budget_used` and
 
 A Studio from before this class ignores `class`, so the agent sends it only after it
 sees `hostedCoding: true`.
+
+To stop new built-in coding sessions without a rollback, set `STUDIO_HOSTED_CODING=0` and
+restart Studio: threads get `hostedCoding: false` and coding reservations are refused.
 
 Rolling Studio back to a release before this class:
 

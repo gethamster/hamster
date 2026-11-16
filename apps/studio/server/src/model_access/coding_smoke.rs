@@ -85,8 +85,14 @@ async fn delivery(pool: &PgPool, actor: Uuid, org: Uuid) -> anyhow::Result<Value
         json!({"organizationId":org,"actorId":actor,"conversationId":conversation,"sessionId":session,"rootSessionId":session,"externalGrantId":grant}),
     )
 }
+/// Turn the `STUDIO_HOSTED_CODING` off-switch on or off for this process.
+fn switch(on: bool) {
+    unsafe { std::env::set_var("STUDIO_HOSTED_CODING", if on { "1" } else { "0" }) };
+}
 /// A Chief conversation and a delivery conversation of one member.
 async fn fixture(pool: &PgPool) -> anyhow::Result<(AppState, Value, Value)> {
+    // Each database test runs alone in its process (`scripts/database_tests.py`).
+    switch(true);
     let (state, _, _, session) = seed(pool.clone()).await?;
     let org: Uuid = session["organizations"][0]["id"]
         .as_str()
@@ -115,6 +121,11 @@ async fn postgres_coding_class_paths() -> anyhow::Result<()> {
     let outcome = async {
         let (state, chief, thread) = fixture(&pool).await?;
         let cfg = brokered(deployed());
+        // The off-switch refuses the class on brokered Vertex too.
+        switch(false);
+        let off = reserve(&state, &cfg, &request(&thread, Some("coding"))).await;
+        assert!(matches!(off, Err(AppError::Forbidden)), "{off:?}");
+        switch(true);
         let admitted = reserve(&state, &cfg, &request(&thread, Some("coding"))).await;
         assert!(admitted.is_ok(), "{admitted:?}");
         let outside = reserve(&state, &cfg, &request(&chief, Some("coding"))).await;
@@ -330,6 +341,10 @@ async fn postgres_new_environment_starts_with_the_hosted_coding_flag() -> anyhow
             std::env::set_var("STUDIO_VERTEX_TRANSPORT", "broker");
             std::env::set_var("STUDIO_VERTEX_BROKER_AUTHORITY", AUTH);
         }
+        switch(false);
+        assert!(!crate::provider_models::hosted_coding());
+        // Absent is on.
+        unsafe { std::env::remove_var("STUDIO_HOSTED_CODING") };
         assert!(crate::provider_models::hosted_coding());
         let conversation: Uuid = thread["conversationId"].as_str().unwrap().parse()?;
         let id: Uuid =

@@ -10,6 +10,33 @@ use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+/// The operator's off-switch for the built-in coding session, read at each use: off only
+/// for `0` or `false`; absent, `1` or `true` is on. Off, no thread is told it may use the
+/// session (`hostedCoding` is false) and Studio refuses the coding class on every path.
+///
+/// A temporary rollout switch: remove it, and treat brokered Vertex as enough, once the
+/// built-in coding session is proven on a hosted instance.
+pub(crate) const SWITCH: &str = "STUDIO_HOSTED_CODING";
+
+/// Whether the off-switch is not set.
+pub(crate) fn switched_on() -> bool {
+    switch_from(studio_core::env::var(SWITCH))
+}
+
+fn switch_from(value: Result<String, std::env::VarError>) -> bool {
+    match value.as_deref() {
+        Ok("1" | "true") | Err(std::env::VarError::NotPresent) => true,
+        Ok("0" | "false") => false,
+        _ => {
+            tracing::warn!(
+                variable = SWITCH,
+                "the built-in coding session stays on: the switch accepts 1, true, 0 or false"
+            );
+            true
+        }
+    }
+}
+
 /// Which budget a model call charges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BudgetClass {
@@ -67,6 +94,20 @@ mod smoke;
 mod tests {
     use super::BudgetClass;
     use serde_json::json;
+
+    /// The switch is off only for `0` or `false`; absent or anything else is on.
+    #[test]
+    fn rollout_switch_is_on_unless_turned_off() {
+        use super::switch_from;
+        use std::env::VarError;
+        assert!(!switch_from(Ok("0".into())));
+        assert!(!switch_from(Ok("false".into())));
+        for on in ["1", "true", "", "yes", "FALSE", " 0"] {
+            assert!(switch_from(Ok(on.into())), "{on:?}");
+        }
+        assert!(switch_from(Err(VarError::NotPresent)));
+        assert!(switch_from(Err(VarError::NotUnicode("\u{fffd}".into()))));
+    }
 
     #[test]
     fn class_is_absent_or_coding() {

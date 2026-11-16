@@ -181,6 +181,28 @@ class SetupTests(unittest.TestCase):
                 with self.assertRaises(ValueError):self.prepare()
                 self.assertFalse(any('patch' in c for c in self.calls))
 
+    def test_hosted_coding_is_an_optional_vertex_switch_on_by_default(self):
+        def switch():
+            env={e['name']:e for e in self.objects['deployment','studio']['spec']['template']['spec']['containers'][0]['env']}
+            return env['STUDIO_HOSTED_CODING']['value']
+        self.prepare()
+        self.assertEqual(switch(),'1')
+        self.config['vertex']['hosted_coding']=False
+        self.prepare()
+        self.assertEqual(switch(),'0')
+        self.config['vertex']['hosted_coding']=True
+        self.prepare()
+        self.assertEqual(switch(),'1')
+        self.config['vertex']['hosted_coding']=False
+        self.prepare()
+        self.assertEqual(switch(),'0')
+        for invalid in (1, 'true', None):
+            with self.subTest(invalid=invalid):
+                self.calls=[]
+                self.config['vertex']['hosted_coding']=invalid
+                with self.assertRaises(ValueError):self.prepare()
+                self.assertFalse(any('patch' in c for c in self.calls))
+
     def test_wrong_existing_model_or_missing_ca_never_mutates_secrets(self):
         self.objects['configmap','platform-ca']['data']['ca.crt']='different'
         with self.assertRaisesRegex(ValueError,'trust'):self.prepare()

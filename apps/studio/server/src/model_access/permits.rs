@@ -16,7 +16,7 @@ pub(super) async fn reserve(
 }
 
 /// A brokered Vertex reservation: the one path where `hostedCoding` is true, so the only
-/// one that admits the coding class.
+/// one that admits the coding class, while the off-switch is not set.
 pub(super) async fn reserve_vertex(
     state: &AppState,
     cfg: &config::Config,
@@ -25,7 +25,7 @@ pub(super) async fn reserve_vertex(
     if args["hostedBroker"] != true {
         return Err(denied("reserve: not a hosted broker call"));
     }
-    reserve_owned(state, cfg, args, None, None, true).await
+    reserve_owned(state, cfg, args, None, None, coding::switched_on()).await
 }
 
 pub(super) async fn reserve_native(
@@ -44,7 +44,7 @@ pub(crate) async fn reserve_selected(
     selection: &crate::provider_models::Selection,
 ) -> AppResult<Value> {
     // A selected Vertex model is the hosted Vertex path; any other provider is not.
-    let coding = selection.wire_provider() == vertex::PROVIDER;
+    let coding = selection.wire_provider() == vertex::PROVIDER && coding::switched_on();
     if !coding && BudgetClass::of(args)? == BudgetClass::Coding {
         return Err(denied(
             "reserve: coding class needs the brokered Vertex path",

@@ -29,6 +29,7 @@ pub(super) async fn exercise(
         std::env::set_var("STUDIO_VERTEX_POLICY_JSON", policy.to_string());
         std::env::set_var("STUDIO_VERTEX_TRANSPORT", "broker");
         std::env::set_var("STUDIO_VERTEX_BROKER_AUTHORITY", authority);
+        std::env::set_var("STUDIO_HOSTED_CODING", "1");
     }
     let connection = Uuid::new_v4();
     sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,authorized_by,is_default) VALUES($1,$2,'minion-contract','google.vertex.chat','platform','Isolated model','active',$3,$4,true)")

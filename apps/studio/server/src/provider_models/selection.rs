@@ -47,8 +47,10 @@ fn hosted_transport() -> AppResult<bool> {
 /// installation's Vertex binding, so its calls can reserve the coding budget class.
 /// A Vertex configuration Studio cannot read admits no coding session; it does not fail
 /// the owner's whole desired-state read.
+/// Off while the operator's off-switch (`model_access::coding::SWITCH`) is off.
 pub(crate) fn hosted_coding() -> bool {
-    hosted_coding_from(crate::model_access::vertex::from_env())
+    crate::model_access::coding::switched_on()
+        && hosted_coding_from(crate::model_access::vertex::from_env())
 }
 
 fn hosted_coding_from(vertex: AppResult<Option<crate::model_access::vertex::Config>>) -> bool {
