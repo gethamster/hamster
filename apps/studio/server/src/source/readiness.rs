@@ -116,6 +116,8 @@ pub(crate) async fn with_subscription(
             .await?
             .contains(&(org, actor));
     readiness["codingSubscription"] = json!(subscribed);
+    // Why a missing subscription can be fine: this installation offers the hosted model.
+    readiness["hostedCoding"] = json!(crate::provider_models::hosted_coding());
     Ok(())
 }
 
@@ -250,10 +252,14 @@ pub(crate) struct GitHubRecovery {
 /// Foreign binders pass no actor progress: their authorization is not this member's attempt.
 pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) -> GitHubRecovery {
     let retry = || {
-        let path = if admin && matches!(
-            reason,
-            "refresh" | "github_unavailable" | "installation_not_connected" | "installation_gone"
-        ) {
+        let path = if admin
+            && matches!(
+                reason,
+                "refresh"
+                    | "github_unavailable"
+                    | "installation_not_connected"
+                    | "installation_gone"
+            ) {
             "source/repositories"
         } else {
             "source"
@@ -263,11 +269,15 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
             advice: if readiness["githubUnavailable"] == true {
                 GITHUB_UNAVAILABLE.to_owned()
             } else {
-                format!("GitHub did not confirm this member's authorization. Retry read {path} when GitHub answers.")
+                format!(
+                    "GitHub did not confirm this member's authorization. Retry read {path} when GitHub answers."
+                )
             },
         }
     };
-    if readiness.get("githubMemberAuthorized").is_some_and(Value::is_null)
+    if readiness
+        .get("githubMemberAuthorized")
+        .is_some_and(Value::is_null)
         || (readiness.get("githubMemberAuthorized").is_none()
             && readiness["githubUnavailable"] == true)
     {
@@ -280,10 +290,10 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
         }
         "installation_not_connected" => "This GitHub installation is not connected.",
         "installation_gone" => "GitHub no longer has the App installed on this account.",
-        "member_not_authorized" if readiness["githubMemberAuthorized"] == true =>
-            "This member is already linked to GitHub.",
-        "member_not_authorized" | "github_unavailable" =>
-            "This member has not authorized GitHub.",
+        "member_not_authorized" if readiness["githubMemberAuthorized"] == true => {
+            "This member is already linked to GitHub."
+        }
+        "member_not_authorized" | "github_unavailable" => "This member has not authorized GitHub.",
         "refresh" => "The available repositories reflect the member's last GitHub authorization.",
         _ => reason,
     };
@@ -310,11 +320,11 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
                 "action": "wait_for_device_approval",
                 "codeExpiresAt": readiness["codeExpiresAt"],
             }),
-            format!("GitHub device approval is still pending, but the original code and verification link were not retained for this attempt.{expiry} If you have the original code and link, use them to approve; otherwise wait for this attempt to finish or expire. Do not start another authorization while it is waiting. Call read source?wait=github, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back."),
+            format!(
+                "GitHub device approval is still pending, but the original code and verification link were not retained for this attempt.{expiry} If you have the original code and link, use them to approve; otherwise wait for this attempt to finish or expire. Do not start another authorization while it is waiting. Call read source?wait=github, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back."
+            ),
         )
-    } else if reason == "github_unavailable"
-        && readiness["githubMemberAuthorized"] != false
-    {
+    } else if reason == "github_unavailable" && readiness["githubMemberAuthorized"] != false {
         return retry();
     } else if readiness["githubMemberAuthorized"] == true
         && readiness["githubConnected"] == true
@@ -322,7 +332,9 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
     {
         return GitHubRecovery {
             step: Value::Null,
-            advice: "This member is already linked to GitHub. Choose from the available repositories.".to_owned(),
+            advice:
+                "This member is already linked to GitHub. Choose from the available repositories."
+                    .to_owned(),
         };
     } else if !admin {
         (
@@ -427,6 +439,10 @@ const REPOSITORIES_WHEN_NEEDED: &str = "Work that needs a repository waits until
 const SAVE_WAITING: &str = "If they asked for work that has to wait, save it with create memory as \"Waiting for setup: <their request in their words>\", so it survives a disconnect, and start it with create discovery once what it needs is in place. Other requests do not wait for setup: answer them, and mention setup once.";
 /// The project has code connected. Explain the member's coding-session setup separately.
 const OWN_SUBSCRIPTION_ONLY: &str = "Tell the person the project's code is connected. Connecting their coding subscription lets Supabuild run coding sessions for them. Reuse a subscription they already connected or named.";
+/// With the hosted model a thread needs no coding subscription, so nothing here is missing:
+/// the agent mentions the optional subscription once and starts nothing on its own.
+const HOSTED_CODING_OPTIONAL: &str = "Coding sessions run on Supabuild's hosted model, so setup needs no coding subscription. Do not start a coding subscription sign-in and do not ask which provider the person uses. Mention once, in one short sentence, that they can connect their own Claude, Codex or Cursor coding subscription if they prefer to deliver with it. Start that sign-in only when they ask: call update providers/subscription (read ontology/providers for the steps).";
+const TEAM_AND_FIRST_TASK_HOSTED: &str = "Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. Offer to add a project brief or start their first useful task while other setup waits.";
 const TEAM_AND_FIRST_TASK: &str = "Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. Offer to add a project brief or start their first useful task while other setup waits. Do not describe a missing coding subscription as the only remaining step or block knowledge and planning on it.";
 
 /// Adds `canConfigure` (the member is an organization admin) and `nextStep`, what to tell
@@ -456,28 +472,49 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
         }
     }
     let url = readiness["studioUrl"].as_str().unwrap_or_default();
-    if readiness["sourceReady"] != false && readiness["codingSubscription"] != false {
-        readiness["nextStep"] = json!(format!("{DONE_STEP} {TEAM_AND_FIRST_TASK}"));
+    let hosted = readiness["hostedCoding"] == true;
+    // The hosted model makes the subscription optional: a missing one is not a missing step.
+    let subscription_missing = readiness["codingSubscription"] == false && !hosted;
+    let optional_mention = hosted && readiness["codingSubscription"] == false;
+    if readiness["sourceReady"] != false && !subscription_missing {
+        readiness["nextStep"] = if hosted {
+            let mention = if optional_mention {
+                format!(" {HOSTED_CODING_OPTIONAL}")
+            } else {
+                String::new()
+            };
+            json!(format!("{DONE_STEP} {TEAM_AND_FIRST_TASK_HOSTED}{mention}"))
+        } else {
+            json!(format!("{DONE_STEP} {TEAM_AND_FIRST_TASK}"))
+        };
         return;
     }
     let mut parts = Vec::new();
     if readiness["sourceReady"] != false {
         parts.push(OWN_SUBSCRIPTION_ONLY);
     }
-    if readiness["codingSubscription"] == false {
+    if subscription_missing {
         parts.push(SUBSCRIPTION_FIRST);
     }
     if readiness["sourceReady"] == false {
         parts.push(REPOSITORIES_WHEN_NEEDED);
     }
     parts.push(SAVE_WAITING);
-    parts.push(TEAM_AND_FIRST_TASK);
+    parts.push(if hosted {
+        TEAM_AND_FIRST_TASK_HOSTED
+    } else {
+        TEAM_AND_FIRST_TASK
+    });
     let mut next = parts.join(" ");
     if readiness["sourceReady"] == false {
         next.push_str(" Recommend connecting code because it lets Supabuild inspect the real project and make changes that fit it. First inspect repository connections available in this chat, project context and the configured project source. Reuse the known host, and keep a repository the person already named as their choice; then obtain any required Supabuild authorization. Ask which host holds their code only when those sources leave it unclear. Do not ask which repository before GitHub connects: the person picks the account and repositories on GitHub's install page. Accept the host they name without listing every provider. An empty project reporting provider github does not establish that the person uses GitHub. For another host, read ontology/source and the available source settings before describing support. Do not start GitHub authorization unless GitHub is the requested source. These connections make the shared workspace more useful, but knowledge, planning and repository-free work can continue while setup waits. If the person chooses to connect the configured repository source, ");
-        next.push_str(&source_next(readiness, admin, url));
+        next.push_str(&source_next(readiness, admin, url, hosted));
     }
-    if readiness["codingSubscription"] == false {
+    if optional_mention {
+        next.push(' ');
+        next.push_str(HOSTED_CODING_OPTIONAL);
+    }
+    if subscription_missing {
         let origin = url.split_once("/#").map(|(o, _)| o).unwrap_or_default();
         next.push(' ');
         next.push_str(SUBSCRIPTION_IN_CHAT);
@@ -491,15 +528,21 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
 /// The coding subscription connects beside the code, in parallel, not after it.
 const SUBSCRIPTION_WHEN_NEEDED: &str = " Connect the coding subscription in the same step as the code, not after it. Start the subscription sign-in now and tell the person once that they can finish both browser sign-ins while each one waits. Reuse an existing connection.";
 
-fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
+fn source_next(readiness: &Value, admin: bool, url: &str, hosted: bool) -> String {
+    // Without the hosted model the subscription is the other setup step to continue with.
+    let carry_on = if hosted {
+        "Knowledge, planning and repository-free work can continue."
+    } else {
+        "Continue with the coding subscription."
+    };
     if readiness["githubUnavailable"] == true {
         format!(
-            "{} Continue with the coding subscription.",
+            "{} {carry_on}",
             github_pending_step(readiness, admin, "member_not_authorized").advice
         )
     } else if readiness["appConfigured"] == false && readiness["githubAppMissing"] == false {
         format!(
-            "{} An operator must correct the GitHub callback or this Supabuild's public address. Continue with the coding subscription.",
+            "{} An operator must correct the GitHub callback or this Supabuild's public address. {carry_on}",
             source_steps(readiness)
         )
     } else if readiness["appConfigured"] == false {
@@ -513,14 +556,11 @@ fn source_next(readiness: &Value, admin: bool, url: &str) -> String {
         } else {
             String::new()
         };
-        format!(
-            "{APP_MISSING} {app_step}{alternative} Tell the person once, and continue with the coding subscription."
-        )
+        format!("{APP_MISSING} {app_step}{alternative} Tell the person once. {carry_on}")
     } else if readiness["provider"] == "our_git" {
         format!("an organization admin can reconnect Our Git in Supabuild at {url}.")
     } else if admin {
-        let mut how =
-            vec![github_pending_step(readiness, admin, "member_not_authorized").advice];
+        let mut how = vec![github_pending_step(readiness, admin, "member_not_authorized").advice];
         if readiness["repositories"]
             .as_array()
             .is_none_or(Vec::is_empty)
@@ -560,12 +600,22 @@ mod tests {
                 assert_eq!(status["githubNextStep"]["path"], "source");
                 assert_eq!(status["githubNextStep"]["retryable"], true);
                 let next = status["nextStep"].as_str().unwrap();
-                assert!(next.contains("Retry read source when GitHub answers."), "{next}");
+                assert!(
+                    next.contains("Retry read source when GitHub answers."),
+                    "{next}"
+                );
                 assert!(!next.contains("update github/installations"), "{next}");
                 assert!(!next.contains("personal GitHub settings"), "{next}");
                 for reason in ["refresh", "github_unavailable", "installation_gone"] {
                     let recovery = github_pending_step(&status, admin, reason);
-                    assert_eq!(recovery.step["path"], if admin { "source/repositories" } else { "source" });
+                    assert_eq!(
+                        recovery.step["path"],
+                        if admin {
+                            "source/repositories"
+                        } else {
+                            "source"
+                        }
+                    );
                     assert_eq!(recovery.step["retryable"], true);
                 }
             }
@@ -591,7 +641,11 @@ mod tests {
                         assert!(recovery.advice.contains("already linked"));
                     }
                 }
-                assert!(!github_pending_step(&status, admin, "installation_gone").step.is_null());
+                assert!(
+                    !github_pending_step(&status, admin, "installation_gone")
+                        .step
+                        .is_null()
+                );
                 let foreign_binder = github_repository_recovery(
                     crate::github::repositories::Waiting::BinderNotLinked,
                     Some(Uuid::new_v4()),
@@ -736,7 +790,9 @@ mod tests {
                 && !next.contains("coding session")
                 && next.contains("tell the person what is missing (GitHub is not connected")
                 && next.contains("update source/repositories")
-                && next.contains("ask once whether the project uses an existing repository or a new one")
+                && next.contains(
+                    "ask once whether the project uses an existing repository or a new one"
+                )
                 && next.contains("Never send an empty update")
                 && next.contains("send only redirectUrl")
                 && next.contains("installUrl")
@@ -813,7 +869,8 @@ mod tests {
         assert_eq!(subscription["ready"], true);
         // The subscription connects beside the code, not after it, and no text defers it.
         assert!(
-            next.contains("in the same step as the code") && !next.contains("only when the requested work"),
+            next.contains("in the same step as the code")
+                && !next.contains("only when the requested work"),
             "{next}"
         );
         // A new project does not establish the person's repository host or subscription.
@@ -828,8 +885,11 @@ mod tests {
         assert!(
             next.contains(SUBSCRIPTION_WHEN_NEEDED)
                 && next.contains("First inspect repository connections available in this chat")
-                && next.contains("Do not start GitHub authorization unless GitHub is the requested source")
-                && next.find("First inspect repository connections") < next.find("update github/installations")
+                && next.contains(
+                    "Do not start GitHub authorization unless GitHub is the requested source"
+                )
+                && next.find("First inspect repository connections")
+                    < next.find("update github/installations")
                 && next.contains("reuse the provider they already named")
                 && next.contains("Never infer their coding subscription"),
             "{next}"
@@ -846,12 +906,23 @@ mod tests {
         );
         let mut ready = json!({"ready": true, "studioUrl": "u"});
         for_member(&mut ready, false);
-        assert_eq!(ready["nextStep"], format!("{DONE_STEP} {TEAM_AND_FIRST_TASK}"));
-        assert!(ready["nextStep"].as_str().unwrap().contains("Recommend inviting teammates"));
+        assert_eq!(
+            ready["nextStep"],
+            format!("{DONE_STEP} {TEAM_AND_FIRST_TASK}")
+        );
+        assert!(
+            ready["nextStep"]
+                .as_str()
+                .unwrap()
+                .contains("Recommend inviting teammates")
+        );
         // Finished only when both the repositories and the subscription are in place.
         let mut done = json!({"ready": true, "sourceReady": true, "codingSubscription": true, "studioUrl": "u"});
         for_member(&mut done, true);
-        assert_eq!(done["nextStep"], format!("{DONE_STEP} {TEAM_AND_FIRST_TASK}"));
+        assert_eq!(
+            done["nextStep"],
+            format!("{DONE_STEP} {TEAM_AND_FIRST_TASK}")
+        );
         let mut no_subscription = json!({"ready": true, "sourceReady": true, "codingSubscription": false, "studioUrl": "https://studio.test/#settings/projects/p/source"});
         for_member(&mut no_subscription, true);
         // Connected code still offers team collaboration and a first task.
@@ -873,6 +944,71 @@ mod tests {
             next.contains("Settings → Providers") && !next.contains("/#settings"),
             "{next}"
         );
+    }
+
+    /// With the hosted model a missing subscription is not a missing step: no sign-in
+    /// instruction, one optional mention, and setup is finished once the code is connected.
+    #[test]
+    fn the_hosted_model_makes_the_subscription_optional() {
+        let url = "https://studio.test/#settings/projects/p/source";
+        let mut done = json!({"ready": true, "sourceReady": true, "codingSubscription": false, "hostedCoding": true, "studioUrl": url});
+        for_member(&mut done, true);
+        let next = done["nextStep"].as_str().unwrap();
+        assert!(next.starts_with(DONE_STEP), "{next}");
+        assert!(next.ends_with(HOSTED_CODING_OPTIONAL), "{next}");
+        assert_eq!(next.matches("Claude, Codex or Cursor").count(), 1, "{next}");
+        for forbidden in [
+            SUBSCRIPTION_IN_CHAT,
+            SUBSCRIPTION_FIRST,
+            SUBSCRIPTION_WHEN_NEEDED,
+            OWN_SUBSCRIPTION_ONLY,
+        ] {
+            assert!(!next.contains(forbidden), "{next}");
+        }
+        assert!(
+            !next.contains("cannot run yet") && !next.contains("Settings → Providers"),
+            "{next}"
+        );
+        // Connected own subscription: nothing to mention.
+        let mut own = json!({"ready": true, "sourceReady": true, "codingSubscription": true, "hostedCoding": true, "studioUrl": url});
+        for_member(&mut own, true);
+        assert_eq!(
+            own["nextStep"],
+            format!("{DONE_STEP} {TEAM_AND_FIRST_TASK_HOSTED}")
+        );
+        // Code still missing: the repository step stays, the subscription step does not.
+        let mut code = json!({
+            "ready": true, "sourceReady": false, "codingSubscription": false, "hostedCoding": true,
+            "appConfigured": false, "githubAppMissing": true, "githubAppManagement": "operator",
+            "studioUrl": url, "sourceMissing": [APP_MISSING],
+        });
+        for_member(&mut code, true);
+        let next = code["nextStep"].as_str().unwrap();
+        assert!(
+            next.contains(REPOSITORIES_WHEN_NEEDED) && next.contains("operator"),
+            "{next}"
+        );
+        assert!(next.ends_with(HOSTED_CODING_OPTIONAL), "{next}");
+        assert!(
+            !next.contains("Continue with the coding subscription"),
+            "{next}"
+        );
+        for forbidden in [
+            SUBSCRIPTION_IN_CHAT,
+            SUBSCRIPTION_FIRST,
+            SUBSCRIPTION_WHEN_NEEDED,
+        ] {
+            assert!(!next.contains(forbidden), "{next}");
+        }
+        // Without the hosted model, the subscription is still required, as before.
+        let mut needed = json!({"ready": true, "sourceReady": true, "codingSubscription": false, "hostedCoding": false, "studioUrl": url});
+        for_member(&mut needed, true);
+        let next = needed["nextStep"].as_str().unwrap();
+        assert!(
+            next.contains(SUBSCRIPTION_FIRST) && next.contains(SUBSCRIPTION_IN_CHAT),
+            "{next}"
+        );
+        assert!(!next.contains(HOSTED_CODING_OPTIONAL), "{next}");
     }
 
     #[test]
@@ -899,7 +1035,9 @@ mod tests {
         );
         let (named, unnamed) = next
             .split_once("If they named none and did not ask for a new repository, save nothing yet")
-            .unwrap_or_else(|| panic!("With no named repository, the person chooses existing or new: {next}"));
+            .unwrap_or_else(|| {
+                panic!("With no named repository, the person chooses existing or new: {next}")
+            });
         assert!(
             named.contains("If a named repository is not in available, never save another repository in its place"),
             "{next}"

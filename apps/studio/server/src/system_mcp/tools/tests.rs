@@ -232,11 +232,27 @@ fn five_tools_named_by_verb_with_honest_hints() {
 
 #[test]
 fn collaboration_guidance_is_present_in_the_tool_descriptions() {
-    assert!(Verb::Read.description().starts_with("Start each conversation"));
-    assert!(Verb::Read.description().contains("encourage teammate involvement"));
+    assert!(
+        Verb::Read
+            .description()
+            .starts_with("Start each conversation")
+    );
+    assert!(
+        Verb::Read
+            .description()
+            .contains("encourage teammate involvement")
+    );
     assert!(Verb::Create.description().contains("shared knowledge"));
-    assert!(Verb::Create.description().contains("invite named people when authorized"));
-    assert!(Verb::Update.description().contains("recording the person's decisions"));
+    assert!(
+        Verb::Create
+            .description()
+            .contains("invite named people when authorized")
+    );
+    assert!(
+        Verb::Update
+            .description()
+            .contains("recording the person's decisions")
+    );
     assert!(crate::system_mcp::server::INSTRUCTIONS.contains("In your first update"));
     assert!(INDEX.contains("Introduce working together, then act"));
     assert!(Verb::Read.description().contains("Read ontology/help"));
@@ -2792,6 +2808,20 @@ fn read_root_shows_setup_while_source_or_subscription_is_missing() {
     assert!(!shown(
         json!({"ready": true, "sourceReady": true, "codingSubscription": true, "nextStep": next})
     ));
+}
+
+/// The hosted model covers the coding session, so a missing subscription is no gap there.
+#[test]
+fn the_hosted_model_makes_a_missing_subscription_no_setup_gap() {
+    let hosted = json!({"ready": true, "sourceReady": true, "codingSubscription": false, "hostedCoding": true});
+    assert!(super::setup_finished(&hosted));
+    assert!(!super::setup_missing(&hosted));
+    let own = json!({"ready": true, "sourceReady": true, "codingSubscription": false, "hostedCoding": false});
+    assert!(!super::setup_finished(&own));
+    assert!(super::setup_missing(&own));
+    // The code is still setup, hosted or not.
+    let code = json!({"ready": true, "sourceReady": false, "codingSubscription": false, "hostedCoding": true});
+    assert!(super::setup_missing(&code));
 }
 
 /// Each Signals path takes exactly the filters the Signals page's endpoint accepts, so a

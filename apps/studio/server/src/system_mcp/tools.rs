@@ -1300,15 +1300,18 @@ pub fn with_messages(result: &mut Value, pending: &crate::team_messages::Pending
 fn setup_missing(source: &Value) -> bool {
     // A thread can start before setup, so `ready` stays true; show setup while the code or
     // the member's coding subscription is still missing, so the agent offers it unasked.
-    source["ready"] == false
-        || source["sourceReady"] == false
-        || source["codingSubscription"] == false
+    source["ready"] == false || source["sourceReady"] == false || subscription_missing(source)
 }
 
-/// Setup is finished when `read source` shows the project's code and the member's coding
-/// subscription.
+/// A missing coding subscription is a gap only when this instance has no hosted model.
+fn subscription_missing(source: &Value) -> bool {
+    source["codingSubscription"] == false && source["hostedCoding"] != true
+}
+
+/// Setup is finished when `read source` shows the project's code and the coding session is
+/// covered: the hosted model, or the member's coding subscription.
 pub fn setup_finished(source: &Value) -> bool {
-    source["sourceReady"] == true && source["codingSubscription"] == true
+    source["sourceReady"] == true && !subscription_missing(source)
 }
 
 pub fn with_source(result: &mut Value, source: &Value) {
@@ -1319,7 +1322,9 @@ pub fn with_source(result: &mut Value, source: &Value) {
         && let Some(text) = result["content"][0]["text"].as_str()
     {
         // Lead with the shared-work contract; connection requirements remain available below.
-        result["content"][0]["text"] = json!(format!("{text}\n\n## Connections for coding work\n\n{next}"));
+        result["content"][0]["text"] = json!(format!(
+            "{text}\n\n## Connections for coding work\n\n{next}"
+        ));
     }
     result["structuredContent"]["source"] = source.clone();
 }

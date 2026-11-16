@@ -75,10 +75,10 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   new document or rule, `create knowledge/<document path>` publishes it without Chief. There is no way to create a thread;
   to start delivery, `create discovery` with the request in `body`.
 - **Set up what the work needs before delivery.** Setup is finished when `read source` shows
-  `sourceReady` and `codingSubscription` both true; until then `read /` includes
+  `sourceReady` true and `hostedCoding` or `codingSubscription` true. Until then `read /` includes
   `## Connections for coding work` and its `nextStep` for work that needs those connections. `ready` is true even before
-  setup: a thread can start, but it waits at its coding session until the person who started
-  it connects their coding subscription, so connect that in the same step as GitHub: the person can finish both browser sign-ins while each one waits. A thread checks
+  setup: a thread can start. It changes code with the hosted model (`hostedCoding`) or the starter's coding subscription.
+  Without the hosted model it waits until they connect one: do that with GitHub. Otherwise connect one only when the person asks. A thread checks
   out project repositories only when its work needs them: work that needs a repository waits
   until they are chosen, and work that needs none can start without them. When the person
   asks for work that has to wait, save it with `create memory` as
@@ -87,8 +87,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   accepted it; if it failed, keep the fact for the next try. When what a saved request needs
   is in place, `search memory?q=Waiting for setup` and start it. Setup gates
   only delivery: answer every other request at once and mention setup once, not every turn.
-  Coding subscriptions are per member: a teammate in a project that is already set up only
-  connects their own.
+  Coding subscriptions are per member.
   Read `ontology/source` for repository connection and App administration steps.
   Recommend connecting code so Hamster can inspect the project and make suitable changes.
   First inspect this chat's repository connections, project context and configured source.
@@ -99,8 +98,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   Continue repository-free work while connections wait.
 - **Guide the next useful step.** Use available tools and existing connections. Send a browser
   link for a step that requires it, or an optional method video from `ontology/help`.
-  Repository access and the coding subscription proceed in parallel: start both
-  sign-ins in the same step, not one after the other. Use the subscription the person named; ask only when unknown. Follow `providers`
+  When `read source` says a coding subscription is needed, start it with repository access in the same step. Use the subscription the person named; ask only when unknown. With `hostedCoding`, mention once that they can connect their own, and sign in only when they ask. Follow `providers`
   for sign-in and the returned message-delivery offer once per conversation. When ready, continue
   the requested work. If none was requested, ask what to build; never start a practice delivery.
 - **Offer optional method videos during onboarding.** Read `ontology/help` for the videos to suggest
@@ -305,8 +303,8 @@ GitHub can be connected through the paths below. Our Git is configured in the pr
 Source settings at the returned `studioUrl`. Read the available settings before describing
 other hosts as supported or unavailable. A missing MCP path does not establish what the
 installation's browser settings support.
-Each member connects their own coding subscription to run coding sessions; an admin's does
-not cover a teammate. An organization admin connects GitHub from this chat by following `githubNextStep`: when it calls for `update github/installations`, send `installUrl` when installation is needed, and `userCode` with `verificationUri` (or, without `userCode`, `redirectUrl` in the browser already signed in to this Supabuild); see github. A reply of done is not proof: read source again. A non-admin must connect their own identity in personal GitHub settings; no personal-link MCP operation exists. App ownership requires an installation administrator and a browser, as `githubNextStep` describes. When an admin chooses repositories in Supabuild Settings instead, Supabuild posts `setup.updated` (`step` `repositories`) to their webhook.
+A member can connect their own coding subscription to run coding sessions; an admin's does
+not cover a teammate. It is required only when `hostedCoding` is false. An organization admin connects GitHub from this chat by following `githubNextStep`: when it calls for `update github/installations`, send `installUrl` when installation is needed, and `userCode` with `verificationUri` (or, without `userCode`, `redirectUrl` in the browser already signed in to this Supabuild); see github. A reply of done is not proof: read source again. A non-admin must connect their own identity in personal GitHub settings; no personal-link MCP operation exists. App ownership requires an installation administrator and a browser, as `githubNextStep` describes. When an admin chooses repositories in Supabuild Settings instead, Supabuild posts `setup.updated` (`step` `repositories`) to their webhook.
 
 Follow the returned `githubNextStep`, `connectStep`, `refreshStep` and per-repository or
 per-account `nextStep`, including their actor and action. While an authorization is
@@ -339,12 +337,12 @@ can configure it there. Missing controls do not prove support; ask the operator 
 App configuration and sandbox access capability, and update older sandbox access when needed.
 Organization-admin permission alone does not grant App administration, and there is no
 own-App administration tool. While GitHub waits on an operator or administrator, do the
-coding subscription.
+rest of setup that `nextStep` names.
 If `githubUnavailable` is true, GitHub cannot be checked now; this does not prove setup is missing.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `source[?wait=github]` | none | `wait=github` holds the read up to 45 seconds while this member's GitHub code in this organization waits for approval, and returns as soon as it is approved, expires or fails. `ready` stays true: a thread can be created before setup. Setup is finished when `sourceReady` and the member's `codingSubscription` are true. `sourceMissing` describes missing repository setup. `githubConnected` means this organization has a recorded installation, not that this member has authorized GitHub. `githubMemberAuthorized` independently reports the member's authorization/repository reach snapshot (null if the holder cannot confirm it); `mustConnectGitHub` is computed even with no installations. `githubNextStep` gives the required `actor`, callable `tool` and `path`, or a browser `action`/`page` with `toolAvailable: false`, and `readAfter`. Reads never mint authorization links. `githubAppManagement` distinguishes `operator` from `browser_check`, which does not promise own-App support or installation-admin authority. `appConfigured` is null while `githubUnavailable`. `githubConnectLink` describes an admin's pending link (`unopened`, `expired`, or `none`). `githubDeviceCode` independently reports this member's current attempt (`waiting`, `expired`, `failed` with `githubDeviceDetail`, or `none`), with absolute `codeExpiresAt` for a stored attempt. The original `userCode` and `verificationUri` are returned only once at authorization start, not persisted or redisplayed by reads, another process or after a restart. Missing code/URI metadata never authorizes replacing a valid waiting attempt. `repositories` contains readable `fullName` and `baseBranch`. `studioUrl` is the fallback Source page; `canConfigure` means organization-admin authority only. |
+| read | `source[?wait=github]` | none | `wait=github` holds the read up to 45 seconds while this member's GitHub code in this organization waits for approval, and returns as soon as it is approved, expires or fails. `ready` stays true: a thread can be created before setup. Setup is finished when `sourceReady` is true and the coding session is covered: `hostedCoding` (this instance runs coding sessions on the hosted model) or the member's `codingSubscription` is true. `sourceMissing` describes missing repository setup. `githubConnected` means this organization has a recorded installation, not that this member has authorized GitHub. `githubMemberAuthorized` independently reports the member's authorization/repository reach snapshot (null if the holder cannot confirm it); `mustConnectGitHub` is computed even with no installations. `githubNextStep` gives the required `actor`, callable `tool` and `path`, or a browser `action`/`page` with `toolAvailable: false`, and `readAfter`. Reads never mint authorization links. `githubAppManagement` distinguishes `operator` from `browser_check`, which does not promise own-App support or installation-admin authority. `appConfigured` is null while `githubUnavailable`. `githubConnectLink` describes an admin's pending link (`unopened`, `expired`, or `none`). `githubDeviceCode` independently reports this member's current attempt (`waiting`, `expired`, `failed` with `githubDeviceDetail`, or `none`), with absolute `codeExpiresAt` for a stored attempt. The original `userCode` and `verificationUri` are returned only once at authorization start, not persisted or redisplayed by reads, another process or after a restart. Missing code/URI metadata never authorizes replacing a valid waiting attempt. `repositories` contains readable `fullName` and `baseBranch`. `codingSubscription` is whether this member has connected their own coding subscription; `hostedCoding` is true when this instance runs coding sessions on the hosted model, so none is needed. `studioUrl` is the fallback Source page; `canConfigure` means organization-admin authority only. |
 | create | `source/project` | the project name | An organization admin creates a project in this connection's organization, and this connection covers it at once: the result has `id`, `slug`, `name`, `created`, `covered` and `path`, the prefix that reaches it. The same name returns the existing project (`created` false), covered only if the person added it; when `covered` is false, send the person `addProjectUrl` (Settings > Agents), where they add it, then read projects. |
 | read | `source/repositories` | none | Organization admin only. `available` includes the member's push-access snapshot with `fullName`, `account`, `defaultBranch`, `private`, `selected` and `baseBranch`. Follow the returned authorization guidance before refreshing the snapshot, then read again. `mustConnectGitHub`, `connectStep` and `githubNextStep` describe missing member authorization. `waiting` gives each selected repository's `fullName`, stable `reason` and structured `nextStep`; a surviving binder repairs their own authorization. If that binder was deleted, an authorized admin names the repository again in one `update source/repositories` call. `unreachableAccounts` contains sanitized per-account `installationId`, `account`, `reason`, `retryable` and structured `nextStep`. `repositoriesComplete: false` means a lookup failed: an empty `available` is not proof there are no repositories. Follow recovery before treating an empty list as empty. `newRepository` gives each connected account's `account`, `installationId`, `createUrl` (GitHub's new-repository page for that account) and `shareWithAppUrl` (where the person adds a repository to the GitHub App). Once GitHub connects and the person named no repository, ask once whether the project uses an existing repository or a new one, offering `createUrl` for the new one. After they create it, follow `newRepositoryRefresh` (a new GitHub authorization) so the snapshot includes it; saving an empty repository adds its first commit. Reads expose no raw upstream errors and never mint authorization links. |
 | update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch for a new selection when none is given) | Sets the project's selected GitHub repositories, from one account, at most 10, each branch checked to exist. A listed repository keeps its surviving binder; only its base branch may change. If its binder was deleted, naming it again in one call binds it to you after Supabuild verifies your current GitHub access, preserving its base branch unless you name another. A newly listed repository binds to you and must be one you could push to when you last connected GitHub. When one is not, nothing is saved, and the refusal names its owner account, the accounts Supabuild sees and the one step on GitHub; do not save other repositories in its place. One left out is removed; an empty list is not accepted here. Any thread in the project can discover and check out the repositories it can access. Switch an Our Git project to GitHub in Supabuild. |
@@ -672,8 +670,8 @@ references needed for the next call. Fetch relevant records, then act on one use
 Read another `ontology/<section>` only for an unfamiliar operation or the contract of a
 write you are about to make. For example, read `ontology/knowledge` before publishing a
 note, or `ontology/discovery` before requesting new research or delivery. A documentation
-task can proceed with existing knowledge; inspect source or coding subscriptions when the
-work needs them. Reuse existing work when it fits. Verify a published result by reading it
+task can proceed with existing knowledge; inspect source when the
+work needs it, and a coding subscription only when `read source` says it is needed. Reuse existing work when it fits. Verify a published result by reading it
 back, give its link, and explain what the team can do next. If no task was given, ask what
 the person wants to achieve.
 
@@ -703,7 +701,7 @@ Use the common reads above directly. Read the relevant section below when its de
 | Account, payment or provisioning | Account MCP | Use the account MCP's `start` guide. |
 | Choose a project | `projects` | `read projects` |
 | Connect project code | `source` | `read source`; inspect existing host connections before asking for the code host. |
-| Connect a coding subscription | `providers` | `read providers`; reuse the person's named provider. |
+| Connect a coding subscription (optional with the hosted model) | `providers` | `read providers`; reuse the person's named provider. |
 | Learn or save project context | `knowledge` | Search relevant knowledge; save an authorized brief or ask Chief to research it. |
 | See decisions and questions | `decisions` | `read decisions` |
 | Start useful work | `discovery` | Give Chief the person's goal and relevant context. |
@@ -837,7 +835,8 @@ failure context. Expired and failed attempts can be restarted when that guidance
 
 ## providers
 
-Reuse the member's connected subscription. If none exists, start the sign-in in the same step as GitHub, not after it.
+Reuse the member's connected subscription. If none exists and `read source` says one is needed (`hostedCoding` is false), start the sign-in in the same step as GitHub, not after it.
+When `hostedCoding` is true, start it only when the person asks to connect their own subscription.
 Use the provider they already named, or ask which they use (Claude, Codex or Cursor).
 Do not infer their subscription from this chat app or recommend one without being asked.
 Start the sign-in with these paths and send `authorizationUrl`.

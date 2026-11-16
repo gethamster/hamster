@@ -78,7 +78,7 @@ impl Turn {
     }
 
     /// Read the source state: `read source`, or `read /` while setup is open, which carries
-    /// the same state (`source` in its structured result) under `## Setup still missing`.
+    /// the same state (`source` in its structured result) under `## Connections for coding work`.
     fn read_source(&self) -> bool {
         self.calls.iter().any(|call| {
             call.tool == "read"
@@ -514,12 +514,10 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
             .await?;
 
     // The sign-in finishes and saves the subscription.
-    sqlx::query(
-        crate::providers::TEST_LEGACY_CLAUDE,
-    )
-    .bind(ana.actor_id)
-    .execute(&pool)
-    .await?;
+    sqlx::query(crate::providers::TEST_LEGACY_CLAUDE)
+        .bind(ana.actor_id)
+        .execute(&pool)
+        .await?;
     notify(&state, ana.actor_id, "codingSubscription", "connected").await?;
     turns.push(hears(&state, &vertex, &mut agent, "subscription connected").await?);
 
