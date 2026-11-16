@@ -53,7 +53,7 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
          ON CONFLICT(repository_id,thread_id) DO UPDATE SET claimed_until=excluded.claimed_until
            WHERE source_export_pulls.claimed_until IS NULL
               OR source_export_pulls.claimed_until < now()
-         RETURNING repository_id,thread_id",
+         RETURNING repository_id,thread_id,claimed_until",
     )
     .fetch_optional(&state.pool)
     .await?;
@@ -62,25 +62,29 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
     };
     let repository: Uuid = claimed.get("repository_id");
     let thread: Uuid = claimed.get("thread_id");
+    let lease: chrono::DateTime<chrono::Utc> = claimed.get("claimed_until");
     let done = attempt(state, repository, thread).await;
     let (open, pull) = match &done {
         Ok(Some((Done::Open(pull), head))) => (Some(true), Some((pull, head))),
         Ok(Some((Done::Closed, _))) => (Some(false), None),
         Ok(None) | Err(_) => (None, None),
     };
+    // Only this attempt's own claim is written. A row that was removed with a replaced
+    // target and claimed again belongs to the newer attempt.
     sqlx::query(
         "UPDATE source_export_pulls SET claimed_until=NULL,attempted_at=now(),updated_at=now(),
            failures=CASE WHEN $3 THEN failures+1 ELSE 0 END,open=COALESCE($4,open),
            number=COALESCE($5,number),url=COALESCE($6,url),head_sha=COALESCE($7,head_sha)
-         WHERE repository_id=$1 AND thread_id=$2",
+         WHERE repository_id=$1 AND thread_id=$2 AND claimed_until=$8",
     )
     .bind(repository)
     .bind(thread)
     .bind(done.is_err())
     .bind(open)
     .bind(pull.map(|(pull, _)| pull.number.as_str()))
-    .bind(pull.map(|(pull, _)| pull.url.as_str()))
+    .bind(pull.and_then(|(pull, _)| pull.url.as_deref()))
     .bind(pull.map(|(_, head)| head.as_str()))
+    .bind(lease)
     .execute(&state.pool)
     .await?;
     done.map(|_| ())
@@ -96,7 +100,7 @@ async fn attempt(
         "SELECT s.state,s.head_sha,s.merge_sha,t.project_id,t.kind,t.remote,t.secret_reference,
                 r.base_branch,c.public_config->>'remote' AS our_remote,
                 COALESCE(w.title,e.data->>'title') AS title,
-                x.number,x.open,x.head_sha AS pushed
+                x.number,x.url,x.open,x.head_sha AS pushed
          FROM source_export_pulls x
          JOIN source_export_targets t ON t.repository_id=x.repository_id
          JOIN our_git_repositories r ON r.id=t.repository_id
@@ -137,6 +141,14 @@ async fn attempt(
                 development,
             )
             .await?;
+        }
+        // A new submission of the thread updates the pull request Studio already opened.
+        if let (true, Some(number)) = (
+            row.get::<bool, _>("open"),
+            row.get::<Option<String>, _>("number"),
+        ) {
+            let url = row.get("url");
+            return Ok(Some((Done::Open(Pull { number, url }), head)));
         }
         let (status, listed) = call(hosts::find(kind, &remote, &branch)?).await?;
         if !status.is_success() {

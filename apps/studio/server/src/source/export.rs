@@ -141,10 +141,12 @@ pub(super) async fn vetted(url: &url::Url, development: bool) -> AppResult<Optio
         url::Host::Ipv4(ip) => return literal(ip.into()),
         url::Host::Ipv6(ip) => return literal(ip.into()),
     };
-    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|_| refused())?
-        .collect();
+    let addresses: Vec<SocketAddr> =
+        tokio::time::timeout(QUICK, tokio::net::lookup_host((host, port)))
+            .await
+            .map_err(|_| refused())?
+            .map_err(|_| refused())?
+            .collect();
     if !addresses
         .iter()
         .all(|address| allowed(address.ip(), development))
@@ -363,6 +365,15 @@ async fn repository(
     found.map(|_| ()).ok_or(AppError::NotFound)
 }
 
+/// An access token is printable ASCII, so it is safe in a request header.
+pub(super) fn access_token(token: &str) -> AppResult<()> {
+    if token.is_empty() || token.len() > 4096 || !token.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return Err(AppError::Invalid("Enter the access token.".into()));
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Target {
@@ -388,12 +399,7 @@ pub(super) async fn save(
             "This installation has no credential storage, so it cannot keep an access token for another Git host.".into(),
         ));
     }
-    if input.token.is_empty()
-        || input.token.len() > 4096
-        || !input.token.bytes().all(|byte| byte.is_ascii_graphic())
-    {
-        return Err(AppError::Invalid("Enter the access token.".into()));
-    }
+    access_token(&input.token)?;
     let development = development(&state);
     let remote = parse_remote(&input.remote, development)?;
     let pin = pinned(&remote, development).await?;
@@ -453,11 +459,18 @@ async fn store(
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
-    // The pull requests of a replaced target are on the old host.
-    sqlx::query("DELETE FROM source_export_pulls WHERE repository_id=$1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    // The pull requests of a replaced target are on the old host. A new token for the
+    // same repository keeps them, so they still close.
+    sqlx::query(
+        "DELETE FROM source_export_pulls x USING source_export_targets t
+         WHERE x.repository_id=$1 AND t.repository_id=x.repository_id
+           AND (t.kind<>$2 OR t.remote<>$3)",
+    )
+    .bind(id)
+    .bind(kind.name())
+    .bind(remote.as_str())
+    .execute(&mut *tx)
+    .await?;
     let row = sqlx::query(&format!(
         "INSERT INTO source_export_targets(repository_id,project_id,kind,remote,secret_reference,created_by)
          VALUES($1,$2,$3,$4,$5,$6)

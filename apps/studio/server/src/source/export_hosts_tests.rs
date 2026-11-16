@@ -109,14 +109,15 @@ fn only_a_link_on_the_repository_host_is_kept() {
     let branch = "threads/1b2c";
     let gitea = remote("https://git.example.com/team/app.git");
     let list = json!([
-        {"number":3,"html_url":"https://git.example.com/team/app/pulls/3","head":{"ref":"other"}},
-        {"number":4,"html_url":"https://git.example.com/team/app/pulls/4","head":{"ref":branch}},
+        {"number":3,"html_url":"https://git.example.com/team/app/pulls/3","head":{"ref":"other","repo":{"id":1}},"base":{"repo":{"id":1}}},
+        {"number":8,"html_url":"https://git.example.com/fork/app/pulls/8","head":{"ref":branch,"repo":{"id":2}},"base":{"repo":{"id":1}}},
+        {"number":4,"html_url":"https://git.example.com/team/app/pulls/4","head":{"ref":branch,"repo":{"id":1}},"base":{"repo":{"id":1}}},
     ]);
     assert_eq!(
         found(Kind::Gitea, &gitea, branch, &list),
         Some(Pull {
             number: "4".into(),
-            url: "https://git.example.com/team/app/pulls/4".into()
+            url: Some("https://git.example.com/team/app/pulls/4".into())
         })
     );
     assert_eq!(found(Kind::Gitea, &gitea, "missing", &list), None);
@@ -129,7 +130,7 @@ fn only_a_link_on_the_repository_host_is_kept() {
         ),
         Some(Pull {
             number: "9".into(),
-            url: "https://gitlab.com/team/app/-/merge_requests/9".into()
+            url: Some("https://gitlab.com/team/app/-/merge_requests/9".into())
         })
     );
     let bitbucket = remote("https://bitbucket.org/team/app.git");
@@ -145,10 +146,16 @@ fn only_a_link_on_the_repository_host_is_kept() {
         "javascript:alert(1)",
         "https://evil.example/team/app/pulls/4",
         "http://gitlab.com/x",
+        "https://gitlab.com:444/x",
+        "https://user:secret@gitlab.com/x",
     ] {
+        // The pull request is still known by its number; only the link is dropped.
         assert_eq!(
             pull(Kind::Gitlab, &gitlab, &json!({"iid":9,"web_url":address})),
-            None,
+            Some(Pull {
+                number: "9".into(),
+                url: None
+            }),
             "{address}"
         );
     }

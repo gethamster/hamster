@@ -22,7 +22,8 @@ pub(super) struct Call {
 #[derive(Debug, PartialEq)]
 pub(super) struct Pull {
     pub(super) number: String,
-    pub(super) url: String,
+    /// The page address, kept only when it is safe to show as a link.
+    pub(super) url: Option<String>,
 }
 
 fn unsupported() -> AppError {
@@ -104,23 +105,45 @@ pub(super) fn found(kind: Kind, remote: &url::Url, branch: &str, response: &Valu
                 Kind::Gitlab => &item["source_branch"],
                 Kind::Bitbucket => &item["source"]["branch"]["name"],
             };
-            source == branch
+            // A pull request from a fork can use the same branch name; it is not Studio's.
+            let same_repository = match kind {
+                Kind::Github | Kind::Gitea => {
+                    item["head"]["repo"]["id"] == item["base"]["repo"]["id"]
+                }
+                Kind::Gitlab => item["source_project_id"] == item["target_project_id"],
+                Kind::Bitbucket => {
+                    item["source"]["repository"]["full_name"]
+                        == item["destination"]["repository"]["full_name"]
+                }
+            };
+            source == branch && same_repository
         })
         .and_then(|item| pull(kind, remote, item))
 }
 
 /// The number and page address in a host's pull request. The address is shown to
-/// people as a link, so it must be a web address on the repository's own host.
+/// people as a link, so it is kept only when it is a web address on the repository's
+/// own host and port with no credential in it. The number is kept without it, so a host
+/// with another web address still gets one pull request, not a new one each try.
 pub(super) fn pull(kind: Kind, remote: &url::Url, item: &Value) -> Option<Pull> {
     let (number, address) = match kind {
         Kind::Github | Kind::Gitea => (&item["number"], &item["html_url"]),
         Kind::Gitlab => (&item["iid"], &item["web_url"]),
         Kind::Bitbucket => (&item["id"], &item["links"]["html"]["href"]),
     };
-    let page = url::Url::parse(address.as_str()?).ok()?;
-    (page.scheme() == remote.scheme() && page.host_str() == remote.host_str()).then_some(Pull {
+    let page = address
+        .as_str()
+        .and_then(|address| url::Url::parse(address).ok());
+    let url = page.filter(|page| {
+        page.scheme() == remote.scheme()
+            && page.host_str() == remote.host_str()
+            && page.port_or_known_default() == remote.port_or_known_default()
+            && page.username().is_empty()
+            && page.password().is_none()
+    });
+    Some(Pull {
         number: number.as_u64()?.to_string(),
-        url: page.into(),
+        url: url.map(String::from),
     })
 }
 
