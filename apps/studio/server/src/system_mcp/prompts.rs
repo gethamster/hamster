@@ -1,6 +1,6 @@
 //! MCP prompts: named walkthroughs a person runs from their client (for example
 //! `/mcp__<server>__setup` in Claude Code, where `<server>` is the name the person gave this connection). They only point the agent at `read /`, whose
-//! `## Setup still missing` section and `nextStep` already adapt to the person's role, so
+//! `## Connections for coding work` section and `nextStep` already adapt to the person's role, so
 //! the prompt cannot drift from the instance's own guidance.
 use rmcp::{
     ErrorData,
@@ -9,14 +9,14 @@ use rmcp::{
 
 pub const SETUP: &str = "setup";
 
-const SETUP_TEXT: &str = "Set up this Supabuild instance for me, one step at a time. Call read with path / and follow its rules; while it starts with ## Setup still missing, do what its nextStep says, then read again after each step I finish. Stop when read source says setup is finished, then help me with what I asked for.";
+const SETUP_TEXT: &str = "Set up this Supabuild instance for me, one step at a time. Call read with path / and follow its rules; while it includes ## Connections for coding work, do what its nextStep says, then read again after each step I finish. Stop when read source says setup is finished, then help me with what I asked for.";
 
 /// `prompts/list`.
 pub fn list() -> Vec<Prompt> {
     vec![
         Prompt::new(
             SETUP,
-            Some("Set up this instance for you: GitHub and repositories for an organization admin, and your own coding subscription, guided by read /."),
+            Some("Set up this instance for you: GitHub and repositories for an organization admin, and optionally your own coding subscription, guided by read /."),
             None,
         )
         .with_title("Set up this instance"),
@@ -50,11 +50,11 @@ mod tests {
             .unwrap_or_default()
             .to_owned();
         assert!(
-            text.contains("read with path /") && text.contains("## Setup still missing"),
+            text.contains("read with path /") && text.contains("## Connections for coding work"),
             "{text}"
         );
         // The heading it names is the one read / really shows.
-        assert!(super::super::tools::ONTOLOGY.contains("## Setup still missing"));
+        assert!(super::super::tools::ONTOLOGY.contains("## Connections for coding work"));
         assert!(get("other").is_err());
     }
 }

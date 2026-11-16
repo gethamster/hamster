@@ -72,9 +72,12 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     );
     assert_eq!(status["attention"]["waitingFor"]["actorId"], json!(actor));
     // It says what is missing and the one step: ask the agent in the chat.
-    let message = status["attention"]["waitingFor"]["message"].as_str().unwrap();
+    let message = status["attention"]["waitingFor"]["message"]
+        .as_str()
+        .unwrap();
     assert!(
-        message.contains("no coding subscription connected") && message.contains("agent in the chat"),
+        message.contains("no coding subscription connected")
+            && message.contains("agent in the chat"),
         "{message}"
     );
     let view = crate::workspace::project_thread(&state, actor, thread).await?;
@@ -205,7 +208,9 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     sqlx::query("UPDATE team_delivery_bindings SET generation=2,sandbox_id='activity-current',state='active' WHERE id=$1")
         .bind(binding).execute(&pool).await?;
     sqlx::query("UPDATE agent_conversations SET harness_session_id='session-current' WHERE id=$1")
-        .bind(conversation).execute(&pool).await?;
+        .bind(conversation)
+        .execute(&pool)
+        .await?;
     sqlx::query("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id,state,ended_reason) VALUES($1,1,'session-current','ended','replaced'),($1,2,'session-current','active',NULL)")
         .bind(conversation).execute(&pool).await?;
     let turn = |generation: i64, index: i64, kind: &'static str| {
@@ -217,7 +222,16 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     turn(2, 0, "turn.started").execute(&pool).await?;
     assert_activity(&state, actor, org, project, thread, "active", "running").await?;
     turn(2, 1, "turn.failed").execute(&pool).await?;
-    assert_activity(&state, actor, org, project, thread, "waiting", "failed_turn").await?;
+    assert_activity(
+        &state,
+        actor,
+        org,
+        project,
+        thread,
+        "waiting",
+        "failed_turn",
+    )
+    .await?;
     turn(2, 2, "turn.started").execute(&pool).await?;
     assert_activity(&state, actor, org, project, thread, "active", "running").await?;
     // An inactive session's later events say nothing either.
@@ -229,7 +243,9 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_activity(&state, actor, org, project, thread, "active", "running").await?;
     // The scenarios below run before any harness session is bound.
     sqlx::query("UPDATE agent_conversations SET harness_session_id=NULL WHERE id=$1")
-        .bind(conversation).execute(&pool).await?;
+        .bind(conversation)
+        .execute(&pool)
+        .await?;
 
     // A stale shared workspace and a retained preview cannot wake suspended work.
     sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase,generation,sandbox_id) VALUES($1,$2,'active',9,'stale-workspace')")
@@ -256,7 +272,10 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         assert_eq!(execution["generation"], 2);
         // An opaque key: stable and distinct per retry, without the member's id or operation id.
         let retry = execution["retryId"].as_str().expect("retry key");
-        assert!(!retry.contains(&actor.to_string()) && !retry.contains(operation), "{retry}");
+        assert!(
+            !retry.contains(&actor.to_string()) && !retry.contains(operation),
+            "{retry}"
+        );
         assert_ne!(execution["retryId"], previous);
         previous = execution["retryId"].clone();
         let detail = crate::workspace::project_thread(&state, actor, thread).await?;
@@ -552,7 +571,7 @@ fn ended_work_does_not_ask_for_an_answer_it_would_refuse() {
         state: state.into(),
         progress: String::new(),
         starter: respondent,
-        subscribed: true,
+        can_code: true,
         proposals: vec![],
         environment: None,
         lost_reason: None,
@@ -580,12 +599,12 @@ fn ended_work_does_not_ask_for_an_answer_it_would_refuse() {
     );
 }
 
-fn failed(change_merged: bool, subscribed: bool) -> Signals {
+fn failed(change_merged: bool, can_code: bool) -> Signals {
     Signals {
         state: "failed".into(),
         progress: "Delivery execution failed: the model budget is used up.".into(),
         starter: Uuid::new_v4(),
-        subscribed,
+        can_code,
         proposals: vec![],
         environment: None,
         lost_reason: None,
@@ -918,7 +937,10 @@ fn activity_precedence_covers_human_waits_sleep_capacity_backoff_and_continuatio
         assert_eq!(restricted["reason"], "source_access");
         assert_eq!(restricted["execution"], Value::Null);
         let undelegated = project_activity(None, None, true, false);
-        assert_eq!(undelegated["kind"], "none", "A thread without delegated work has no activity, not an unknown one");
+        assert_eq!(
+            undelegated["kind"], "none",
+            "A thread without delegated work has no activity, not an unknown one"
+        );
         assert_eq!(undelegated["reason"], "no_delegated_work");
     }
     for status in [
@@ -1098,7 +1120,12 @@ fn a_working_thread_and_a_starting_environment_give_an_estimate() {
         ..failed(false, true)
     };
     let view = derive(&working, Uuid::new_v4());
-    assert!(view["expectation"].as_str().is_some_and(|t| t.contains("about 4 minutes")), "{view}");
+    assert!(
+        view["expectation"]
+            .as_str()
+            .is_some_and(|t| t.contains("about 4 minutes")),
+        "{view}"
+    );
     let signals = Signals {
         environment: Some("starting".into()),
         ..working
@@ -1109,4 +1136,22 @@ fn a_working_thread_and_a_starting_environment_give_an_estimate() {
         message.contains("about 2 minutes") && message.contains("longer than usual"),
         "{message}"
     );
+}
+
+/// The hosted model is the default: a starter without a coding subscription does not wait
+/// for one. Without the hosted model, the starter still must connect one.
+#[test]
+fn a_coding_subscription_is_needed_only_without_the_hosted_model() {
+    assert!(starter_can_code(true, false, false));
+    assert!(starter_can_code(false, true, false));
+    assert!(starter_can_code(false, false, true));
+    assert!(!starter_can_code(false, false, false));
+    let viewer = Uuid::new_v4();
+    let waiting = derive(&failed(false, false), viewer);
+    assert_eq!(
+        waiting["waitingFor"]["kind"], "coding_subscription",
+        "{waiting}"
+    );
+    let hosted = derive(&failed(false, starter_can_code(true, false, false)), viewer);
+    assert_eq!(hosted["waitingFor"]["kind"], "failed", "{hosted}");
 }

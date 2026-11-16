@@ -55,7 +55,8 @@ binding and requires all three values:
 {"max_calls":20,"max_input_bytes":4194304,"max_output_bytes":1048576,"max_output_tokens":4096,"duration_seconds":3600,"aggregate":{"max_calls":200,"max_input_bytes":67108864,"max_output_bytes":16777216,"window_seconds":3600}}
 ```
 
-All policy fields are required and unknown fields are rejected. Conversation
+All policy fields except `coding` ([Coding budget class](#coding-budget-class)) are
+required and unknown fields are rejected. Conversation
 limits are 1–100 calls, 1 KiB–64 MiB input, 1 KiB–16 MiB output, 1–65536 requested output
 tokens and 60–3600 seconds. Aggregate limits are 1–10000 calls, 1 KiB–1 GiB input,
 1 KiB–256 MiB output and 60–3600 seconds. Output, requested output token and duration
@@ -127,6 +128,92 @@ framed need, 118,784 bytes, and eight fit; a call above 5,205 tokens reserves th
 rule, so fewer than three fit; and a call of 16,128 tokens or more, including one near
 the 32,768 maximum or one that requests 0 tokens, reserves the whole 1 MiB and holds it
 until it completes or its 30-minute deadline passes, for OpenRouter and Vertex alike.
+
+### Coding budget class
+
+A delivery thread's built-in coding session (coding harness `native`) runs inside the
+agent on the hosted model. Studio sends `hostedCoding: true` in a thread's desired
+environment only when the off-switch is not set and model calls use the hosted transport
+with a Vertex binding (`STUDIO_VERTEX_TRANSPORT=broker`); otherwise it is `false`, and
+the agent does not start the built-in coding session.
+Studio sends the same value in a thread's activation, and the owner places it in the
+boot, so a coding call that comes before the first provider refresh sees it.
+
+The operator's off-switch is `STUDIO_HOSTED_CODING`. Absent, `1` or `true` is on; `0`
+or `false` is off; any other value stays on and Studio logs a warning. Off, every thread
+gets `hostedCoding: false` and Studio refuses `class: "coding"` (403) on every path,
+brokered Vertex included. A change applies at the next Studio start, and the
+`providerRevision` raise below carries it into running sandboxes. It is a temporary
+switch: remove it once the built-in coding session is proven on a hosted instance.
+Release setup for release-test tenants sets it from the optional `vertex.hosted_coding`
+boolean of its configuration (on when absent). A hosted instance gets its Studio
+environment from the hosted blueprint, outside this repository. The owner carries the flag into a running sandbox only
+on a provider refresh, so when the flag changes Studio raises each live thread
+environment's `providerRevision` once (`team_delivery_environments.hosted_coding` holds
+the value last sent).
+
+The coding session's `budget.reserve` carries `"class": "coding"`. Without `class`, a
+reservation is a conversation call, as before. Any other value is refused (403), and
+so is `class: "coding"` in three cases: the off-switch is set; the conversation is
+not a thread's delivery conversation (it has no `team_work` row); or the path is not
+brokered Vertex (the native transport, the non-Vertex hosted broker `STUDIO_MODEL_*`, or a
+Settings choice of another provider). Like every reservation, it is tied to the conversation's current harness session and the thread's
+active binding, not to a running turn, so the coding process can reserve after the
+supervising turn has ended. A coding call charges its own budget:
+
+- its own window per thread conversation, a separate row
+  (`model_interactive_budgets.class = 'coding'`). It opens and reopens like the
+  conversation window. Coding calls never use the conversation window, and the
+  supervising agent's calls never use the coding window;
+- its own call count in the instance's current aggregate window
+  (`model_call_permits.class = 'coding'`), apart from the conversation calls. The
+  coding call limit is fixed on the aggregate row when the window opens
+  (`coding_max_calls`).
+
+Byte limits: each coding call keeps a per-call input and output limit, by default the
+policy's `max_input_bytes` and `max_output_bytes`, under the 2 MiB per-call input
+ceiling. A coding window holds the per-call limit times its calls, at most 64 MiB in
+and 16 MiB out. The coding count of an aggregate window holds the per-call limit times
+its coding calls, at most 1 GiB in and 256 MiB out. So a coding session is not held
+to the conversation's or the instance's own byte totals: coding bytes are a separate
+aggregate allowance on top of the conversation aggregate. These values are placeholders
+pending a cost decision.
+
+The built-in defaults apply when the policy has no `coding` block: 300 calls per
+3600-second window per thread, 16384 output tokens per call, and 3000 coding calls per
+aggregate window. They are placeholders pending a cost decision. An optional `coding`
+object in the policy overrides any of them:
+
+```json
+"coding": {"max_calls": 300, "max_output_tokens": 16384, "duration_seconds": 3600,
+  "max_input_bytes": 1048576, "max_output_bytes": 524288, "aggregate": {"max_calls": 3000}}
+```
+
+Each field is optional. Limits: 1–1000 calls, 1–64000 output tokens, 60–3600 seconds,
+1 KiB–64 MiB per-call input, 1 KiB–16 MiB per-call output and 1–10000 aggregate calls.
+Unknown fields are refused. The coding count has no window length of its own: it uses
+the instance's aggregate window (`aggregate.window_seconds`). A policy without the
+block stays valid. A used coding window or coding count answers with the same
+refusals as the conversation's: `conversation_model_budget_used` and
+`instance_model_budget_used`, both retryable.
+
+A Studio from before this class ignores `class`, so the agent sends it only after it
+sees `hostedCoding: true`.
+
+To stop new built-in coding sessions without a rollback, set `STUDIO_HOSTED_CODING=0` and
+restart Studio: threads get `hostedCoding: false` and coding reservations are refused.
+
+Rolling Studio back to a release before this class:
+
+- The earlier Studio counts coding permits in the instance aggregate. When the coding
+  calls of the current aggregate window exceed its `max_calls`, every conversation gets
+  `instance_model_budget_used` until that window ends, at most `window_seconds` later.
+  Before the rollback, cancel the live built-in coding sessions, or wait out the window
+  after it.
+- The earlier Studio refuses a policy that holds a `coding` block (unknown fields fail
+  start). Remove the block from `STUDIO_VERTEX_POLICY_JSON` before the rollback.
+- The earlier Studio can read a thread's open coding window as that conversation's
+  window until it ends.
 
 The aggregate key is the trusted tenant plus a fixed UTC window, across every
 organization and conversation. A transaction serializes

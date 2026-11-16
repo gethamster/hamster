@@ -251,6 +251,13 @@ pub fn verifier(activation: &Value) -> Result<(String, system_identity::Principa
 
 /// The member's non-secret Codex account. OpenShell does not project custom
 /// provider profile config into the sandbox, so Studio sends it with activation.
+/// The boot `coding.json`, when this Studio's activation says whether it offers the
+/// built-in coding session.
+fn hosted_coding(activation: &Value) -> Option<Vec<u8>> {
+    let offered = activation["hostedCoding"].as_bool()?;
+    serde_json::to_vec(&serde_json::json!({"hostedCoding": offered})).ok()
+}
+
 fn codex_account_environment(activation: &Value) -> String {
     match activation["codexAccountId"].as_str() {
         Some(account) if crate::provider_environment::valid_account(account) => {
@@ -446,6 +453,14 @@ pub fn prepare(config: &Config, binding: &Binding, activation: &Value) -> Result
     {
         private_file(&files.path("session.json"), &serde_json::to_vec(&scope)?)?;
         names.push("session.json");
+    }
+    // Whether the built-in coding session may start, for a coding call that comes before
+    // the first provider refresh publishes it.
+    if binding.thread_id().is_some()
+        && let Some(coding) = hosted_coding(activation)
+    {
+        private_file(&files.path("coding.json"), &coding)?;
+        names.push("coding.json");
     }
     private_file(
         &files.path("ready"),
@@ -663,6 +678,19 @@ mod tests {
         ] {
             assert_eq!(super::codex_account_environment(&invalid), "");
         }
+    }
+
+    #[test]
+    fn the_hosted_coding_flag_boots_only_when_studio_sends_it() {
+        assert_eq!(
+            super::hosted_coding(&serde_json::json!({"hostedCoding": true})).unwrap(),
+            br#"{"hostedCoding":true}"#
+        );
+        assert_eq!(
+            super::hosted_coding(&serde_json::json!({"hostedCoding": false})).unwrap(),
+            br#"{"hostedCoding":false}"#
+        );
+        assert!(super::hosted_coding(&serde_json::json!({})).is_none());
     }
 
     #[test]

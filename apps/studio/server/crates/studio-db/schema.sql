@@ -2052,6 +2052,7 @@ CREATE TABLE public.model_aggregate_budgets (
     max_calls bigint NOT NULL,
     max_input_bytes bigint NOT NULL,
     max_output_bytes bigint NOT NULL,
+    coding_max_calls bigint,
     CONSTRAINT model_aggregate_budgets_max_calls_check CHECK (((max_calls >= 1) AND (max_calls <= 10000))),
     CONSTRAINT model_aggregate_budgets_max_input_bytes_check CHECK (((max_input_bytes >= 1024) AND (max_input_bytes <= 1073741824))),
     CONSTRAINT model_aggregate_budgets_max_output_bytes_check CHECK (((max_output_bytes >= 1024) AND (max_output_bytes <= 268435456)))
@@ -2090,6 +2091,7 @@ CREATE TABLE public.model_call_permits (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     native_call boolean DEFAULT false NOT NULL,
     provider_connection_id uuid,
+    class text DEFAULT 'conversation'::text NOT NULL,
     CONSTRAINT model_call_permits_check1 CHECK ((((lease_id IS NULL) AND (wire_sha256 IS NULL) AND (claimed_at IS NULL) AND (wire_input_bytes IS NULL)) OR ((lease_id IS NOT NULL) AND (wire_sha256 IS NOT NULL) AND (claimed_at IS NOT NULL) AND (wire_input_bytes IS NOT NULL)))),
     CONSTRAINT model_call_permits_connection_revision_check CHECK ((connection_revision > 0)),
     CONSTRAINT model_call_permits_input_reserved_check CHECK ((input_reserved > 0)),
@@ -2149,7 +2151,7 @@ CREATE TABLE public.model_interactive_budgets (
     max_output_tokens bigint NOT NULL,
     deadline timestamp with time zone NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT model_interactive_budgets_max_calls_check CHECK (((max_calls >= 1) AND (max_calls <= 100))),
+    class text DEFAULT 'conversation'::text NOT NULL,
     CONSTRAINT model_interactive_budgets_max_input_bytes_check CHECK (((max_input_bytes >= 1024) AND (max_input_bytes <= 67108864))),
     CONSTRAINT model_interactive_budgets_max_output_bytes_check CHECK (((max_output_bytes >= 1024) AND (max_output_bytes <= 16777216))),
     CONSTRAINT model_interactive_budgets_max_output_tokens_check CHECK (((max_output_tokens >= 1) AND (max_output_tokens <= 65536)))
@@ -2787,6 +2789,7 @@ CREATE TABLE public.team_delivery_environments (
     last_preview_at timestamp with time zone,
     preview_hold_started_at timestamp with time zone,
     retire_reason text,
+    hosted_coding boolean DEFAULT false NOT NULL,
     CONSTRAINT team_delivery_environments_generation_check CHECK ((generation >= 0)),
     CONSTRAINT team_delivery_environments_provider_check CHECK ((provider = 'openshell'::text))
 );
@@ -4404,6 +4407,13 @@ ALTER TABLE ONLY public.memory_suppressions
     ADD CONSTRAINT memory_suppressions_pkey PRIMARY KEY (id);
 
 --
+-- Name: model_aggregate_budgets model_aggregate_budgets_coding_max_calls_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.model_aggregate_budgets
+    ADD CONSTRAINT model_aggregate_budgets_coding_max_calls_check CHECK (((coding_max_calls >= 1) AND (coding_max_calls <= 10000))) NOT VALID;
+
+--
 -- Name: model_aggregate_budgets model_aggregate_budgets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4416,6 +4426,13 @@ ALTER TABLE ONLY public.model_aggregate_budgets
 
 ALTER TABLE ONLY public.model_aggregate_budgets
     ADD CONSTRAINT model_aggregate_budgets_tenant_id_window_start_key UNIQUE (tenant_id, window_start);
+
+--
+-- Name: model_call_permits model_call_permits_class_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.model_call_permits
+    ADD CONSTRAINT model_call_permits_class_check CHECK ((class = ANY (ARRAY['conversation'::text, 'coding'::text]))) NOT VALID;
 
 --
 -- Name: model_call_permits model_call_permits_connection_owner; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -4490,6 +4507,20 @@ ALTER TABLE ONLY public.model_connections
 
 ALTER TABLE public.model_connections
     ADD CONSTRAINT model_connections_provider_check CHECK ((provider = ANY (ARRAY['openai.responses'::text, 'anthropic.messages'::text, 'google.vertex.chat'::text, 'openrouter.chat'::text, 'tuara.chat'::text]))) NOT VALID;
+
+--
+-- Name: model_interactive_budgets model_interactive_budgets_class_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.model_interactive_budgets
+    ADD CONSTRAINT model_interactive_budgets_class_check CHECK ((class = ANY (ARRAY['conversation'::text, 'coding'::text]))) NOT VALID;
+
+--
+-- Name: model_interactive_budgets model_interactive_budgets_max_calls_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.model_interactive_budgets
+    ADD CONSTRAINT model_interactive_budgets_max_calls_check CHECK (((max_calls >= 1) AND (max_calls <= 1000))) NOT VALID;
 
 --
 -- Name: model_interactive_budgets model_interactive_budgets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4797,7 +4828,7 @@ ALTER TABLE ONLY public.team_code_checkpoints
 --
 
 ALTER TABLE public.team_coding_attempts
-    ADD CONSTRAINT team_coding_attempts_harness_check CHECK ((harness = ANY (ARRAY['claude'::text, 'codex'::text, 'cursor'::text]))) NOT VALID;
+    ADD CONSTRAINT team_coding_attempts_harness_check CHECK ((harness = ANY (ARRAY['claude'::text, 'codex'::text, 'cursor'::text, 'native'::text]))) NOT VALID;
 
 --
 -- Name: team_coding_attempts team_coding_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -

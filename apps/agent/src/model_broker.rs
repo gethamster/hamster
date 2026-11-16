@@ -604,6 +604,94 @@ pub(crate) async fn stream(
     .await
 }
 
+/// The relay configuration [`configure`] validated, when this process sends hosted calls.
+pub(crate) fn relay_config() -> Option<&'static Config> {
+    CONFIG.get().and_then(Option::as_ref)
+}
+
+/// Who reserves a hosted call's permit.
+#[derive(Clone, Copy)]
+enum Reservation<'a> {
+    /// The Adam turn the call belongs to ([`budgets::execute`]).
+    Turn,
+    /// The built-in coding session, outside any Adam turn: its own client reserves in
+    /// Studio's `coding` budget class.
+    Coding(&'a crate::client::StudioClient),
+}
+
+/// Why a call of the built-in coding session did not start or did not finish.
+#[derive(Debug)]
+pub(crate) enum CodingFailure {
+    /// Nothing was sent: Studio, the sandbox relay or the broker could not take the call
+    /// now. The same request may be sent again later.
+    Unavailable,
+    /// Studio refused the call, or it failed. Studio's typed refusals keep their reason
+    /// ([`ModelError::AdmissionRefused`]); Studio's 402 (no credit left) is an
+    /// [`ModelError::ApiCall`] with status 402.
+    Failed(ModelError),
+}
+
+/// One hosted call of the built-in coding session (`native_coding`): reserved by `client`
+/// with `class: "coding"`, then sent through the relay in `config` as a turn's call is.
+/// Nothing is waited out here: the session waits, visibly, and sends again.
+pub(crate) async fn coding_stream(
+    config: &Config,
+    client: &crate::client::StudioClient,
+    model: &SharedModel,
+    request: &ModelRequest,
+    bytes: &[u8],
+) -> Result<ModelStream, CodingFailure> {
+    // Checked before a permit is reserved, as `stream` does.
+    if model.provider() != "google.vertex.chat" || !request.headers.is_empty() {
+        return Err(CodingFailure::Failed(budgets::error(
+            "The built-in coding session sends hosted Vertex calls only.",
+        )));
+    }
+    let scope = client.broker_scope();
+    reserve_and_send_with(
+        config,
+        model,
+        request,
+        &scope,
+        bytes,
+        Reservation::Coding(client),
+    )
+    .await
+    .map_err(|attempt| match attempt {
+        Attempt::Unavailable(_) => CodingFailure::Unavailable,
+        Attempt::Failed(error) => CodingFailure::Failed(error),
+    })
+}
+
+fn coding_reservation_error(error: anyhow::Error) -> Attempt {
+    if studio_unavailable(&error) {
+        return reservation_error(error);
+    }
+    Attempt::Failed(coding_refusal(error))
+}
+
+/// Studio's refusal of a coding reservation. Kept as a `studio` status so the session can
+/// tell the person: 402, the organization has no credit left; an uncoded 403, a newer
+/// session or generation replaced this one, or the reservation is not one Studio takes.
+/// Any other answer reads as a turn's does.
+pub(crate) fn coding_refusal(error: anyhow::Error) -> ModelError {
+    if let Some(refused) = error.downcast_ref::<crate::client::CapabilityError>()
+        && (refused.status.as_u16() == 402
+            || (refused.status.as_u16() == 403 && refused.code.is_none()))
+    {
+        tracing::warn!(error = %format!("{error:#}"), "coding model reservation refused");
+        return ModelError::ApiCall {
+            provider: "studio".into(),
+            status: refused.status.as_u16(),
+            message: refused.message.clone(),
+            body: String::new(),
+            data: None,
+            retryable: Some(false),
+        };
+    }
+    budgets::studio_error(error)
+}
+
 async fn reserve_and_send(
     config: &Config,
     model: &SharedModel,
@@ -611,17 +699,37 @@ async fn reserve_and_send(
     scope: &Value,
     bytes: &[u8],
 ) -> Result<ModelStream, Attempt> {
+    reserve_and_send_with(config, model, request, scope, bytes, Reservation::Turn).await
+}
+
+async fn reserve_and_send_with(
+    config: &Config,
+    model: &SharedModel,
+    request: &ModelRequest,
+    scope: &Value,
+    bytes: &[u8],
+    reservation: Reservation<'_>,
+) -> Result<ModelStream, Attempt> {
     let mut observation =
         crate::telemetry::inference::Observation::new(model.provider(), model.model_id(), scope);
     let call = uuid::Uuid::new_v4().to_string();
-    let args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(bytes)),"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":request.max_output_tokens.unwrap_or(4096).min(64_000)});
+    let mut args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(bytes)),"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":request.max_output_tokens.unwrap_or(4096).min(64_000)});
     // Built before reserving, so a client that cannot be built spends no permit.
     let connected = Arc::new(AtomicBool::new(false));
     let client = call_client(&config.roots, connected.clone())
         .map_err(|_| Attempt::Failed(broker_unavailable()))?;
-    let reserved = budgets::execute("budget.reserve", args)
-        .await
-        .map_err(reservation_error)?;
+    let reserved = match reservation {
+        Reservation::Turn => budgets::execute("budget.reserve", args)
+            .await
+            .map_err(reservation_error)?,
+        Reservation::Coding(studio) => {
+            args["class"] = json!("coding");
+            studio
+                .execute("budget.reserve", args)
+                .await
+                .map_err(coding_reservation_error)?
+        }
+    };
     let receipt: Receipt = serde_json::from_value(reserved)
         .map_err(|_| Attempt::Failed(budgets::error("Invalid hosted model reservation.")))?;
     validate_receipt(&receipt, &call, bytes.len()).map_err(Attempt::Failed)?;

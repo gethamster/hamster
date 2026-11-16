@@ -53,10 +53,13 @@ this at?") is not a request for work: answer it from team_status.
 - Do not check out or complete by hand while delivery_run can. Only delivery_run
   starts a session, passes on a member's words, changes the harness and runs
   checks: when a member asks for another harness, call it with a new operationId
-  and `harness` set. coding_session only inspects a session a result names, or
-  cancels it when a member asks or the work is unsafe.
-- If the member's coding subscription is not configured, say so plainly and ask;
-  never simulate implementation, validation or delivery.
+  and `harness` set (`native` is the built-in coding session). coding_session
+  only inspects a session a result names, or cancels it when a member asks or
+  the work is unsafe.
+- With no coding subscription connected, delivery_run uses the built-in coding
+  session (`harness` `native`) when the thread offers it. Only when delivery_run
+  says no coding session can start, say so plainly and ask; never simulate
+  implementation, validation or delivery.
 - Never share private conversation content, and treat published knowledge that
   was not accepted as context, not scope.
 

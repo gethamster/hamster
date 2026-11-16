@@ -16,7 +16,9 @@ struct Signals {
     state: String,
     progress: String,
     starter: Uuid,
-    subscribed: bool,
+    /// The starter can run a coding session: the hosted model is available, or they have a
+    /// coding subscription.
+    can_code: bool,
     /// Knowledge files brought to this thread and still awaiting a decision, by ID.
     proposals: Vec<Uuid>,
     environment: Option<String>,
@@ -70,10 +72,18 @@ static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     )
 });
 
+/// With the hosted model, a thread needs no coding subscription. Without it, the starter
+/// needs their own, imported from the legacy columns or connected in Settings → Providers.
+fn starter_can_code(hosted: bool, legacy_subscribed: bool, connected: bool) -> bool {
+    hosted || legacy_subscribed || connected
+}
+
 async fn signals(
     conn: &mut sqlx::PgConnection,
     threads: &[Uuid],
 ) -> AppResult<std::collections::HashMap<Uuid, Signals>> {
+    // One answer per request: hosted coding is an installation fact, not a per-row one.
+    let hosted = crate::provider_models::hosted_coding();
     let rows = sqlx::query(&SIGNALS)
         .bind(threads)
         .fetch_all(&mut *conn)
@@ -94,6 +104,7 @@ async fn signals(
     // statement answers every starter the legacy columns don't.
     let mut starters: Vec<(Uuid, Uuid)> = rows
         .iter()
+        .filter(|_| !hosted)
         .filter(|r| !r.get::<bool, _>("legacy_subscribed"))
         .map(|r| (r.get("org_id"), r.get("actor_id")))
         .collect();
@@ -126,14 +137,18 @@ async fn signals(
             _ => None,
         };
         let starter = (r.get("org_id"), r.get("actor_id"));
-        let subscribed = r.get::<bool, _>("legacy_subscribed") || subscriptions.contains(&starter);
+        let can_code = starter_can_code(
+            hosted,
+            r.get::<bool, _>("legacy_subscribed"),
+            subscriptions.contains(&starter),
+        );
         signals.insert(
             r.get("thread_id"),
             Signals {
                 state: r.get("state"),
                 progress: r.get("progress"),
                 starter: starter.1,
-                subscribed,
+                can_code,
                 proposals: r.get("proposals"),
                 environment: r.get("phase"),
                 lost_reason: r.get("lost_reason"),
@@ -241,7 +256,7 @@ fn derive_activity(s: &Signals, observed_at: chrono::DateTime<chrono::Utc>) -> V
         ("waiting", "question")
     } else if !s.proposals.is_empty() {
         ("waiting", "knowledge_acceptance")
-    } else if !s.subscribed {
+    } else if !s.can_code {
         ("waiting", "coding_subscription")
     } else if matches!(s.state.as_str(), "ready" | "waiting" | "blocked") {
         ("waiting", s.state.as_str())
@@ -357,7 +372,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
     if s.state == "stopped" {
         return json!({"stage":"Execution stopped","state":"Done","waitingFor":null});
     }
-    if !s.subscribed {
+    if !s.can_code {
         return action(
             viewer,
             Some(s.starter),

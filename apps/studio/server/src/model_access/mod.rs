@@ -1,5 +1,6 @@
 //! Studio owns hosted connection selection, finite admission and current authorization.
 pub use studio_core::model_access_config as config;
+pub(crate) mod coding;
 mod connections;
 mod permits;
 pub(crate) use permits::{

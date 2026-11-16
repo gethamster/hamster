@@ -58,7 +58,9 @@ def validate(config, context, protected, expires):
     vertex, broker = config.get('vertex'), config.get('broker')
     require((vertex is None) == (broker is None), 'Vertex and isolated broker configuration must be supplied together')
     if vertex is not None:
-        require(isinstance(vertex, dict) and set(vertex) == {'binding', 'policy'}
+        # `hosted_coding`: the operator's off-switch for the built-in coding session (on unless false).
+        require(isinstance(vertex, dict) and {'binding', 'policy'} <= set(vertex) <= {'binding', 'policy', 'hosted_coding'}
+                and type(vertex.get('hosted_coding', False)) is bool
                 and set(vertex['binding']) == {'project_id', 'location', 'model_id', 'service_account'}, 'Invalid Vertex configuration')
         binding = vertex['binding']
         require(re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]', binding['project_id'])
@@ -70,10 +72,21 @@ def validate(config, context, protected, expires):
                   'max_output_tokens': (1, 65536), 'duration_seconds': (60, 3600)}
         aggregate = {'max_calls': (1, 10000), 'max_input_bytes': (1024, 1073741824),
                      'max_output_bytes': (1024, 268435456), 'window_seconds': (60, 3600)}
-        require(isinstance(policy, dict) and set(policy) == set(limits) | {'aggregate'}
+        require(isinstance(policy, dict) and set(limits) | {'aggregate'} <= set(policy) <= set(limits) | {'aggregate', 'coding'}
                 and isinstance(policy['aggregate'], dict) and set(policy['aggregate']) == set(aggregate), 'Invalid Vertex policy')
         for values, bounds in ((policy, limits), (policy['aggregate'], aggregate)):
             require(all(type(values[k]) is int and lo <= values[k] <= hi for k, (lo, hi) in bounds.items()), 'Unbounded Vertex policy')
+        # The optional built-in coding budget: every field optional, Studio's `Coding::valid` ranges.
+        if 'coding' in policy:
+            coding = policy['coding']
+            bounds = {'max_calls': (1, 1000), 'max_output_tokens': (1, 64000), 'duration_seconds': (60, 3600),
+                      'max_input_bytes': (1024, 67108864), 'max_output_bytes': (1024, 16777216)}
+            require(isinstance(coding, dict) and set(coding) <= set(bounds) | {'aggregate'}
+                    and (isinstance(coding.get('aggregate', {}), dict) and set(coding.get('aggregate', {})) <= {'max_calls'}),
+                    'Invalid Vertex coding policy')
+            for values, ranges in ((coding, bounds), (coding.get('aggregate', {}), {'max_calls': (1, 10000)})):
+                require(all(type(values[k]) is int and lo <= values[k] <= hi for k, (lo, hi) in ranges.items() if k in values),
+                        'Unbounded Vertex coding policy')
         require(isinstance(broker, dict) and set(broker) == {'url', 'ca_pem'}
                 and broker['url'] == 'https://model-broker.release-' + release[:12] + '-services.svc.cluster.local'
                 and isinstance(broker['ca_pem'], str) and '-----BEGIN CERTIFICATE-----' in broker['ca_pem']
@@ -219,6 +232,8 @@ def prepare(context, config, enrollment, protected, expires, directory, *, sre_r
             'STUDIO_VERTEX_BINDING_JSON': {'value': json.dumps({'tenant_id': tenant, 'binding': config['vertex']['binding'], 'platform_connection': 'derived'}, sort_keys=True)},
             'STUDIO_VERTEX_POLICY_JSON': {'value': json.dumps(config['vertex']['policy'], sort_keys=True)},
             'STUDIO_VERTEX_TRANSPORT': {'value': 'broker'},
+            # Temporary off-switch, on unless the release configuration turns it off.
+            'STUDIO_HOSTED_CODING': {'value': '1' if config['vertex'].get('hosted_coding', True) else '0'},
             'STUDIO_VERTEX_BROKER_AUTHORITY': {'valueFrom': {'secretKeyRef': {'name': 'model-broker-authority', 'key': 'authority'}}}})
         agent = object_get(cluster, 'statefulset', 'native-agent')
         current = next(c for c in agent['spec']['template']['spec']['containers'] if c['name'] == 'native-agent')

@@ -10,7 +10,9 @@ use crate::{
     error::{AppError, AppResult, ModelRefusal},
     intelligence::ExecutionContext,
 };
-pub(crate) use selection::{Selection, authorize_call, authorize_selected, native, selected};
+pub(crate) use selection::{
+    Selection, authorize_call, authorize_selected, hosted_coding, native, selected,
+};
 use serde_json::{Value, json};
 pub use settings::router;
 use sqlx::{Row, postgres::PgRow};

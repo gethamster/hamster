@@ -38,6 +38,10 @@ fn main() {
             }
             return;
         }
+        // The built-in coding session hosts its own loop; the other harnesses exec a CLI.
+        Some("coding-exec") if arguments.get(1).map(String::as_str) == Some("native") => {
+            std::process::exit(system_agent::native_coding::main(&arguments[2..]))
+        }
         Some("coding-exec") => {
             if let Err(error) = system_agent::coding_auth::main(&arguments[1..]) {
                 eprintln!("{error:#}");

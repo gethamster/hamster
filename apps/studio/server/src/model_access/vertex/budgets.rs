@@ -66,7 +66,7 @@ pub(super) async fn reserve(state: &AppState, cfg: &Config, args: &Value) -> App
     if cfg.brokered {
         // Preserve the selected native binding and finite policy, but let the
         // credential-owning broker claim and account for the actual wire request.
-        return permits::reserve(state, &cfg.admission, args).await;
+        return permits::reserve_vertex(state, &cfg.admission, args).await;
     }
     let permit = permits::reserve_native(state, &cfg.admission, args, deadline).await?;
     if permit["connectionId"] != policy["connectionId"]

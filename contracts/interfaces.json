@@ -80,9 +80,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "The agent calls Studio under /internal/agent/: tool operations, documents, the broker, external native admission, and OAuth and model authorization.",
+      "summary": "The agent calls Studio under /internal/agent/: tool operations, documents, the broker, external native admission, and OAuth and model authorization. Level 4 accepts budget.reserve class \"coding\" and team.coding harness \"native\", and adds the optional answerOperation to team.get questions.",
       "provider": "studio",
-      "serves": {"min": 1, "max": 3},
+      "serves": {"min": 1, "max": 4},
       "consumers": {
         "agent": {"speaks": 1}
       }
@@ -110,9 +110,9 @@
       "consumers": {}
     },
     "studio-owner-api": {
-      "summary": "The thread owner reads desired state and reports lifecycle to Studio (/internal/team/minions/lifecycle), gets agent principal tokens (/internal/agent-principals/token), reads dependency preparations (/internal/dependency-preparations/) and relays the sandbox agent's Studio calls. Level 2 adds the optional resumeRequestedAt to desired environments.",
+      "summary": "The thread owner reads desired state and reports lifecycle to Studio (/internal/team/minions/lifecycle), gets agent principal tokens (/internal/agent-principals/token), reads dependency preparations (/internal/dependency-preparations/) and relays the sandbox agent's Studio calls. Level 2: resumeRequestedAt, 3: hostedCoding (desired environments); 4: hostedCoding (activation).",
       "provider": "studio",
-      "serves": {"min": 1, "max": 2},
+      "serves": {"min": 1, "max": 4},
       "consumers": {
         "agent": {"speaks": 1}
       }

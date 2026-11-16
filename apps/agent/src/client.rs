@@ -76,6 +76,9 @@ pub(crate) const ADMISSION_REASONS: &[&str] = &[
     "model_request_too_large",
 ];
 
+/// The only call the built-in coding session makes to Studio: a model call's reservation.
+pub(crate) const CODING_CAPABILITIES: &[&str] = &["budget.reserve"];
+
 /// The sentences a Studio from before `studio-agent-api` level 3 answered admission refusals
 /// with, without a code. The agent passes exactly these on as its error, as it did before, so
 /// a person on an older Studio still reads them there; any other uncoded text never reaches
@@ -634,6 +637,48 @@ impl StudioClient {
             lineage: SessionLineage::derive(&scope.session_id, None)?,
             external_grant: Some(scope.external_grant_id.to_string()),
             allowed: Some(RUNTIME_CAPABILITIES),
+        })
+    }
+
+    /// The built-in coding session's client (`native_coding`): the [`Self::broker_scope`] of
+    /// the turn that started or steered it, limited to [`CODING_CAPABILITIES`]. The scope
+    /// names no secret; the signing key stays in the session's environment.
+    pub(crate) fn for_coding_session(scope: &Value) -> anyhow::Result<Self> {
+        let field = |name: &str| {
+            scope[name]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| anyhow::anyhow!("The coding session's scope has no {name}"))
+        };
+        let organization = field("organizationId")?;
+        let conversation = field("conversationId")?;
+        let actor = field("actorId")?;
+        for value in [&organization, &conversation, &actor] {
+            uuid::Uuid::parse_str(value)?;
+        }
+        let session = field("sessionId")?;
+        let external_grant = match scope.get("externalGrantId") {
+            None | Some(Value::Null) => None,
+            Some(value) => {
+                let value = value
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("Invalid external grant identity"))?;
+                uuid::Uuid::parse_str(value)?;
+                Some(value.to_owned())
+            }
+        };
+        Ok(Self {
+            http: crate::client_transport::scoped()?,
+            base: tools_url()?,
+            organization,
+            conversation,
+            actor,
+            lineage: SessionLineage::derive(&session, None)?,
+            session,
+            turn: None,
+            external_grant,
+            allowed: Some(CODING_CAPABILITIES),
         })
     }
 
