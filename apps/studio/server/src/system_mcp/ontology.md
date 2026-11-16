@@ -875,8 +875,8 @@ The model each job runs on. As Settings > Models shows, the jobs are `system` (D
 by every job without its own choice), `discovery` and `delivery`. A `personal` choice is the person's own
 and comes before the `instance` one. Every member changes their own; only an installation
 administrator changes the instance's (`canManageInstance`). Use the scope the person named;
-ask when unknown. Take `connection` from `connections` (only those with `usable` true) and the
-model ID from that connection's catalog; when the catalog is empty, use the exact ID the
+ask when unknown. Take `connection` from `connections` whose `state` is `active`, with `selected` and
+`usable` true; any other is refused. Take the model ID from that connection's catalog; when the catalog is empty, use the exact ID the
 person gives.
 
 | Verb | Path | Body | What it does |
