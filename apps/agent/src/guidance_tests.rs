@@ -131,6 +131,20 @@ fn delivery_has_no_walkthrough_or_preview_step() {
 }
 
 #[test]
+fn delivery_never_asks_members_about_missing_platform_capabilities() {
+    // Staging, 16 November 2026, thread 0373500b: asked to start a live preview, the minion
+    // asked the member "can the platform start the preview for port 8000?" and the thread
+    // waited more than three hours on a question no member can answer.
+    let instructions = flat("delivery/instructions.md");
+    for needle in [
+        "Never ask whether the platform can provide a tool or capability",
+        "complete or fail the thread instead of waiting on a question",
+    ] {
+        assert!(instructions.contains(needle), "{needle}");
+    }
+}
+
+#[test]
 fn captured_screenshots_go_to_the_thread_with_or_without_a_pull_request() {
     // Foundry, 12 November 2026, thread 78749e9f: the coding session captured Before and
     // After screenshots of a change to a repository on Studio's own Git, then wrote "there

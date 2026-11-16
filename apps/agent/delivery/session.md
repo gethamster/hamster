@@ -130,7 +130,9 @@ Before you end a turn, write `/sandbox/.coding/report.json`:
 - When you cannot deliver (the scope is unclear or contradicts itself, access is
   missing, a host is unreachable, a decision is the member's to make), write
   `{"status":"blocked","blocked":"<what is missing and the question to ask, in one or two sentences>"}`
-  and end your turn. Do not guess past it.
+  and end your turn. Do not guess past it. A tool this environment does not
+  have (a live preview, a public URL) is not blocked: do what you can, verify
+  it locally, and say in the summary which part this environment could not do.
 
 When System sends you a failed check or a refusal, fix its cause, commit, push,
 and write the report again.

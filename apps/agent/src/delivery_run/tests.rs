@@ -45,6 +45,8 @@ struct Fake {
     resumed_by_subscription: bool,
     /// Settings chose a Delivery model other than the hosted Vertex one.
     other_delivery_model: bool,
+    /// The newest message sequence status shows before and after the session starts.
+    messages: Option<(i64, i64)>,
     progress: Mutex<Progress>,
     calls: Mutex<Vec<String>>,
 }
@@ -97,9 +99,20 @@ impl Effects for Fake {
         } else {
             json!([])
         };
+        let newest = self.messages.map(|(before, after)| {
+            if self.count("start") == 0 {
+                before
+            } else {
+                after
+            }
+        });
+        let deliveries = newest.map_or_else(
+            || json!([]),
+            |sequence| json!([{"sequence":sequence,"state":"delivered"}]),
+        );
         Ok(
             json!({"threadId":"0c69d7a4","state":self.state.unwrap_or("running"),
-            "questions":questions,
+            "questions":questions,"deliveries":deliveries,
             "scopeBinding":{"revision":"5b2de2a1",
                 "scope":{"title":"Fix the Release tabs","path":"scopes/fix-release-tabs.md"},
                 "decisions":[{"title":"Reuse routing","path":"decisions/reuse-routing.md"}],
@@ -361,6 +374,30 @@ async fn a_clean_delivery_is_one_call_from_checkout_to_completion() {
     // The session finished inside the start's own wait, so nothing polled it.
     assert_eq!(fake.count("inspect"), 0);
     assert!(fake.count("say:") >= 2, "members see where the delivery is");
+}
+
+#[tokio::test]
+async fn a_message_sent_while_the_session_worked_stops_completion_until_the_session_has_it() {
+    // Staging, 16 November 2026, thread 7a970964: "hold off, use SQLite" arrived mid-turn and
+    // the thread completed with the first request's Postgres change.
+    let fake = Fake {
+        offered: one_repository(),
+        messages: Some((6, 7)),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![delivered(), delivered()])
+    .with_checks(&[true, true]);
+    let result = run(&fake, &input("round-1", Some("Add a backend.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "messageWaiting", "{result}");
+    assert_eq!(fake.count("complete"), 0);
+    // The next round carries the message, and nothing new arrived during it.
+    let next = run(&fake, &input("round-2", Some("Use SQLite.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(next["state"], "completed", "{next}");
 }
 
 #[tokio::test]
