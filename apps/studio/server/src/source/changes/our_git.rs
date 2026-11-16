@@ -13,7 +13,7 @@ mod metadata;
 pub(super) mod reconcile;
 
 pub(super) async fn recorded(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Change>> {
-    let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.project_id=$1 AND p.org_id=$2 ORDER BY s.updated_at DESC LIMIT 50")
+    let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name,'url',(SELECT x.url FROM source_export_pulls x WHERE x.repository_id=s.repository_id AND x.thread_id=s.thread_id)) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.project_id=$1 AND p.org_id=$2 ORDER BY s.updated_at DESC LIMIT 50")
         .bind(project).bind(org).fetch_all(&state.pool).await?;
     Ok(rows.iter().map(project_submission).collect())
 }
@@ -155,7 +155,8 @@ fn project_submission(row: &Value) -> Change {
         head_sha: text(row, "head"),
         base_sha: Some(text(row, "base")),
         thread_id: thread,
-        url: None,
+        // The copy of this change as a pull request on the export target's host.
+        url: row["url"].as_str().map(str::to_owned),
         author: row["author"].as_str().map(str::to_owned),
         state: state.into(),
         merge_sha: row["merge"].as_str().map(str::to_owned),
@@ -185,7 +186,7 @@ async fn recorded_submission(
     project: Uuid,
     id: Uuid,
 ) -> AppResult<Change> {
-    let row: Value = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
+    let row: Value = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name,'url',(SELECT x.url FROM source_export_pulls x WHERE x.repository_id=s.repository_id AND x.thread_id=s.thread_id)) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
         .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     Ok(project_submission(&row))
 }

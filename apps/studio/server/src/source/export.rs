@@ -20,7 +20,11 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
-use std::{net::IpAddr, process::Stdio, time::Duration};
+use std::{
+    net::{IpAddr, SocketAddr},
+    process::Stdio,
+    time::Duration,
+};
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -51,7 +55,7 @@ impl Kind {
         }
     }
 
-    fn parse(name: &str) -> Option<Self> {
+    pub(super) fn parse(name: &str) -> Option<Self> {
         [Self::Github, Self::Gitlab, Self::Bitbucket, Self::Gitea]
             .into_iter()
             .find(|kind| kind.name() == name)
@@ -67,7 +71,7 @@ impl Kind {
         }
     }
 
-    fn authorization(self, token: &str) -> String {
+    pub(super) fn authorization(self, token: &str) -> String {
         use base64::Engine;
         format!(
             "Basic {}",
@@ -78,7 +82,7 @@ impl Kind {
 
 /// cargo dev opts in to a Git host on this machine; only a loopback-bound,
 /// local-origin Studio honors it, as for webhooks.
-fn development(state: &AppState) -> bool {
+pub(super) fn development(state: &AppState) -> bool {
     studio_core::env::var("STUDIO_DEV_SOURCE_EXPORT").as_deref() == Ok("loopback")
         && state.config.bind.ip().is_loopback()
         && url::Url::parse(state.config.origin()).is_ok_and(|origin| loopback_host(&origin))
@@ -94,7 +98,7 @@ fn loopback_host(url: &url::Url) -> bool {
 }
 
 /// An HTTPS repository address with no credential in it.
-fn parse_remote(remote: &str, development: bool) -> AppResult<url::Url> {
+pub(super) fn parse_remote(remote: &str, development: bool) -> AppResult<url::Url> {
     let invalid = || {
         AppError::Invalid(
             "Enter the repository's HTTPS address, for example https://gitlab.com/team/app.git."
@@ -125,59 +129,61 @@ fn allowed(ip: IpAddr, development: bool) -> bool {
     crate::webhooks::is_public(ip) || (development && ip.is_loopback())
 }
 
-/// Every address the host has must be public. For a host name, Git is pinned to one
-/// checked address, so a second lookup cannot change it; an address needs no pin.
-async fn pinned(url: &url::Url, development: bool) -> AppResult<Option<String>> {
+/// Every address the host has must be public. For a host name, the one checked address
+/// to connect to, so a second lookup cannot change it; an address needs none.
+pub(super) async fn vetted(url: &url::Url, development: bool) -> AppResult<Option<SocketAddr>> {
     let refused =
         || AppError::Invalid("Studio cannot reach this address. Use a public Git host.".into());
     let port = url.port_or_known_default().ok_or_else(refused)?;
+    let literal = |ip: IpAddr| allowed(ip, development).then_some(None).ok_or_else(refused);
     let host = match url.host().ok_or_else(refused)? {
         url::Host::Domain(host) => host,
-        url::Host::Ipv4(ip) => {
-            return allowed(ip.into(), development)
-                .then_some(None)
-                .ok_or_else(refused);
-        }
-        url::Host::Ipv6(ip) => {
-            return allowed(ip.into(), development)
-                .then_some(None)
-                .ok_or_else(refused);
-        }
+        url::Host::Ipv4(ip) => return literal(ip.into()),
+        url::Host::Ipv6(ip) => return literal(ip.into()),
     };
-    let addresses: Vec<IpAddr> = tokio::net::lookup_host((host, port))
+    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
         .map_err(|_| refused())?
-        .map(|address| address.ip())
         .collect();
-    if !addresses.iter().all(|ip| allowed(*ip, development)) {
+    if !addresses
+        .iter()
+        .all(|address| allowed(address.ip(), development))
+    {
         return Err(refused());
     }
-    let address = match addresses
+    let address = addresses
         .iter()
-        .find(|ip| ip.is_ipv4())
-        .or(addresses.first())
-    {
-        Some(IpAddr::V4(ip)) => ip.to_string(),
-        Some(IpAddr::V6(ip)) => format!("[{ip}]"),
-        None => return Err(refused()),
-    };
-    Ok(Some(format!("http.curloptResolve={host}:{port}:{address}")))
+        .find(|address| address.is_ipv4())
+        .or(addresses.first());
+    address.copied().map(Some).ok_or_else(refused)
+}
+
+/// The Git setting that pins a host name to its checked address.
+pub(super) async fn pinned(url: &url::Url, development: bool) -> AppResult<Option<String>> {
+    Ok(vetted(url, development).await?.map(|address| {
+        let ip = match address.ip() {
+            IpAddr::V4(ip) => ip.to_string(),
+            IpAddr::V6(ip) => format!("[{ip}]"),
+        };
+        let host = url.host_str().unwrap_or_default();
+        format!("http.curloptResolve={host}:{}:{ip}", address.port())
+    }))
 }
 
 /// `args` behind the pin, when the host has one.
-fn with_pin<'a>(pin: &'a Option<String>, args: &[&'a str]) -> Vec<&'a str> {
+pub(super) fn with_pin<'a>(pin: &'a Option<String>, args: &[&'a str]) -> Vec<&'a str> {
     let mut all: Vec<&str> = pin.iter().flat_map(|pin| ["-c", pin.as_str()]).collect();
     all.extend(args);
     all
 }
 
 /// The limit for a command that only lists branches, and for a fetch or a push.
-const QUICK: Duration = Duration::from_secs(30);
-const TRANSFER: Duration = Duration::from_secs(600);
+pub(super) const QUICK: Duration = Duration::from_secs(30);
+pub(super) const TRANSFER: Duration = Duration::from_secs(600);
 
 /// One `git` command in `directory`; its exit code and standard output. Error text
 /// from Git is dropped, so no credential or host detail reaches a log or a person.
-async fn git(
+pub(super) async fn git(
     directory: &std::path::Path,
     authorization: &str,
     limit: Duration,
@@ -217,6 +223,30 @@ enum Pushed {
     Failed,
 }
 
+/// Fetch all of one Our Git branch into a new repository in `directory`, as
+/// `refs/heads/export`; returns its tip.
+/// ponytail: a full fetch each time; keep a mirror per repository if large ones are slow.
+pub(super) async fn fetch_ours(
+    directory: &std::path::Path,
+    our_remote: &str,
+    reference: &str,
+) -> AppResult<String> {
+    let ours = format!("Bearer {}", our_git_token()?);
+    let source = format!("+{reference}:refs/heads/export");
+    for args in [
+        vec!["init", "--bare", "--quiet"],
+        vec!["fetch", "--quiet", "--no-tags", our_remote, &source],
+    ] {
+        if git(directory, &ours, TRANSFER, &args).await?.0 != 0 {
+            return Err(AppError::Unavailable(
+                "Our Git could not be read. Studio retries the export.".into(),
+            ));
+        }
+    }
+    let (_, tip) = git(directory, &ours, QUICK, &["rev-parse", "refs/heads/export"]).await?;
+    Ok(tip.trim().to_owned())
+}
+
 /// Push the base branch to the other host without force. The other host's branch is
 /// read first: a host Studio cannot read fails at once, and a branch that already has
 /// the Our Git tip needs no fetch.
@@ -246,25 +276,7 @@ async fn push(
     if listed.split_whitespace().next() == Some(tip.as_str()) {
         return Ok(Pushed::Current(tip));
     }
-    let ours = format!("Bearer {}", our_git_token()?);
-    let source = format!("+{target}:refs/heads/base");
-    for args in [
-        vec!["init", "--bare", "--quiet"],
-        vec!["fetch", "--quiet", "--no-tags", our_remote, &source],
-    ] {
-        if git(directory.path(), &ours, TRANSFER, &args).await?.0 != 0 {
-            return Err(AppError::Unavailable(
-                "Our Git could not be read. Studio retries the export.".into(),
-            ));
-        }
-    }
-    let (_, tip) = git(
-        directory.path(),
-        &ours,
-        QUICK,
-        &["rev-parse", "refs/heads/base"],
-    )
-    .await?;
+    let tip = fetch_ours(directory.path(), our_remote, &target).await?;
     let (code, output) = git(
         directory.path(),
         &theirs,
@@ -275,12 +287,12 @@ async fn push(
                 "push",
                 "--porcelain",
                 remote.as_str(),
-                &format!("refs/heads/base:{target}"),
+                &format!("refs/heads/export:{target}"),
             ],
         ),
     )
     .await?;
-    Ok(outcome(code, &output, tip.trim().to_owned()))
+    Ok(outcome(code, &output, tip))
 }
 
 /// Git reports a branch it would not fast-forward as `[rejected]`; a host that
@@ -441,6 +453,11 @@ async fn store(
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;
+    // The pull requests of a replaced target are on the old host.
+    sqlx::query("DELETE FROM source_export_pulls WHERE repository_id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     let row = sqlx::query(&format!(
         "INSERT INTO source_export_targets(repository_id,project_id,kind,remote,secret_reference,created_by)
          VALUES($1,$2,$3,$4,$5,$6)
@@ -515,6 +532,9 @@ pub(super) async fn run(state: &AppState) {
         ticks.tick().await;
         if let Err(error) = reconcile(state).await {
             tracing::warn!(%error, "a source export remains pending");
+        }
+        if let Err(error) = super::export_pulls::reconcile(state).await {
+            tracing::warn!(%error, "a pull request on another Git host remains pending");
         }
     }
 }

@@ -2503,6 +2503,23 @@ CREATE TABLE public.signals_discovery_jobs (
 );
 
 --
+-- Name: source_export_pulls; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_export_pulls (
+    repository_id uuid NOT NULL,
+    thread_id uuid NOT NULL,
+    head_sha text,
+    number text,
+    url text,
+    open boolean DEFAULT false NOT NULL,
+    failures integer DEFAULT 0 NOT NULL,
+    attempted_at timestamp with time zone,
+    claimed_until timestamp with time zone,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: source_export_targets; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4690,6 +4707,13 @@ ALTER TABLE ONLY public.signals_discovery_jobs
 
 ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_thread_id_key UNIQUE (thread_id);
+
+--
+-- Name: source_export_pulls source_export_pulls_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_pulls
+    ADD CONSTRAINT source_export_pulls_pkey PRIMARY KEY (repository_id, thread_id);
 
 --
 -- Name: source_export_targets source_export_targets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -7410,6 +7434,13 @@ ALTER TABLE ONLY public.signals_discovery_jobs
 
 ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.workspace_threads(id) ON DELETE SET NULL;
+
+--
+-- Name: source_export_pulls source_export_pulls_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_export_pulls
+    ADD CONSTRAINT source_export_pulls_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.source_export_targets(repository_id) ON DELETE CASCADE;
 
 --
 -- Name: source_export_targets source_export_targets_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

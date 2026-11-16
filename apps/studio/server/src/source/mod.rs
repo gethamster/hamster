@@ -3,6 +3,8 @@
 mod config;
 mod create;
 mod export;
+mod export_hosts;
+mod export_pulls;
 pub use config::{Provider, RepositoryBinding};
 pub use create::converge_policies;
 mod bindings;

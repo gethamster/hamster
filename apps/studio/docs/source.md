@@ -298,8 +298,34 @@ The Source status lists each copy under `exports` with its `state`:
   have. Studio never forces a push. Remove those commits on the other host, or
   connect an empty repository. Studio tries again every ten minutes.
 
+### Pull requests on the other host
+
+When a change is submitted for approval, Studio pushes the thread's branch
+(`threads/<thread>`) to the other host and opens a pull request there into the
+base branch. The pull request is a copy for people who work on that host. Its
+text links to the thread, and the change in Supabuild shows `url`, the pull
+request's address. Review, approval and merge stay in Supabuild; Studio reads
+nothing back from the pull request.
+
+- A new submission of the same thread updates the same branch and pull request.
+- A rejected change closes its pull request.
+- After the merge in Supabuild, the base branch push brings the same commits to
+  the other host. GitHub, GitLab and Bitbucket then show the pull request as
+  merged. Gitea and Forgejo do not, so Studio adds a note with the merge commit
+  and closes it.
+
+The token must be able to write pull requests as well as repository contents.
+Studio calls the host's own API with it: `api.github.com` for GitHub, `/api/v3`
+on a GitHub Enterprise host, `/api/v4` on a GitLab host, `api.bitbucket.org` for
+Bitbucket Cloud and `/api/v1` on a Gitea or Forgejo host. Bitbucket Server and a
+GitLab under a path prefix get the base branch but no pull requests. A call that
+fails is tried again after one minute, then with longer waits up to about one
+hour. Replacing or removing the export target leaves the pull requests on the
+old host as they are.
+
 Protect the base branch on the other host so that only the token can write to
-it. A commit that reaches Our Git outside a Supabuild merge is pushed with the
+it. Do not merge the pull request there: a commit that only the other host has
+makes the copy `diverged`. A commit that reaches Our Git outside a Supabuild merge is pushed with the
 next merge.
 
 ## Commit authorship
