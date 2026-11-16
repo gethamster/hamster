@@ -410,7 +410,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "progress":"Its change was merged, so its work ended. Last progress: Running its checks",
         "delivery":"withdrawn/change_merged",
         "binding":"revoked/stopped",
-        "attention":{"stage":"Merged","state":"Done","waitingFor":null},
+        "attention":{"stage":"Merged","state":"Done","waitingFor":null,"progressBeforeMerge":false},
     });
     assert_eq!(work_of(&pool, actor, thread).await?, ended);
     // Nothing is left to merge, and the ended work stays as it is.

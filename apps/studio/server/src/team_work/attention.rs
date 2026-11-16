@@ -360,9 +360,11 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
     // change and asks nobody for a retry. A merge ends work that still runs as a stop does
     // (`team_work::end_merged_in_tx`, 14 November 2026: a thread kept running its checks
     // after its pull request merged), and that work reads as its merged change too, as does
-    // completed work whose change is merged after it completed.
+    // completed work whose change is merged after it completed. `progressBeforeMerge`: the
+    // progress of failed or completed work was written before the merge and is its last;
+    // a stop's progress already says why the work ended (`end_in_tx`).
     if ended(&s.state) && s.change_merged {
-        return json!({"stage":"Merged","state":"Done","waitingFor":null});
+        return json!({"stage":"Merged","state":"Done","waitingFor":null,"progressBeforeMerge":s.state != "stopped"});
     }
     if s.state == "completed" {
         return json!({"stage":"Execution complete","state":"Done","waitingFor":null});

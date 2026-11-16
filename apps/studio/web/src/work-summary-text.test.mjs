@@ -7,7 +7,7 @@ test('failed work shows the server recovery hint once', () => {
   assert.deepEqual(workSummaryText(failed), { headline: 'Execution failed', detail: hint });
 });
 test('failed work whose change is merged reads Merged, with no retry hint and its last progress named', () => {
-  const merged = { state: 'failed', progress: 'Delivery execution failed: the model budget is used up.', attention: { stage: 'Merged', state: 'Done', waitingFor: null } };
+  const merged = { state: 'failed', progress: 'Delivery execution failed: the model budget is used up.', attention: { stage: 'Merged', state: 'Done', waitingFor: null, progressBeforeMerge: true } };
   assert.deepEqual(workSummaryText(merged), { headline: 'Merged', detail: 'Last progress: Delivery execution failed: the model budget is used up.' });
   assert.deepEqual(workSummaryText({ ...merged, progress: '' }), { headline: 'Merged', detail: null });
   // Failed work that waits on another decision keeps its stage and progress on one line.
@@ -15,14 +15,14 @@ test('failed work whose change is merged reads Merged, with no retry hint and it
   assert.deepEqual(workSummaryText(review), { headline: 'Review needed · Build broke.', detail: null });
 });
 test('work a merge ended reads Merged, with why it ended below, and a member stop keeps its stage', () => {
-  const merged = { state: 'stopped', progress: 'Its change was merged, so its work ended. Last progress: Running its checks', attention: { stage: 'Merged', state: 'Done', waitingFor: null } };
+  const merged = { state: 'stopped', progress: 'Its change was merged, so its work ended. Last progress: Running its checks', attention: { stage: 'Merged', state: 'Done', waitingFor: null, progressBeforeMerge: false } };
   assert.deepEqual(workSummaryText(merged), { headline: 'Merged', detail: merged.progress });
   assert.deepEqual(workSummaryText({ ...merged, progress: '' }), { headline: 'Merged', detail: null });
   const stopped = { state: 'stopped', progress: 'Stopped by Ada.', attention: { stage: 'Execution stopped', state: 'Done', waitingFor: null } };
   assert.deepEqual(workSummaryText(stopped), { headline: 'Execution stopped · Stopped by Ada.', detail: null });
 });
 test('completed work whose change is merged reads Merged, with its progress below named as its last, and unmerged completed work keeps its stage', () => {
-  const merged = { state: 'completed', progress: 'Added pluralize. PR is open and unmerged.', attention: { stage: 'Merged', state: 'Done', waitingFor: null } };
+  const merged = { state: 'completed', progress: 'Added pluralize. PR is open and unmerged.', attention: { stage: 'Merged', state: 'Done', waitingFor: null, progressBeforeMerge: true } };
   assert.deepEqual(workSummaryText(merged), { headline: 'Merged', detail: 'Last progress: Added pluralize. PR is open and unmerged.' });
   assert.deepEqual(workSummaryText({ ...merged, progress: '' }), { headline: 'Merged', detail: null });
   const complete = { ...merged, attention: { stage: 'Execution complete', state: 'Done', waitingFor: null } };

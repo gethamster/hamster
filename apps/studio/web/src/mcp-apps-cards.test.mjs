@@ -6,7 +6,7 @@ import {
   cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isFullLayout, nextPollDelay, whyText, cardKind, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
-  changeAct, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta,
+  changeAct, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -430,6 +430,11 @@ test("each change state offers its next step and the preview, never two primarie
   assert.deepEqual(changeStep(delivered(change("held")).change), { act: "", note: "This change needs attention in Studio." });
   assert.equal(threadMeta(delivered(change("approved"))), "Delivered · 3 screenshots · Merging into main");
   assert.equal(threadMeta(delivered(change("merged"))), "Delivered · 3 screenshots · Merged into main");
+  // Progress written before the merge is the thread's last; a stop's already says why it ended, and unmerged work's is current.
+  const ended = (progressBeforeMerge, stage = "Merged") => delivered(change("merged"), { attention: { state: "Done", stage, progressBeforeMerge }, progress: "PR is open and unmerged." });
+  assert.equal(threadProgress(ended(true)), "Last progress: PR is open and unmerged.");
+  assert.equal(threadProgress(ended(false)), "PR is open and unmerged.");
+  assert.equal(threadProgress(ended(undefined, "Execution complete")), "PR is open and unmerged.");
   for (const state of ["available", "pending", "approved", "merged", "held"]) {
     const actions = threadActionPlan(delivered(change(state)));
     assert.ok(actions.length <= 2 && actions.filter(action => action.primary).length === 1, state);

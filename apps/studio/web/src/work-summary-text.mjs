@@ -6,9 +6,9 @@ import { recoveryNotice, redoesLostWork } from './recovery-notice.mjs';
  * progress in the headline instead of repeating it. Only ended work whose
  * change is merged reads Merged (`team_work/attention.rs` `derive`; a merge
  * ends work that still runs as a stop does): the headline is that stage alone.
- * Below it a failed or completed session's last progress, written before the
- * merge, is named as such; a stop's progress already says why the work ended
- * and names its last progress, so it stays as it is.
+ * Below it progress written before the merge is named as the last progress
+ * (`attention.progressBeforeMerge`); a stop's progress already says why the
+ * work ended and names its last progress, so it stays as it is.
  */
 export function workSummaryText(work) {
   const waiting = work?.attention?.waitingFor;
@@ -17,7 +17,7 @@ export function workSummaryText(work) {
   const merged = work?.attention?.stage === 'Merged';
   return {
     headline: [work?.attention?.stage, retry || merged ? null : work?.progress].filter(Boolean).join(' · '),
-    detail: retry ? waiting.message : merged && work.progress ? (work.state === 'stopped' ? work.progress : `Last progress: ${work.progress}`) : null,
+    detail: retry ? waiting.message : merged && work.progress ? (work.attention.progressBeforeMerge ? `Last progress: ${work.progress}` : work.progress) : null,
   };
 }
 
