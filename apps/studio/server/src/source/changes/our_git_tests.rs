@@ -627,6 +627,22 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "main's newer commits are not shown as removals"
     );
     assert!(held.can_reject);
+    // A submission of a thread that main moved past says so; it does not blame Our Git.
+    let refused = changes::review(
+        State(state.clone()),
+        user,
+        Path((org, project, format!("thread:{thread}"))),
+        Json(changes::ReviewInput {
+            operation_id: Uuid::new_v4(),
+            head_sha: change.clone(),
+        }),
+    )
+    .await;
+    assert!(
+        matches!(&refused, Err(AppError::Conflict(message)) if message.starts_with("main moved after this thread started.")),
+        "{:?}",
+        refused.err().map(|error| error.to_string())
+    );
     assert_eq!(git(&repo, &["rev-parse", &branch])?, change);
     sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
         .bind(thread)

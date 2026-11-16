@@ -187,9 +187,19 @@ pub(super) async fn submit_as(
             "Thread commit changed or has no changes.".into(),
         ));
     }
-    checkout
-        .run(&["merge-base", "--is-ancestor", &base, &head], None, None)
-        .await?;
+    // Exit code 1 is an answer: the thread does not contain the base branch's tip.
+    match checkout
+        .exit(&["merge-base", "--is-ancestor", &base, &head], None, None)
+        .await?
+    {
+        (0, _) => {}
+        (1, _) => return Err(AppError::Conflict(behind(&binding.base_branch))),
+        _ => {
+            return Err(AppError::Conflict(
+                "Our Git revision changed or could not be read. Refresh before retrying.".into(),
+            ));
+        }
+    }
     let tree = checkout
         .run(&["rev-parse", &format!("{head}^{{tree}}")], None, None)
         .await?;
@@ -214,6 +224,13 @@ pub(super) async fn submit_as(
     }
     tx.commit().await?;
     Ok(json!({"id":input.operation_id}))
+}
+
+/// Why a thread that does not contain the base branch's tip cannot be submitted.
+fn behind(base_branch: &str) -> String {
+    format!(
+        "{base_branch} moved after this thread started. Studio brings the thread up to date unless they conflict. Read the change again, then submit its new commit."
+    )
 }
 
 #[derive(Deserialize)]
