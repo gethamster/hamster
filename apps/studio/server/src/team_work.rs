@@ -951,16 +951,14 @@ pub(crate) async fn end_merged_in_tx(
     .fetch_all(&mut **tx)
     .await?;
     for thread in threads {
-        end_in_tx(
-            tx,
-            thread,
-            "Its change was merged, so its work ended.",
-            "change_merged",
-        )
-        .await?;
+        end_in_tx(tx, thread, MERGE_ENDED, "change_merged").await?;
     }
     Ok(())
 }
+
+/// The progress lead of work a merge ended (`end_merged_in_tx`). A member's stop leads with
+/// "Stopped by", so `withdraw_if_stopped` tells the two apart by it.
+const MERGE_ENDED: &str = "Its change was merged, so its work ended.";
 
 /// Ends delivery work for good. Its work becomes `stopped` with `lead` before its last
 /// progress, every delivery not yet sent is withdrawn with `failure_code` (why it ended:
@@ -2130,9 +2128,11 @@ async fn withdraw_if_stopped(
     delivery: Uuid,
     thread: Uuid,
 ) -> AppResult<()> {
-    // An archived project's thread never runs again (`delivery_archive`).
-    let ended: Option<String> = sqlx::query_scalar("SELECT CASE WHEN w.state='stopped' THEN 'stopped' WHEN p.archived_at IS NOT NULL THEN 'project_archived' END FROM team_work w JOIN projects p ON p.id=w.project_id WHERE w.thread_id=$1 FOR UPDATE OF w")
+    // An archived project's thread never runs again (`delivery_archive`). A stop names its
+    // cause as `end_in_tx` did: a merge's progress leads with `MERGE_ENDED`.
+    let ended: Option<String> = sqlx::query_scalar("SELECT CASE WHEN w.state='stopped' THEN CASE WHEN starts_with(w.progress,$2) THEN 'change_merged' ELSE 'stopped' END WHEN p.archived_at IS NOT NULL THEN 'project_archived' END FROM team_work w JOIN projects p ON p.id=w.project_id WHERE w.thread_id=$1 FOR UPDATE OF w")
         .bind(thread)
+        .bind(MERGE_ENDED)
         .fetch_one(&mut **tx)
         .await?;
     if let Some(code) = ended {
@@ -3082,6 +3082,8 @@ mod delegation_tests;
 #[cfg(test)]
 mod delivery_tests;
 pub(crate) mod knowledge_bundle;
+#[cfg(test)]
+mod merge_race_tests;
 pub mod minion;
 pub mod oauth_vault;
 #[cfg(test)]
