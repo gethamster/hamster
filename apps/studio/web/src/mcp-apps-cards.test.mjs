@@ -334,7 +334,7 @@ test("show_thread reads team status, and the threads list", () => {
     title: "CSV export for reports",
     attention: { stage: "Question for you", state: "Needs you", waitingFor: { kind: "question", message: "Which provider?", actionRequired: true } },
     questions: [{ id: "q1", question: "Which provider?", answer: null }, { id: "q2", question: "Old", answer: "Yes" }],
-    deliveries: [{ id: "d1", sequence: 1, state: "delivered", failureCode: "transport_unavailable" }, { id: "d2", sequence: 2, state: "queued", failureCode: null }, { id: "d0", sequence: 0, state: "blocked", failureCode: "new_code" }, { id: "dw", sequence: 1, state: "withdrawn", failureCode: "superseded" }, { id: "ds", sequence: 1, state: "withdrawn", failureCode: "stopped" }],
+    deliveries: [{ id: "d1", sequence: 1, state: "delivered", failureCode: "transport_unavailable" }, { id: "d2", sequence: 2, state: "queued", failureCode: null }, { id: "d0", sequence: 0, state: "blocked", failureCode: "new_code" }, { id: "dw", sequence: 1, state: "withdrawn", failureCode: "superseded" }, { id: "ds", sequence: 1, state: "withdrawn", failureCode: "stopped" }, { id: "dm", sequence: 1, state: "withdrawn", failureCode: "change_merged" }],
     studioUrl: `${ORIGIN}/#thread=${DOC}`,
   }));
   assert.equal(thread.kind, "thread");
@@ -343,7 +343,7 @@ test("show_thread reads team status, and the threads list", () => {
   assert.equal(thread.actionRequired, true);
   assert.deepEqual(thread.openQuestions.map(item => item.id), ["q1"]);
   assert.equal(thread.latestDelivery?.id, "d2");
-  assert.deepEqual(thread.deliveries.map(item => item.problem), ["Couldn't reach the delivery workspace", "", "Delivery needs attention", "Replaced by a newer recovery notice", "Stopped by a member"]);
+  assert.deepEqual(thread.deliveries.map(item => item.problem), ["Couldn't reach the delivery workspace", "", "Delivery needs attention", "Replaced by a newer recovery notice", "Stopped by a member", "Its change was merged, so its work ended"]);
   const sparse = cardModel("thread", ok({ threadId: DOC, title: null, attention: null }));
   assert.equal(sparse.kind, "thread");
   assert.equal(sparse.title, "Untitled thread");

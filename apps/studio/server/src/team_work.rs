@@ -894,7 +894,7 @@ async fn stop_in_tx(
         _ => {}
     }
     let lead = format!("Stopped by {}.", member_name(tx, actor).await?);
-    end_in_tx(tx, thread, &lead).await
+    end_in_tx(tx, thread, &lead, "stopped").await
 }
 
 /// The change whose merge Studio has just recorded, by what names the one thread that made it.
@@ -951,20 +951,28 @@ pub(crate) async fn end_merged_in_tx(
     .fetch_all(&mut **tx)
     .await?;
     for thread in threads {
-        end_in_tx(tx, thread, "Its change was merged, so its work ended.").await?;
+        end_in_tx(
+            tx,
+            thread,
+            "Its change was merged, so its work ended.",
+            "change_merged",
+        )
+        .await?;
     }
     Ok(())
 }
 
 /// Ends delivery work for good. Its work becomes `stopped` with `lead` before its last
-/// progress, every delivery not yet sent is withdrawn (`failure_code='stopped'`), coding
-/// sessions are closed, and the environment's bindings are revoked, so the runtime's
-/// calls are refused at once and the lifecycle owner retires the environment
-/// (`minion::desired`). Delivered messages, progress and results stay.
+/// progress, every delivery not yet sent is withdrawn with `failure_code` (why it ended:
+/// `stopped` by a member, or `change_merged`), coding sessions are closed, and the
+/// environment's bindings are revoked, so the runtime's calls are refused at once and the
+/// lifecycle owner retires the environment (`minion::desired`). Delivered messages,
+/// progress and results stay.
 async fn end_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
     lead: &str,
+    failure_code: &str,
 ) -> AppResult<()> {
     sqlx::query("UPDATE team_work SET state='stopped',progress=$2||CASE WHEN progress='' THEN '' ELSE ' Last progress: '||progress END,updated_at=now() WHERE thread_id=$1")
         .bind(thread)
@@ -973,8 +981,9 @@ async fn end_in_tx(
         .await?;
     // A delivery a dispatch holds is skipped; that dispatch withdraws it unless it was
     // delivered (`withdraw_if_stopped`).
-    sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code='stopped' WHERE id IN (SELECT id FROM team_deliveries WHERE thread_id=$1 AND state NOT IN ('delivered','withdrawn') FOR UPDATE SKIP LOCKED)")
+    sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code=$2 WHERE id IN (SELECT id FROM team_deliveries WHERE thread_id=$1 AND state NOT IN ('delivered','withdrawn') FOR UPDATE SKIP LOCKED)")
         .bind(thread)
+        .bind(failure_code)
         .execute(&mut **tx)
         .await?;
     sqlx::query(&format!(

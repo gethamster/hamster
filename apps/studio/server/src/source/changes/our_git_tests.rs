@@ -408,7 +408,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let ended = json!({
         "state":"stopped",
         "progress":"Its change was merged, so its work ended. Last progress: Running its checks",
-        "delivery":"withdrawn/stopped",
+        "delivery":"withdrawn/change_merged",
         "binding":"revoked/stopped",
         "attention":{"stage":"Merged","state":"Done","waitingFor":null},
     });

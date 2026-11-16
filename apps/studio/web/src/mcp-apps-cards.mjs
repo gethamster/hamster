@@ -439,6 +439,7 @@ const DELIVERY_PROBLEMS = {
   origin_revoked: "Its sender can no longer run this thread",
   superseded: "Replaced by a newer recovery notice",
   stopped: "Stopped by a member",
+  change_merged: "Its change was merged, so its work ended",
 };
 
 // Stages that only restate the state beside them; the card then shows the state alone.
