@@ -177,7 +177,8 @@ async fn state(pool: PgPool) -> AppState {
 }
 
 #[tokio::test]
-async fn destination_crud_keeps_owner_secrets_and_retry_identity() -> anyhow::Result<()> {
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_destination_crud_keeps_owner_secrets_and_retry_identity() -> anyhow::Result<()> {
     studio_db::test_util::isolated("bot_destination", |pool| async move {
         let owner = Uuid::new_v4();
         let other = Uuid::new_v4();
@@ -260,7 +261,9 @@ fn inserted_content_is_not_interpreted_as_template_code() {
 }
 
 #[tokio::test]
-async fn routes_require_session_csrf_and_return_redacted_configuration() -> anyhow::Result<()> {
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_routes_require_session_csrf_and_return_redacted_configuration()
+-> anyhow::Result<()> {
     use axum::body::{Body, to_bytes};
     use axum::http::Request;
     use tower::ServiceExt;
