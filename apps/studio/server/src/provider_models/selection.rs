@@ -42,6 +42,29 @@ fn hosted_transport() -> AppResult<bool> {
         || (vertex.is_none() && crate::model_access::config::from_env()?.is_some()))
 }
 
+/// Whether a delivery thread may use the built-in coding session (`hostedCoding` in its
+/// desired environment): model calls go through the hosted transport with the
+/// installation's Vertex binding, so its calls can reserve the coding budget class.
+/// A Vertex configuration Studio cannot read admits no coding session; it does not fail
+/// the owner's whole desired-state read.
+pub(crate) fn hosted_coding() -> bool {
+    hosted_coding_from(crate::model_access::vertex::from_env())
+}
+
+fn hosted_coding_from(vertex: AppResult<Option<crate::model_access::vertex::Config>>) -> bool {
+    match vertex {
+        Ok(vertex) => hosted_coding_with(vertex.as_ref()),
+        Err(error) => {
+            tracing::error!(%error, "hosted coding is off: Studio cannot read the Vertex configuration");
+            false
+        }
+    }
+}
+
+fn hosted_coding_with(vertex: Option<&crate::model_access::vertex::Config>) -> bool {
+    vertex.is_some_and(|cfg| cfg.brokered)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HostedProviderUnusableReason {
     ProviderNotSupportedOnHostedTransport,
@@ -303,5 +326,52 @@ fn authorization_error(error: AppError) -> AppError {
     match error {
         AppError::Unavailable(_) => AppError::Forbidden,
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod hosted_coding_tests {
+    use super::hosted_coding_with;
+    use crate::model_access::vertex::{Binding, Config, MODEL};
+
+    fn vertex(brokered: bool) -> Config {
+        let policy: studio_core::model_access_config::Policy = serde_json::from_str(
+            r#"{"max_calls":12,"duration_seconds":600,"max_input_bytes":1048576,"max_output_bytes":524288,"max_output_tokens":2048,"aggregate":{"max_calls":100,"max_input_bytes":16777216,"max_output_bytes":8388608,"window_seconds":3600}}"#,
+        )
+        .unwrap();
+        let mut cfg = Config::new(
+            "tenant-fixture".into(),
+            Binding {
+                project_id: "system-test".into(),
+                location: "global".into(),
+                model_id: MODEL.into(),
+                service_account: "test-vertex@system-test.iam.gserviceaccount.com".into(),
+            },
+            "isolated-hosted-coding-authority-0000000000".into(),
+            policy,
+        )
+        .unwrap();
+        cfg.brokered = brokered;
+        cfg
+    }
+
+    /// Only the hosted transport with a Vertex binding admits the built-in coding session:
+    /// not native Vertex (sandbox credentials), and not a broker without a Vertex binding.
+    #[test]
+    fn hosted_coding_needs_the_brokered_vertex_binding() {
+        assert!(hosted_coding_with(Some(&vertex(true))));
+        assert!(!hosted_coding_with(Some(&vertex(false))));
+        assert!(!hosted_coding_with(None));
+    }
+
+    /// A Vertex configuration Studio cannot read turns the session off; it is no error.
+    #[test]
+    fn unreadable_vertex_configuration_means_no_hosted_coding() {
+        use super::hosted_coding_from;
+        assert!(!hosted_coding_from(Err(crate::error::AppError::Invalid(
+            "Invalid Vertex transport.".into()
+        ))));
+        assert!(hosted_coding_from(Ok(Some(vertex(true)))));
+        assert!(!hosted_coding_from(Ok(None)));
     }
 }

@@ -141,6 +141,14 @@ async fn reserve(
     selection: &selection::Selection,
     args: &Value,
 ) -> AppResult<Value> {
+    // The coding class needs the hosted transport, which this direct path is not.
+    if crate::model_access::coding::BudgetClass::of(args)?
+        != crate::model_access::coding::BudgetClass::Conversation
+    {
+        return Err(crate::model_access::denied(
+            "reserve: coding class needs the hosted transport",
+        ));
+    }
     let cfg = config()?;
     let current = interactive(state, ctx, &cfg).await?;
     let call = id(args, "callId")?;

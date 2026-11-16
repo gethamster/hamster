@@ -25,6 +25,7 @@ pub(crate) fn config() -> config::Config {
                 max_output_bytes: 8192,
                 window_seconds: 3600,
             },
+            coding: None,
         },
     )
     .unwrap()
@@ -1371,6 +1372,7 @@ fn policy(window_input: i64, aggregate_input: i64) -> config::Config {
                 max_output_bytes: 16_777_216,
                 window_seconds: 3600,
             },
+            coding: None,
         },
     )
     .unwrap()

@@ -1,6 +1,7 @@
 use super::*;
 use crate::intelligence::{ExecutionContext, budgets};
 use chrono::{DateTime, Duration, Utc};
+use coding::BudgetClass;
 use sqlx::{PgConnection, Row, postgres::PgRow};
 
 pub(super) async fn reserve(
@@ -11,7 +12,20 @@ pub(super) async fn reserve(
     if args["hostedBroker"] != true {
         return Err(denied("reserve: not a hosted broker call"));
     }
-    reserve_owned(state, cfg, args, None, None).await
+    reserve_owned(state, cfg, args, None, None, false).await
+}
+
+/// A brokered Vertex reservation: the one path where `hostedCoding` is true, so the only
+/// one that admits the coding class.
+pub(super) async fn reserve_vertex(
+    state: &AppState,
+    cfg: &config::Config,
+    args: &Value,
+) -> AppResult<Value> {
+    if args["hostedBroker"] != true {
+        return Err(denied("reserve: not a hosted broker call"));
+    }
+    reserve_owned(state, cfg, args, None, None, true).await
 }
 
 pub(super) async fn reserve_native(
@@ -20,7 +34,7 @@ pub(super) async fn reserve_native(
     args: &Value,
     deadline: DateTime<Utc>,
 ) -> AppResult<Value> {
-    reserve_owned(state, cfg, args, Some(deadline), None).await
+    reserve_owned(state, cfg, args, Some(deadline), None, false).await
 }
 
 pub(crate) async fn reserve_selected(
@@ -29,6 +43,13 @@ pub(crate) async fn reserve_selected(
     args: &Value,
     selection: &crate::provider_models::Selection,
 ) -> AppResult<Value> {
+    // A selected Vertex model is the hosted Vertex path; any other provider is not.
+    let coding = selection.wire_provider() == vertex::PROVIDER;
+    if !coding && BudgetClass::of(args)? == BudgetClass::Coding {
+        return Err(denied(
+            "reserve: coding class needs the brokered Vertex path",
+        ));
+    }
     if args["hostedBroker"] != true {
         return Err(denied("reserve_selected: not a hosted broker call"));
     }
@@ -38,7 +59,7 @@ pub(crate) async fn reserve_selected(
     if args["provider"] != selection.wire_provider() || args["modelId"] != selection.model_id {
         return Err(denied("reserve_selected: model differs from selection"));
     }
-    reserve_owned(state, cfg, args, None, Some(selection)).await
+    reserve_owned(state, cfg, args, None, Some(selection), coding).await
 }
 
 async fn reserve_owned(
@@ -47,6 +68,7 @@ async fn reserve_owned(
     args: &Value,
     native_deadline: Option<DateTime<Utc>>,
     selection: Option<&crate::provider_models::Selection>,
+    coding_path: bool,
 ) -> AppResult<Value> {
     let request_hash = text(args, "requestHash", 64)?;
     if request_hash.len() != 64 || !request_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -69,6 +91,12 @@ async fn reserve_owned(
     if input_bytes > MAX_CALL_INPUT_BYTES {
         return Err(too_large("reserve: request above the per-call input limit"));
     }
+    let class = BudgetClass::of(args)?;
+    if class == BudgetClass::Coding && !coding_path {
+        return Err(denied(
+            "reserve: coding class needs the brokered Vertex path",
+        ));
+    }
     let session = text(&args["scope"], "sessionId", 256)?;
     let (scoped, context) = budgets::scoped(state, &args["scope"]).await?;
     let mut tx = state.pool.begin().await?;
@@ -82,6 +110,14 @@ async fn reserve_owned(
             "comment",
         )
         .await?;
+    if class == BudgetClass::Coding {
+        coding::admit_delivery(
+            &mut tx,
+            context.organization_id,
+            context.conversation_id.ok_or(AppError::Forbidden)?,
+        )
+        .await?;
+    }
     let (connection_id, provider_connection_id, revision) = if let Some(selection) = selection {
         crate::provider_models::authorize_selected(
             &scoped,
@@ -120,12 +156,13 @@ async fn reserve_owned(
     let mut held_until: Option<DateTime<Utc>> = None;
     let (budget, input, output, window, max_tokens, aggregate) = {
         let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
-        let row = interactive_window(
+        let row = class_window(
             &mut tx,
             cfg,
             context.organization_id,
             conversation,
             "FOR UPDATE",
+            class,
         )
         .await?;
         let budget: Uuid = row.get("id");
@@ -148,6 +185,7 @@ async fn reserve_owned(
             // would lose its unclaimed reservation and its claim would be refused. No caller
             // does that today (Adam and the agent make a session's model calls one after
             // another).
+            // The window is the class's own, so a retry replaces only a permit of its class.
             let same_request = "interactive_budget_id=$1 AND tenant_id=$2 AND org_id=$3 AND actor_id=$4 AND conversation_id=$5 AND session_id=$6 AND scope=$7 AND provider=$8 AND model_id=$9 AND request_hash=$10 AND NOT native_call AND lease_id IS NULL AND completion IS NULL";
             held_until = sqlx::query_scalar(&format!("WITH clock AS (SELECT clock_timestamp()+make_interval(secs=>{CLAIM_FLOOR_SECONDS}) AS floor), retired AS (UPDATE model_call_permits SET permit_expires_at=now() FROM clock WHERE {same_request} AND permit_expires_at>now() AND permit_expires_at<=clock.floor), replaced AS (DELETE FROM model_call_permits USING clock WHERE {same_request} AND permit_expires_at>clock.floor RETURNING permit_expires_at) SELECT max(permit_expires_at) FROM replaced"))
                 .bind(budget).bind(&cfg.tenant).bind(context.organization_id).bind(context.actor_id)
@@ -162,12 +200,19 @@ async fn reserve_owned(
                 "reserve: request above the conversation's input window",
             ),
             (
-                aggregate.get::<i64, _>("max_input_bytes"),
+                aggregate_limits(cfg, &aggregate, class).1,
                 "reserve: request above the instance's input window",
             ),
             (
                 native_deadline.map_or(i64::MAX, |_| cfg.policy.max_input_bytes),
                 "reserve: native request above the policy's input limit",
+            ),
+            (
+                match class {
+                    BudgetClass::Coding => cfg.policy.coding_limits().call_input_bytes,
+                    BudgetClass::Conversation => i64::MAX,
+                },
+                "reserve: coding request above the coding input limit",
             ),
         ] {
             if input_bytes > limit {
@@ -202,20 +247,20 @@ async fn reserve_owned(
             aggregate,
         )
     };
-    let totals = budget_usage(&mut tx, aggregate.get("id"), true).await?;
-    if totals.get::<i64, _>("calls") >= aggregate.get::<i64, _>("max_calls") {
+    let (aggregate_calls, aggregate_input, aggregate_output) =
+        aggregate_limits(cfg, &aggregate, class);
+    let totals = aggregate_usage(&mut tx, aggregate.get("id"), class).await?;
+    if totals.get::<i64, _>("calls") >= aggregate_calls {
         return Err(ModelRefusal::InstanceModelBudgetUsed.into());
     }
     let input = input.min(
-        aggregate
-            .get::<i64, _>("max_input_bytes")
+        aggregate_input
             .checked_sub(totals.get("input"))
             .filter(|n| *n > 0)
             .ok_or(ModelRefusal::InstanceModelBudgetUsed)?,
     );
     let output = output.min(
-        aggregate
-            .get::<i64, _>("max_output_bytes")
+        aggregate_output
             .checked_sub(totals.get("output"))
             .filter(|n| *n > 0)
             .ok_or(ModelRefusal::InstanceModelBudgetUsed)?,
@@ -225,11 +270,17 @@ async fn reserve_owned(
         return Err(ModelRefusal::InstanceModelBudgetUsed.into());
     }
     let input = input_bytes;
-    let output = output.min(16_777_216).min(if native_deadline.is_some() {
-        cfg.policy.max_output_bytes
-    } else {
-        i64::MAX
-    });
+    let output = output
+        .min(16_777_216)
+        .min(if native_deadline.is_some() {
+            cfg.policy.max_output_bytes
+        } else {
+            i64::MAX
+        })
+        .min(match class {
+            BudgetClass::Coding => cfg.policy.coding_limits().call_output_bytes,
+            BudgetClass::Conversation => i64::MAX,
+        });
     let deadline = call_deadline(Utc::now(), native_deadline);
     let requested = number(args, "requestedOutputTokens")?;
     let max_tokens = if requested > 0 {
@@ -260,8 +311,8 @@ async fn reserve_owned(
     let expires = held_until
         .unwrap_or_else(|| Utc::now() + Duration::seconds(lifetime))
         .min(deadline);
-    sqlx::query("INSERT INTO model_call_permits(aggregate_budget_id,call_id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,interactive_budget_id,connection_id,connection_revision,provider,model_id,permit_hash,permit_expires_at,deadline,input_reserved,output_reserved,max_output_tokens,request_hash,native_call,provider_connection_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)")
- .bind(aggregate.get::<Uuid,_>("id")).bind(call).bind(&cfg.tenant).bind(context.organization_id).bind(context.actor_id).bind(context.conversation_id).bind(session).bind(&args["scope"]).bind(budget).bind(connection_id).bind(revision).bind(provider).bind(model).bind(hash(&permit)).bind(expires).bind(deadline).bind(input).bind(output).bind(max_tokens).bind(request_hash).bind(native_deadline.is_some()).bind(provider_connection_id).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO model_call_permits(aggregate_budget_id,call_id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,interactive_budget_id,connection_id,connection_revision,provider,model_id,permit_hash,permit_expires_at,deadline,input_reserved,output_reserved,max_output_tokens,request_hash,native_call,provider_connection_id,class) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)")
+ .bind(aggregate.get::<Uuid,_>("id")).bind(call).bind(&cfg.tenant).bind(context.organization_id).bind(context.actor_id).bind(context.conversation_id).bind(session).bind(&args["scope"]).bind(budget).bind(connection_id).bind(revision).bind(provider).bind(model).bind(hash(&permit)).bind(expires).bind(deadline).bind(input).bind(output).bind(max_tokens).bind(request_hash).bind(native_deadline.is_some()).bind(provider_connection_id).bind(class.as_str()).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(
         json!({"callId":call,"callPermit":permit,"connectionId":connection_id.or(provider_connection_id),"connectionRevision":revision,"outputTokens":max_tokens,"outputBytes":output,"policy":{"kind":"bounded_calls","deadlineUnixMs":deadline.timestamp_millis(),"maxInputBytes":input,"maxOutputBytes":output}}),
@@ -354,32 +405,76 @@ pub(crate) async fn interactive_window(
     conversation: Uuid,
     lock: &'static str,
 ) -> AppResult<PgRow> {
+    class_window(
+        conn,
+        cfg,
+        org,
+        conversation,
+        lock,
+        BudgetClass::Conversation,
+    )
+    .await
+}
+
+/// The conversation's current window of one budget class. A coding window is a separate
+/// row with the coding limits: its own calls, output tokens and length, and bytes scaled
+/// from the per-call limits (`config::CodingLimits::window_bytes`).
+async fn class_window(
+    conn: &mut PgConnection,
+    cfg: &config::Config,
+    org: Uuid,
+    conversation: Uuid,
+    lock: &'static str,
+    class: BudgetClass,
+) -> AppResult<PgRow> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text,413920577))")
         .bind(conversation)
         .execute(&mut *conn)
         .await?;
     let latest = format!(
-        "SELECT * FROM model_interactive_budgets WHERE org_id=$1 AND conversation_id=$2 AND deadline>now() ORDER BY deadline DESC LIMIT 1 {lock}"
+        "SELECT * FROM model_interactive_budgets WHERE org_id=$1 AND conversation_id=$2 AND class=$3 AND deadline>now() ORDER BY deadline DESC LIMIT 1 {lock}"
     );
     if let Some(row) = sqlx::query(&latest)
         .bind(org)
         .bind(conversation)
+        .bind(class.as_str())
         .fetch_optional(&mut *conn)
         .await?
     {
         return Ok(row);
     }
     let p = &cfg.policy;
-    let insert = "INSERT INTO model_interactive_budgets(id,org_id,conversation_id,max_calls,max_input_bytes,max_output_bytes,max_output_tokens,deadline) VALUES($1,$2,$3,$4,$5,$6,$7,now()+make_interval(secs=>$8)) RETURNING *";
+    let (calls, input, output, tokens, seconds) = match class {
+        BudgetClass::Conversation => (
+            p.max_calls,
+            p.max_input_bytes,
+            p.max_output_bytes,
+            p.max_output_tokens,
+            p.duration_seconds,
+        ),
+        BudgetClass::Coding => {
+            let coding = p.coding_limits();
+            let (input, output) = coding.window_bytes();
+            (
+                coding.max_calls,
+                input,
+                output,
+                coding.max_output_tokens,
+                coding.duration_seconds,
+            )
+        }
+    };
+    let insert = "INSERT INTO model_interactive_budgets(id,org_id,conversation_id,max_calls,max_input_bytes,max_output_bytes,max_output_tokens,deadline,class) VALUES($1,$2,$3,$4,$5,$6,$7,now()+make_interval(secs=>$8),$9) RETURNING *";
     let row = sqlx::query(insert)
         .bind(Uuid::new_v4())
         .bind(org)
         .bind(conversation)
-        .bind(p.max_calls)
-        .bind(p.max_input_bytes)
-        .bind(p.max_output_bytes)
-        .bind(p.max_output_tokens)
-        .bind(p.duration_seconds as f64)
+        .bind(calls)
+        .bind(input)
+        .bind(output)
+        .bind(tokens)
+        .bind(seconds as f64)
+        .bind(class.as_str())
         .fetch_one(&mut *conn)
         .await?;
     Ok(row)
@@ -405,7 +500,7 @@ pub(crate) async fn aggregate(
         chrono::DateTime::from_timestamp(Utc::now().timestamp().div_euclid(seconds) * seconds, 0)
             .ok_or(AppError::Forbidden)?;
     let end = start + Duration::seconds(seconds);
-    sqlx::query("INSERT INTO model_aggregate_budgets(id,org_id,window_start,deadline,max_calls,max_input_bytes,max_output_bytes,tenant_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(tenant_id,window_start) DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(start).bind(end).bind(cfg.policy.aggregate.max_calls).bind(cfg.policy.aggregate.max_input_bytes).bind(cfg.policy.aggregate.max_output_bytes).bind(&cfg.tenant).execute(&mut *conn).await?;
+    sqlx::query("INSERT INTO model_aggregate_budgets(id,org_id,window_start,deadline,max_calls,max_input_bytes,max_output_bytes,tenant_id,coding_max_calls) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(tenant_id,window_start) DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(start).bind(end).bind(cfg.policy.aggregate.max_calls).bind(cfg.policy.aggregate.max_input_bytes).bind(cfg.policy.aggregate.max_output_bytes).bind(&cfg.tenant).bind(cfg.policy.coding_limits().aggregate_max_calls).execute(&mut *conn).await?;
     Ok(sqlx::query(
         "SELECT * FROM model_aggregate_budgets WHERE tenant_id=$1 AND window_start=$2 FOR UPDATE",
     )
@@ -438,25 +533,80 @@ coalesce(sum(CASE WHEN completion->>'outcome'='completed' OR (NOT native_call AN
 const FREE_FAILURE: &str = "coalesce(NOT native_call AND completion->>'outcome'='failed' AND (completion->>'output_bytes')::bigint=0,false)";
 
 /// The one count of a window, for every caller: hosted and direct calls charge the same
-/// admission window, and the direct-provider admission reads its windows here too.
+/// admission window, and the direct-provider admission reads its windows here too. An
+/// aggregate window's count here is its conversation calls; [`aggregate_usage`] counts
+/// either class.
 pub(crate) async fn budget_usage(
     conn: &mut PgConnection,
     budget: Uuid,
     aggregate: bool,
 ) -> AppResult<PgRow> {
-    let (permit_column, provider_column) = if aggregate {
+    if aggregate {
+        return aggregate_usage(conn, budget, BudgetClass::Conversation).await;
+    }
+    usage(conn, budget, None).await
+}
+
+/// One class's count of an aggregate window. Direct provider calls are conversation calls.
+async fn aggregate_usage(
+    conn: &mut PgConnection,
+    aggregate: Uuid,
+    class: BudgetClass,
+) -> AppResult<PgRow> {
+    usage(conn, aggregate, Some(class)).await
+}
+
+/// An interactive window's count (`class` None: the window is one class's own), or one
+/// class's count of an aggregate window.
+async fn usage(
+    conn: &mut PgConnection,
+    budget: Uuid,
+    class: Option<BudgetClass>,
+) -> AppResult<PgRow> {
+    let (permit_column, provider_column) = if class.is_some() {
         ("aggregate_budget_id", "aggregate_budget_id")
     } else {
         ("interactive_budget_id", "budget_id")
     };
+    let (permit_class, provider_class) = match class {
+        None => ("", ""),
+        Some(BudgetClass::Conversation) => (" AND class='conversation'", ""),
+        Some(BudgetClass::Coding) => (" AND class='coding'", " AND false"),
+    };
     let query = format!(
         "SELECT sum(calls)::bigint AS calls,sum(input)::bigint AS input,sum(output)::bigint AS output FROM \
-         (SELECT {USAGE} FROM model_call_permits WHERE {permit_column}=$1 AND NOT {FREE_FAILURE} UNION ALL \
+         (SELECT {USAGE} FROM model_call_permits WHERE {permit_column}=$1{permit_class} AND NOT {FREE_FAILURE} UNION ALL \
          SELECT count(*)::bigint,coalesce(sum(input_bytes),0)::bigint,\
          coalesce(sum(coalesce((receipt->>'outputBytes')::bigint,output_reserved)),0)::bigint \
-         FROM provider_model_calls WHERE {provider_column}=$1) totals"
+         FROM provider_model_calls WHERE {provider_column}=$1{provider_class}) totals"
     );
     Ok(sqlx::query(&query).bind(budget).fetch_one(conn).await?)
+}
+
+/// One class's limits in an aggregate window: (calls, input bytes, output bytes). The
+/// coding call limit is the window's own, fixed when it opened; a window opened before
+/// Studio recorded one uses the current policy's. Coding bytes scale from the per-call
+/// limits (`config::CodingLimits::aggregate_bytes`).
+fn aggregate_limits(
+    cfg: &config::Config,
+    aggregate: &PgRow,
+    class: BudgetClass,
+) -> (i64, i64, i64) {
+    match class {
+        BudgetClass::Conversation => (
+            aggregate.get("max_calls"),
+            aggregate.get("max_input_bytes"),
+            aggregate.get("max_output_bytes"),
+        ),
+        BudgetClass::Coding => {
+            let coding = cfg.policy.coding_limits();
+            let calls = aggregate
+                .get::<Option<i64>, _>("coding_max_calls")
+                .unwrap_or(coding.aggregate_max_calls);
+            let (input, output) = coding.aggregate_bytes(calls);
+            (calls, input, output)
+        }
+    }
 }
 
 async fn context(state: &AppState, row: &PgRow) -> AppResult<(AppState, ExecutionContext)> {
@@ -577,7 +727,18 @@ pub(super) async fn claim(
         let (Some(budget), false) = (budget, row.get::<bool, _>("native_call")) else {
             return Err(denied("claim: wire body above the reservation"));
         };
-        top_up(&mut tx, budget, aggregate, bytes, bytes - reserved).await?;
+        let class = match row.get::<String, _>("class").as_str() {
+            "coding" => BudgetClass::Coding,
+            _ => BudgetClass::Conversation,
+        };
+        top_up(
+            &mut tx,
+            cfg,
+            (budget, aggregate, class),
+            bytes,
+            bytes - reserved,
+        )
+        .await?;
     }
     let wire = text(args, "wire_sha256", 64)?;
     let lease = Uuid::new_v4();
@@ -597,28 +758,30 @@ pub(super) async fn claim(
 /// lease, so nothing is sent or settled, and a 409 here would reach the agent the same way.
 async fn top_up(
     tx: &mut PgConnection,
-    budget: Uuid,
-    aggregate: Uuid,
+    cfg: &config::Config,
+    (budget, aggregate, class): (Uuid, Uuid, BudgetClass),
     wire: i64,
     extra: i64,
 ) -> AppResult<()> {
     if wire > MAX_CALL_INPUT_BYTES {
         return Err(denied("claim: wire body above the per-call input limit"));
     }
-    for (window, is_aggregate, limits) in [
-        (budget, false, "model_interactive_budgets"),
-        (aggregate, true, "model_aggregate_budgets"),
-    ] {
-        let max: i64 = sqlx::query_scalar(&format!(
-            "SELECT max_input_bytes::bigint FROM {limits} WHERE id=$1"
-        ))
-        .bind(window)
+    let window: i64 = sqlx::query_scalar(
+        "SELECT max_input_bytes::bigint FROM model_interactive_budgets WHERE id=$1",
+    )
+    .bind(budget)
+    .fetch_one(&mut *tx)
+    .await?;
+    let row = sqlx::query("SELECT * FROM model_aggregate_budgets WHERE id=$1")
+        .bind(aggregate)
         .fetch_one(&mut *tx)
         .await?;
-        let used: i64 = budget_usage(&mut *tx, window, is_aggregate)
-            .await?
-            .get("input");
-        if extra > max - used {
+    let instance = aggregate_limits(cfg, &row, class).1;
+    for (max, used) in [
+        (window, usage(&mut *tx, budget, None).await?),
+        (instance, aggregate_usage(&mut *tx, aggregate, class).await?),
+    ] {
+        if extra > max - used.get::<i64, _>("input") {
             return Err(denied("claim: no room to top up the input reservation"));
         }
     }

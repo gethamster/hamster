@@ -70,10 +70,21 @@ def validate(config, context, protected, expires):
                   'max_output_tokens': (1, 65536), 'duration_seconds': (60, 3600)}
         aggregate = {'max_calls': (1, 10000), 'max_input_bytes': (1024, 1073741824),
                      'max_output_bytes': (1024, 268435456), 'window_seconds': (60, 3600)}
-        require(isinstance(policy, dict) and set(policy) == set(limits) | {'aggregate'}
+        require(isinstance(policy, dict) and set(limits) | {'aggregate'} <= set(policy) <= set(limits) | {'aggregate', 'coding'}
                 and isinstance(policy['aggregate'], dict) and set(policy['aggregate']) == set(aggregate), 'Invalid Vertex policy')
         for values, bounds in ((policy, limits), (policy['aggregate'], aggregate)):
             require(all(type(values[k]) is int and lo <= values[k] <= hi for k, (lo, hi) in bounds.items()), 'Unbounded Vertex policy')
+        # The optional built-in coding budget: every field optional, Studio's `Coding::valid` ranges.
+        if 'coding' in policy:
+            coding = policy['coding']
+            bounds = {'max_calls': (1, 1000), 'max_output_tokens': (1, 64000), 'duration_seconds': (60, 3600),
+                      'max_input_bytes': (1024, 67108864), 'max_output_bytes': (1024, 16777216)}
+            require(isinstance(coding, dict) and set(coding) <= set(bounds) | {'aggregate'}
+                    and (isinstance(coding.get('aggregate', {}), dict) and set(coding.get('aggregate', {})) <= {'max_calls'}),
+                    'Invalid Vertex coding policy')
+            for values, ranges in ((coding, bounds), (coding.get('aggregate', {}), {'max_calls': (1, 10000)})):
+                require(all(type(values[k]) is int and lo <= values[k] <= hi for k, (lo, hi) in ranges.items() if k in values),
+                        'Unbounded Vertex coding policy')
         require(isinstance(broker, dict) and set(broker) == {'url', 'ca_pem'}
                 and broker['url'] == 'https://model-broker.release-' + release[:12] + '-services.svc.cluster.local'
                 and isinstance(broker['ca_pem'], str) and '-----BEGIN CERTIFICATE-----' in broker['ca_pem']

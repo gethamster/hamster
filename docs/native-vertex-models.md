@@ -45,6 +45,10 @@ STUDIO_VERTEX_BINDING_JSON={"tenant_id":"example-project","binding":{"project_id
 }
 ```
 
+An optional `coding` object sets the budget of the built-in coding session; without
+it Studio uses built-in defaults. See
+[Coding budget class](model-studio-admission.md#coding-budget-class).
+
 The existing private `STUDIO_HARNESS_SERVICE_SECRET` authenticates native Agent
 callbacks. Vertex adds no enrollment authority, API key, operator certificate or
 consumer-model OAuth flow. Credential export from an OpenShell provider is not

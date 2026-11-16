@@ -195,6 +195,16 @@ pub(crate) struct ExecutionView<'a> {
     pub(crate) phase: &'a str,
     pub(crate) execution: Option<&'a str>,
 }
+/// One question of a thread's status. `answerOperation` names the operation that answered
+/// it (`subscription-connected:<question>` when Studio answered after a coding subscription
+/// connected); it is absent while the question has no answer.
+fn question_view(r: &sqlx::postgres::PgRow, stopped: bool) -> Value {
+    let mut view = json!({"state":if r.get::<Option<String>,_>("answer").is_some() { "answered" } else if stopped { "withdrawn" } else { "pending" },"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"waitForAnswer":r.get::<bool,_>("wait_for_answer"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")});
+    if let Some(operation) = r.get::<Option<String>, _>("answer_operation") {
+        view["answerOperation"] = json!(operation);
+    }
+    view
+}
 /// Read only stored, explicitly shared state. Never query runtime history or invoke a model.
 pub(crate) async fn status(
     state: &AppState,
@@ -223,7 +233,7 @@ pub(crate) async fn status_with(
     .bind(org)
     .fetch_optional(&state.pool)
     .await?;
-    let questions = sqlx::query("SELECT id,question,respondent_id,answer,answered_by,answered_at,wait_for_answer FROM team_questions WHERE thread_id=$1 ORDER BY id")
+    let questions = sqlx::query("SELECT id,question,respondent_id,answer,answered_by,answered_at,wait_for_answer,answer_operation FROM team_questions WHERE thread_id=$1 ORDER BY id")
         .bind(thread).fetch_all(&state.pool).await?;
     let coding: Vec<Value> = sqlx::query("SELECT attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id,updated_at FROM team_coding_attempts WHERE thread_id=$1 ORDER BY created_at")
         .bind(thread).fetch_all(&state.pool).await?.iter().map(|r| json!({
@@ -323,7 +333,7 @@ pub(crate) async fn status_with(
         .as_ref()
         .is_some_and(|r| r.get::<String, _>("state") == "stopped");
     Ok(
-        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r|json!({"state":if r.get::<Option<String>,_>("answer").is_some() { "answered" } else if stopped { "withdrawn" } else { "pending" },"id":r.get::<Uuid,_>("id"),"question":r.get::<String,_>("question"),"respondentId":r.get::<Uuid,_>("respondent_id"),"waitForAnswer":r.get::<bool,_>("wait_for_answer"),"answer":r.get::<Option<String>,_>("answer"),"answeredBy":r.get::<Option<Uuid>,_>("answered_by"),"answeredAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("answered_at")})).collect::<Vec<_>>()}),
+        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()}),
     )
 }
 /// How long `team.get` waits for the thread's source change, as Releases waits for a branch.

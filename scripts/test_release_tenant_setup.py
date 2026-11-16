@@ -162,6 +162,25 @@ class SetupTests(unittest.TestCase):
                 self.config,self.context,self.enrollment,self.expires=old
         with self.assertRaises(ValueError):setup.prepare(self.context,self.config,self.enrollment,[self.tenant],self.expires,self.directory)
 
+    def test_vertex_policy_takes_an_optional_coding_block_within_studio_ranges(self):
+        coding=dict(max_calls=300,max_output_tokens=16384,duration_seconds=3600,
+                    max_input_bytes=1048576,max_output_bytes=524288,aggregate=dict(max_calls=3000))
+        for valid in (coding, dict(max_calls=1000), dict(aggregate=dict(max_calls=1)), {}):
+            with self.subTest(valid=valid):
+                self.config['vertex']['policy']['coding']=valid
+                self.prepare()
+                env={e['name']:e for e in self.objects['deployment','studio']['spec']['template']['spec']['containers'][0]['env']}
+                self.assertEqual(json.loads(env['STUDIO_VERTEX_POLICY_JSON']['value'])['coding'],valid)
+        for invalid in (dict(max_calls=0), dict(max_calls=1001), dict(max_output_tokens=64001),
+                        dict(duration_seconds=59), dict(max_input_bytes=1023), dict(max_output_bytes=16777217),
+                        dict(aggregate=dict(max_calls=10001)), dict(aggregate=dict(window_seconds=3600)),
+                        dict(max_calls=True), dict(unknown=1), [], dict(aggregate=[])):
+            with self.subTest(invalid=invalid):
+                self.calls=[]
+                self.config['vertex']['policy']['coding']=invalid
+                with self.assertRaises(ValueError):self.prepare()
+                self.assertFalse(any('patch' in c for c in self.calls))
+
     def test_wrong_existing_model_or_missing_ca_never_mutates_secrets(self):
         self.objects['configmap','platform-ca']['data']['ca.crt']='different'
         with self.assertRaisesRegex(ValueError,'trust'):self.prepare()

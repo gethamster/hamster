@@ -851,6 +851,13 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         }
     })
     .await??;
+    // Without the hosted transport and its Vertex binding, no thread may use the built-in
+    // coding session.
+    let desired = environment(&state, thread)
+        .await?
+        .expect("thread environment");
+    assert_eq!(desired["hostedCoding"], json!(false));
+    let revision = desired["providerRevision"].as_i64().unwrap();
     tokio::spawn({
         let (state, key, bearer) = (state.clone(), k2.clone(), delivery_bearer.clone());
         async move {
@@ -858,6 +865,18 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         }
     })
     .await??;
+    // `model::exercise` configured brokered Vertex: the hosted transport with a binding.
+    let desired = environment(&state, thread)
+        .await?
+        .expect("thread environment");
+    assert_eq!(desired["hostedCoding"], json!(true));
+    // The owner applies the flag to a running sandbox only on a provider refresh, so the
+    // change raises the provider revision, once.
+    assert_eq!(desired["providerRevision"], json!(revision + 1));
+    let again = environment(&state, thread)
+        .await?
+        .expect("thread environment");
+    assert_eq!(again["providerRevision"], json!(revision + 1));
     let generation2 = winner["generation"].as_i64().unwrap();
     let coding = |args: Value| {
         use tower::ServiceExt;
@@ -908,8 +927,32 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
     let mut stale = base.clone();
     stale["generation"] = json!(1);
     assert_eq!(coding(stale).await, axum::http::StatusCode::CONFLICT);
+    // The built-in coding session reports as harness `native`; an unknown harness is refused
+    // here and by the table's check.
+    let mut native = base.clone();
+    native["operationId"] = json!("code-start-native");
+    native["attemptId"] = json!("att-native");
+    native["harness"] = json!("native");
+    native["nativeSessionId"] = json!("s-native");
+    native["state"] = json!("idle");
+    assert_eq!(coding(native).await, axum::http::StatusCode::OK);
+    let mut unknown = base.clone();
+    unknown["operationId"] = json!("code-start-unknown");
+    unknown["attemptId"] = json!("att-unknown");
+    unknown["harness"] = json!("gemini");
+    assert_eq!(coding(unknown).await, axum::http::StatusCode::BAD_REQUEST);
+    let row = |harness: &'static str| {
+        sqlx::query("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,turn,state,generation,member_id) VALUES($1,'sql-'||$4,$4,1,'idle',$2,$3)")
+            .bind(thread).bind(generation2).bind(actor).bind(harness).execute(pool)
+    };
+    row("native").await?;
+    assert!(
+        row("gemini").await.is_err(),
+        "the harness check refuses an unknown harness"
+    );
     let shown = status(&state, actor, org, thread).await?;
     assert_eq!(shown["codingAttempts"][0]["nativeSessionId"], "s-1");
+    assert_eq!(shown["codingAttempts"][1]["harness"], "native");
     // Code checkpoints: the current generation uploads parts and commits them.
     let checkpoint = |args: Value| {
         use tower::ServiceExt;

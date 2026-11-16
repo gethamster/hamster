@@ -119,8 +119,10 @@ pub(crate) async fn place_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
 ) -> AppResult<()> {
-    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider) VALUES($1,'openshell') ON CONFLICT DO NOTHING")
+    // Start with the flag `desired` sends, so a new environment needs no provider refresh.
+    sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,hosted_coding) VALUES($1,'openshell',$2) ON CONFLICT DO NOTHING")
         .bind(thread)
+        .bind(crate::provider_models::hosted_coding())
         .execute(&mut **tx)
         .await?;
     Ok(())
@@ -374,7 +376,8 @@ pub(crate) async fn record_coding(
     let attempt = text(args, "attemptId", 64)?;
     let harness = text(args, "harness", 16)?;
     let state = text(args, "state", 32)?;
-    if !matches!(harness, "claude" | "codex" | "cursor")
+    // `native` is the agent's built-in coding session on the hosted model.
+    if !matches!(harness, "claude" | "codex" | "cursor" | "native")
         || !matches!(
             state,
             "running"
@@ -1372,6 +1375,15 @@ pub(super) fn want() -> String {
 // keeps thousands of them.
 async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
     super::delivery_archive::reconcile(&state.pool).await?;
+    let hosted_coding = crate::provider_models::hosted_coding();
+    // The owner carries `hostedCoding` into a running sandbox only on a provider refresh,
+    // so a change raises each live environment's provider revision once. Delivery can hold
+    // an environment's lock while it calls the runtime, so a locked row is skipped and
+    // raised on a later poll.
+    sqlx::query("UPDATE team_delivery_environments SET provider_revision=provider_revision+1,hosted_coding=$1 WHERE thread_id IN (SELECT thread_id FROM team_delivery_environments WHERE phase<>'retired' AND hosted_coding<>$1 FOR UPDATE SKIP LOCKED)")
+        .bind(hosted_coding)
+        .execute(&state.pool)
+        .await?;
     let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,EXISTS(SELECT 1 FROM provider_connections pc WHERE pc.owner_user_id=w.actor_id AND pc.legacy_kind='claude' AND pc.state<>'revoked') AS claude,CASE WHEN e.phase='lost' THEN e.wake_requested_at END AS resume,{} AS want,{} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.phase<>'retired' ORDER BY e.updated_at", want(), super::capacity::SINCE))
         .fetch_all(&state.pool).await?;
     let mut environments: Vec<Value> = rows
@@ -1380,7 +1392,7 @@ async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
             json!({"kind":"thread","threadId":r.get::<Uuid,_>("thread_id"),
                 "want":r.get::<String,_>("want"),"phase":r.get::<String,_>("phase"),
                 "providerRevision":r.get::<i64,_>("provider_revision"),"appliedProviderRevision":r.get::<i64,_>("applied_provider_revision"),
-                "claudeSubscription":r.get::<bool,_>("claude"),
+                "claudeSubscription":r.get::<bool,_>("claude"),"hostedCoding":hosted_coding,
                 "resumeRequestedAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("resume").map(|at| at.to_rfc3339()),
                 "generation":r.get::<i64,_>("generation"),"sandboxId":r.get::<Option<String>,_>("sandbox_id"),
                 "sandboxName":r.get::<Option<String>,_>("sandbox_name"),"workspaceId":r.get::<Uuid,_>("workspace_id"),
