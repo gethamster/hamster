@@ -48,6 +48,11 @@ const REPORT_RETRIES: u32 = 1;
 /// Times a steer the session took is replayed when what followed it failed.
 const REPLAY_RETRIES: u32 = 2;
 const REPLAY_RETRY_DELAY: Duration = Duration::from_secs(10);
+/// How long a new session waits for a subscription to reach this sandbox. Studio resumes
+/// the thread as soon as the member's sign-in finishes; the owner publishes the new provider
+/// references here a few seconds later (`minion_owner::providers::Refresh`).
+const SUBSCRIPTION_SETTLE: Duration = Duration::from_secs(60);
+const SUBSCRIPTION_POLL: Duration = Duration::from_secs(2);
 /// A project with at most this many repositories has them all checked out unasked.
 const AUTO_CHECKOUT: usize = 3;
 const OUTPUT_TAIL: usize = 2000;
@@ -305,6 +310,22 @@ fn harness(connected: &[Harness], asked: Option<Harness>) -> Result<Harness, Val
                 NEXT,
             )
         }),
+    }
+}
+
+/// `harness`, after the sandbox has had time to receive a subscription the member just
+/// connected. Staging, 16 November 2026: the member connected Claude, Studio resumed the
+/// thread, and the round read the sandbox's references before the refresh wrote them.
+// ponytail: fixed wait; a refresh still failing after it ends gets the member's question,
+// ask Studio for the pending provider revision if that proves too short.
+async fn settled<E: Effects>(effects: &E, asked: Option<Harness>) -> Result<Harness, Value> {
+    let deadline = tokio::time::Instant::now() + SUBSCRIPTION_SETTLE;
+    loop {
+        let chosen = harness(&effects.connected(), asked);
+        if chosen.is_ok() || tokio::time::Instant::now() >= deadline {
+            return chosen;
+        }
+        tokio::time::sleep(SUBSCRIPTION_POLL).await;
     }
 }
 
@@ -1143,7 +1164,7 @@ pub(crate) async fn run<E: Effects>(
     {
         // The thread's session keeps its harness.
         Some(current) => current,
-        None => match harness(&effects.connected(), input.harness) {
+        None => match settled(effects, input.harness).await {
             Ok(harness) => harness,
             Err(unconnected) => return Ok(unconnected),
         },

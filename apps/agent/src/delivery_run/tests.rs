@@ -38,6 +38,8 @@ struct Fake {
     unrecorded_start: Option<&'static str>,
     /// The member's connected harnesses; Claude and Codex when the test says nothing.
     subscriptions: Option<Vec<Harness>>,
+    /// Reads of the subscriptions that find none, before they reach the sandbox.
+    unsettled: Mutex<u32>,
     progress: Mutex<Progress>,
     calls: Mutex<Vec<String>>,
 }
@@ -121,6 +123,11 @@ impl Effects for Fake {
     }
 
     fn connected(&self) -> Vec<Harness> {
+        let mut unsettled = self.unsettled.lock().unwrap();
+        if *unsettled > 0 {
+            *unsettled -= 1;
+            return Vec::new();
+        }
         self.subscriptions
             .clone()
             .unwrap_or_else(|| vec![Harness::Claude, Harness::Codex])
@@ -847,7 +854,7 @@ async fn a_named_harness_that_cannot_run_is_reported_with_the_other_one_connecte
     assert_eq!(fake.count("start:"), 1, "{:?}", fake.calls());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_round_that_names_another_harness_starts_a_session_on_it() {
     let thread_on_codex = |harness| {
         let fake = Fake {
@@ -1129,7 +1136,7 @@ async fn a_follow_up_steers_the_threads_session_with_the_members_words() {
     assert_eq!(fake.load().fix_rounds, 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_new_session_uses_the_subscription_the_member_has_connected() {
     let codex_only = || Fake {
         offered: one_repository(),
@@ -1166,7 +1173,30 @@ async fn a_new_session_uses_the_subscription_the_member_has_connected() {
     assert_eq!(fake.count("start:"), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
+async fn a_subscription_connected_just_before_the_round_starts_its_session() {
+    let fake = Fake {
+        offered: one_repository(),
+        subscriptions: Some(vec![Harness::Claude]),
+        unsettled: Mutex::new(3),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(
+        fake.count("start:round-1:start:1:Claude:"),
+        1,
+        "{:?}",
+        fake.calls()
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_member_with_no_subscription_is_asked_to_connect_one_and_no_session_starts() {
     let fake = Fake {
         offered: one_repository(),
