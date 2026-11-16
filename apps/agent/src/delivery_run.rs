@@ -87,8 +87,9 @@ pub struct Input {
     /// `chooseRepositories` asked for it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<String>,
-    /// Set only when the request names a coding harness. Otherwise the call uses the
-    /// subscription the member has connected. A harness other than the one the thread's
+    /// Set only when the request names a coding harness (`native` is the built-in coding
+    /// session on the hosted model). Otherwise the call uses the subscription the member has
+    /// connected, or the built-in coding session when none is. A harness other than the one the thread's
     /// session runs on starts a new session on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<Harness>,
@@ -235,6 +236,9 @@ pub(crate) trait Effects: Send + Sync {
     /// The coding harnesses the member has a subscription connected for, in the order a
     /// new session prefers them.
     fn connected(&self) -> Vec<Harness>;
+    /// Whether the thread's Delivery model is the hosted model the built-in coding session
+    /// runs on. Studio refuses that session's reservations for any other model.
+    async fn hosted_model_selected(&self) -> bool;
     async fn session(&self, input: Session) -> anyhow::Result<Value>;
     fn report(&self) -> Result<Report, String>;
     /// Removes the report, so the next turn's result is never an earlier turn's.
@@ -280,21 +284,55 @@ fn named(harness: Harness) -> &'static str {
         Harness::Claude => "Claude",
         Harness::Codex => "Codex",
         Harness::Cursor => "Cursor",
+        Harness::Native => "the built-in coding session",
+    }
+}
+
+/// [`named`] at the start of a sentence.
+fn sentence_start(harness: Harness) -> String {
+    let name = named(harness);
+    let mut characters = name.chars();
+    characters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(characters).collect()
+    })
+}
+
+/// What else the member can use: another subscription, or the built-in coding session.
+fn also(harness: Harness) -> String {
+    match harness {
+        Harness::Native => "The built-in coding session is available.".into(),
+        other => format!("The member also has {} connected.", named(other)),
     }
 }
 
 /// The harness of a new session: the one the request names, or the first the member has
-/// connected. `Err` is the result for a member who has not connected it.
+/// connected, the built-in coding session last (`connected` lists it last when Studio offers
+/// it). `Err` is the result when none of those can start.
 ///
 /// Local stack, 12 November 2026: a request that named Codex reached the thread without
 /// that sentence, the session started with Claude, and the member had only Codex
 /// connected. It failed twice before the thread said so.
 fn harness(connected: &[Harness], asked: Option<Harness>) -> Result<Harness, Value> {
     const NEXT: &str = "Ask the member with team_question and waitForAnswer true to connect it in Studio Settings, then end the turn. The thread resumes when they do. Never simulate the work.";
+    const NEXT_ANY: &str = "Ask the member with team_question and waitForAnswer true to connect a coding subscription in Studio Settings, or an organization admin to turn on the hosted model for coding, then end the turn. The thread resumes when one is ready. Never simulate the work.";
     match asked {
         Some(asked) if connected.contains(&asked) => Ok(asked),
+        Some(Harness::Native) => Err(failed(
+            match connected.first() {
+                Some(other) => format!(
+                    "The built-in coding session is not available in this thread. The member has {} connected.",
+                    named(*other)
+                ),
+                None => "The built-in coding session is not available in this thread, and the member has no coding subscription connected.".into(),
+            },
+            NEXT_ANY,
+        )),
         Some(asked) => Err(failed(
             match connected.first() {
+                Some(Harness::Native) => format!(
+                    "The member has no {} subscription connected. The built-in coding session is available.",
+                    named(asked)
+                ),
                 Some(other) => format!(
                     "The member has no {} subscription connected. They have {} connected.",
                     named(asked),
@@ -306,8 +344,8 @@ fn harness(connected: &[Harness], asked: Option<Harness>) -> Result<Harness, Val
         )),
         None => connected.first().copied().ok_or_else(|| {
             failed(
-                "The member has no coding subscription connected, so no coding session can start.",
-                NEXT,
+                "The member has no coding subscription connected and the built-in coding session is not available, so no coding session can start.",
+                NEXT_ANY,
             )
         }),
     }
@@ -316,17 +354,78 @@ fn harness(connected: &[Harness], asked: Option<Harness>) -> Result<Harness, Val
 /// `harness`, after the sandbox has had time to receive a subscription the member just
 /// connected. Staging, 16 November 2026: the member connected Claude, Studio resumed the
 /// thread, and the round read the sandbox's references before the refresh wrote them.
+/// When Studio says a subscription connected (`expected`), the built-in session waits too: it
+/// starts only when the subscription does not arrive in time.
 // ponytail: fixed wait; a refresh still failing after it ends gets the member's question,
 // ask Studio for the pending provider revision if that proves too short.
-async fn settled<E: Effects>(effects: &E, asked: Option<Harness>) -> Result<Harness, Value> {
+async fn settled<E: Effects>(
+    effects: &E,
+    asked: Option<Harness>,
+    expected: bool,
+) -> Result<Harness, Value> {
     let deadline = tokio::time::Instant::now() + SUBSCRIPTION_SETTLE;
+    let mut native = None;
     loop {
-        let chosen = harness(&effects.connected(), asked);
-        if chosen.is_ok() || tokio::time::Instant::now() >= deadline {
+        let mut connected = effects.connected();
+        if connected.contains(&Harness::Native) {
+            if native.is_none() {
+                native = Some(effects.hosted_model_selected().await);
+            }
+            if native == Some(false) {
+                connected.retain(|harness| *harness != Harness::Native);
+            }
+        }
+        let subscribed = connected.iter().any(|harness| *harness != Harness::Native);
+        let chosen = harness(&connected, asked);
+        let waiting = chosen.is_err() || (expected && asked.is_none() && !subscribed);
+        if !waiting || tokio::time::Instant::now() >= deadline {
             return chosen;
         }
         tokio::time::sleep(SUBSCRIPTION_POLL).await;
     }
+}
+
+/// The answer an older Studio writes when a member's subscription connects, with no
+/// `answerOperation` (`team_work/resume.rs`).
+const SUBSCRIPTION_CONNECTED: &str = "is now connected as this member's coding subscription.";
+/// How long after Studio's answer a round still expects that subscription.
+const SUBSCRIPTION_EXPECTED: Duration = Duration::from_secs(15 * 60);
+
+/// Whether Studio recently resumed this thread because the member's coding subscription
+/// connected: the newest answer is Studio's, by its `answerOperation`
+/// (`subscription-connected:<questionId>`). An older Studio sends no `answerOperation` on
+/// any question; then its answer text decides.
+fn subscription_expected(status: &Value) -> bool {
+    let questions = status["questions"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let marked = questions
+        .iter()
+        .any(|question| question["answerOperation"].is_string());
+    let latest = questions
+        .iter()
+        .filter_map(|question| {
+            let at = chrono::DateTime::parse_from_rfc3339(question["answeredAt"].as_str()?).ok()?;
+            Some((at, question))
+        })
+        .max_by_key(|(at, _)| *at);
+    latest.is_some_and(|(at, question)| {
+        let studio = if marked {
+            question["answerOperation"]
+                .as_str()
+                .is_some_and(|operation| operation.starts_with("subscription-connected:"))
+        } else {
+            question["answer"].as_str().is_some_and(|answer| {
+                answer.starts_with("Studio: ") && answer.ends_with(SUBSCRIPTION_CONNECTED)
+            })
+        };
+        studio
+            && chrono::Utc::now()
+                .signed_duration_since(at)
+                .to_std()
+                .unwrap_or_default()
+                < SUBSCRIPTION_EXPECTED
+    })
 }
 
 /// One line for each knowledge file the binding names, as a path in the sandbox's tree.
@@ -865,7 +964,8 @@ async fn unusable<E: Effects>(
         .into_iter()
         .filter(|harness| !progress.unusable.contains(harness))
         .collect();
-    let stopped = stopped.map_or("The coding session", named);
+    let native = stopped == Some(Harness::Native);
+    let stopped = stopped.map_or_else(|| "The coding session".to_owned(), sentence_start);
     match others.first() {
         Some(next) if input.harness.is_none() => {
             effects
@@ -878,10 +978,14 @@ async fn unusable<E: Effects>(
         }
         Some(other) => Step::Done(failed(
             format!(
-                "{stopped} stopped again without finishing: {why} The member also has {} connected.",
-                named(*other)
+                "{stopped} stopped again without finishing: {why} {}",
+                also(*other)
             ),
             "Record this with team_progress and ask the member with team_question whether to use the other harness. If they agree, call delivery_run with a new operationId and harness set to it. Do not take over the session's work.",
+        )),
+        None if native => Step::Done(failed(
+            format!("{stopped} stopped again without finishing: {why}"),
+            "Record this with team_progress, tell the member with team_question why it stopped and that they can connect a coding subscription in Studio Settings, and end the turn. Do not take over the session's work.",
         )),
         None => Step::Done(failed(
             format!("{stopped} stopped again without finishing: {why}"),
@@ -1164,7 +1268,7 @@ pub(crate) async fn run<E: Effects>(
     {
         // The thread's session keeps its harness.
         Some(current) => current,
-        None => match settled(effects, input.harness).await {
+        None => match settled(effects, input.harness, subscription_expected(&status)).await {
             Ok(harness) => harness,
             Err(unconnected) => return Ok(unconnected),
         },
@@ -1233,6 +1337,22 @@ pub(crate) async fn run<E: Effects>(
             }
         }
     }
+}
+
+/// Whether a built-in coding session can start here: Studio offers it (`hostedCoding`), and
+/// this agent sends hosted Vertex calls through the sandbox relay, as the session does.
+fn hosted_coding() -> bool {
+    crate::provider_environment::hosted_coding()
+        && std::env::var("SYSTEM_AGENT_MODEL_BROKER_RELAY").as_deref() == Ok("1")
+        && std::env::var("SYSTEM_AGENT_MODEL_PROVIDER").as_deref() == Ok("vertex")
+}
+
+/// Whether Studio's `model.selection` answer leaves the Delivery model on the packaged hosted
+/// model `packaged`: no Settings choice, or that same Vertex model chosen.
+// ponytail: another Vertex model chosen in Settings makes the built-in session unavailable;
+// pass the selected model to the session if that choice ever matters.
+fn hosted_selection(selection: &Value, packaged: &str) -> bool {
+    selection.is_null() || (selection["provider"] == "vertex" && selection["modelId"] == packaged)
 }
 
 /// The sequence in this thread's sandbox.
@@ -1311,8 +1431,28 @@ impl Effects for Sandbox {
             ),
         ]
         .into_iter()
+        .chain([(Harness::Native, hosted_coding())])
         .filter_map(|(harness, connected)| connected.then_some(harness))
         .collect()
+    }
+
+    async fn hosted_model_selected(&self) -> bool {
+        let packaged = std::env::var("SYSTEM_AGENT_MODEL_ID").unwrap_or_default();
+        let answer = self
+            .client
+            .execute(
+                "model.selection",
+                json!({"role":"delivery","model":{"provider":"vertex","modelId":packaged}}),
+            )
+            .await;
+        match answer {
+            Ok(answer) => hosted_selection(&answer["selection"], &packaged),
+            // Unknown: offer it; a refused reservation then ends the session with a sentence.
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "the Delivery model selection could not be read");
+                true
+            }
+        }
     }
 
     async fn session(&self, input: Session) -> anyhow::Result<Value> {

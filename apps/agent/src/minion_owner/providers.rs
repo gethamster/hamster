@@ -347,6 +347,24 @@ impl Refresh {
         self.placement
             .exec(authority, &record.name, sandbox, publish, Vec::new())
             .await?;
+        // Whether the built-in coding session may start, when this Studio says. Its own
+        // call, and a failure only logs: an agent from before the flag refuses it, and
+        // then never starts that session anyway.
+        if let Some(offered) = self.work["hostedCoding"].as_bool().filter(|_| !workspace) {
+            let command = vec![
+                "/usr/local/bin/system-agent".into(),
+                "provider-environment".into(),
+                "--hosted-coding".into(),
+                offered.to_string(),
+            ];
+            if let Err(error) = self
+                .placement
+                .exec(authority, &record.name, sandbox, command, Vec::new())
+                .await
+            {
+                tracing::warn!(error = %format!("{error:#}"), subject, "the hosted coding flag was not published");
+            }
+        }
         if !workspace && self.work["providerSlots"]["codex"].is_string() {
             let mut command: Vec<String> =
                 vec!["/usr/local/bin/node".into(), "-e".into(), CODEX_FILE.into()];

@@ -50,6 +50,8 @@ pub enum Harness {
     Claude,
     Codex,
     Cursor,
+    /// The built-in coding session (`native_coding`): the hosted model, no subscription.
+    Native,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -365,6 +367,9 @@ pub struct Supervisor {
     root: PathBuf,
     app: PathBuf,
     generation: u64,
+    /// The broker scope of the turn that starts or steers a session, which a built-in
+    /// coding session reserves its model calls in (`StudioClient::for_coding_session`).
+    scope: Option<Value>,
 }
 
 impl Supervisor {
@@ -376,6 +381,7 @@ impl Supervisor {
             root: sandbox_dirs().0,
             app: sandbox_dirs().1,
             generation: binding.generation,
+            scope: None,
         })
     }
 
@@ -385,6 +391,7 @@ impl Supervisor {
             root: root.into(),
             app: app.into(),
             generation,
+            scope: None,
         }
     }
 
@@ -599,6 +606,22 @@ impl Supervisor {
                 }
                 command.arg(text);
             }
+            Harness::Native => {
+                command = tokio::process::Command::new("/usr/local/bin/system-agent");
+                let session = session.context("Built-in coding sessions need a native ID")?;
+                command.args([
+                    "coding-exec",
+                    "native",
+                    if resume { "--resume" } else { "--session-id" },
+                    session,
+                    "--state",
+                ]);
+                command.arg(self.root.join("native").join(session));
+                if let Some(scope) = &self.scope {
+                    command.args(["--scope", &scope.to_string()]);
+                }
+                command.arg("--").arg(text);
+            }
         }
         let home = self.root.join("home");
         std::fs::create_dir_all(&home)?;
@@ -643,17 +666,13 @@ impl Supervisor {
         // The coding process uses the member's subscription only; never the
         // installation API key that the minion's own model client uses. Read the
         // refreshed snapshot, so a subscription connected after boot reaches it.
-        for key in [
-            "CLAUDE_CODE_OAUTH_TOKEN",
-            "SYSTEM_CODEX_ACCESS_TOKEN",
-            "CODEX_ACCOUNT_ID",
-        ] {
-            if let Some(value) = crate::provider_environment::var(key)? {
-                command.env(key, value);
-            }
-        }
-        if let Ok(value) = std::env::var("CURSOR_AUTH_TOKEN") {
-            command.env("CURSOR_AUTH_TOKEN", value);
+        let snapshot = |key: &str| match key {
+            "CURSOR_AUTH_TOKEN" => Ok(std::env::var(key).ok()),
+            _ => crate::provider_environment::var(key),
+        };
+        command.envs(subscription_env(harness, snapshot)?);
+        if harness == Harness::Native {
+            command.envs(native_env(std::env::vars()));
         }
         command.envs(trace.iter().map(|(key, value)| (key, value)));
         Ok(command)
@@ -726,6 +745,7 @@ impl Supervisor {
                     root,
                     app,
                     generation,
+                    scope: None,
                 };
                 match supervisor.lock() {
                     Ok(_guard) => {
@@ -781,7 +801,7 @@ impl Supervisor {
                 let attempt = Attempt {
                     attempt_id: attempt_id.clone(),
                     harness,
-                    native_session_id: (harness == Harness::Claude)
+                    native_session_id: matches!(harness, Harness::Claude | Harness::Native)
                         .then(|| uuid::Uuid::new_v4().to_string()),
                     turns: 1,
                 };
@@ -1149,6 +1169,15 @@ fn summarize(path: &Path) -> anyhow::Result<Summary> {
                 }
                 summary.completed = true;
                 summary.error = event["is_error"] == true;
+                // A failed result says why: the built-in coding session writes a sentence
+                // for the person there.
+                if summary.error {
+                    said = event["result"]
+                        .as_str()
+                        .filter(|text| !text.trim().is_empty())
+                        .map(|text| tail(text, ERROR_CHARS))
+                        .or(said);
+                }
                 summary.last_message = text(&event["result"]).or(summary.last_message);
             }
             Some("thread.started") => summary.session = event["thread_id"].as_str().map(Into::into),
@@ -1189,6 +1218,38 @@ fn summarize(path: &Path) -> anyhow::Result<Summary> {
             .then(|| tail(&Vec::from(plain).join("\n"), ERROR_CHARS))
     });
     Ok(summary)
+}
+
+/// What a built-in coding session needs from the supervisor's environment (`vars`, normally
+/// `std::env::vars()`) to reserve and send hosted model calls through the sandbox relay, and
+/// nothing else ([`crate::native_coding::SESSION_ONLY`]). Its shell commands never get these.
+/// The member's subscription credentials a harness's process gets, read with `snapshot`.
+/// The built-in session uses none, so it gets none.
+fn subscription_env(
+    harness: Harness,
+    snapshot: impl Fn(&str) -> anyhow::Result<Option<String>>,
+) -> anyhow::Result<Vec<(String, String)>> {
+    if harness == Harness::Native {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for key in [
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "SYSTEM_CODEX_ACCESS_TOKEN",
+        "CODEX_ACCOUNT_ID",
+        "CURSOR_AUTH_TOKEN",
+    ] {
+        if let Some(value) = snapshot(key)? {
+            found.push((key.to_owned(), value));
+        }
+    }
+    Ok(found)
+}
+
+fn native_env(vars: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
+    vars.into_iter()
+        .filter(|(key, _)| crate::native_coding::SESSION_ONLY.contains(&key.as_str()))
+        .collect()
 }
 
 /// Live processes are normally reported about once a minute, independently of
@@ -1436,7 +1497,10 @@ fn applied(attempt_id: &str, error: anyhow::Error) -> anyhow::Error {
 
 /// Tool entry: execute, then record the attempt's observable state in System.
 pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value> {
-    let supervisor = Supervisor::in_sandbox()?;
+    let supervisor = Supervisor {
+        scope: Some(client.broker_scope()),
+        ..Supervisor::in_sandbox()?
+    };
     watch_captures(&client);
     let (operation, started, wait) = match &input {
         Input::Start {
@@ -2251,6 +2315,91 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_built_in_session_runs_in_process_with_only_the_relay_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let s = Supervisor {
+            scope: Some(json!({"sessionId":"s"})),
+            ..Supervisor::at(&dir.path().join("coding"), &app, 3)
+        };
+        let command = s
+            .command_with(Harness::Native, Some("id-1"), true, "task", &[], &[])
+            .unwrap();
+        let args: Vec<String> = command
+            .as_std()
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let state = dir.path().join("coding/native/id-1").display().to_string();
+        assert_eq!(
+            args,
+            [
+                "coding-exec",
+                "native",
+                "--resume",
+                "id-1",
+                "--state",
+                &state,
+                "--scope",
+                r#"{"sessionId":"s"}"#,
+                "--",
+                "task"
+            ]
+        );
+        assert!(
+            s.command_with(Harness::Native, None, false, "task", &[], &[])
+                .is_err()
+        );
+        let agent = pairs(&[
+            ("SYSTEM_CALLBACK_SIGNING_KEY", "key"),
+            ("SYSTEM_AGENT_MODEL_BROKER_RELAY", "1"),
+            ("SYSTEM_SESSION_VERIFY_KEY", "other"),
+            ("ANTHROPIC_API_KEY", "secret"),
+        ]);
+        assert_eq!(
+            native_env(agent),
+            pairs(&[
+                ("SYSTEM_CALLBACK_SIGNING_KEY", "key"),
+                ("SYSTEM_AGENT_MODEL_BROKER_RELAY", "1"),
+            ])
+        );
+        // The built-in session never gets the member's subscription credentials.
+        let snapshot = |key: &str| anyhow::Ok(Some(format!("ref-{key}")));
+        assert!(
+            subscription_env(Harness::Native, snapshot)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            subscription_env(Harness::Claude, snapshot).unwrap().len(),
+            4
+        );
+        // The subscription harnesses never get the session's key or relay settings.
+        for harness in [Harness::Claude, Harness::Codex, Harness::Cursor] {
+            let env = command_env(harness, &[], &[]);
+            for key in crate::native_coding::SESSION_ONLY {
+                assert!(!env.contains_key(*key), "{harness:?} {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_result_says_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("turn-1.jsonl");
+        std::fs::write(
+            &output,
+            "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\"}\n\
+             {\"type\":\"result\",\"session_id\":\"s\",\"is_error\":true,\"result\":\"No credit left.\"}\n",
+        )
+        .unwrap();
+        let summary = summarize(&output).unwrap();
+        assert!(summary.error);
+        assert_eq!(summary.last_error.as_deref(), Some("No credit left."));
+    }
+
     const THREAD: &str = "6f1c2a4e-0b7d-4c55-9a3e-2d8f1b6c7e90";
     const ATTEMPT: &str = "att-0123456789abcdef";
     const CONTEXT: &str = "verdict.thread.id=6f1c2a4e-0b7d-4c55-9a3e-2d8f1b6c7e90,verdict.run.id=att-0123456789abcdef";
@@ -2328,7 +2477,12 @@ mod tests {
             (HEADERS[0], "authorization=Bearer%20x"),
             ("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment=staging"),
         ];
-        for harness in [Harness::Claude, Harness::Codex, Harness::Cursor] {
+        for harness in [
+            Harness::Claude,
+            Harness::Codex,
+            Harness::Cursor,
+            Harness::Native,
+        ] {
             assert!(trace_env(harness, &agent).is_empty(), "{harness:?}");
             assert!(trace_env(harness, &[]).is_empty(), "{harness:?}");
         }
@@ -2429,7 +2583,12 @@ mod tests {
             "unix:///run/otlp.sock",
             "relay:4318",
         ] {
-            for harness in [Harness::Claude, Harness::Codex, Harness::Cursor] {
+            for harness in [
+                Harness::Claude,
+                Harness::Codex,
+                Harness::Cursor,
+                Harness::Native,
+            ] {
                 for key in [OTLP_ENDPOINT, OTLP_TRACES_ENDPOINT] {
                     assert!(
                         trace_env(harness, &[(key, endpoint)]).is_empty(),

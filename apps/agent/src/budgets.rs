@@ -324,7 +324,7 @@ fn inline(data: &FileData) -> bool {
     }
 }
 /// The byte bound is explicitly bytes, not a fabricated token estimate.
-fn request_bytes(
+pub(crate) fn request_bytes(
     request: &ModelRequest,
     auth: Option<&adam_protocol::SessionAuthContext>,
 ) -> ModelResult<Vec<u8>> {

@@ -84,6 +84,8 @@ struct Scripted {
     transfer_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     restore_definitions_fails: Mutex<bool>,
     docker_cli_missing: Mutex<bool>,
+    /// The sandbox's agent predates `provider-environment --hosted-coding` and refuses it.
+    hosted_coding_refused: Mutex<bool>,
     /// Access's start image report on each create.
     start_image: Mutex<Option<Value>>,
     /// The `binding.json` the entry moved into `current/` and the agent serves.
@@ -619,6 +621,13 @@ impl Placement for Scripted {
             !command.get(1).is_some_and(|value| value == "quiesce"),
             "quiescence and export must share one admitted execution"
         );
+        if command.get(2).map(String::as_str) == Some("--hosted-coding") {
+            self.log(format!("hosted coding {name} {}", command[3]));
+            ensure!(
+                !*self.hosted_coding_refused.lock().unwrap(),
+                "usage: provider-environment [--codex-account ID]"
+            );
+        }
         if command == ["/bin/rm", "-rf", BOOT] {
             self.log(format!("clear boot {name}"));
         }
@@ -2316,6 +2325,40 @@ async fn provider_revisions_converge_only_after_serving_and_retry_until_acknowle
             h.placement.calls().len(),
             3,
             "verified generation stays idle"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refresh_publishes_the_hosted_coding_flag_and_an_older_agent_refusing_it_fails_nothing() {
+    for refused in [false, true] {
+        let mut h = Harness::thread(
+            Some(Phase::Ready),
+            vec![lifecycle("providers_refreshed", 200)],
+        )
+        .await;
+        *h.placement.hosted_coding_refused.lock().unwrap() = refused;
+        h.owner
+            .next_check
+            .insert(THREAD.into(), Instant::now() + CHECK_INTERVAL);
+        h.owner.served.insert(THREAD.into(), 3);
+        let mut env = desired("run", "active");
+        env["providerRevision"] = json!(4);
+        env["appliedProviderRevision"] = json!(3);
+        env["hostedCoding"] = json!(true);
+        h.owner.converge(&env).await.unwrap();
+        finish_provider_refresh(&mut h, &env).await.unwrap();
+        assert!(
+            h.placement
+                .calls()
+                .contains(&format!("hosted coding {NAME} true")),
+            "{:?}",
+            h.placement.calls()
+        );
+        assert_eq!(
+            h.sent("providers_refreshed").await.len(),
+            1,
+            "refused: {refused}"
         );
     }
 }

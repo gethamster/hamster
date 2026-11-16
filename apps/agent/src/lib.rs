@@ -46,6 +46,7 @@ pub mod knowledge_files;
 mod lookups;
 pub mod minion;
 pub mod minion_owner;
+pub mod native_coding;
 pub mod parallelism;
 pub mod preview;
 pub mod preview_runtime;
