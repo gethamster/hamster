@@ -405,10 +405,17 @@ impl<H: Hosted> Session<'_, H> {
         turn.transient += 1;
         if turn.transient > TRANSIENT_LIMIT {
             tracing::warn!(%why, "the hosted model kept failing");
-            return Next::End(Outcome::Failed(
-                "The hosted model did not answer the built-in coding session. Try again in a few minutes."
-                    .into(),
-            ));
+            // The last failure, in one line: an operator cannot read the sandbox's log.
+            let last: String = why
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(300)
+                .collect();
+            return Next::End(Outcome::Failed(format!(
+                "The hosted model did not answer the built-in coding session. Try again in a few minutes. Last failure: {last}"
+            )));
         }
         tracing::warn!(%why, "a coding model call failed; sending it again");
         self.paused(
