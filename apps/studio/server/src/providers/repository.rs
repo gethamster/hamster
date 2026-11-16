@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn projection(row: &PgRow, can_manage: bool) -> Value {
-    json!({"id":row.get::<Uuid,_>("id"),"libraryId":row.get::<String,_>("library_id"),"method":row.get::<String,_>("method"),"name":row.get::<String,_>("label"),"scope":row.get::<String,_>("scope"),"configuration":row.get::<Value,_>("public_config"),"state":row.get::<String,_>("state"),"selected":row.get::<bool,_>("selected"),"revision":row.get::<i64,_>("revision"),"canManage":can_manage,"reconnect":row.get::<Option<String>,_>("legacy_kind").is_some()})
+    json!({"capability":match row.get::<String,_>("library_id").as_str(){"tailcat"=>"network","dagger"=>"build","our-git"=>"source",_=>"inference"},"id":row.get::<Uuid,_>("id"),"libraryId":row.get::<String,_>("library_id"),"method":row.get::<String,_>("method"),"name":row.get::<String,_>("label"),"scope":row.get::<String,_>("scope"),"configuration":row.get::<Value,_>("public_config"),"state":row.get::<String,_>("state"),"selected":row.get::<bool,_>("selected"),"revision":row.get::<i64,_>("revision"),"canManage":can_manage,"reconnect":row.get::<Option<String>,_>("legacy_kind").is_some()})
 }
 pub(super) async fn can_manage(
     state: &AppState,
@@ -69,7 +69,7 @@ pub(crate) async fn authorize_credential(
 }
 /// Connections a thread sandbox receives, for the organization `sandbox.org` and the actor
 /// `sandbox.actor` its query provides (`ONE_SANDBOX` for `$2` and `$3`).
-const SANDBOX_CONNECTIONS: &str = "tenant_id=$1 AND library_id<>'our-git' AND state='active' AND selected AND (scope='instance' OR (scope='organization' AND org_id=sandbox.org) OR (scope='personal' AND owner_user_id=sandbox.actor))";
+const SANDBOX_CONNECTIONS: &str = "tenant_id=$1 AND library_id NOT IN ('our-git','tailcat','dagger') AND state='active' AND selected AND (scope='instance' OR (scope='organization' AND org_id=sandbox.org) OR (scope='personal' AND owner_user_id=sandbox.actor))";
 /// The one sandbox of `$2` (organization) and `$3` (actor), for `SANDBOX_CONNECTIONS`.
 const ONE_SANDBOX: &str = "(SELECT $2::uuid AS org,$3::uuid AS actor) sandbox";
 

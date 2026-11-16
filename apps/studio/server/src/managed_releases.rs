@@ -24,7 +24,7 @@ mod artifacts;
 mod build_secrets;
 pub(crate) mod client;
 mod mutations;
-mod source_credentials;
+pub(crate) mod source_credentials;
 #[cfg(test)]
 mod tests;
 

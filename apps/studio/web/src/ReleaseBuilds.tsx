@@ -1,3 +1,4 @@
+import { BuildConnection } from "./Infrastructure";
 import { navigateReleases } from './release-changes';
 import { Field, formClass } from './admin/AdminControls';
 import { useEffect, useId, useRef, useState } from 'react';
@@ -165,6 +166,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
     {loadError && <div className="release-notice" role="alert"><span>{loadError}</span><Button variant="outline" size="sm" disabled={busy} onClick={() => void refresh(true)}>Try again</Button></div>}
     {settingsOpen ? <>
       <header className="release-detail-header"><h2 className="text-lg font-semibold">Build settings</h2><Button variant="ghost" size="icon-sm" aria-label="Close build settings" onClick={close}><X size={16} /></Button></header>
+    <BuildConnection org={orgId} project={projectId} />
     {form && <form aria-label="Build settings" aria-describedby={saveError ? saveErrorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); void save(); }}>
       <Field label="Release mode"><PillPicker ariaLabel="Release mode" variant="field" disabled={busy} value={form.mode} onChange={mode => setForm({ ...form, mode: mode as BuildSettings['mode'], publicationMethod: data?.publicationAvailable ? (form.publicationMethod ?? 'destination') : 'recipe' })} options={[{ value: 'disabled', label: 'Off' }, { value: 'build_only', label: 'Build only' }, ...((data?.publicationAvailable || data?.postBuildAvailable) ? [{ value: 'publish', label: 'Build and publish' }] : []), ...(data?.postBuildAvailable ? [{ value: 'deploy', label: 'Build, publish and deploy' }] : [])]} /></Field>
       {data?.postBuildAvailable && (form.mode === 'publish' || form.mode === 'deploy') && <Field label="Publication"><PillPicker ariaLabel="Publication" variant="field" disabled={busy} value={form.publicationMethod ?? 'destination'} onChange={value => setForm({...form,publicationMethod:value as 'destination'|'recipe'})} options={[...(data.publicationAvailable ? [{value:'destination',label:'Configured destination'}] : []),{value:'recipe',label:'Recipe function'}]} /></Field>}

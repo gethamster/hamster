@@ -91,8 +91,8 @@ pub(super) async fn lease(
 }
 
 #[derive(sqlx::FromRow)]
-pub(super) struct ServiceScope {
-    pub(super) project: Uuid,
+pub(crate) struct ServiceScope {
+    pub(crate) project: Uuid,
     pub(super) org: Uuid,
     pub(super) credentials_project: Uuid,
     pub(super) repository_id: Option<String>,
@@ -108,7 +108,7 @@ pub(super) async fn authorize_service(
     authorize_source_service(state, tenant, backend, headers, false).await
 }
 
-async fn authorize_source_service(
+pub(crate) async fn authorize_source_service(
     state: &AppState,
     tenant: &str,
     backend: &str,

@@ -781,6 +781,15 @@ CREATE TABLE public.browser_sessions (
 );
 
 --
+-- Name: build_connection_projects; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.build_connection_projects (
+    connection_id uuid NOT NULL,
+    project_id uuid NOT NULL
+);
+
+--
 -- Name: business_units; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2197,6 +2206,17 @@ CREATE TABLE public.platform_telemetry_windows (
 );
 
 --
+-- Name: project_build_connections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.project_build_connections (
+    project_id uuid NOT NULL,
+    connection_id uuid NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: project_dependency_preparations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2372,6 +2392,7 @@ CREATE TABLE public.provider_connections (
     legacy_kind text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    secret_reference text,
     CONSTRAINT provider_connections_check CHECK ((((scope = 'personal'::text) AND (owner_user_id IS NOT NULL) AND (org_id IS NULL)) OR ((scope = 'instance'::text) AND (owner_user_id IS NULL) AND (org_id IS NULL)) OR ((scope = 'organization'::text) AND (owner_user_id IS NULL) AND (org_id IS NOT NULL)))),
     CONSTRAINT provider_connections_check1 CHECK (((NOT selected) OR (state = 'active'::text))),
     CONSTRAINT provider_connections_label_check CHECK (((length(label) >= 1) AND (length(label) <= 120))),
@@ -3637,6 +3658,13 @@ ALTER TABLE ONLY public.browser_sessions
     ADD CONSTRAINT browser_sessions_session_hash_key UNIQUE (session_hash);
 
 --
+-- Name: build_connection_projects build_connection_projects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_connection_projects
+    ADD CONSTRAINT build_connection_projects_pkey PRIMARY KEY (connection_id, project_id);
+
+--
 -- Name: business_units business_units_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4563,6 +4591,13 @@ ALTER TABLE ONLY public.intelligence_outbound_connections
 
 ALTER TABLE ONLY public.platform_telemetry_windows
     ADD CONSTRAINT platform_telemetry_windows_pkey PRIMARY KEY (window_start);
+
+--
+-- Name: project_build_connections project_build_connections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_connections
+    ADD CONSTRAINT project_build_connections_pkey PRIMARY KEY (project_id);
 
 --
 -- Name: project_dependency_preparations project_dependency_preparations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6081,6 +6116,20 @@ ALTER TABLE ONLY public.browser_sessions
     ADD CONSTRAINT browser_sessions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 --
+-- Name: build_connection_projects build_connection_projects_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_connection_projects
+    ADD CONSTRAINT build_connection_projects_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.provider_connections(id);
+
+--
+-- Name: build_connection_projects build_connection_projects_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_connection_projects
+    ADD CONSTRAINT build_connection_projects_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
+
+--
 -- Name: business_units business_units_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7206,6 +7255,27 @@ ALTER TABLE ONLY public.our_git_repositories
 
 ALTER TABLE ONLY public.intelligence_outbound_connections
     ADD CONSTRAINT outbound_organization_connection FOREIGN KEY (org_id, organization_connection_id) REFERENCES public.intelligence_organization_outbound_connections(org_id, id) DEFERRABLE INITIALLY DEFERRED;
+
+--
+-- Name: project_build_connections project_build_connections_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_connections
+    ADD CONSTRAINT project_build_connections_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.provider_connections(id);
+
+--
+-- Name: project_build_connections project_build_connections_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_connections
+    ADD CONSTRAINT project_build_connections_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
+
+--
+-- Name: project_build_connections project_build_connections_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_build_connections
+    ADD CONSTRAINT project_build_connections_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.users(id);
 
 --
 -- Name: project_dependency_preparations project_dependency_preparations_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
