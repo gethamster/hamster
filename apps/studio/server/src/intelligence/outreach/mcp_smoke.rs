@@ -140,6 +140,7 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
         },
         false,
         false,
+        None,
     )
     .await?;
     assert_eq!(context.audience, vec![alice]);
