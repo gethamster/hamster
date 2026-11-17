@@ -45,7 +45,8 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
  if(!source||!view)return <LoadingPulse label="Loading source…" />;
  const active=source.provider;
  return <div className="grid gap-5">
-  <div className={formClass}><Field label="Provider"><PillPicker variant="field" ariaLabel="Source provider settings" value={view} onChange={value=>setView(value as Provider)} options={(['github','our_git'] as const).map(value=>({value,label:providerLabel[value]}))} /></Field></div>
+  {/* An installation without Our Git has one provider, so it offers no choice. */}
+  {(source.ourGitAvailable||active==='our_git')&&<div className={formClass}><Field label="Provider"><PillPicker variant="field" ariaLabel="Source provider settings" value={view} onChange={value=>setView(value as Provider)} options={(['github','our_git'] as const).map(value=>({value,label:providerLabel[value]}))} /></Field></div>}
   {view!==active&&source.repositories.length>0&&<p role="note" className="text-sm">Saving {providerLabel[view]} repositories switches the project’s source provider from {providerLabel[active]}.</p>}
   {/* One warning per save: the source's only when the GitHub reload did not already warn. */}
   {view==='github'?<GitHubProject orgId={orgId} projectId={projectId} onSaved={github=>refresh(async failure=>{if(await github)reloadWarning('source settings','source:reload',failure)})}/>:<OurGit org={orgId} project={projectId} source={source} refresh={refresh}/>}
