@@ -685,15 +685,41 @@ async fn a_checkout_the_thread_already_has_is_named_and_nothing_is_checked_out()
 
 #[tokio::test]
 async fn a_dependency_no_repository_has_is_the_members_question() {
+    // edwin-org, 17 November 2026: thread 717c52bf could not fetch a GitHub dependency no
+    // project repository had, asked the member, and waited 20 minutes. The prepared
+    // dependencies were enough to build and check the change. The session is told once to
+    // continue without it; only a second blocked report on it is the member's question.
     let fake = five_repositories(["web", "api", "docs", "infra", "oss-adam"])
-        .with_sessions(&["idle"])
-        .with_reports(vec![blocked_on("https://github.com/gethamster/adam.git")]);
+        .with_sessions(&["idle", "idle"])
+        .with_reports(vec![
+            blocked_on("https://github.com/gethamster/adam.git"),
+            delivered(),
+        ])
+        .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    let steer = calls
+        .iter()
+        .find(|call| call.starts_with("steer:round-1:turn:2:"))
+        .unwrap();
+    assert!(steer.contains("Continue without it"), "{steer}");
+    assert!(steer.contains(PINNED), "{steer}");
+
+    let fake = five_repositories(["web", "api", "docs", "infra", "oss-adam"])
+        .with_sessions(&["idle", "idle"])
+        .with_reports(vec![
+            blocked_on("https://github.com/gethamster/adam.git"),
+            blocked_on("https://github.com/gethamster/adam.git"),
+        ]);
     let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
         .await
         .unwrap();
     assert_eq!(result["state"], "blocked", "{result}");
     assert!(result["question"].as_str().unwrap().contains(PINNED));
-    assert_eq!(fake.count("steer:"), 0, "the session got no further turn");
+    assert_eq!(fake.count("steer:"), 1, "told to continue once, then asked");
 
     // A session that is given the repository and still cannot fetch is not given it twice.
     let fake = Fake {

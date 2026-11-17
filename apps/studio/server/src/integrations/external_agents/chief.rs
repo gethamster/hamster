@@ -634,6 +634,11 @@ pub(crate) async fn invocation(
             value["status"] = json!("completed");
             value["result"] = result(reply.unwrap_or(Value::Null));
             value["published"] = json!(published(events));
+            // The delivery runs on after this answer: the client offers updates now.
+            let started = started_threads(events);
+            if !started.is_empty() {
+                value["startedThreads"] = json!(started);
+            }
         }
         _ => {
             let facts =

@@ -157,18 +157,73 @@ pub(crate) async fn recover_workspace_session(
         return Err(AppError::AgentSessionStarting);
     }
     let generation: i64 = row.get("generation");
-    let rebound = sqlx::query("UPDATE conversation_sessions SET state='active',ended_reason=NULL,ended_at=NULL,route_binding=$3 WHERE conversation_id=$1 AND generation=$2 AND (state='active' OR ended_reason=$4) AND NOT EXISTS(SELECT 1 FROM conversation_sessions newer WHERE newer.conversation_id=$1 AND newer.generation>$2)")
-        .bind(conversation.id).bind(generation).bind(route).bind(SANDBOX_REPLACED).execute(&mut *tx).await?;
-    if rebound.rows_affected() != 1 {
-        return Ok(());
-    }
-    let changed = sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND (harness_session_id=$2 OR harness_session_id IS NULL)")
-        .bind(conversation.id).bind(&session).execute(&mut *tx).await?;
-    if changed.rows_affected() == 1 {
+    if readopt(&mut tx, conversation.id, generation, &session, route).await? {
         tx.commit().await?;
         conversation.session = Some(session);
     }
     Ok(())
+}
+
+/// Makes `generation`, which holds `session`, the conversation's active generation again on
+/// `route`. Refuses when a newer generation exists or the conversation names another session.
+/// The caller holds the conversation's send lock and commits only on `true`.
+async fn readopt(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    conversation: Uuid,
+    generation: i64,
+    session: &str,
+    route: Uuid,
+) -> AppResult<bool> {
+    let rebound = sqlx::query("UPDATE conversation_sessions SET state='active',ended_reason=NULL,ended_at=NULL,route_binding=$3 WHERE conversation_id=$1 AND generation=$2 AND (state='active' OR ended_reason=$4) AND NOT EXISTS(SELECT 1 FROM conversation_sessions newer WHERE newer.conversation_id=$1 AND newer.generation>$2)")
+        .bind(conversation).bind(generation).bind(route).bind(SANDBOX_REPLACED).execute(&mut **tx).await?;
+    if rebound.rows_affected() != 1 {
+        return Ok(false);
+    }
+    let changed = sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND (harness_session_id=$2 OR harness_session_id IS NULL)")
+        .bind(conversation).bind(session).execute(&mut **tx).await?;
+    Ok(changed.rows_affected() == 1)
+}
+
+/// The replacement sandbox resumed `session` and called Studio with it, signed with the
+/// current binding's key. A transcript read can end that generation only because the
+/// binding changed (`sandbox_replaced`). A call from the harness with the exact session
+/// shows that the new sandbox holds it, so adopt it again on `route`.
+///
+/// The binding key can sign any session, so this guard is the boundary: only the latest
+/// generation of this conversation, ended as `sandbox_replaced`, with no successor and no
+/// other current session, is adopted. Returns whether it was.
+pub(crate) async fn adopt_resumed_session(
+    pool: &PgPool,
+    conversation: Uuid,
+    session: &str,
+    route: Uuid,
+) -> AppResult<bool> {
+    let mut tx = pool.begin().await?;
+    // Never revive a generation while a message is creating its successor.
+    let locked: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!("agent-send:{conversation}"))
+            .fetch_one(&mut *tx)
+            .await?;
+    if !locked {
+        return Ok(false);
+    }
+    let latest: Option<(i64, String, String, Option<String>)> = sqlx::query_as("SELECT generation,harness_session_id,state,ended_reason FROM conversation_sessions WHERE conversation_id=$1 ORDER BY generation DESC LIMIT 1")
+        .bind(conversation)
+        .fetch_optional(&mut *tx)
+        .await?;
+    let Some((generation, held, state, reason)) = latest else {
+        return Ok(false);
+    };
+    if held != session || state != "ended" || reason.as_deref() != Some(SANDBOX_REPLACED) {
+        return Ok(false);
+    }
+    if !readopt(&mut tx, conversation, generation, session, route).await? {
+        return Ok(false);
+    }
+    tx.commit().await?;
+    tracing::info!(%conversation, generation, binding = %route, "replacement sandbox resumed its harness session");
+    Ok(true)
 }
 
 /// The generation number the next binding will receive.

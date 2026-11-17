@@ -2933,3 +2933,51 @@ fn approval_refusals_offer_a_permission_message_without_reconnecting() {
         );
     }
 }
+
+/// A Grok Bot said it was watching a delivery and would say when its pull request opened, on a
+/// connection that heard no events: work still running asks the updates offer now, and forbids
+/// the promise.
+#[test]
+fn running_work_offers_updates_and_forbids_a_later_promise() {
+    let thread = call(
+        Verb::Read,
+        "threads/7e7c35d2-6f4e-4f0b-9b7d-2a1c3f9e8d10",
+        None,
+    );
+    let ask = call(
+        Verb::Read,
+        "discovery/7e7c35d2-6f4e-4f0b-9b7d-2a1c3f9e8d10",
+        None,
+    );
+    let shown = |state: &str, key: &str| json!({"isError": false, "content": [{"type":"text","text":"Working."}], "structuredContent": {key: state}});
+    assert!(work_runs_on(&thread, &shown("running", "state")));
+    assert!(!work_runs_on(&thread, &shown("completed", "state")));
+    assert!(work_runs_on(&ask, &shown("working", "status")));
+    assert!(!work_runs_on(&ask, &shown("completed", "status")));
+    // An ask answered in the call, whose delivery runs on.
+    let mut started = shown("completed", "status");
+    started["structuredContent"]["startedThreads"] = json!([{"threadId": "t", "state": "queued"}]);
+    assert!(work_runs_on(&ask, &started));
+    let mut failed = shown("running", "state");
+    failed["isError"] = json!(true);
+    assert!(!work_runs_on(&thread, &failed));
+
+    let help = json!({"messageDelivery": {"connection": "none"}, "suggestion": {"ask": "Do you want Supabuild updates?"}});
+    let mut result = shown("running", "state");
+    with_waiting_work_offer(&mut result, &help);
+    let text = result["content"][1]["text"].as_str().unwrap();
+    assert!(
+        text.contains("Do not say you will tell them later"),
+        "{text}"
+    );
+    assert!(text.contains("> Do you want Supabuild updates?"), "{text}");
+    assert_eq!(
+        result["structuredContent"]["suggestion"],
+        help["suggestion"]
+    );
+
+    let receiving = json!({"messageDelivery": {"connection": "receiving"}, "suggestion": null});
+    let mut quiet = shown("running", "state");
+    with_waiting_work_offer(&mut quiet, &receiving);
+    assert_eq!(quiet["content"].as_array().unwrap().len(), 1);
+}

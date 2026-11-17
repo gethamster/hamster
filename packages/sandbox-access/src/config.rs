@@ -156,6 +156,13 @@ pub struct Config {
     #[serde(default)]
     pub owner_installation_providers: BTreeSet<String>,
     pub studio_endpoint_template: String,
+    /// Where this service reaches a tenant's identity service instead of the tenant's
+    /// public issuer address: an HTTPS origin with one `{team_namespace}`, such as
+    /// `https://studio-internal.{team_namespace}.svc.cluster.local`. TLS to it trusts
+    /// `private_ca_file`; requests still name the public issuer host, and tokens are
+    /// verified against the public issuer. Absent, the public address is used.
+    #[serde(default)]
+    pub tenant_issuer_transport_origin_template: Option<String>,
     /// Expected audience of the provisioner's Google ID token. May be empty when
     /// `local_provisioner_token_file` is set, which replaces the Google path.
     #[serde(default)]
@@ -656,6 +663,20 @@ impl Config {
                 );
             }
         }
+        if let Some(template) = &self.tenant_issuer_transport_origin_template {
+            ensure!(
+                template.matches("{team_namespace}").count() == 1 && !template.contains("{tenant}"),
+                "the tenant issuer transport origin needs one {{team_namespace}} placeholder"
+            );
+            system_identity::Authority::new("https://identity.example", None)?
+                .with_transport_origin(
+                    &tenant_issuer_transport_origin(template, "team-example"),
+                    None,
+                )
+                .context(
+                    "the tenant issuer transport origin must be an HTTPS .svc.cluster.local origin",
+                )?;
+        }
         ensure!(
             !self.audience.is_empty() && self.audience.len() <= 256,
             "invalid gateway audience"
@@ -782,6 +803,12 @@ fn loopback_url(value: &str) -> anyhow::Result<()> {
     );
     Ok(())
 }
+/// The origin of one tenant's identity service under `template`
+/// ([`Config::tenant_issuer_transport_origin_template`]).
+pub(crate) fn tenant_issuer_transport_origin(template: &str, team_namespace: &str) -> String {
+    template.replace("{team_namespace}", team_namespace)
+}
+
 fn secure_url(value: &str) -> anyhow::Result<()> {
     let url = Url::parse(value)?;
     ensure!(
@@ -909,6 +936,31 @@ mod tests {
             local.sandbox_resource_profile,
             SandboxResourceProfile::Local1Cpu2Gib
         );
+    }
+
+    #[tokio::test]
+    async fn tenant_issuer_transport_is_an_in_cluster_https_origin_per_team_namespace() {
+        let fixture = crate::test_fixture::fixture().await;
+        let with = |template: &str| super::Config {
+            tenant_issuer_transport_origin_template: Some(template.into()),
+            ..fixture.app.config.as_ref().clone()
+        };
+        let template = "https://studio-internal.{team_namespace}.svc.cluster.local";
+        with(template).validate().expect("in-cluster tenant origin");
+        assert_eq!(
+            super::tenant_issuer_transport_origin(template, "team-a"),
+            "https://studio-internal.team-a.svc.cluster.local"
+        );
+        for template in [
+            "https://studio-internal.team-a.svc.cluster.local",
+            "https://studio-internal.{tenant}.svc.cluster.local",
+            "https://{team_namespace}.{team_namespace}.svc.cluster.local",
+            "http://studio-internal.{team_namespace}.svc.cluster.local",
+            "https://studio-internal.{team_namespace}.svc.cluster.local/path",
+            "https://studio-internal.{team_namespace}.example",
+        ] {
+            assert!(with(template).validate().is_err(), "{template}");
+        }
     }
 
     #[tokio::test]

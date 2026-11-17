@@ -82,6 +82,15 @@ paths resolve beneath `/run/system-identity`. Init containers copy only each
 process's selected files into a memory volume with mode 0600; the runtime never
 receives Studio's provisioning or exchange credential.
 
+An agent process may reach its issuer through an in-cluster HTTPS listener instead
+of the public issuer address. Set `SYSTEM_ISSUER_TRANSPORT_ORIGIN` to an origin on a
+`.svc.cluster.local` Service name and `SYSTEM_ISSUER_TRANSPORT_CA_FILE` to the CA that
+signs its certificate, for example `/etc/platform/ca.crt` from `platform-ca`. The
+listener must send the identity routes to the issuer when the `Host` header is the
+public issuer host. This chart's `studio-edge` listener does not, so leave both unset
+here. Hosted tenants use `https://studio-internal.<namespace>.svc.cluster.local`;
+see [identity and transport](../../docs/identity-and-transport.md).
+
 The native owner-route configuration must agree with the package identity and
 Studio routes. `SYSTEM_SESSION_PRINCIPAL` identifies the actual Studio signer.
 `SYSTEM_SESSION_VERIFY_KEY` and `SYSTEM_CALLBACK_SIGNING_KEY` are directional

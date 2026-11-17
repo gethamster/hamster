@@ -274,6 +274,19 @@ fn a_private_git_dependency_can_come_from_the_projects_own_checkout() {
 }
 
 #[test]
+fn an_unreachable_dependency_download_does_not_stop_the_work() {
+    // edwin-org, 17 November 2026: a GitHub dependency and an install script's GitHub
+    // Release download were unreachable; the session reported blocked and the thread
+    // waited 20 minutes, though the installed dependencies built and checked the change.
+    let guide = flat("delivery/session.md");
+    assert!(guide.contains("Do not stop for these."));
+    assert!(guide.contains("install again with scripts off (`--ignore-scripts`)"));
+    assert!(guide.contains(
+        "Report blocked only when the change cannot be built or checked without the missing dependency."
+    ));
+}
+
+#[test]
 fn an_install_that_cannot_reach_its_index_is_reported_blocked() {
     // Grok Tenant Run, 14 November 2026: the hosted policy did not allow the npm registry,
     // and the guide said package indexes were reachable. The session retried `pnpm install`

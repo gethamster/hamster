@@ -319,6 +319,9 @@ async fn configure_checkout(directory: &Path, remote: &str, key: &str, base: &st
     Ok(())
 }
 
+/// How long a checkout waits for the owner to attach repository access.
+const PREPARATION_WAIT: Duration = Duration::from_secs(180);
+
 /// One checkout at a time per sandbox. Each Our Git checkout prepares a provider
 /// profile and polls until the owner attaches it, all through the sandbox's few
 /// relay workers; parallel checkouts saturate them and later calls time out.
@@ -337,10 +340,24 @@ pub(crate) async fn run(client: StudioClient, input: Input) -> Result<Value> {
     let thread = binding.thread_id.context("Missing Thread ID")?;
     let args = serde_json::to_value(input)?;
     let _serial = CHECKOUTS.lock().await;
+    let result = prepared(|| client.execute("team.source.checkout", args.clone())).await?;
+    let input: Checkout = serde_json::from_value(result)?;
+    let path = checkout(&input, thread, Path::new(ROOT), false).await?;
+    Ok(json!({"path":path,"repository":input.repository.full_name}))
+}
+
+/// Ask for the checkout until Studio stops answering `pending`. The existing owner
+/// reconciles provider attachment and publishes its receipt: it applies it on its next
+/// check (up to 30 s), then syncs OpenShell providers; with several sandboxes booting
+/// this took 90-130 s in production (2026-11-16).
+async fn prepared<F>(mut ask: impl FnMut() -> F) -> Result<Value>
+where
+    F: std::future::Future<Output = Result<Value>>,
+{
     let mut transient_retries = 0;
-    // The existing owner reconciles provider attachment and publishes its receipt.
-    for _ in 0..30 {
-        let result = match client.execute("team.source.checkout", args.clone()).await {
+    let deadline = tokio::time::Instant::now() + PREPARATION_WAIT;
+    while tokio::time::Instant::now() < deadline {
+        let result = match ask().await {
             Ok(result) => result,
             Err(error) if transient(&error) && transient_retries < 5 => {
                 transient_retries += 1;
@@ -349,13 +366,10 @@ pub(crate) async fn run(client: StudioClient, input: Input) -> Result<Value> {
             }
             Err(error) => return Err(error),
         };
-        if result["pending"] == true {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            continue;
+        if result["pending"] != true {
+            return Ok(result);
         }
-        let input: Checkout = serde_json::from_value(result)?;
-        let path = checkout(&input, thread, Path::new(ROOT), false).await?;
-        return Ok(json!({"path":path,"repository":input.repository.full_name}));
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
     bail!("Repository access is still being prepared. Retry this checkout.")
 }
@@ -547,6 +561,29 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_checkout_waits_out_a_slow_provider_attach() {
+        // Production attach took 90-130 s; the old 30 polls gave up at about 30 s.
+        let start = tokio::time::Instant::now();
+        let ready = super::prepared(|| async move {
+            Ok(if start.elapsed() < Duration::from_secs(120) {
+                json!({"pending": true})
+            } else {
+                json!({"ready": true})
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(ready, json!({"ready": true}));
+
+        let start = tokio::time::Instant::now();
+        let error = super::prepared(|| async { Ok(json!({"pending": true})) })
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("still being prepared"));
+        assert!(start.elapsed() >= super::PREPARATION_WAIT);
+    }
 
     #[test]
     fn github_credential_requires_one_exact_https_repository_path() -> Result<()> {

@@ -87,6 +87,22 @@
   position: relative;
   margin-top: var(--space-4);
 }
+/* The open thread's status, as a tab on the composer: its sides continue the composer's
+   sides, in the composer's stroke, and its open bottom sits on the composer's top edge.
+   Under the tab the composer's top corners are square, so both read as one outline. */
+.thread-activity-tab {
+  border: 1px solid var(--stroke-default);
+  border-bottom: 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  padding: var(--space-2) var(--space-3);
+}
+.thread-activity-tab + .chat-composer {
+  margin-top: 0;
+}
+.thread-activity-tab + .chat-composer .chat-composer-bar {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
 /* Thread and Chief wrap their header, messages and composer in one
    conversation column (PageContent width="conversation") so every edge lines
    up, as v1 does; the pane and the scroller stay full width. */

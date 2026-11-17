@@ -1247,8 +1247,16 @@ fn subscription_env(
 }
 
 fn native_env(vars: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
-    vars.into_iter()
+    let session: Vec<(String, String)> = vars
+        .into_iter()
         .filter(|(key, _)| crate::native_coding::SESSION_ONLY.contains(&key.as_str()))
+        .collect();
+    let relay = session
+        .iter()
+        .any(|(key, value)| key == "SYSTEM_AGENT_MODEL_BROKER_RELAY" && value == "1");
+    session
+        .into_iter()
+        .filter(|(key, _)| relay || !crate::native_coding::RELAY_ONLY.contains(&key.as_str()))
         .collect()
 }
 
@@ -2363,6 +2371,20 @@ mod tests {
             pairs(&[
                 ("SYSTEM_CALLBACK_SIGNING_KEY", "key"),
                 ("SYSTEM_AGENT_MODEL_BROKER_RELAY", "1"),
+            ])
+        );
+        // Through OpenShell's Vertex provider the session gets no Studio key: it needs none.
+        let gateway = pairs(&[
+            ("SYSTEM_CALLBACK_SIGNING_KEY", "key"),
+            ("SYSTEM_AGENT_PRINCIPAL", "{}"),
+            ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex"),
+            ("GOOGLE_VERTEX_AI_TOKEN", "placeholder"),
+        ]);
+        assert_eq!(
+            native_env(gateway),
+            pairs(&[
+                ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex"),
+                ("GOOGLE_VERTEX_AI_TOKEN", "placeholder"),
             ])
         );
         // The built-in session never gets the member's subscription credentials.

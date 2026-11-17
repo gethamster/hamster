@@ -68,6 +68,8 @@ pub const DEFAULT_WEB: &str = "https://github.com";
 
 /// Most pages read from one GitHub listing.
 const MAX_PAGES: u32 = 20;
+/// Repositories outside a member's reach checked for write per listing.
+const MAX_NEW_REACH: usize = 20;
 /// GitHub's largest page.
 const PER_PAGE: usize = 100;
 
@@ -560,7 +562,8 @@ impl GitHubTenant {
         }
     }
 
-    /// The repositories of a connected installation that a linked `member` reaches.
+    /// The repositories of a connected installation that a linked `member` can push to:
+    /// their [`Reach`] and, see [`App::repositories`], ones added since.
     pub async fn repositories(
         &self,
         app: &App,
@@ -573,7 +576,7 @@ impl GitHubTenant {
             .get(&member)
             .ok_or(wire::Refusal::MemberNotLinked)?;
         let reach = link.reach.get(&id).cloned().unwrap_or_default();
-        app.repositories(id, &reach)
+        app.repositories(id, &reach, &link.account)
             .await
             .map_err(|error| wire::Refusal::of(&error))
     }
@@ -1123,26 +1126,68 @@ impl App {
         listed
     }
 
-    /// The repositories of an installation that one member reaches: GitHub's
+    /// The repositories of an installation that one member can push to: GitHub's
     /// listing now, by current name, narrowed to that member's [`Reach`],
     /// leaving out repositories GitHub has archived or disabled, which take no pushes.
+    /// A repository added to the installation after the member linked is
+    /// listed too when GitHub answers that their account holds write on it,
+    /// the same check a mint makes. At most [`MAX_NEW_REACH`] such repositories
+    /// are checked per listing, newest first; the rest wait for the member to link again.
+    /// An installation absent from their reach stays unreached.
     pub async fn repositories(
         &self,
         installation: u64,
         reach: &BTreeSet<u64>,
+        account: &GitHubAccount,
     ) -> Result<Vec<Repository>> {
         if reach.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(self
-            .granted(installation)
-            .await?
-            .items
+        let metadata = metadata();
+        let minted = self.mint(installation, None, Some(&metadata)).await?;
+        let listed = self
+            .pages::<Listed>("/installation/repositories", "repositories", &minted.token)
+            .await;
+        let listed = match listed {
+            Ok(listed) => listed.items,
+            Err(error) => {
+                self.revoke(&minted.token).await;
+                return Err(error);
+            }
+        };
+        let pushable: Vec<Listed> = listed
             .into_iter()
-            .filter(|listed| {
-                !listed.archived && !listed.disabled && reach.contains(&listed.repository.id)
+            .filter(|listed| !listed.archived && !listed.disabled)
+            .collect();
+        // Newest first: GitHub ids grow, so a repository created since the link
+        // is checked before older ones the member may only read.
+        let mut outside: Vec<&Repository> = pushable
+            .iter()
+            .map(|listed| &listed.repository)
+            .filter(|repository| {
+                !reach.contains(&repository.id) && valid_full_name(&repository.full_name)
             })
+            .collect();
+        outside.sort_by_key(|repository| std::cmp::Reverse(repository.id));
+        let mut written = BTreeSet::new();
+        for repository in outside.into_iter().take(MAX_NEW_REACH) {
+            match self
+                .binder_access(&minted.token, &repository.full_name, account)
+                .await
+            {
+                Access::Write => {
+                    written.insert(repository.id);
+                }
+                Access::Denied => {}
+                // GitHub stopped answering (rate limit or outage): ask no more.
+                Access::Unknown => break,
+            }
+        }
+        self.revoke(&minted.token).await;
+        Ok(pushable
+            .into_iter()
             .map(|listed| listed.repository)
+            .filter(|repository| reach.contains(&repository.id) || written.contains(&repository.id))
             .collect())
     }
 

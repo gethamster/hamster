@@ -308,7 +308,9 @@ fn configuration_identity_refusal(refusal: ConfigurationRefusal) -> AppError {
 }
 
 /// Where Studio reaches its identity service when that is not the public issuer
-/// address: a plain-HTTP listener on a loopback address in Studio's own pod or host.
+/// address: a plain-HTTP listener on a loopback address in Studio's own pod or host
+/// (the HTTPS in-cluster form of `system_identity` is also accepted, with the file's
+/// `issuer_ca_file`, but Studio has no use for it).
 /// A deployment sets it instead of the configuration file's `issuer_transport_origin`
 /// when an earlier Studio, which refuses a key it does not know, reads the same file.
 pub const ISSUER_TRANSPORT_ORIGIN: &str = "STUDIO_ISSUER_TRANSPORT_ORIGIN";

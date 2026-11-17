@@ -1,8 +1,9 @@
 import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAdmin";
+import { UsagePage } from "./admin/UsagePage";
 import { isOrganizationPage } from "./admin/admin-types";
 import { useEffect, useRef, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { Bell, Package, Radio, BadgeCheck, Building2, CloudDownload, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, X, type LucideIcon } from "lucide-react";
+import { Bell, Package, Radio, BadgeCheck, Building2, CloudDownload, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, Receipt, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/sonner";
 import { PageContent } from "./components/PageContent";
@@ -31,7 +32,7 @@ import { ProjectVariables } from "./ProjectVariables";
 import { DependencyPreparations } from "./DependencyPreparations";
 import { useAuth } from "./auth/AuthBoundary";
 
-export type SettingsPage = "source" | "dependencies" | "variables" | "telemetry" | "alerts" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "sign-in" | "integrations" | "agents" | "providers" | "networks" | "build-providers" | "models" | OrganizationPage;
+export type SettingsPage = "source" | "dependencies" | "variables" | "telemetry" | "alerts" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "sign-in" | "integrations" | "agents" | "providers" | "networks" | "build-providers" | "models" | "usage" | OrganizationPage;
 
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
@@ -49,6 +50,7 @@ const organizationPages: SettingsNavItem[] = [
   { id: "roles", label: "Roles", icon: BadgeCheck },
   { id: "access", label: "Access", icon: LockKeyhole },
   { id: "activity", label: "Activity", icon: History },
+  { id: "usage", label: "Usage", icon: Receipt },
 ];
 const projectPages: SettingsNavItem[] = [
   { id: "source", label: "Source", icon: GitBranch },
@@ -206,6 +208,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "alerts" && <Alerts onOpenAgents={() => setPage("agents")} />}
             {open && page === "security" && <AccountSecurity />}
             {open && page === "sign-in" && orgId && <SignInSettings orgId={orgId} />}
+            {open && page === "usage" && orgId && <UsagePage orgId={orgId} />}
             {open && page === "providers" && <Providers />}
             {open && page === "networks" && <Infrastructure key="networks" kind="networks" />}
             {open && page === "build-providers" && <Infrastructure key="builds" kind="builds" />}

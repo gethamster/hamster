@@ -455,3 +455,62 @@ async fn cached_metadata_outlives_an_issuer_that_gives_no_answer() {
         Err(Error::Rejected)
     ));
 }
+
+/// Production (2026-11): the owner's pooled connection to the issuer was reset after the
+/// request went out (`SendRequest`, `ConnectionReset`), and the call failed. One retry on a
+/// fresh connection must hide a reset of a reused connection.
+#[tokio::test]
+async fn a_reset_reused_connection_is_retried_once() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::fd::AsRawFd;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let (_, keys, _) = fixture();
+    let discovery = json!({"issuer":issuer,"jwks_uri":format!("{issuer}/keys"),
+        "token_endpoint":format!("{issuer}/token"),"introspection_endpoint":format!("{issuer}/introspect")})
+    .to_string();
+    let keys = serde_json::to_string(&keys).unwrap();
+    std::thread::spawn(move || {
+        let read_request = |reader: &mut BufReader<std::net::TcpStream>| {
+            let mut line = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+        };
+        let reply = |stream: &mut std::net::TcpStream, body: &str| {
+            write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}", body.len()).unwrap();
+        };
+        // First connection: serve discovery, then reset the reused connection on the next request.
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        read_request(&mut reader);
+        reply(&mut stream, &discovery);
+        read_request(&mut reader);
+        let linger = libc::linger {
+            l_onoff: 1,
+            l_linger: 0,
+        };
+        // SAFETY: a valid socket and a correctly sized `linger` value.
+        unsafe {
+            libc::setsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_LINGER,
+                std::ptr::from_ref(&linger).cast(),
+                std::mem::size_of::<libc::linger>() as libc::socklen_t,
+            );
+        }
+        drop(reader);
+        drop(stream);
+        // Second connection: the retry is served.
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        read_request(&mut reader);
+        reply(&mut stream, &keys);
+    });
+    let authority = Authority::new(&issuer, None).unwrap();
+    assert!(authority.load().await.is_ok());
+}

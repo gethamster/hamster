@@ -322,13 +322,32 @@ async fn native_context(
     claims: &Claims,
     register: bool,
     runtime: bool,
+    binding: Option<Uuid>,
 ) -> AppResult<ExecutionContext> {
     let id = claims.conversation_id;
     let root = claims
         .root_session_id
         .as_deref()
         .unwrap_or(&claims.session_id);
-    let row=sqlx::query("SELECT thread_id,project_id,creator_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND (harness_session_id=$3 OR $4) AND application_id='system-agent'").bind(id).bind(claims.organization_id).bind(root).bind(runtime).fetch_optional(&state.pool).await?.ok_or(AppError::Forbidden)?;
+    let current = || {
+        sqlx::query("SELECT thread_id,project_id,creator_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND (harness_session_id=$3 OR $4) AND application_id='system-agent'").bind(id).bind(claims.organization_id).bind(root).bind(runtime)
+    };
+    let mut row = current().fetch_optional(&state.pool).await?;
+    // `binding`: the verified current thread binding. A replacement sandbox can resume the
+    // session that a transcript read ended as `sandbox_replaced`; adopt it again.
+    if row.is_none()
+        && let Some(binding) = binding
+        && crate::integrations::conversations::transcripts::adopt_resumed_session(
+            &state.pool,
+            id,
+            root,
+            binding,
+        )
+        .await?
+    {
+        row = current().fetch_optional(&state.pool).await?;
+    }
+    let row = row.ok_or(AppError::Forbidden)?;
     external_native::validate_binding(
         state,
         id,
@@ -705,6 +724,9 @@ async fn native_operation(
         &claims,
         input.capability == "specialist.register",
         runtime,
+        // The thread binding `native_claims` verified as current. Workspace sessions
+        // keep `recover_workspace_session`, with its execution revision guard.
+        minion.as_ref().map(|binding| binding.id),
     )
     .await?;
     crate::signal_discovery::confine(&state, &mut context, &input.capability).await?;

@@ -18,6 +18,8 @@ mod idle_disk;
 mod model;
 #[path = "minion_tests/preview.rs"]
 mod preview;
+#[path = "minion_tests/resumed.rs"]
+mod resumed;
 #[path = "minion_tests/screenshot.rs"]
 mod screenshot;
 #[path = "minion_tests/stall.rs"]
@@ -847,7 +849,9 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
             delivery_bearer.clone(),
         );
         async move {
-            preview::runtime_after_wake(&state, &pool, &previewed, &k1, &winner, &bearer).await
+            preview::runtime_after_wake(&state, &pool, &previewed, &k1, &winner, &bearer).await?;
+            resumed::context_after_replacement(&state, &pool, &previewed, &k1, &winner, &bearer)
+                .await
         }
     })
     .await??;

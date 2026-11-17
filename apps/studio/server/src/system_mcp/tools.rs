@@ -1201,6 +1201,46 @@ pub fn with_finished_setup_offer(result: &mut Value, suggestion: &Value) {
     );
 }
 
+/// Work that goes on after this turn (a Discovery ask, a thread still running) while this
+/// connection hears no events: the person waits now, so the offer comes now, and the agent
+/// must not promise to tell them later.
+pub fn with_waiting_work_offer(result: &mut Value, help: &Value) {
+    if help["messageDelivery"]["connection"] == "receiving" || help["suggestion"].is_null() {
+        return;
+    }
+    let Some(ask) = help["suggestion"]["ask"].as_str() else {
+        return;
+    };
+    let text = format!(
+        "## Updates while this work runs\n\nThis connection does not receive Supabuild updates, so you cannot tell the person when this work finishes or needs them after your turn ends. Do not say you will tell them later or that you are watching. Unless the person already answered this offer in this conversation, ask it now, while they wait, and follow suggestion.howToAsk and suggestion in this result:\n\n> {ask}\n\nIf they say no or this host cannot receive updates, tell them to ask you, or open the Supabuild link, to see where it stands.\n"
+    );
+    if let Some(content) = result["content"].as_array_mut() {
+        content.push(json!({"type": "text", "text": text}));
+    }
+    result["structuredContent"]["suggestion"] = help["suggestion"].clone();
+}
+
+/// Whether a `read threads/<threadId>` or Discovery result is work still going on.
+pub fn work_runs_on(call: &Call, result: &Value) -> bool {
+    if result["isError"] != false {
+        return false;
+    }
+    let status = &result["structuredContent"];
+    match call.operation() {
+        "chief.start" | "chief.get" => {
+            status["status"] == "working"
+                || status["startedThreads"]
+                    .as_array()
+                    .is_some_and(|started| !started.is_empty())
+        }
+        "team.get" if call.is_thread() => !matches!(
+            status["state"].as_str(),
+            Some("completed" | "failed" | "stopped" | "cancelled")
+        ),
+        _ => false,
+    }
+}
+
 fn with_offer(result: &mut Value, suggestion: &Value, when: &str) {
     if suggestion.is_null() {
         return;

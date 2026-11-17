@@ -111,6 +111,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         },
         false,
         false,
+        None,
     )
     .await?;
     let prepared = execute(

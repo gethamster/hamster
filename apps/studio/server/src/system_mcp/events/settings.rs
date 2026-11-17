@@ -418,7 +418,8 @@ fn receiver(provider: &str) -> &'static str {
     match provider {
         "grok" => "Grok automation",
         "claude" => "Claude routine",
-        "cursor" => "Cursor automation",
+        // Grok Bot registers as Cursor, so this client may be either; each makes its own.
+        "cursor" => "Cursor automation, or Grok Bot routine when you are a Grok Bot,",
         _ => "webhook receiver (any HTTPS address that starts an agent when it gets a POST)",
     }
 }
@@ -1005,12 +1006,12 @@ mod receiver_tests {
 
     /// Only grok.com's own text names grok.com or Grok Bot. Cursor, codex and other share the
     /// generic offer, whose landed sentence names Grok Bot's panel labels (a Grok Bot registers
-    /// as Cursor); nothing else names either.
+    /// as Cursor, so the cursor kind's receiver also names its routine); nothing else names either.
     #[test]
     fn only_grok_is_told_about_grok_surfaces() {
         let labels = "Grok Bot's panel shows \\\"POST to\\\"";
         for provider in ["cursor", "claude", "codex", "other", "openai"] {
-            let text = told(provider);
+            let text = told(provider).replace(receiver("cursor"), "Cursor automation");
             assert!(!text.contains("grok.com"), "{provider}: {text}");
             assert_eq!(
                 text.matches("Grok Bot").count(),
@@ -1088,6 +1089,17 @@ mod receiver_tests {
         for kept in ["\"POST to\"", "\"key\"", "\"header\"", "come to this chat"] {
             assert!(steps.contains(kept), "{kept}: {steps}");
         }
+    }
+
+    /// Grok Bot registers as Cursor: a Cursor client's offer names the Grok Bot routine too,
+    /// or a Grok Bot drops an offer it cannot follow.
+    #[test]
+    fn cursor_offer_names_the_grok_bot_routine() {
+        let steps = steps(&suggestion("cursor", receiver("cursor"), AGENTS));
+        assert!(
+            steps.contains("Create a Cursor automation, or Grok Bot routine when you are a Grok Bot, with a webhook trigger."),
+            "{steps}"
+        );
     }
 
     /// A live run called `update webhook?url=PLACEHOLDER` before it had the address.

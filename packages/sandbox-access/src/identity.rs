@@ -66,6 +66,15 @@ pub struct Identity {
     local_provisioner: Option<[u8; 32]>,
     authorities:
         Arc<tokio::sync::Mutex<std::collections::HashMap<String, system_identity::Authority>>>,
+    /// The in-cluster route to each tenant's identity service, when configured.
+    issuer_transport: Option<IssuerTransport>,
+}
+
+/// [`Config::tenant_issuer_transport_origin_template`] and the CA that signs its TLS.
+#[derive(Clone)]
+struct IssuerTransport {
+    template: String,
+    ca_pem: Arc<[u8]>,
 }
 impl Identity {
     #[cfg(test)]
@@ -89,11 +98,24 @@ impl Identity {
             .as_deref()
             .map(load_local_provisioner_token)
             .transpose()?;
+        let issuer_transport = config
+            .tenant_issuer_transport_origin_template
+            .as_ref()
+            .map(|template| -> anyhow::Result<_> {
+                Ok(IssuerTransport {
+                    template: template.clone(),
+                    ca_pem: std::fs::read(&config.private_ca_file)
+                        .context("read the private CA for the tenant issuer transport")?
+                        .into(),
+                })
+            })
+            .transpose()?;
         Ok(Self {
             policy,
             google: Arc::new(RwLock::new(None)),
             local_provisioner,
             authorities: Default::default(),
+            issuer_transport,
         })
     }
     pub async fn authenticate(
@@ -107,6 +129,26 @@ impl Identity {
             .map_err(|refusal| refusal.report(IdentityContext::Authenticate).error)?;
         Ok(presented.principal)
     }
+    /// The tenant issuer's authority, reached through the configured in-cluster origin.
+    fn authority(
+        &self,
+        principal: &system_identity::Principal,
+        registration: &crate::store::Registration,
+        team_namespace: &str,
+    ) -> Result<system_identity::Authority, system_identity::Error> {
+        let authority = system_identity::Authority::new(
+            principal.issuer(),
+            registration.issuer_ca_pem.as_deref().map(str::as_bytes),
+        )?;
+        match &self.issuer_transport {
+            Some(transport) => authority.with_transport_origin(
+                &crate::config::tenant_issuer_transport_origin(&transport.template, team_namespace),
+                Some(&transport.ca_pem),
+            ),
+            None => Ok(authority),
+        }
+    }
+
     /// The registered caller a token belongs to and when the token expires, however it
     /// arrived: in a request's `authorization` header, or in an open stream's renewal
     /// frame.
@@ -118,7 +160,7 @@ impl Identity {
         let principal = token_principal(token).map_err(|reason| {
             identity_refusal(reason, StatusCode::UNAUTHORIZED, "invalid_identity")
         })?;
-        let registration = store
+        let (registration, binding) = store
             .registration_for(&principal)
             .map_err(|_| {
                 identity_refusal(
@@ -134,34 +176,34 @@ impl Identity {
                     "invalid_identity",
                 )
             })?;
-        let key = serde_json::to_string(&registration).map_err(|_| {
-            identity_refusal(
-                "registration_serialization_failed",
-                StatusCode::SERVICE_UNAVAILABLE,
-                "identity_unavailable",
-            )
-        })?;
+        let key =
+            serde_json::to_string(&(&registration, &binding.team_namespace)).map_err(|_| {
+                identity_refusal(
+                    "registration_serialization_failed",
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "identity_unavailable",
+                )
+            })?;
         let authority = {
             let mut authorities = self.authorities.lock().await;
             if authorities.len() >= 1000 {
                 authorities.clear();
             }
-            authorities
-                .entry(key)
-                .or_insert(
-                    system_identity::Authority::new(
-                        principal.issuer(),
-                        registration.issuer_ca_pem.as_deref().map(str::as_bytes),
+            match authorities.entry(key) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.get().clone(),
+                std::collections::hash_map::Entry::Vacant(entry) => entry
+                    .insert(
+                        self.authority(&principal, &registration, &binding.team_namespace)
+                            .map_err(|_| {
+                                identity_refusal(
+                                    "authority_configuration_invalid",
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    "identity_unavailable",
+                                )
+                            })?,
                     )
-                    .map_err(|_| {
-                        identity_refusal(
-                            "authority_configuration_invalid",
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "identity_unavailable",
-                        )
-                    })?,
-                )
-                .clone()
+                    .clone(),
+            }
         };
         let verified = authority
             .verify(token, &registration.audience, 300)

@@ -123,7 +123,7 @@ impl Config {
             interval_ms: values
                 .remove("interval-ms")
                 .map_or(Ok(1000), |v| v.parse())?,
-            identity: system_identity::ServiceClient::load(&identity_file)?,
+            identity: crate::integration_config::load_service_identity(&identity_file)?,
             identity_file,
         };
         // Installers that still name the team-workspace image digest are accepted. The

@@ -1092,8 +1092,9 @@ async fn holder<E: Effects>(
 }
 
 /// Gives a session that is blocked on a pinned Git dependency the checkout that has the
-/// pinned commit. `None` leaves the question to a member: the report names no dependency,
-/// no repository of the project has the commit, or the session was given it in this round.
+/// pinned commit, or, when no repository of the project has it, tells the session once to
+/// continue without it. `None` leaves the question to a member: the report names no
+/// dependency, or the session was already given the checkout or told to continue.
 ///
 /// Foundry, 12 November 2026: thread b5f36880 could not build `apps/agent`, which pins
 /// `https://github.com/gethamster/adam.git`. The project has that repository as `oss-adam`,
@@ -1112,7 +1113,21 @@ async fn dependency<E: Effects>(
         return None;
     }
     let path = match holder(effects, wanted, commit).await {
-        Ok(path) => path?,
+        Ok(Some(path)) => path,
+        // edwin-org, 17 November 2026: a GitHub dependency no project repository had made
+        // the thread ask the member and wait, though what was installed built and checked
+        // the change.
+        Ok(None) => {
+            progress.dependencies.push(commit.to_owned());
+            return Some(Step::Turn(format!(
+                "No repository of the project has commit {commit}, so that dependency \
+                 cannot be installed here. Continue without it as \
+                 /sandbox/.coding/{GUIDE_FILE} says: use what installed, build and run the \
+                 checks you can, and name the dependency and each check it stopped in the \
+                 summary. Report blocked only if the change cannot be built or checked \
+                 without it. Then write the report."
+            )));
+        }
         // The report stays, so the same call looks again.
         Err(unread) => {
             return Some(Step::Done(failed(

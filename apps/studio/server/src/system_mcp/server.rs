@@ -618,7 +618,19 @@ impl SystemMcp {
             Ok(tools::Resolved::Call(call)) => {
                 let result =
                     tools::outcome(&call, self.perform(&call, access, context, None).await?);
-                self.with_walkthrough(&call, access, result).await
+                let mut result = self.with_walkthrough(&call, access, result).await;
+                if tools::work_runs_on(&call, &result) {
+                    match crate::system_mcp::events::settings::help(&self.state, &access.grant)
+                        .await
+                    {
+                        Ok(help) => tools::with_waiting_work_offer(&mut result, &help),
+                        Err(error) => tracing::warn!(
+                            ?error,
+                            "System MCP could not read event help for work in progress"
+                        ),
+                    }
+                }
+                result
             }
         })
     }

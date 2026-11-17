@@ -39,16 +39,35 @@ use the selected service's authenticated transport, bound request sizes and
 timeouts, and verify revocation at the owning operation. A healthy endpoint is
 not evidence of tenant isolation or successful user work.
 
-An operator-owned service identity file may set `issuer_transport_origin` to an
-HTTP origin on a literal loopback IP, such as `http://127.0.0.1:17314`, when the
-issuer runs on the same host. Discovery, JWKS, token grants, and introspection use
-that listener with the public issuer's `Host`, `X-Forwarded-Host`, and
-`X-Forwarded-Proto` headers. The listener must be the installation's trusted
-identity service. Paths, credentials, queries, fragments, and non-loopback
-destinations are rejected in this setting. The public `issuer`, discovered
+An operator-owned service identity file may set `issuer_transport_origin` to one
+of two origins:
+
+- An HTTP origin on a literal loopback IP, such as `http://127.0.0.1:17314`, when
+  the issuer runs on the same host or pod.
+- An HTTPS origin whose host is a Kubernetes Service name ending in
+  `.svc.cluster.local`, such as
+  `https://studio-internal.team-<tenant>.svc.cluster.local`. TLS verifies the
+  listener against a configured CA (see below). Requests use HTTP/1.1 only, so the
+  `Host` header names the public issuer.
+
+Discovery, JWKS, token grants, and introspection use that listener with the public
+issuer's `Host`, `X-Forwarded-Host`, and `X-Forwarded-Proto` headers. The listener
+must be the installation's trusted identity service. Paths, credentials, queries,
+fragments, port 0, plain HTTP to any host that is not a loopback IP, and HTTPS to
+any other host are rejected in this setting. The public `issuer`, discovered
 endpoint origins, token signatures, audiences, subjects, lifetimes, and live
 revocation checks retain their existing validation. Without this setting,
-requests use the public issuer's origin.
+requests use the public issuer's origin. For the origin in the file, TLS trusts the
+file's `issuer_ca_file` and the built-in public roots.
+
+On hosted Kubernetes, each tenant's `studio-internal` Service sends port 443 to the
+`studio-proxy` TLS listener (8443). That listener sends the identity routes to the
+tenant's identity service when the `Host` header is the public tenant host. Its
+certificate has the `studio-internal` Service name and the platform internal CA
+(`platform-ca`) signs it. A process in the cluster that uses this origin does not
+depend on the public route (Cloudflare, the load balancer, and back into the
+cluster) to reach its own tenant's identity service. A NetworkPolicy must let the
+process reach the Studio pod on port 8443.
 
 Studio also reads the same origin from `STUDIO_ISSUER_TRANSPORT_ORIGIN`, under the same
 rules, when its file names none. Use the variable when an earlier Studio release reads
@@ -56,6 +75,26 @@ the same file: that release refuses a file with a key it does not know, and igno
 variable it does not know. On hosted Kubernetes the origin is the `studio-proxy`
 sidecar, so Studio's token checks do not leave its pod's network path to the tenant's
 identity service.
+
+The agent binary (the delivery thread owner, the native runtime and their OpenShell
+calls) reads the origin from `SYSTEM_ISSUER_TRANSPORT_ORIGIN`, under the same rules,
+when its identity file names none. `SYSTEM_ISSUER_TRANSPORT_CA_FILE` names the PEM CA
+certificate for an HTTPS origin. The CA file is public, so it may be a shared,
+world-readable mount such as the `platform-ca` ConfigMap at `/etc/platform/ca.crt`.
+An earlier agent release ignores both variables and uses the public route. For a
+tenant's thread owner, set:
+
+```text
+SYSTEM_ISSUER_TRANSPORT_ORIGIN=https://studio-internal.<team namespace>.svc.cluster.local
+SYSTEM_ISSUER_TRANSPORT_CA_FILE=/etc/platform/ca.crt
+```
+
+Sandbox access verifies each tenant's tokens against that tenant's issuer. Its
+configuration may set `tenant_issuer_transport_origin_template` to an HTTPS origin
+with one `{team_namespace}` placeholder, such as
+`https://studio-internal.{team_namespace}.svc.cluster.local`. TLS to it trusts
+`private_ca_file`. Sandbox access refuses a configuration key it does not know, so
+deploy the release that reads this key before the configuration that sets it.
 
 ## Retained integrations
 

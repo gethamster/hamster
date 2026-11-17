@@ -5,3 +5,5 @@
 .recovery-divider, .start-image-line { display: flex; align-items: center; gap: var(--space-3); margin: var(--space-4) 0; color: var(--text-secondary); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
 .recovery-divider::before, .recovery-divider::after, .start-image-line::before, .start-image-line::after { content: ""; flex: 1; min-width: var(--space-4); border-top: 1px dashed var(--border); }
 .start-image-line { text-align: center; overflow-wrap: anywhere; }
+/* iMessage-style time separator: centered, small, muted, no rule. */
+.chat-timestamp { margin: var(--space-4) 0 var(--space-2); text-align: center; color: var(--text-secondary); font-size: 0.75rem; line-height: 1rem; }

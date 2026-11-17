@@ -52,14 +52,31 @@ impl ServiceClient {
 
     /// Load as [`Self::load`] does, and reach the issuer through `origin` when the
     /// configuration names no `issuer_transport_origin` of its own. The origin obeys the
-    /// same rule as the configured one: plain HTTP on a literal loopback address.
+    /// same rule as the configured one ([`Authority::with_transport_origin`]): plain HTTP
+    /// on a literal loopback address, or HTTPS to a `.svc.cluster.local` Service name.
     ///
     /// A deployment whose configuration file an earlier release also reads uses this,
     /// because that release refuses a file with a key it does not know.
     ///
     /// # Errors
-    /// As [`Self::load`], and rejects an origin that is not a loopback HTTP origin.
+    /// As [`Self::load`], and rejects an origin that the rule above does not allow.
     pub fn load_with_transport_origin(path: &Path, origin: Option<&str>) -> Result<Self, Error> {
+        Self::load_with_transport(path, origin, None)
+    }
+
+    /// Load as [`Self::load_with_transport_origin`] does. When the given `origin` is
+    /// used, TLS to it trusts the PEM CA certificate at `origin_ca_file` (a public
+    /// certificate, so it may be a shared, world-readable mount). The configuration's own
+    /// `issuer_transport_origin` wins over both, with its `issuer_ca_file`.
+    ///
+    /// # Errors
+    /// As [`Self::load_with_transport_origin`], and rejects an unreadable or malformed
+    /// CA file and a CA file given with a loopback origin.
+    pub fn load_with_transport(
+        path: &Path,
+        origin: Option<&str>,
+        origin_ca_file: Option<&Path>,
+    ) -> Result<Self, Error> {
         let config: Config = serde_json::from_slice(&private_file(path, 64 * 1024)?)
             .map_err(|_| Error::InvalidTrust)?;
         let principal = Principal::new(&config.issuer, &config.subject)?;
@@ -81,9 +98,13 @@ impl ServiceClient {
             .map(|path| private_file(path, 1024 * 1024))
             .transpose()?;
         let authority = Authority::new(&config.issuer, ca.as_deref())?;
-        let authority = match config.issuer_transport_origin.as_deref().or(origin) {
-            Some(origin) => authority.with_transport_origin(origin)?,
-            None => authority,
+        let authority = match (config.issuer_transport_origin.as_deref(), origin) {
+            (Some(configured), _) => authority.with_transport_origin(configured, None)?,
+            (None, Some(given)) => {
+                let ca = origin_ca_file.map(public_file).transpose()?;
+                authority.with_transport_origin(given, ca.as_deref())?
+            }
+            (None, None) => authority,
         };
         Ok(Self {
             authority,
@@ -242,6 +263,29 @@ fn reusable(expires_at: u64, fetched_at: u64, now: u64, needed: u64, lifetime: u
     let remaining = expires_at.saturating_sub(now);
     remaining > REQUEST_MARGIN_SECONDS
         && (remaining >= needed || now.saturating_sub(fetched_at) < lifetime / 5)
+}
+
+/// A public certificate file of at most 1 MiB. It may be a symbolic link, as a
+/// Kubernetes ConfigMap or Secret mount is, and any user may own it.
+fn public_file(path: &Path) -> Result<Vec<u8>, Error> {
+    use std::io::Read;
+    const MAXIMUM: u64 = 1024 * 1024;
+    if !path.is_absolute() {
+        return Err(Error::InvalidTrust);
+    }
+    let file = std::fs::File::open(path).map_err(|_| Error::InvalidTrust)?;
+    let metadata = file.metadata().map_err(|_| Error::InvalidTrust)?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAXIMUM {
+        return Err(Error::InvalidTrust);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAXIMUM + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Error::InvalidTrust)?;
+    if bytes.len() as u64 > MAXIMUM {
+        return Err(Error::InvalidTrust);
+    }
+    Ok(bytes)
 }
 
 fn private_file(path: &Path, maximum: u64) -> Result<Vec<u8>, Error> {

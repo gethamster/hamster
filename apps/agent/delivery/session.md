@@ -52,6 +52,15 @@ with the dependency in the report, as the lockfile has it:
 System then looks for the commit in the project's other repositories, checks out
 the one that has it and tells you where it is. Do not look for it another way.
 
+Some downloads stay unreachable: a Git dependency no project repository has (System
+then tells you to continue without it), or a file an install script downloads (a
+GitHub Release binary, a browser). Do not stop for these. If only an install
+script's download failed, install again with scripts off (`--ignore-scripts`).
+Then use what installed and what the sandbox already has: change the code, build,
+and run the checks you can. Report blocked only when the change cannot be built or
+checked without the missing dependency. In the summary, name each dependency or
+download that failed and each check you could not run because of it.
+
 ## Branches and publishing
 
 - A repository under `/sandbox/repos` whose remote is System's own Git: commit on

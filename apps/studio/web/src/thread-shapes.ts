@@ -190,6 +190,8 @@ export interface TeamWorkStatus {
   sourceChanges?: { id: string; repository: string; state: string }[];
   /** The thread's own pull request address (`team_work.rs` `show_changes`), else the one its summary links. */
   pullRequest?: string | null;
+  /** What the thread's hosted model calls and sandbox time add to the bill (`team_work/spend.rs`); absent with neither. */
+  spend?: { billedUsd: number; modelUsd: number; sandboxUsd: number; tokens: number; sandboxSeconds: number };
 
   workspace: { phase: string; generation: number; draftCheckpoint?: string | null; hydratedRevision?: string | null; previewHeld?: boolean } | null;
   deliveries: { id: string; sequence: number; state: string; attempts: number; failureCode: string | null }[];

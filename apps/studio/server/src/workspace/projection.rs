@@ -248,6 +248,7 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     if let Some(project) = row.get::<Option<Uuid>, _>("project_id") {
         crate::team_work::add_source_changes(state, actor, org, project, id, &mut team_work).await;
     }
+    crate::team_work::add_spend(state, id, &mut team_work).await;
     result["stage"] = team_work["attention"]["stage"].clone();
     result["state"] = team_work["attention"]["state"].clone();
     result["knowledgeProposals"] =
