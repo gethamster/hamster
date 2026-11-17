@@ -39,7 +39,7 @@ use anyhow::{Context, bail, ensure};
 use serde_json::Value;
 use std::path::PathBuf;
 
-pub(crate) use tools::{SESSION_ONLY, shell_environment};
+pub(crate) use tools::{RELAY_ONLY, SESSION_ONLY, shell_environment};
 
 /// The command line the supervisor gives a session's process.
 #[derive(Debug, PartialEq)]
@@ -95,21 +95,14 @@ fn parse(args: &[String]) -> anyhow::Result<Arguments> {
     })
 }
 
-/// Makes this process's memory and `/proc/<pid>/environ` unreadable to other processes of
-/// the same user, such as the repository code the session runs. A no-op off Linux.
-fn harden() {
-    #[cfg(target_os = "linux")]
-    // SAFETY: PR_SET_DUMPABLE takes plain integer arguments and changes only this process.
-    unsafe {
-        if libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 {
-            tracing::warn!(error = %std::io::Error::last_os_error(), "the coding session could not make itself non-dumpable");
-        }
-    }
-}
-
+// ponytail: the session stays dumpable. OpenShell's network broker reads each connect's
+// address from the caller's memory and refuses the connect when it cannot, so a
+// non-dumpable session (PR_SET_DUMPABLE 0) reached no host, loopback relay included. Off
+// the relay the session holds no secret (`RELAY_ONLY`); on it, it holds what the
+// supervisor, also dumpable, already holds. Revisit if OpenShell checks connects without
+// reading guest memory.
 /// `system-agent coding-exec native …`: runs one turn and returns the process's exit code.
 pub fn main(args: &[String]) -> i32 {
-    harden();
     let events = events::Events::stdout();
     let arguments = match parse(args) {
         Ok(arguments) => arguments,

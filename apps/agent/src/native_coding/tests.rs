@@ -732,33 +732,6 @@ fn a_session_directory_is_private() {
     assert!(Path::new(&place.state).is_dir());
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn the_session_process_is_not_dumpable() {
-    // In a child, so the test runner itself stays dumpable.
-    let status = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "native_coding::tests::dumpable_child",
-            "--include-ignored",
-        ])
-        .env("NATIVE_CODING_DUMPABLE_CHILD", "1")
-        .status()
-        .unwrap();
-    assert!(status.success());
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-#[ignore = "run by the_session_process_is_not_dumpable"]
-fn dumpable_child() {
-    if std::env::var_os("NATIVE_CODING_DUMPABLE_CHILD").is_none() {
-        return;
-    }
-    super::harden();
-    assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE, 0, 0, 0, 0) }, 0);
-}
-
 #[tokio::test]
 async fn a_resume_with_no_transcript_starts_the_session_fresh() {
     let place = Place::new();

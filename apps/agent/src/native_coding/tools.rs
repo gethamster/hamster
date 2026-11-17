@@ -37,6 +37,17 @@ pub(crate) const SESSION_ONLY: &[&str] = &[
     "VERTEX_AI_REGION",
 ];
 
+/// The part of [`SESSION_ONLY`] only the relay route reads. Through OpenShell's Vertex
+/// provider the gateway puts the credential on the request, so there the session gets none
+/// of these and holds no secret.
+pub(crate) const RELAY_ONLY: &[&str] = &[
+    "SYSTEM_CALLBACK_SIGNING_KEY",
+    "SYSTEM_AGENT_PRINCIPAL",
+    "SYSTEM_MINION_CONFIG",
+    "ADAM_STUDIO_TOOLS_URL",
+    "SYSTEM_AGENT_NATIVE_BUDGETS",
+];
+
 /// What a coding harness's commands get beyond the sandbox defaults: Git and GitHub reach
 /// their hosts with gateway placeholders, never real credentials.
 const PASSED_ON: &[&str] = &[
