@@ -266,3 +266,30 @@ network_policies:
         protocol: rest
         access: read-only
         enforcement: enforce
+  # GitHub-hosted dependencies, uncredentialed: a `github:` spec in package.json (npm,
+  # pnpm, bun, yarn) downloads its tarball from codeload, and install scripts download
+  # GitHub Release assets, which redirect to release-assets (objects is the older
+  # redirect host). The project's own repository stays on the credentialed `github` rule.
+  github_packages:
+    name: github_packages
+    binaries:
+      - path: /usr/local/bin/node
+      - path: /sandbox/.nvm/versions/node/*/bin/node
+      - path: /usr/local/toolchains/bun/bun
+      - path: /sandbox/.corepack/v1/pnpm/*/pnpm-native
+    endpoints:
+      - host: codeload.github.com
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: release-assets.githubusercontent.com
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: objects.githubusercontent.com
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
