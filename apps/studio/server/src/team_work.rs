@@ -23,6 +23,8 @@ pub(crate) mod resume;
 mod stall;
 pub use recovery::link_continuations;
 pub(crate) mod screenshot;
+mod spend;
+pub(crate) use spend::add_spend;
 mod start_image;
 mod validation;
 

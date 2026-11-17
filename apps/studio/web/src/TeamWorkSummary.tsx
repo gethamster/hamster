@@ -6,7 +6,7 @@ import { navigateReleases } from "./release-changes";
 import { displayTitle } from "./display-title.mjs";
 import { memberName } from "./member-name.mjs";
 import { PanelContentHeader } from "./components/PanelContentHeader";
-import { pausedDeliveries, threadPullRequest, workRecoveryNotice, workSummaryText, workspaceLine } from "./work-summary-text.mjs";
+import { pausedDeliveries, spendLine, threadPullRequest, workRecoveryNotice, workSummaryText, workspaceLine } from "./work-summary-text.mjs";
 import type { KnowledgeProposal, TeamWorkAttention, TeamWorkStatus } from "./thread-shapes";
 import "./lifecycle-panel.css";
 /** Why the work is waiting, derived by Studio from stored state. */
@@ -36,14 +36,16 @@ export function TeamWorkSummary({ work, projectId, proposals = [], members = [],
   const waiting = work?.attention?.waitingFor && !shownElsewhere(work.attention.waitingFor) ? work.attention.waitingFor.message : null;
   const exhausted = pausedDeliveries(work);
   const questions = work?.questions ?? [];
+  const spend = spendLine(work);
   if (!work?.state && !notice && proposals.length === 0) return null;
-  if (!notice && !workspace && !sourceChanges.length && !pullRequest && !detail && !waiting && !work?.scopeBinding
+  if (!notice && !workspace && !spend && !sourceChanges.length && !pullRequest && !detail && !waiting && !work?.scopeBinding
     && !exhausted.length && !questions.length && !proposals.length) return null;
   return <section className="lifecycle-section" aria-label="Shared team work">
     <PanelContentHeader title="Shared work" />
     <div className="detail-row-body">
       {notice && <p role="status" className={notice.quiet ? "recovery-notice recovery-notice-quiet" : "recovery-notice"}><strong>{notice.title}.</strong> {notice.detail}</p>}
       {workspace && <p>{workspace}</p>}
+      {spend && <p>{spend}</p>}
       {projectId && sourceChanges.length ? <EvidenceDisclosure label="Source changes">
         {sourceChanges.map(change => <p key={change.id}><Button variant="link" size="sm" onClick={() => navigateReleases(projectId, { view: "changes", change: change.id, imported: false, file: null })}>{change.repository}</Button></p>)}
       </EvidenceDisclosure> : null}

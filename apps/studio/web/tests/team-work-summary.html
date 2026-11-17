@@ -18,5 +18,7 @@
   createRoot(document.getElementById('root')).render(h('div', null,
     h('div', { 'data-case': 'waiting' }, h(Summary, { work: work('waiting', asked) })),
     h('div', { 'data-case': 'stopped' }, h(Summary, { work: work('stopped', stopped) })),
-    h('div', { 'data-case': 'failed' }, h(Summary, { work: work('failed', failed) }))));
+    h('div', { 'data-case': 'failed' }, h(Summary, { work: work('failed', failed) })),
+    // Ended work with nothing else to show still shows its estimated model cost (`team_work/spend.rs`).
+    h('div', { 'data-case': 'spend' }, h(Summary, { work: { ...work('stopped', stopped), questions: [], spend: { billedUsd: 0.5076, modelUsd: 0.0276, sandboxUsd: 0.48, tokens: 184000, sandboxSeconds: 10800 } } }))));
 </script></body></html>

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canStop, pausedDeliveries, threadChangeLinks, threadPullRequest, workRecoveryNotice, workSummaryText, workspaceLine } from './work-summary-text.mjs';
+import { canStop, pausedDeliveries, threadChangeLinks, spendLine, threadPullRequest, workRecoveryNotice, workSummaryText, workspaceLine } from './work-summary-text.mjs';
 const hint = 'Build broke. An authorized teammate can retry it.';
 const failed = { state: 'failed', progress: 'Build broke.', attention: { stage: 'Execution failed', state: 'x', waitingFor: { kind: 'failed', message: hint, actionRequired: false } } };
 test('failed work shows the server recovery hint once', () => {
@@ -79,4 +79,14 @@ test('a thread links to its own pull request when the server sends one, and to n
   assert.equal(threadPullRequest({ state: 'completed' }), null);
   assert.equal(threadPullRequest({ state: 'completed', pullRequest: null }), null);
   assert.equal(threadPullRequest(undefined), null);
+});
+test('spend line shows what models and sandbox time add to the bill', () => {
+  assert.equal(spendLine({}), null);
+  assert.equal(spendLine({ spend: { billedUsd: 0.4843, modelUsd: 0.0043, sandboxUsd: 0.48, tokens: 28_493, sandboxSeconds: 10_800 } }),
+    'Cost on your bill: about $0.48 · models under $0.01 (28k tokens) · environment about $0.48 (3.0 h) · estimate');
+  // A thread coded on the team's own provider pays only for its sandbox.
+  assert.equal(spendLine({ spend: { billedUsd: 0.0027, modelUsd: 0, sandboxUsd: 0.0027, tokens: 0, sandboxSeconds: 59 } }),
+    'Cost on your bill: under $0.01 · environment under $0.01 (1 min) · estimate');
+  assert.equal(spendLine({ spend: { billedUsd: 0.375, modelUsd: 0.375, sandboxUsd: 0, tokens: 2_500_000, sandboxSeconds: 0 } }),
+    'Cost on your bill: about $0.38 · models about $0.38 (2.5M tokens) · estimate');
 });

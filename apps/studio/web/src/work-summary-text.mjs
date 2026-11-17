@@ -95,3 +95,20 @@ export function threadChangeLinks(projectId, work) {
 export function threadPullRequest(work) {
   return work?.pullRequest ? { label: 'Pull request', href: work.pullRequest } : null;
 }
+
+const tokens = (n) => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
+const money = (usd) => usd < 0.01 ? 'under $0.01' : `about $${usd.toFixed(2)}`;
+const hours = (seconds) => seconds < 3600 ? `${Math.max(1, Math.round(seconds / 60))} min` : `${(seconds / 3600).toFixed(1)} h`;
+/**
+ * What the thread adds to the bill (`team_work/spend.rs`): hosted model calls and environment
+ * (sandbox) time, or null with neither. Only an instance the account site bills sends it.
+ */
+export function spendLine(work) {
+  const spend = work?.spend;
+  if (!spend) return null;
+  const parts = [
+    spend.tokens > 0 && `models ${money(spend.modelUsd)} (${tokens(spend.tokens)} tokens)`,
+    spend.sandboxSeconds > 0 && `environment ${money(spend.sandboxUsd)} (${hours(spend.sandboxSeconds)})`,
+  ].filter(Boolean);
+  return `Cost on your bill: ${money(spend.billedUsd)} · ${parts.join(' · ')} · estimate`;
+}
