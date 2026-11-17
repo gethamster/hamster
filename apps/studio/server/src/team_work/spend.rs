@@ -32,15 +32,27 @@ const SANDBOX_USD_PER_GIB_HOUR: f64 = 0.015;
 const SANDBOX_VCPUS: f64 = 2.0;
 const SANDBOX_GIB: f64 = 4.0;
 
+/// Whether the account site bills this instance, so a dollar figure means anything.
+pub(super) fn billed(state: &AppState) -> bool {
+    state.config.federation.mode == crate::auth::federation::config::Mode::Tenant
+}
+
+/// The billed dollars of hosted `tokens` and sandbox `seconds`: (models, sandbox).
+pub(super) fn price(tokens: i64, seconds: f64) -> (f64, f64) {
+    let hourly = SANDBOX_VCPUS * SANDBOX_USD_PER_VCPU_HOUR + SANDBOX_GIB * SANDBOX_USD_PER_GIB_HOUR;
+    (
+        tokens.max(0) as f64 * HOSTED_USD_PER_MILLION / 1e6,
+        seconds.max(0.0) / 3600.0 * hourly,
+    )
+}
+
 /// The `spend` a thread status carries for its hosted `tokens` and sandbox `seconds`, or
 /// `None` with neither.
 fn summarize(tokens: i64, seconds: f64) -> Option<Value> {
     if tokens <= 0 && seconds <= 0.0 {
         return None;
     }
-    let models = tokens.max(0) as f64 * HOSTED_USD_PER_MILLION / 1e6;
-    let hourly = SANDBOX_VCPUS * SANDBOX_USD_PER_VCPU_HOUR + SANDBOX_GIB * SANDBOX_USD_PER_GIB_HOUR;
-    let sandbox = seconds.max(0.0) / 3600.0 * hourly;
+    let (models, sandbox) = price(tokens, seconds);
     Some(json!({
         "billedUsd": models + sandbox,
         "modelUsd": models,
@@ -53,7 +65,7 @@ fn summarize(tokens: i64, seconds: f64) -> Option<Value> {
 /// Puts the thread's estimated cost as `spend` on its `status`. A failed read is logged and
 /// leaves the status without it, so spend never stops the thread from loading.
 pub(crate) async fn add_spend(state: &AppState, thread: Uuid, status: &mut Value) {
-    if state.config.federation.mode != crate::auth::federation::config::Mode::Tenant {
+    if !billed(state) {
         return;
     }
     // Permits are reached through the conversation's budget windows, and bindings by

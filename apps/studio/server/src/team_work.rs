@@ -26,6 +26,7 @@ pub(crate) mod screenshot;
 mod spend;
 pub(crate) use spend::add_spend;
 mod start_image;
+pub(crate) mod usage;
 mod validation;
 
 // A locked, delayed, blocked or exhausted predecessor remains an ordering barrier; a
