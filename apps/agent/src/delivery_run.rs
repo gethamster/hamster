@@ -887,6 +887,26 @@ async fn fix<E: Effects>(
     ))
 }
 
+/// What members are told while System runs the checks again. A pull request is already open
+/// then, and a repository's checks can take minutes: name it now, not only at completion.
+fn checking(report: &Report) -> String {
+    let opened: Vec<&str> = report
+        .repositories
+        .iter()
+        .filter_map(|delivered| delivered.pull_request.as_deref())
+        .collect();
+    match opened.as_slice() {
+        [] => "The coding session finished. Running its checks.".to_owned(),
+        [url] => format!(
+            "The coding session opened pull request {url}. Running its checks before the delivery completes."
+        ),
+        urls => format!(
+            "The coding session opened pull requests {}. Running its checks before the delivery completes.",
+            urls.join(", ")
+        ),
+    }
+}
+
 /// Runs the report's checks. `Ok` holds the passing runs; `Err` is the step to take.
 async fn check<E: Effects>(
     effects: &E,
@@ -894,9 +914,7 @@ async fn check<E: Effects>(
     progress: &mut Progress,
     report: &Report,
 ) -> anyhow::Result<Result<Vec<String>, Step>> {
-    effects
-        .say("The coding session finished. Running its checks.")
-        .await;
+    effects.say(&checking(report)).await;
     let mut runs = Vec::with_capacity(report.checks.len());
     for (index, check) in report.checks.iter().enumerate() {
         let operation_id = format!("{}:check:{}:{index}", input.operation_id, progress.turns);
