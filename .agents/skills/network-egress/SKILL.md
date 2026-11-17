@@ -48,6 +48,26 @@ Build time (an image build or Dagger recipe makes the call):
 
 Moving an existing call to a different host counts too.
 
+## Admitting a package ecosystem
+
+A registry host is only one of the sources an ecosystem's installs use. When you
+admit an ecosystem, also check its other common sources and either admit each one
+or record in the change why not:
+
+- Git and GitHub dependencies: `github:owner/repo` and Git URLs in npm, pnpm, bun
+  and yarn lockfiles download tarballs from `codeload.github.com`; Cargo and Go use
+  Git hosts. A private dependency the project already has is served from its
+  checkout, not the network.
+- Install-script downloads: npm `postinstall` binaries, browsers and native
+  prebuilds, often GitHub Release assets (`release-assets.githubusercontent.com`).
+  Dependency preparation runs with scripts off, so these never come from it.
+- Redirect targets of each of these.
+
+These hosts serve arbitrary content, not one ecosystem's packages, so admitting one
+is a security decision, not a registry entry. edwin-org, 17 November 2026: npm and
+bun were admitted by their registries only, and a repository with a `github:`
+dependency and a GitHub Release `postinstall` could not install in a thread.
+
 ## What to change in oss-sre
 
 Admit the host for every deployment model that runs the call. Never only for
