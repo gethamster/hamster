@@ -58,8 +58,8 @@ export function UsagePage({ orgId }: { orgId: string }) {
       {usage.total.billedUsd > 0
         ? <SettingsStatus label={`Estimated bill for ${usage.month}: ${money(usage.total.billedUsd)}`} description={breakdown(usage.total)} />
         : <SettingsStatus label={`No billed use in ${usage.month}.`} />}
-      {usage.accountSite && <SettingsSection label="Balance" description="Your balance, auto top-up and monthly limit are on the account site. Open your organization there, then open Billing.">
-        <Button variant="outline" size="sm" className="w-fit" render={<a href={usage.accountSite} target="_blank" rel="noreferrer" />} nativeButton={false}>Open the account site</Button>
+      {usage.accountSite && <SettingsSection label="Balance" description="Your balance, auto top-up and monthly limit are on the account site's Billing page.">
+        <Button variant="outline" size="sm" className="w-fit" render={<a href={usage.accountSite} target="_blank" rel="noreferrer" />} nativeButton={false}>Open billing</Button>
       </SettingsSection>}
       <Rows label="Projects" icon={icon.project} rows={usage.projects.map(p => ({ id: p.id, title: p.name, detail: '', amounts: p }))} />
       <Rows label="Members" icon={icon.member} rows={usage.members.map(m => ({ id: m.id, title: m.name, detail: 'threads they started', amounts: m }))} />
