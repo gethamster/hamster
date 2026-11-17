@@ -218,7 +218,7 @@ impl Rpc {
             .map_err(|_| anyhow::anyhow!("OpenShell access connection failed"))?;
         let plain = channel.clone();
         let channel = tower::ServiceExt::and_then(channel, surface_http_errors as fn(_) -> _);
-        let identity = system_identity::ServiceClient::load(&config.identity_file)?;
+        let identity = crate::integration_config::load_service_identity(&config.identity_file)?;
         Ok(Self {
             runtime: Some(config.runtime),
             identity,

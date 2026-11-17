@@ -496,6 +496,7 @@ pub(crate) async fn fixture() -> Fixture {
         image_read: None,
         owner_installation_providers: Default::default(),
         owner_image_repository: None,
+        tenant_issuer_transport_origin_template: None,
         studio_endpoint_template: format!("{base}/tenant/{{tenant}}/internal/sandbox/authorize"),
         google_audience: base,
         local_provisioner_token_file: None,

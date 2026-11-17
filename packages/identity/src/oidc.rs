@@ -63,7 +63,10 @@ struct Metadata {
 #[derive(Clone)]
 pub struct Authority {
     issuer: String,
-    issuer_transport_origin: Option<Url>,
+    issuer_transport_origin: Option<Arc<Url>>,
+    /// The installation CA given at construction, kept to rebuild the client for an
+    /// HTTPS transport origin.
+    issuer_ca: Option<Arc<[u8]>>,
     client: reqwest::Client,
     metadata: Arc<Mutex<Option<Metadata>>>,
 }
@@ -90,39 +93,46 @@ impl Authority {
         {
             return Err(Error::InvalidTrust);
         }
-        let mut builder = reqwest::Client::builder()
-            .user_agent(concat!(
-                "hamster-system-identity/",
-                env!("CARGO_PKG_VERSION")
-            ))
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(5));
-        if let Some(pem) = ca_pem {
-            builder = builder.add_root_certificate(
-                reqwest::Certificate::from_pem(pem).map_err(|_| Error::InvalidTrust)?,
-            );
-        }
         Ok(Self {
             issuer: issuer.into(),
             issuer_transport_origin: None,
-            client: builder.build().map_err(|_| Error::InvalidTrust)?,
+            issuer_ca: ca_pem.map(Arc::from),
+            client: client(ca_pem, |builder| builder)?,
             metadata: Arc::new(Mutex::new(None)),
         })
     }
 
-    /// Route this issuer's requests to its operator-configured local listener.
-    /// The public issuer remains the authority for metadata and token verification.
-    pub(crate) fn with_transport_origin(self, origin: &str) -> Result<Self, Error> {
+    /// Route this issuer's requests to an operator-configured private listener. The
+    /// public issuer remains the authority for metadata and token verification: every
+    /// request carries the public host, and discovery must still name the public issuer.
+    ///
+    /// The origin is one of:
+    /// - plain HTTP on a literal loopback address, such as a proxy in the same pod;
+    /// - HTTPS to an in-cluster Service name that ends in `.svc.cluster.local`. TLS
+    ///   verifies it against `origin_ca_pem`, or else against the issuer CA given to
+    ///   [`Self::new`], and the requests use HTTP/1.1 only, so the `Host` header names
+    ///   the public issuer.
+    ///
+    /// # Errors
+    /// Rejects any other origin, an origin with a path, query, fragment, credentials or
+    /// port 0, a CA given with a loopback origin, and a malformed CA.
+    pub fn with_transport_origin(
+        self,
+        origin: &str,
+        origin_ca_pem: Option<&[u8]>,
+    ) -> Result<Self, Error> {
+        self.with_resolved_transport_origin(origin, origin_ca_pem, None)
+    }
+
+    /// As [`Self::with_transport_origin`]; tests pin the origin's name to a local address.
+    pub(crate) fn with_resolved_transport_origin(
+        self,
+        origin: &str,
+        origin_ca_pem: Option<&[u8]>,
+        resolve: Option<std::net::SocketAddr>,
+    ) -> Result<Self, Error> {
         let origin = Url::parse(origin).map_err(|_| Error::InvalidTrust)?;
-        let loopback = match origin.host() {
-            Some(url::Host::Ipv4(address)) => address.is_loopback(),
-            Some(url::Host::Ipv6(address)) => address.is_loopback(),
-            _ => false,
-        };
-        if origin.scheme() != "http"
-            || !loopback
-            || origin.port() == Some(0)
+        if origin.port() == Some(0)
             || origin.path() != "/"
             || !origin.username().is_empty()
             || origin.password().is_some()
@@ -131,8 +141,32 @@ impl Authority {
         {
             return Err(Error::InvalidTrust);
         }
+        let client = match (origin.scheme(), origin.host()) {
+            ("http", Some(url::Host::Ipv4(address))) if address.is_loopback() => None,
+            ("http", Some(url::Host::Ipv6(address))) if address.is_loopback() => None,
+            ("https", Some(url::Host::Domain(host))) if cluster_service(host) => {
+                let roots = origin_ca_pem.or(self.issuer_ca.as_deref());
+                Some(client(roots, |builder| {
+                    let builder = builder.http1_only();
+                    match resolve {
+                        Some(address) => builder.resolve(host, address),
+                        None => builder,
+                    }
+                })?)
+            }
+            _ => return Err(Error::InvalidTrust),
+        };
+        // A CA belongs only with an HTTPS origin, and must hold a certificate: the client
+        // would otherwise accept it and fail only at the first handshake.
+        if let Some(pem) = origin_ca_pem
+            && (client.is_none()
+                || reqwest::Certificate::from_pem_bundle(pem).map_or(true, |c| c.is_empty()))
+        {
+            return Err(Error::InvalidTrust);
+        }
         Ok(Self {
-            issuer_transport_origin: Some(origin),
+            issuer_transport_origin: Some(Arc::new(origin)),
+            client: client.unwrap_or(self.client),
             ..self
         })
     }
@@ -141,7 +175,7 @@ impl Authority {
         let Some(origin) = &self.issuer_transport_origin else {
             return self.client.request(method, endpoint);
         };
-        let mut target = origin.clone();
+        let mut target = Url::clone(origin);
         target.set_path(endpoint.path());
         target.set_query(endpoint.query());
         let host = &endpoint[url::Position::BeforeHost..url::Position::AfterPort];
@@ -500,6 +534,35 @@ impl Authority {
     }
 }
 
+/// The HTTP client for identity requests, trusting `ca_pem` beside the built-in roots.
+fn client(
+    ca_pem: Option<&[u8]>,
+    configure: impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+) -> Result<reqwest::Client, Error> {
+    let mut builder = reqwest::Client::builder()
+        .user_agent(concat!(
+            "hamster-system-identity/",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(5));
+    if let Some(pem) = ca_pem {
+        builder = builder.add_root_certificate(
+            reqwest::Certificate::from_pem(pem).map_err(|_| Error::InvalidTrust)?,
+        );
+    }
+    configure(builder).build().map_err(|_| Error::InvalidTrust)
+}
+
+/// A Kubernetes Service name such as `studio-internal.team-a.svc.cluster.local`: at
+/// least a service and a namespace label before the cluster suffix, none empty.
+fn cluster_service(host: &str) -> bool {
+    host.strip_suffix(".svc.cluster.local").is_some_and(|name| {
+        name.split('.').count() >= 2 && name.split('.').all(|label| !label.is_empty())
+    })
+}
+
 /// Sends an identity request, and sends it once more when the connection was reset
 /// before any reply. A pooled connection that the route to the issuer dropped while idle
 /// (seen in production on the hosted public route) resets the next request sent on it;
@@ -542,3 +605,7 @@ mod tests;
 #[cfg(test)]
 #[path = "loopback_tests.rs"]
 mod loopback_tests;
+
+#[cfg(test)]
+#[path = "cluster_transport_tests.rs"]
+mod cluster_transport_tests;

@@ -405,11 +405,13 @@ impl Store {
     pub fn registration_for(
         &self,
         principal: &system_identity::Principal,
-    ) -> anyhow::Result<Option<Registration>> {
+    ) -> anyhow::Result<Option<(Registration, Binding)>> {
         let Some((binding, _)) = self.caller(principal)? else {
             return Ok(None);
         };
-        self.registration(&binding.tenant_id)
+        Ok(self
+            .registration(&binding.tenant_id)?
+            .map(|registration| (registration, binding)))
     }
 
     /// Resolve a verified principal to its live tenant and registered role.

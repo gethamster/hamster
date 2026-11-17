@@ -85,7 +85,14 @@ Set `SANDBOX_ACCESS_CONFIG` to a mounted JSON file:
 
 Both identity files use the shared `system-identity::ServiceClient` contract:
 a canonical Zitadel issuer and subject, API audience, OAuth client ID, private
-client-secret file, and API introspection credentials. The installation service and policy identities must match the
+client-secret file, and API introspection credentials.
+
+The optional `tenant_issuer_transport_origin_template` (for example
+`https://studio-internal.{team_namespace}.svc.cluster.local`) makes tenant token
+checks reach each tenant's identity service through its in-cluster listener, not
+its public issuer address. TLS to it trusts `private_ca_file`, and requests name the
+public issuer host. The configuration refuses keys it does not know, so deploy the
+release that reads this key first. The installation service and policy identities must match the
 configured issuer and audience; each tenant runtime retains its separately enrolled issuer and audience. Files must be owner-only regular files; projected
 Secrets must be materialized privately by the installation. The policy principal
 is distinct from the tenant runtime principal. Access holds no JWT signing key.
