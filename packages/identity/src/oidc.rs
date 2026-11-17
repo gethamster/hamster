@@ -222,17 +222,14 @@ impl Authority {
     }
 
     async fn load(&self) -> Result<Metadata, Error> {
-        let response = self
-            .request(
-                reqwest::Method::GET,
-                self.endpoint(&format!(
-                    "{}/.well-known/openid-configuration",
-                    self.issuer.trim_end_matches('/')
-                ))?,
-            )
-            .send()
-            .await
-            .map_err(Error::from_transport)?;
+        let response = send(self.request(
+            reqwest::Method::GET,
+            self.endpoint(&format!(
+                "{}/.well-known/openid-configuration",
+                self.issuer.trim_end_matches('/')
+            ))?,
+        ))
+        .await?;
         // No credential was sent yet: a 404 here is a missing route, not a refusal.
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Err(Error::NotServed);
@@ -245,10 +242,8 @@ impl Authority {
         let introspection_endpoint = self.endpoint(&discovery.introspection_endpoint)?;
         let keys = self
             .read(
-                self.request(reqwest::Method::GET, self.endpoint(&discovery.jwks_uri)?)
-                    .send()
-                    .await
-                    .map_err(Error::from_transport)?,
+                send(self.request(reqwest::Method::GET, self.endpoint(&discovery.jwks_uri)?))
+                    .await?,
             )
             .await?;
         Ok(Metadata {
@@ -308,16 +303,15 @@ impl Authority {
             .ok_or(Error::Unavailable)?
             .introspection_endpoint
             .clone();
-        let response = self
-            .client_auth(
+        let response = send(
+            self.client_auth(
                 self.request(reqwest::Method::POST, endpoint),
                 client_id,
                 client_secret,
             )
-            .form(&[("token", token), ("token_type_hint", "access_token")])
-            .send()
-            .await
-            .map_err(Error::from_transport)?;
+            .form(&[("token", token), ("token_type_hint", "access_token")]),
+        )
+        .await?;
         #[derive(Deserialize)]
         struct Status {
             active: bool,
@@ -365,8 +359,8 @@ impl Authority {
             .ok_or(Error::Unavailable)?
             .token_endpoint
             .clone();
-        let response = self
-            .client_auth(
+        let response = send(
+            self.client_auth(
                 self.request(reqwest::Method::POST, endpoint),
                 client_id,
                 client_secret,
@@ -374,10 +368,9 @@ impl Authority {
             .form(&[
                 ("grant_type", "client_credentials"),
                 ("scope", &scopes.join(" ")),
-            ])
-            .send()
-            .await
-            .map_err(Error::from_transport)?;
+            ]),
+        )
+        .await?;
         #[derive(Deserialize)]
         struct Response {
             access_token: String,
@@ -429,8 +422,8 @@ impl Authority {
             .ok_or(Error::Unavailable)?
             .token_endpoint
             .clone();
-        let response = self
-            .client_auth(
+        let response = send(
+            self.client_auth(
                 self.request(reqwest::Method::POST, endpoint),
                 client_id,
                 client_secret,
@@ -451,10 +444,9 @@ impl Authority {
                 ("subject_token", subject.expose()),
                 ("audience", audience),
                 ("scope", &scopes.join(" ")),
-            ])
-            .send()
-            .await
-            .map_err(Error::from_transport)?;
+            ]),
+        )
+        .await?;
         #[derive(Deserialize)]
         struct Response {
             access_token: String,
@@ -506,6 +498,41 @@ impl Authority {
             expires_at: verified.expires_at,
         })
     }
+}
+
+/// Sends an identity request, and sends it once more when the connection was reset
+/// before any reply. A pooled connection that the route to the issuer dropped while idle
+/// (seen in production on the hosted public route) resets the next request sent on it;
+/// the retry takes a fresh connection. Every identity request is safe to repeat:
+/// discovery, keys and introspection read, and a token grant only issues another token.
+async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response, Error> {
+    let retry = request.try_clone();
+    match (request.send().await, retry) {
+        (Err(error), Some(retry)) if reset_before_reply(&error) => {
+            tracing::info!(error = %error.without_url(), "identity connection was reset; sending once more");
+            retry.send().await.map_err(Error::from_transport)
+        }
+        (result, _) => result.map_err(Error::from_transport),
+    }
+}
+
+/// Whether the connection was reset or closed under a request that got no reply yet.
+fn reset_before_reply(error: &reqwest::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset};
+    if !error.is_request() {
+        return false;
+    }
+    let mut cause = std::error::Error::source(error);
+    while let Some(current) = cause {
+        if current
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| matches!(io.kind(), ConnectionReset | BrokenPipe | ConnectionAborted))
+        {
+            return true;
+        }
+        cause = current.source();
+    }
+    false
 }
 
 #[cfg(test)]
