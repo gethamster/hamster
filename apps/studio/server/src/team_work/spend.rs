@@ -1,9 +1,9 @@
 //! An estimate of what a thread adds to the account's bill: its hosted model calls and its
 //! sandbox time, from records Studio already stores.
 //!
-//! Only an instance that signs in through the account site (federation `Tenant` mode) is
-//! billed: the account site bills every organization it hosts, and no other installation.
-//! Elsewhere the thread carries no `spend`.
+//! Only an instance the account site provisioned (federation `Tenant` mode) is billed: the
+//! account site bills every organization it hosts, and no other installation. Elsewhere the
+//! thread carries no `spend`.
 //!
 //! Models: every model call a thread's agents make (the supervising agent's and the
 //! built-in coding session's) holds a permit in the thread conversation's budget window,
@@ -32,9 +32,65 @@ const SANDBOX_USD_PER_GIB_HOUR: f64 = 0.015;
 const SANDBOX_VCPUS: f64 = 2.0;
 const SANDBOX_GIB: f64 = 4.0;
 
+/// A federation setting: the configured value, else the variable the account site's tenant
+/// manager sets. A hosted instance signs in through its own identity installation, which
+/// leaves `FederationConfig` at its defaults (`FederationConfig::from_env`), so its
+/// federation variables are read here directly, as the System MCP does for the account origin.
+fn federation(
+    configured: Option<&str>,
+    name: &str,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    configured
+        .map(str::to_owned)
+        .or_else(|| env(name))
+        .filter(|value| !value.trim().is_empty())
+}
+
+fn env(name: &str) -> Option<String> {
+    studio_core::env::var(name).ok()
+}
+
 /// Whether the account site bills this instance, so a dollar figure means anything.
 pub(super) fn billed(state: &AppState) -> bool {
-    state.config.federation.mode == crate::auth::federation::config::Mode::Tenant
+    is_billed(&state.config.federation, env)
+}
+
+fn is_billed(
+    config: &crate::auth::federation::config::FederationConfig,
+    env: impl Fn(&str) -> Option<String>,
+) -> bool {
+    config.mode == crate::auth::federation::config::Mode::Tenant
+        || env("STUDIO_FEDERATION_MODE").as_deref() == Some("tenant")
+}
+
+/// The account site page with this instance's balance, auto top-up and monthly limit: its
+/// organization's Billing page (oss-dashboard `pages/TenantBilling.tsx`), else the account
+/// site's organization list without a tenant id, or nothing without an account site.
+pub(super) fn billing_page(state: &AppState) -> Option<String> {
+    billing_page_from(&state.config.federation, env)
+}
+
+fn billing_page_from(
+    config: &crate::auth::federation::config::FederationConfig,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let origin = federation(
+        config.dashboard_origin.as_deref(),
+        "STUDIO_FEDERATION_DASHBOARD_ORIGIN",
+        &env,
+    )?;
+    let origin = origin.trim_end_matches('/');
+    Some(
+        match federation(
+            config.tenant_id.as_deref(),
+            "STUDIO_FEDERATION_TENANT_ID",
+            &env,
+        ) {
+            Some(tenant) => format!("{origin}/tenants/{tenant}/billing"),
+            None => format!("{origin}/accounts"),
+        },
+    )
 }
 
 /// The billed dollars of hosted `tokens` and sandbox `seconds`: (models, sandbox).
@@ -98,6 +154,38 @@ pub(crate) async fn add_spend(state: &AppState, thread: Uuid, status: &mut Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosted_instance_reads_federation_from_its_environment() {
+        use crate::auth::federation::config::FederationConfig;
+        let hosted = |name: &str| {
+            match name {
+                "STUDIO_FEDERATION_MODE" => Some("tenant"),
+                "STUDIO_FEDERATION_DASHBOARD_ORIGIN" => Some("https://account.example/"),
+                "STUDIO_FEDERATION_TENANT_ID" => Some("t-1"),
+                _ => None,
+            }
+            .map(str::to_owned)
+        };
+        // A hosted instance's identity installation leaves the federation config at defaults.
+        let defaults = FederationConfig::default();
+        assert!(is_billed(&defaults, hosted));
+        assert_eq!(
+            billing_page_from(&defaults, hosted).as_deref(),
+            Some("https://account.example/tenants/t-1/billing")
+        );
+        let standalone = |_: &str| None;
+        assert!(!is_billed(&defaults, standalone));
+        assert_eq!(billing_page_from(&defaults, standalone), None);
+        let no_tenant = |name: &str| {
+            (name == "STUDIO_FEDERATION_DASHBOARD_ORIGIN")
+                .then(|| "https://account.example".to_owned())
+        };
+        assert_eq!(
+            billing_page_from(&defaults, no_tenant).as_deref(),
+            Some("https://account.example/accounts")
+        );
+    }
 
     fn close(value: &Value, expected: f64) -> bool {
         value.as_f64().is_some_and(|v| (v - expected).abs() < 1e-9)
