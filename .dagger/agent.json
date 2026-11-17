@@ -23,6 +23,8 @@
     "Cargo.toml",
     "LICENSE",
     "apps/agent",
+    "apps/studio/server/examples/team-workspace/policy.yaml",
+    "apps/studio/server/examples/thread-minion/policy.yaml",
     "dagger.json",
     "packages/identity",
     "scripts/managed-agent.py"
