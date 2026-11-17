@@ -49,6 +49,8 @@ import { MessageAttachments, type MessageAttachment } from "./components/Message
 import { handleListboxKey } from "./components/listbox-keys";
 import { MessageBubble } from "./components/MessageBubble";
 import { sameMessageAuthor } from "./message-author.mjs";
+import { timestampBefore } from "./chat-timestamp.mjs";
+import { ChatTimestamp } from "./components/ChatTimestamp";
 import { MarkdownView } from "./MarkdownView";
 import { PanelAddAction } from "./components/PanelAddAction";
 import { PanelActions } from "./components/PanelActions";
@@ -499,14 +501,19 @@ export function Detail({
                 <p className="thread-handoff">{conversation.handoff}</p>
               )}
               {displayedConversation.messages.map(
-                (m, index) => (
+                (m, index) => {
+                  const previous = displayedConversation.messages[index - 1];
+                  // Untimed timelines are unsorted, so they get no separators.
+                  const timestamp = timed ? timestampBefore(m.at!, previous?.at) : null;
+                  return (
                   <Fragment key={m.id ?? m.deliveryId ?? index}>
                   {startImagesAt(index)}
                   {previewsAt(index)}
                   {screenshotsAt(index)}
                   {index === recoveryDivider && <p className="recovery-divider" role="separator">{recoveryDividerText(thread.teamWork)}</p>}
+                  {timestamp && <p className="chat-timestamp" role="separator"><time dateTime={m.at}>{timestamp}</time></p>}
                   <MessageBubble
-                    showAuthor={!sameMessageAuthor(displayedConversation.messages[index - 1], m)}
+                    showAuthor={!!timestamp || !sameMessageAuthor(previous, m)}
                     assistant={m.assistant}
                     author={
                       m.sourceId && m.sourceId !== conversation.id
@@ -570,11 +577,14 @@ export function Detail({
                     <RetryRow sentence="Chief has not received this message." uncertain={retryUncertain?.operationId === m.undelivered.operationId ? retryUncertain.message : undefined} disabled={pending} onRetry={() => void retry(m.undelivered!)} />
                   )}
                   </Fragment>
-                ),
+                  );
+                },
               )}
               {startImagesAt(displayedConversation.messages.length)}
               {previewsAt(displayedConversation.messages.length)}
               {screenshotsAt(displayedConversation.messages.length)}
+              {/* Messages on their way are sent now; one separator covers them when the last message is older. */}
+              {bubbles.length > 0 && timed && <ChatTimestamp at={new Date().toISOString()} previousAt={displayedConversation.messages.at(-1)?.at} />}
               {bubbles.map((message, index) => (
                 <Fragment key={`pending:${message.operationId}`}>
                   <MessageBubble
