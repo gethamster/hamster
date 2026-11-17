@@ -1059,10 +1059,6 @@ async fn signup_fixture_with_policy(
                         if totp { methods.push("AUTHENTICATION_METHOD_TYPE_TOTP"); }
                         json!({"authMethodTypes":methods})
                     }
-                    _ if method == axum::http::Method::POST && path.ends_with("/password_reset") => {
-                        assert_eq!(body, json!({"returnCode":{}}));
-                        json!({"verificationCode":"fixture-reset-code"})
-                    }
                     _ if method == axum::http::Method::POST && path.ends_with("/email/verify") => {
                         assert_eq!(body["verificationCode"], "fixture-email-code");
                         json!({})
@@ -1092,6 +1088,10 @@ async fn signup_fixture_with_policy(
                 (StatusCode::OK, Json(value))
             }
         });
+    let app = app.route(
+        "/v2/users/{subject}/password_reset",
+        post(|Json(body): Json<Value>| async move { Json(reset_response(body)) }),
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
     let server = tokio::spawn(async move { axum::serve(listener, app).await });
@@ -1189,6 +1189,58 @@ async fn security_settings_read_only_the_subject_factors() -> anyhow::Result<()>
     );
     server.abort();
     Ok(())
+}
+
+fn reset_response(body: Value) -> Value {
+    let emailed = json!({"sendLink": {
+        "urlTemplate": "http://localhost:18410/#reset={{.UserID}}:{{.Code}}"
+    }});
+    assert!(body == json!({"returnCode":{}}) || body == emailed);
+    json!({"verificationCode":"fixture-reset-code"})
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_recovery_notice() -> anyhow::Result<()> {
+    if private_invitation_child(
+        "auth::identity::local_account_tests::postgres_recovery_notice",
+        "recovery_notice",
+    )
+    .await?
+    {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("recovery_notice", |pool| async move {
+        let state = super::super::identity_tests::state(pool).await?;
+        let provider = ZitadelClient::for_state(&state)?;
+        provider
+            .request(
+                HttpMethod::POST,
+                "/v2/users/human",
+                Some(json!({
+                    "email":{"email":"owner@example.test"},
+                    "profile":{"givenName":"Owner"}
+                })),
+            )
+            .await?;
+        for login_name in ["owner@example.test", "nobody@example.test"] {
+            let response = private_invitation_request(
+                &state,
+                "POST",
+                "/auth/recovery/start",
+                None,
+                json!({"loginName":login_name,"loginToken":PRIVATE_INVITATION_BINDING}),
+            )
+            .await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                private_invitation_json(response).await?,
+                json!({"message":"Check your email."}),
+            );
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
