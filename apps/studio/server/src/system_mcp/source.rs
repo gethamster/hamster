@@ -232,8 +232,9 @@ async fn execute_with(
             .collect::<Vec<_>>(),
         Err(_) => Vec::new(),
     });
-    // Supabuild lists what the member reached at their last authorization, so a repository
-    // created since appears only after they authorize again.
+    // Sandbox access lists what the member reached at their last authorization, plus
+    // repositories added since where GitHub confirms they can push. Older sandbox access,
+    // or a repository past its check limit, still needs this new authorization.
     // Only for a member already authorized with nothing pending: never restart an attempt.
     result["newRepositoryRefresh"] = if result["githubMemberAuthorized"] == true
         && result["githubDeviceCode"] != "waiting"
@@ -1041,15 +1042,25 @@ mod tests {
                 assert_eq!(result["error"]["nextStep"]["path"], "source/repositories");
                 assert!(result["error"].get("refreshStep").is_none(), "{result}");
             }
-            sqlx::query("UPDATE member_github_accounts SET reach='{\"1\":[3]}' WHERE user_id=$1")
-                .bind(member).execute(&pool).await?;
-            let stale = save_with(&state, &app, member, org, project,
-                vec![Selected { installation_id: 1, repository_id: 2, base_branch: None }]).await;
+            // Outside reach, and GitHub says this account cannot push: authorize again.
+            sqlx::query("UPDATE member_github_accounts SET reach='{\"1\":[3]}',login='reader',github_user_id=$2 WHERE user_id=$1")
+                .bind(member).bind(system_github_authority::fake::user_id("reader") as i64)
+                .execute(&pool).await?;
+            let two = || vec![Selected { installation_id: 1, repository_id: 2, base_branch: None }];
+            let stale = save_with(&state, &app, member, org, project, two()).await;
             let result = selection_refusal(stale);
             assert_eq!(result["error"]["refreshStep"]["path"], "github/installations");
             let count: i64 = sqlx::query_scalar("SELECT count(*) FROM project_repositories WHERE project_id=$1")
                 .bind(project).fetch_one(&pool).await?;
             assert_eq!(count, 0);
+            // Outside reach, but GitHub says this account can push: no new authorization.
+            sqlx::query("UPDATE member_github_accounts SET login='writer',github_user_id=$2 WHERE user_id=$1")
+                .bind(member).bind(system_github_authority::fake::USER_ID as i64)
+                .execute(&pool).await?;
+            save_with(&state, &app, member, org, project, two()).await?;
+            let bound = crate::github::repositories::selected(&pool, Some(&app), org, Some(project)).await?;
+            assert_eq!(bound.repositories.len(), 1);
+            assert!(bound.repositories[0].waiting.is_none(), "a saved repository is usable");
             Ok(())
         }).await
     }

@@ -749,6 +749,41 @@ async fn a_tenant_lists_and_binds_only_what_a_member_linked_now_reaches() {
 }
 
 #[tokio::test]
+async fn a_repository_the_member_gains_write_on_after_linking_lists_and_mints_without_a_relink() {
+    let broker = broker().await;
+    // Linked when they could push to acme/two only; then acme/three is theirs too.
+    broker.link_as("tenant-a", "two-only", MEMBER).await;
+    broker.github.answer("two-only", "write");
+    let (status, listed) = broker
+        .studio("tenant-a", Method::GET, &listing(MEMBER, 7), Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let names: Vec<&str> = listed["repositories"]
+        .as_array()
+        .expect("repositories")
+        .iter()
+        .filter_map(|repository| repository["full_name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["acme/two", "acme/three"]);
+    // The stored reach is unchanged; the mint decides on GitHub's answer now.
+    assert_eq!(
+        broker.record("tenant-a").links[&MEMBER].reach.get(&7),
+        Some(&[2].into())
+    );
+    let (status, decided) = broker
+        .studio(
+            "tenant-a",
+            Method::POST,
+            "/v1/github/tokens",
+            binders(&[(3, MEMBER)]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{decided}");
+    assert_eq!(decided["outcomes"], json!(["write"]));
+    assert_eq!(broker.github.minted().last(), Some(&vec![3]));
+}
+
+#[tokio::test]
 async fn a_relink_replaces_the_stored_credential_in_place() {
     let broker = broker().await;
     broker.linked().await;

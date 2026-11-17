@@ -253,7 +253,10 @@ async fn listing_leaves_out_an_archived_repository() {
     let (app, github) = app().await;
     let writer = account("writer");
     github.archive(3);
-    let listed = app.repositories(5, &[2, 3].into()).await.expect("listed");
+    let listed = app
+        .repositories(5, &[2, 3].into(), &writer)
+        .await
+        .expect("listed");
     assert_eq!(
         listed
             .iter()
@@ -400,7 +403,7 @@ async fn deciding_stands_only_on_members_the_key_holder_saw_linked() {
 async fn listing_names_only_what_the_member_reaches_with_a_metadata_only_token() {
     let (app, github) = app().await;
     let repositories = app
-        .repositories(5, &[2].into())
+        .repositories(5, &[2].into(), &account("two-only"))
         .await
         .expect("repositories");
     assert_eq!(
@@ -413,10 +416,73 @@ async fn listing_names_only_what_the_member_reaches_with_a_metadata_only_token()
     );
     assert_eq!(github.calls("DELETE", "installation/token").len(), 1);
     assert!(
-        app.repositories(5, &BTreeSet::new())
+        app.repositories(5, &BTreeSet::new(), &account("writer"))
             .await
             .expect("none")
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn listing_adds_a_repository_granted_after_the_link_only_where_github_answers_write() {
+    let (app, github) = app().await;
+    let ids =
+        |repositories: Vec<Repository>| repositories.into_iter().map(|r| r.id).collect::<Vec<_>>();
+    // Reach recorded `acme/two` only; `acme/three` joined the installation later.
+    let listed = |login: &'static str| {
+        let app = &app;
+        async move {
+            app.repositories(5, &[2].into(), &account(login))
+                .await
+                .expect("listed")
+        }
+    };
+    assert_eq!(ids(listed("writer").await), vec![2, 3]);
+    assert_eq!(ids(listed("admin").await), vec![2, 3]);
+    assert_eq!(ids(listed("reader").await), vec![2]);
+    // GitHub answers this login with another account's id: not the member.
+    assert_eq!(ids(listed("imposter").await), vec![2]);
+    // An unanswered check lists nothing new and fails nothing.
+    assert_eq!(ids(listed("flaky").await), vec![2]);
+    // Every check reads with a metadata-only token that is given back.
+    assert!(
+        github
+            .calls("POST", "/access_tokens")
+            .iter()
+            .all(|call| call.body == json!({"permissions": {"metadata": "read"}}))
+    );
+    assert_eq!(
+        github.calls("POST", "/access_tokens").len(),
+        github.calls("DELETE", "installation/token").len()
+    );
+}
+
+#[tokio::test]
+async fn listing_checks_at_most_a_bounded_number_of_repositories_outside_reach() {
+    let (app, github) = app().await;
+    github.crowd(500);
+    app.repositories(5, &[2].into(), &account("reader"))
+        .await
+        .expect("listed");
+    let checked: BTreeSet<String> = github
+        .calls("GET", "/permission")
+        .into_iter()
+        .map(|call| call.path)
+        .collect();
+    assert_eq!(
+        checked.len(),
+        MAX_NEW_REACH,
+        "repositories checked outside reach"
+    );
+    // Newest first: the highest ids, so a repository created since the link is
+    // checked before older ones.
+    assert!(
+        checked.iter().any(|path| path.contains("acme/filler-1497/")),
+        "{checked:?}"
+    );
+    assert!(
+        !checked.iter().any(|path| path.contains("acme/three/")),
+        "{checked:?}"
     );
 }
 

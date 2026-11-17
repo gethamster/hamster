@@ -232,17 +232,27 @@ impl Authority {
     ) -> AppResult<Vec<authority::Repository>> {
         match self {
             Self::Key(key) => {
-                let reach: Option<Option<sqlx::types::Json<authority::Reach>>> =
-                    sqlx::query_scalar("SELECT reach FROM member_github_accounts WHERE user_id=$1")
-                        .bind(member)
-                        .fetch_optional(pool)
-                        .await?;
-                let reached = match reach {
-                    Some(Some(reach)) => reach.0.get(&id).cloned().unwrap_or_default(),
+                type Row = (i64, String, Option<sqlx::types::Json<authority::Reach>>);
+                let row: Option<Row> = sqlx::query_as(
+                    "SELECT github_user_id,login,reach FROM member_github_accounts WHERE user_id=$1",
+                )
+                .bind(member)
+                .fetch_optional(pool)
+                .await?;
+                let (account, reached) = match row {
+                    Some((github_user_id, login, Some(reach))) => (
+                        GitHubAccount {
+                            github_user_id: github_user_id as u64,
+                            login,
+                        },
+                        reach.0.get(&id).cloned().unwrap_or_default(),
+                    ),
                     // Linked before Studio recorded reach: they reconnect once.
-                    Some(None) | None => return Err(AppError::MustLinkGitHub),
+                    Some((_, _, None)) | None => return Err(AppError::MustLinkGitHub),
                 };
-                key.repositories(id, &reached).await.map_err(github)
+                key.repositories(id, &reached, &account)
+                    .await
+                    .map_err(github)
             }
             Self::Access(client) => client.repositories(member, id).await,
         }

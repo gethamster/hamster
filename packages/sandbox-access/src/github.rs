@@ -2,7 +2,8 @@
 //! holds the App's private key and client secret. It records only what it saw
 //! first-hand per tenant: the GitHub account each member linked through its own
 //! code exchange, and what GitHub listed that member reaching. A tenant sees and
-//! binds only what one of its members linked now reaches, and an installation is
+//! binds only what one of its members linked now reaches, or what was added to a
+//! reached installation since and GitHub says they can push to; an installation is
 //! connected for it only while one of them does. Every token or check request
 //! names the binders it stands on; each must be linked in the calling tenant and
 //! hold write on its repository now. Requests never change that record. Tokens,
@@ -609,7 +610,8 @@ pub async fn installation(
 }
 
 /// `GET /v1/github/links/{member}/installations/{id}/repositories`: the
-/// repositories of the installation that this linked member reaches.
+/// repositories of the installation that this linked member reaches, plus
+/// ones added since that GitHub says their account can push to.
 pub async fn repositories(
     State(app): State<App>,
     headers: HeaderMap,
