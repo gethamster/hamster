@@ -27,6 +27,10 @@
     {
       "server": "instance",
       "commit": "3737dcd38c219602e96ec6efdbdb21255a75bcc5"
+    },
+    {
+      "server": "account",
+      "commit": "438e79d2173e716f2005cf2dc185784986097d53"
     }
   ],
   "operations": [
@@ -4616,7 +4620,10 @@
                 }
               ],
               "selection": {
-                "result": "ready"
+                "result": "ready",
+                "optionalInputs": [
+                  "client"
+                ]
               },
               "caller": "bot"
             }
@@ -11097,6 +11104,13 @@
             "witnessRefs": [
               "tools:account:get_instance"
             ]
+          },
+          {
+            "name": "client",
+            "required": false,
+            "witnessRefs": [
+              "tools:account:get_instance"
+            ]
           }
         ],
         "witnessRefs": [
@@ -11107,7 +11121,8 @@
           "w6",
           "w12",
           "w5",
-          "w9"
+          "w9",
+          "w136"
         ]
       },
       "account:get_pricing": {
@@ -11872,6 +11887,8 @@
           "connect.cursor.mcpServers",
           "connect.cursor.mcpServers.<serverName>.url",
           "connect.codex",
+          "connect.chatgpt",
+          "connect.other",
           "connect.signIn"
         ],
         "sourceRefs": [
@@ -15893,6 +15910,13 @@
         "path": "apps/studio/server/src/system_mcp/events/settings.rs",
         "lines": "133",
         "excerpt": "            result[\"summary\"] = json!(format!("
+      },
+      "w136": {
+        "server": "account",
+        "commit": "438e79d2173e716f2005cf2dc185784986097d53",
+        "path": "cmd/dashboard/src/agent/mcp.rs",
+        "lines": "1972",
+        "excerpt": "            json!({\"type\":\"object\",\"properties\":{\"instanceId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"description\":\"instanceId from create_instance; the instance slug also works.\"},\"client\":{\"type\":\"string\",\"enum\":[\"claudeCode\",\"cursor\",\"codex\",\"chatgpt\",\"other\"],\"description\":\"The app you run in. codex includes Codex threads in the ChatGPT app; chatgpt is a ChatGPT chat or dot; Claude chat, Cowork and Duet are other.\"},\"waitForReady\":{\"type\":\"boolean\",\"description\":\"Hold up to 45 seconds while the instance is still being set up. Repeat while the answer has retryAfter.\"}},\"required\":[\"instanceId\"],\"additionalProperties\":false}),"
       }
     }
   }
