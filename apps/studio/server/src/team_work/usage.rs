@@ -169,7 +169,13 @@ async fn handler(
             seconds: row.get("seconds"),
         })
         .collect();
-    Ok(Json(report(&month, &uses)))
+    let mut report = report(&month, &uses);
+    // ponytail: the account list, not the Billing page; Studio knows its tenant, not its
+    // account. Deep-link once the account site resolves a tenant to its account.
+    if let Some(origin) = state.config.federation.dashboard_origin.as_deref() {
+        report["accountSite"] = json!(format!("{}/accounts", origin.trim_end_matches('/')));
+    }
+    Ok(Json(report))
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Folder, MessagesSquare, UserRound } from 'lucide-react';
 import { request } from '@/api';
+import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { SettingsSection, SettingsStatus } from '@/components/SettingsSection';
@@ -14,7 +15,7 @@ type Amounts = { billedUsd: number; modelUsd: number; sandboxUsd: number; tokens
 type Named = Amounts & { id: string; name: string };
 type Thread = Amounts & { id: string; title: string; projectName: string; memberName: string };
 /** `team_work/usage.rs` `report`, or `{billed: false}` on an instance Hamster does not bill. */
-type Usage = { billed: false } | { billed: true; month: string; total: Amounts; projects: Named[]; members: Named[]; threads: Thread[] };
+type Usage = { billed: false } | { billed: true; month: string; total: Amounts; projects: Named[]; members: Named[]; threads: Thread[]; accountSite?: string };
 
 const breakdown = (a: Amounts) => [
   a.tokens > 0 && `models ${money(a.modelUsd)} (${tokens(a.tokens)} tokens)`,
@@ -57,6 +58,9 @@ export function UsagePage({ orgId }: { orgId: string }) {
       {usage.total.billedUsd > 0
         ? <SettingsStatus label={`Estimated bill for ${usage.month}: ${money(usage.total.billedUsd)}`} description={breakdown(usage.total)} />
         : <SettingsStatus label={`No billed use in ${usage.month}.`} />}
+      {usage.accountSite && <SettingsSection label="Balance" description="Your balance, auto top-up and monthly limit are on the account site. Open your organization there, then open Billing.">
+        <Button variant="outline" size="sm" className="w-fit" render={<a href={usage.accountSite} target="_blank" rel="noreferrer" />} nativeButton={false}>Open the account site</Button>
+      </SettingsSection>}
       <Rows label="Projects" icon={icon.project} rows={usage.projects.map(p => ({ id: p.id, title: p.name, detail: '', amounts: p }))} />
       <Rows label="Members" icon={icon.member} rows={usage.members.map(m => ({ id: m.id, title: m.name, detail: 'threads they started', amounts: m }))} />
       <Rows label="Most expensive threads" icon={icon.thread} rows={usage.threads.map(t => ({ id: t.id, title: t.title, detail: `${t.projectName} · ${t.memberName}`, amounts: t }))} />
