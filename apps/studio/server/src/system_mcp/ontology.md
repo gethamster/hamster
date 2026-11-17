@@ -743,7 +743,10 @@ another delivery path; replacement needs the person's separate consent if repair
 Start every new conversation with `read /`, not only when the connection is new.
 When this connection is not receiving teammate messages, `read /`, `read help` and, once
 setup is finished, `read source` return a `suggestion`: ask its yes-or-no question once per
-conversation, then follow the answer.
+conversation, then follow the answer. A Discovery ask still `working` and a delivery thread
+still running return it too: the person waits now, so ask it then if not yet answered. Until
+delivery is set up, never say you will tell the person later or that you are watching: after
+your turn ends you hear nothing.
 Do not repeat an offer already made, or nag after a no. When delivery is `failing`,
 explain once that a last delivery error exists and offer repair; never quote the error,
 credentials or endpoint addresses. Without working message delivery, teammates' messages
