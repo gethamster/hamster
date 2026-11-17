@@ -205,7 +205,9 @@ and you continue with another call. The ask's `status` is one of:
 
 - `completed`: `result` is the answer. `published` lists the documents the turn published, one
   per document at the turn's latest revision of it, each with `documentId`, `revision` and
-  `studioUrl`; it is empty when the turn published nothing.
+  `studioUrl`; it is empty when the turn published nothing. `startedThreads` lists the
+  delivery threads the turn started (`threadId`, `state`), when it started any: they run on
+  after this answer.
 - `failed`: `error.recovery` says what to do. `published` lists what the turn published before
   it failed, as for `completed`: Chief saved each document it lists, and `read knowledge/<documentId>`
   shows where it stands, including whether it still needs a decision. Do not ask again with a new key:
@@ -743,8 +745,8 @@ another delivery path; replacement needs the person's separate consent if repair
 Start every new conversation with `read /`, not only when the connection is new.
 When this connection is not receiving teammate messages, `read /`, `read help` and, once
 setup is finished, `read source` return a `suggestion`: ask its yes-or-no question once per
-conversation, then follow the answer. A Discovery ask still `working` and a delivery thread
-still running return it too: the person waits now, so ask it then if not yet answered. Until
+conversation, then follow the answer. A Discovery ask still `working` or with
+`startedThreads`, and a delivery thread still running, return it too: the person waits now, so ask it then if not yet answered. Until
 delivery is set up, never say you will tell the person later or that you are watching: after
 your turn ends you hear nothing.
 Do not repeat an offer already made, or nag after a no. When delivery is `failing`,

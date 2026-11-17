@@ -1227,7 +1227,12 @@ pub fn work_runs_on(call: &Call, result: &Value) -> bool {
     }
     let status = &result["structuredContent"];
     match call.operation() {
-        "chief.start" | "chief.get" => status["status"] == "working",
+        "chief.start" | "chief.get" => {
+            status["status"] == "working"
+                || status["startedThreads"]
+                    .as_array()
+                    .is_some_and(|started| !started.is_empty())
+        }
         "team.get" if call.is_thread() => !matches!(
             status["state"].as_str(),
             Some("completed" | "failed" | "stopped" | "cancelled")

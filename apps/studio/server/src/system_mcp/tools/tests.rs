@@ -2953,7 +2953,11 @@ fn running_work_offers_updates_and_forbids_a_later_promise() {
     assert!(work_runs_on(&thread, &shown("running", "state")));
     assert!(!work_runs_on(&thread, &shown("completed", "state")));
     assert!(work_runs_on(&ask, &shown("working", "status")));
-    assert!(!work_runs_on(&ask, &shown("answered", "status")));
+    assert!(!work_runs_on(&ask, &shown("completed", "status")));
+    // An ask answered in the call, whose delivery runs on.
+    let mut started = shown("completed", "status");
+    started["structuredContent"]["startedThreads"] = json!([{"threadId": "t", "state": "queued"}]);
+    assert!(work_runs_on(&ask, &started));
     let mut failed = shown("running", "state");
     failed["isError"] = json!(true);
     assert!(!work_runs_on(&thread, &failed));
