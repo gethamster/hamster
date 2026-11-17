@@ -308,13 +308,19 @@ async fn postgres_each_lapse_gets_its_own_continuation() -> anyhow::Result<()> {
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
 async fn postgres_a_lapse_seen_while_suspending_blocks_alike() -> anyhow::Result<()> {
-    probe("team_owner_lapse_quiet", |pool| suspending_lapse(pool, false)).await
+    probe("team_owner_lapse_quiet", |pool| {
+        suspending_lapse(pool, false)
+    })
+    .await
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
 async fn postgres_a_lost_execute_seen_while_suspending_blocks_alike() -> anyhow::Result<()> {
-    probe("team_owner_execute_quiet", |pool| suspending_lapse(pool, true)).await
+    probe("team_owner_execute_quiet", |pool| {
+        suspending_lapse(pool, true)
+    })
+    .await
 }
 
 /// An owner who left the organization, or one who keeps the grant but loses execute on the
@@ -339,7 +345,10 @@ async fn suspending_lapse(pool: PgPool, execute_only: bool) -> anyhow::Result<()
             .await?;
     assert_eq!(phase, "quiesced");
     let (work, progress, _) = f.work().await?;
-    assert_eq!((work.as_str(), progress.as_str()), ("blocked", AUTHORITY_BLOCKED));
+    assert_eq!(
+        (work.as_str(), progress.as_str()),
+        ("blocked", AUTHORITY_BLOCKED)
+    );
     let continuations = f.continuations().await?;
     assert_eq!(
         continuations

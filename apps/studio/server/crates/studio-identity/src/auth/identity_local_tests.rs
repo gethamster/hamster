@@ -3,13 +3,19 @@ use std::{io::Write, sync::Arc};
 
 #[test]
 fn local_authentication_policy_prefers_modern_setting_and_defaults_to_denial() {
-    assert!(local_authentication_allowed(&json!({"allowLocalAuthentication":true})));
-    assert!(local_authentication_allowed(&json!({"allowUsernamePassword":true})));
+    assert!(local_authentication_allowed(
+        &json!({"allowLocalAuthentication":true})
+    ));
+    assert!(local_authentication_allowed(
+        &json!({"allowUsernamePassword":true})
+    ));
     assert!(!local_authentication_allowed(&json!({
         "allowLocalAuthentication":false,"allowUsernamePassword":true,
     })));
     assert!(!local_authentication_allowed(&json!({})));
-    assert!(!local_authentication_allowed(&json!({"allowLocalAuthentication":"true"})));
+    assert!(!local_authentication_allowed(
+        &json!({"allowLocalAuthentication":"true"})
+    ));
 }
 
 #[test]
@@ -242,10 +248,7 @@ fn setup_input(email: &str, proof: Option<&str>) -> SignupInput {
     }
 }
 
-async fn signup_session(
-    state: &AppState,
-    response: Response,
-) -> anyhow::Result<CurrentUser> {
+async fn signup_session(state: &AppState, response: Response) -> anyhow::Result<CurrentUser> {
     assert_eq!(response.status(), StatusCode::OK);
     let name = super::super::cookie_name(state, "session");
     let token = response
@@ -371,7 +374,14 @@ async fn postgres_standalone_first_owner_setup_survives_restart() -> anyhow::Res
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
 async fn postgres_standalone_first_owner_refuses_ineligible_installations() -> anyhow::Result<()> {
-    for case in ["upstream_owner", "no_setup_file", "existing_user", "existing_org", "empty_setup_file", "whitespace_setup_file"] {
+    for case in [
+        "upstream_owner",
+        "no_setup_file",
+        "existing_user",
+        "existing_org",
+        "empty_setup_file",
+        "whitespace_setup_file",
+    ] {
         studio_db::test_util::isolated("standalone_ineligible", |pool| async move {
             let state = super::super::identity_tests::state(pool.clone()).await?;
             let fixture = signup_fixture(true).await?;
@@ -439,32 +449,56 @@ async fn private_invitation_child(test: &str, case: &str) -> anyhow::Result<bool
         .env("STUDIO_ZITADEL_ORG_ID", &config.org_id)
         .env("STUDIO_IDENTITY_MODE", "hosted")
         .env("STUDIO_ZITADEL_PROJECT_ID", "")
-        .env("STUDIO_ZITADEL_SERVICE_TOKEN_FILE", &config.service_token_file)
-        .env("STUDIO_IDENTITY_SETUP_TOKEN_FILE", config.setup_token_file.as_ref().unwrap());
+        .env(
+            "STUDIO_ZITADEL_SERVICE_TOKEN_FILE",
+            &config.service_token_file,
+        )
+        .env(
+            "STUDIO_IDENTITY_SETUP_TOKEN_FILE",
+            config.setup_token_file.as_ref().unwrap(),
+        );
     for name in [
-        "STUDIO_ZITADEL_SERVICE_KEY_FILE", "STUDIO_OIDC_CLIENT_SECRET_FILE",
-        "STUDIO_IDENTITY_BOOTSTRAP_SUBJECT", "STUDIO_ZITADEL_UPSTREAM_IDP_ID",
+        "STUDIO_ZITADEL_SERVICE_KEY_FILE",
+        "STUDIO_OIDC_CLIENT_SECRET_FILE",
+        "STUDIO_IDENTITY_BOOTSTRAP_SUBJECT",
+        "STUDIO_ZITADEL_UPSTREAM_IDP_ID",
         "STUDIO_FEDERATION_DASHBOARD_ORIGIN",
     ] {
         child.env_remove(name);
     }
     match case {
-        "bootstrap" => { child.env("STUDIO_IDENTITY_BOOTSTRAP_SUBJECT", "upstream-owner"); }
-        "upstream" => { child.env("STUDIO_ZITADEL_UPSTREAM_IDP_ID", "upstream-provider"); }
-        "account_env" => { child.env("STUDIO_FEDERATION_DASHBOARD_ORIGIN", "https://account.example.test"); }
+        "bootstrap" => {
+            child.env("STUDIO_IDENTITY_BOOTSTRAP_SUBJECT", "upstream-owner");
+        }
+        "upstream" => {
+            child.env("STUDIO_ZITADEL_UPSTREAM_IDP_ID", "upstream-provider");
+        }
+        "account_env" => {
+            child.env(
+                "STUDIO_FEDERATION_DASHBOARD_ORIGIN",
+                "https://account.example.test",
+            );
+        }
         _ => {}
     }
-    anyhow::ensure!(child.status().await?.success(), "{test}: {case} failed in isolated child");
+    anyhow::ensure!(
+        child.status().await?.success(),
+        "{test}: {case} failed in isolated child"
+    );
     Ok(true)
 }
 
 fn private_invitation_cookie(state: &AppState, response: &Response) -> String {
     let name = super::super::cookie_name(state, "session");
-    response.headers().get_all(header::SET_COOKIE).iter()
+    response
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
         .filter_map(|value| value.to_str().ok())
         .filter_map(|value| value.split(';').next())
         .find(|value| value.starts_with(&format!("{name}=")))
-        .expect("successful sign-in must issue a session cookie").to_owned()
+        .expect("successful sign-in must issue a session cookie")
+        .to_owned()
 }
 
 async fn private_invitation_request(
@@ -476,22 +510,34 @@ async fn private_invitation_request(
 ) -> anyhow::Result<Response> {
     use tower::ServiceExt;
     let mut request = axum::http::Request::builder()
-        .method(method).uri(path)
+        .method(method)
+        .uri(path)
         .header(header::ORIGIN, &state.config.public_origin)
         .header(header::CONTENT_TYPE, "application/json");
     if let Some(cookie) = session_cookie {
         let (_, token) = cookie.split_once('=').expect("session cookie has a value");
-        let csrf: String = sqlx::query_scalar("SELECT csrf_token FROM browser_sessions WHERE session_hash=$1")
-            .bind(super::super::hash(token)).fetch_one(&state.pool).await?;
-        request = request.header(header::COOKIE, cookie).header("x-studio-csrf", csrf);
+        let csrf: String =
+            sqlx::query_scalar("SELECT csrf_token FROM browser_sessions WHERE session_hash=$1")
+                .bind(super::super::hash(token))
+                .fetch_one(&state.pool)
+                .await?;
+        request = request
+            .header(header::COOKIE, cookie)
+            .header("x-studio-csrf", csrf);
     } else {
-        request = request.header(header::COOKIE, format!(
-            "{}={PRIVATE_INVITATION_BINDING}", super::super::cookie_name(state, "login"),
-        ));
+        request = request.header(
+            header::COOKIE,
+            format!(
+                "{}={PRIVATE_INVITATION_BINDING}",
+                super::super::cookie_name(state, "login"),
+            ),
+        );
     }
-    Ok(router().merge(super::super::identity_admin::router())
+    Ok(router()
+        .merge(super::super::identity_admin::router())
         .with_state(state.clone())
-        .oneshot(request.body(axum::body::Body::from(serde_json::to_vec(&body)?))?).await?)
+        .oneshot(request.body(axum::body::Body::from(serde_json::to_vec(&body)?))?)
+        .await?)
 }
 
 async fn private_invitation_json(response: Response) -> anyhow::Result<Value> {
@@ -499,27 +545,56 @@ async fn private_invitation_json(response: Response) -> anyhow::Result<Value> {
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-async fn private_invitation_owner(state: &AppState, z: &ZitadelClient) -> anyhow::Result<(CurrentUser, Uuid, String)> {
-    let response = register(state, z, setup_input(
-        "owner@example.test", Some("disposable-first-owner-setup-token"),
-    )).await?;
+async fn private_invitation_owner(
+    state: &AppState,
+    z: &ZitadelClient,
+) -> anyhow::Result<(CurrentUser, Uuid, String)> {
+    let response = register(
+        state,
+        z,
+        setup_input(
+            "owner@example.test",
+            Some("disposable-first-owner-setup-token"),
+        ),
+    )
+    .await?;
     let cookie = private_invitation_cookie(state, &response);
     let owner = signup_session(state, response).await?;
     let org = sqlx::query_scalar("SELECT org_id FROM memberships WHERE user_id=$1")
-        .bind(owner.user_id).fetch_one(&state.pool).await?;
+        .bind(owner.user_id)
+        .fetch_one(&state.pool)
+        .await?;
     Ok((owner, org, cookie))
 }
 
-async fn private_invitation_link(state: &AppState, org: Uuid, cookie: &str, email: &str) -> anyhow::Result<Value> {
-    let response = private_invitation_request(state, "POST",
-        &format!("/api/v1/identity/{org}/invitations"), Some(cookie),
+async fn private_invitation_link(
+    state: &AppState,
+    org: Uuid,
+    cookie: &str,
+    email: &str,
+) -> anyhow::Result<Value> {
+    let response = private_invitation_request(
+        state,
+        "POST",
+        &format!("/api/v1/identity/{org}/invitations"),
+        Some(cookie),
         json!({"name":"Invited teammate","email":email}),
-    ).await?;
-    assert_eq!(response.status(), StatusCode::OK, "commissioned owner must create a private invitation");
+    )
+    .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "commissioned owner must create a private invitation"
+    );
     let invitation = private_invitation_json(response).await?;
-    let link = invitation["signInUrl"].as_str().expect("invitation must return a private link");
+    let link = invitation["signInUrl"]
+        .as_str()
+        .expect("invitation must return a private link");
     assert!(link.starts_with(&format!("{}/#invite=", state.config.public_origin)));
-    let encoded = link.split_once("#invite=").expect("private payload belongs in the fragment").1;
+    let encoded = link
+        .split_once("#invite=")
+        .expect("private payload belongs in the fragment")
+        .1;
     let payload: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded)?)?;
     assert!(payload["subject"].as_str().is_some());
     assert_eq!(payload["code"], "fixture-reset-code");
@@ -528,17 +603,27 @@ async fn private_invitation_link(state: &AppState, org: Uuid, cookie: &str, emai
 }
 
 async fn private_invitation_accept(state: &AppState, payload: &Value) -> anyhow::Result<Response> {
-    private_invitation_request(state, "POST", "/auth/recovery/finish", None, json!({
-        "subject":payload["subject"],"code":payload["code"],"emailCode":payload["emailCode"],
-        "password":"fixture-current-password","loginToken":PRIVATE_INVITATION_BINDING,
-    })).await
+    private_invitation_request(
+        state,
+        "POST",
+        "/auth/recovery/finish",
+        None,
+        json!({
+            "subject":payload["subject"],"code":payload["code"],"emailCode":payload["emailCode"],
+            "password":"fixture-current-password","loginToken":PRIVATE_INVITATION_BINDING,
+        }),
+    )
+    .await
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
-async fn postgres_standalone_private_invitation_accepts_and_returns_without_authority() -> anyhow::Result<()> {
+async fn postgres_standalone_private_invitation_accepts_and_returns_without_authority()
+-> anyhow::Result<()> {
     const TEST: &str = "auth::identity::local_account_tests::postgres_standalone_private_invitation_accepts_and_returns_without_authority";
-    if private_invitation_child(TEST, "lifecycle").await? { return Ok(()); }
+    if private_invitation_child(TEST, "lifecycle").await? {
+        return Ok(());
+    }
     studio_db::test_util::isolated("private_invitation_lifecycle", |pool| async move {
         let state = super::super::identity_tests::state(pool.clone()).await?;
         let z = ZitadelClient::for_state(&state)?;
@@ -700,10 +785,13 @@ async fn postgres_private_invitation_and_hosted_roles_have_day_one_permissions()
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
-async fn postgres_standalone_private_invitation_rejects_invalid_pending_and_password_policy() -> anyhow::Result<()> {
+async fn postgres_standalone_private_invitation_rejects_invalid_pending_and_password_policy()
+-> anyhow::Result<()> {
     const TEST: &str = "auth::identity::local_account_tests::postgres_standalone_private_invitation_rejects_invalid_pending_and_password_policy";
     if std::env::var_os(PRIVATE_INVITATION_CHILD).is_none() {
-        for case in ["expired", "revoked", "password_disabled"] { private_invitation_child(TEST, case).await?; }
+        for case in ["expired", "revoked", "password_disabled"] {
+            private_invitation_child(TEST, case).await?;
+        }
         return Ok(());
     }
     let case = std::env::var(PRIVATE_INVITATION_CHILD)?;
@@ -771,10 +859,13 @@ async fn postgres_standalone_private_invitation_rejects_invalid_pending_and_pass
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
-async fn postgres_standalone_private_invitation_policy_outage_preserves_overview_and_revocation() -> anyhow::Result<()> {
+async fn postgres_standalone_private_invitation_policy_outage_preserves_overview_and_revocation()
+-> anyhow::Result<()> {
     const TEST: &str = "auth::identity::local_account_tests::postgres_standalone_private_invitation_policy_outage_preserves_overview_and_revocation";
     if std::env::var_os(PRIVATE_INVITATION_CHILD).is_none() {
-        for case in ["503", "403"] { private_invitation_child(TEST, case).await?; }
+        for case in ["503", "403"] {
+            private_invitation_child(TEST, case).await?;
+        }
         return Ok(());
     }
     let status: u16 = std::env::var(PRIVATE_INVITATION_CHILD)?.parse()?;
@@ -838,10 +929,19 @@ async fn postgres_standalone_private_invitation_policy_outage_preserves_overview
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
-async fn postgres_standalone_private_invitation_preserves_creation_boundaries() -> anyhow::Result<()> {
+async fn postgres_standalone_private_invitation_preserves_creation_boundaries() -> anyhow::Result<()>
+{
     const TEST: &str = "auth::identity::local_account_tests::postgres_standalone_private_invitation_preserves_creation_boundaries";
     if std::env::var_os(PRIVATE_INVITATION_CHILD).is_none() {
-        for case in ["stale", "non_admin", "bootstrap", "upstream", "account_env", "account_config", "tenant"] {
+        for case in [
+            "stale",
+            "non_admin",
+            "bootstrap",
+            "upstream",
+            "account_env",
+            "account_config",
+            "tenant",
+        ] {
             private_invitation_child(TEST, case).await?;
         }
         return Ok(());
@@ -894,11 +994,14 @@ async fn signup_fixture(hosted: bool) -> anyhow::Result<SignupFixture> {
     signup_fixture_with_policy(hosted, !hosted).await
 }
 
-async fn signup_fixture_with_policy(hosted: bool, allow_local: bool) -> anyhow::Result<SignupFixture> {
-        let users = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
-        let fixture = users.clone();
-        let policy_status = Arc::new(tokio::sync::Mutex::new(StatusCode::OK));
-        let app = Router::new().fallback(move |request: axum::extract::Request| {
+async fn signup_fixture_with_policy(
+    hosted: bool,
+    allow_local: bool,
+) -> anyhow::Result<SignupFixture> {
+    let users = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+    let fixture = users.clone();
+    let policy_status = Arc::new(tokio::sync::Mutex::new(StatusCode::OK));
+    let app = Router::new().fallback(move |request: axum::extract::Request| {
             let fixture = fixture.clone();
             let policy_status = policy_status.clone();
             async move {
@@ -989,19 +1092,26 @@ async fn signup_fixture_with_policy(hosted: bool, allow_local: bool) -> anyhow::
                 (StatusCode::OK, Json(value))
             }
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let origin = format!("http://{}", listener.local_addr()?);
-        let server = tokio::spawn(async move { axum::serve(listener, app).await });
-        let mut credential = tempfile::NamedTempFile::new()?;
-        writeln!(credential, "disposable-provider-fixture-service-token")?;
-        let mut setup = tempfile::NamedTempFile::new()?;
-        writeln!(setup, "disposable-first-owner-setup-token")?;
-        let z = ZitadelClient::new(IdentityConfig {
-            api_url: origin.clone(), issuer: origin, service_token_file: credential.path().into(),
-            service_key_file: None, client_id: "fixture-client".into(), client_secret_file: None,
-            org_id: "fixture-org".into(), project_id: String::new(), hosted,
-            bootstrap_subject: None, setup_token_file: Some(setup.path().into()),
-        })?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let mut credential = tempfile::NamedTempFile::new()?;
+    writeln!(credential, "disposable-provider-fixture-service-token")?;
+    let mut setup = tempfile::NamedTempFile::new()?;
+    writeln!(setup, "disposable-first-owner-setup-token")?;
+    let z = ZitadelClient::new(IdentityConfig {
+        api_url: origin.clone(),
+        issuer: origin,
+        service_token_file: credential.path().into(),
+        service_key_file: None,
+        client_id: "fixture-client".into(),
+        client_secret_file: None,
+        org_id: "fixture-org".into(),
+        project_id: String::new(),
+        hosted,
+        bootstrap_subject: None,
+        setup_token_file: Some(setup.path().into()),
+    })?;
     Ok(SignupFixture {
         client: z,
         users,

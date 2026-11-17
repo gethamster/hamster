@@ -90,11 +90,19 @@ async fn overview(
     let z = authorize(&s, &u, org).await?;
     let manage_identity = manages_identity(&s, &u, &z).await?;
     let (invite_new_identity, invitation_policy_error) = if manage_identity {
-        match z.private_password_invitations_available(&s.config.federation).await {
+        match z
+            .private_password_invitations_available(&s.config.federation)
+            .await
+        {
             Ok(available) => (available, None),
             Err(error) => {
                 tracing::warn!(organization = %org, %error, "Identity invitation policy check failed");
-                (false, Some("Studio could not check the identity provider's sign-in policy. Restore provider access and refresh this page."))
+                (
+                    false,
+                    Some(
+                        "Studio could not check the identity provider's sign-in policy. Restore provider access and refresh this page.",
+                    ),
+                )
             }
         }
     } else {
@@ -198,7 +206,10 @@ async fn invite_subject(
     // A new identity account comes with a password code, so it needs the installation
     // admin's own recent sign-in.
     let z = authorize_identity(&s, &u, org).await?;
-    if !z.private_password_invitations_available(&s.config.federation).await? {
+    if !z
+        .private_password_invitations_available(&s.config.federation)
+        .await?
+    {
         return Err(AppError::Invalid(
             if z.config.permits_private_invitations(&s.config.federation) {
                 super::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED.into()

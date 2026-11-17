@@ -233,11 +233,7 @@ pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
     let quiet = now - last_activity;
     if let Some(since) = unconfirmed {
         if now - since >= LOST_AFTER {
-            return failed(
-                "not_delivered",
-                UNCONFIRMED.into(),
-                REDELIVER,
-            );
+            return failed("not_delivered", UNCONFIRMED.into(), REDELIVER);
         }
         return Verdict::Working {
             last_activity,

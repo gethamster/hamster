@@ -120,10 +120,16 @@ async fn owner_scope(state: &AppState, grant: Uuid, thread: Uuid) -> AppResult<O
     let scoped = async {
         let grant = thread_grant(state, grant, thread).await?;
         let scoped = AppState {
-            authz: Arc::new(state.authz.within_project(grant.org_id, grant.project_id, grant.id)),
+            authz: Arc::new(
+                state
+                    .authz
+                    .within_project(grant.org_id, grant.project_id, grant.id),
+            ),
             ..state.clone()
         };
-        authorize(&scoped, &grant, thread, "execute").await.map(|()| scoped)
+        authorize(&scoped, &grant, thread, "execute")
+            .await
+            .map(|()| scoped)
     };
     match scoped.await {
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => Ok(None),
@@ -2230,7 +2236,8 @@ const SESSION_ENDED_CONTINUATION: &str = "System started a new agent session for
 /// The operation key of a session-ended continuation, before the ended session's id.
 const SESSION_ENDED_KEY: &str = "session-ended:";
 /// A session-ended continuation, System's, under `SESSION_ENDED_KEY`; for `team_deliveries d`.
-const IS_SESSION_ENDED_CONTINUATION: &str = "d.origin_actor_id IS NULL AND d.operation_id LIKE 'session-ended:%'";
+const IS_SESSION_ENDED_CONTINUATION: &str =
+    "d.origin_actor_id IS NULL AND d.operation_id LIKE 'session-ended:%'";
 
 /// Queues the continuation of running work whose session ended while it waited for
 /// System's token-limit approval, in the transaction that observed it, once per ended
