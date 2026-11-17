@@ -2475,3 +2475,29 @@ fn a_subscription_is_expected_from_studios_answer_marker_or_an_older_studios_tex
     ));
     assert!(!subscription_expected(&json!({"questions":[]})));
 }
+
+/// A pull request opens before System runs the checks again, which can take minutes: members
+/// hear of it then, not only at completion.
+#[test]
+fn the_check_progress_names_the_open_pull_request() {
+    let with = |pull_request: Value| {
+        Report::parse(
+            &json!({"status":"delivered","summary":"Done.",
+                "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4",
+                    "commit":"149fbd3f1d61d3a722f6","pullRequest":pull_request}],
+                "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}]})
+            .to_string(),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        checking(&with(json!(
+            "https://github.com/gethamster/oss-system/pull/7"
+        ))),
+        "The coding session opened pull request https://github.com/gethamster/oss-system/pull/7. Running its checks before the delivery completes."
+    );
+    assert_eq!(
+        checking(&with(Value::Null)),
+        "The coding session finished. Running its checks."
+    );
+}

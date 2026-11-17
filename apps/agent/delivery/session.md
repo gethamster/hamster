@@ -89,6 +89,11 @@ Run the repository's own tests for what you changed (`node --test` for
 command. A check is a command of the repository that fails when the change is
 wrong: never a command you wrote only so that it passes.
 
+Run each check you will name in the report once, on the final commit. System runs
+them again itself after you stop. Do not also run other commands that test the
+same thing, such as a build when the tests already cover the change: each run
+makes the person wait longer.
+
 ## The report
 
 Before you end a turn, write `/sandbox/.coding/report.json`:
