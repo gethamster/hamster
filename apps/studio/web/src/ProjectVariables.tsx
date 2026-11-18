@@ -11,7 +11,7 @@ import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
 import { StatusRegion } from './components/StatusRegion';
 import { LoadingPulse } from './components/LoadingPulse';
-import { deleteSecret, saveSecret, deleteVariable, loadVariables, saveVariable, saveDeliveryVariableEnvironment, type DeliveryVariableEnvironment, type ProjectVariable, type VariableConsumer, type VariableInput } from './variables';
+import { deleteSecret, saveSecret, deleteVariable, loadVariables, saveVariable, saveDeliveryVariableEnvironment, savePreviewLinks, type DeliveryVariableEnvironment, type PreviewLinks, type ProjectVariable, type VariableConsumer, type VariableInput } from './variables';
 import { userMessage } from "./api-errors.mjs";
 import { runAction } from './run-action';
 
@@ -29,6 +29,7 @@ export function ProjectVariables(props: ProjectSettingsProps) {
 function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
   const [records, setRecords] = useState<ProjectVariable[] | null>(null);
   const [deliveryEnvironment, setDeliveryEnvironment] = useState<DeliveryVariableEnvironment | null>(null);
+  const [previewLinks, setPreviewLinks] = useState<PreviewLinks | null>(null);
   const [environmentName, setEnvironmentName] = useState('');
   const [form, setForm] = useState<VariableInput | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
@@ -41,7 +42,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
   useEffect(() => {
     mounted.current = true;
     const controller = new AbortController();
-    loadVariables(orgId, projectId, controller.signal).then(data => { if (mounted.current) { setRecords(data.variables); setSecretsAvailable(!!data.buildSecretsAvailable); setDeliveryEnvironment(data.deliveryEnvironment); setEnvironmentName(data.deliveryEnvironment.name); } })
+    loadVariables(orgId, projectId, controller.signal).then(data => { if (mounted.current) { setRecords(data.variables); setSecretsAvailable(!!data.buildSecretsAvailable); setDeliveryEnvironment(data.deliveryEnvironment); setPreviewLinks(data.previewLinks ?? null); setEnvironmentName(data.deliveryEnvironment.name); } })
       .catch(failure => { if (!controller.signal.aborted) setError(userMessage(failure)); });
     return () => { mounted.current = false; controller.abort(); };
   }, [orgId, projectId]);
@@ -79,6 +80,14 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
       <p className="text-sm text-muted-foreground">Used when a new delivery environment starts. Leave empty for project defaults. Values in the selected environment override defaults by name.</p>
       <div className="settings-form-actions"><Button type="submit" size="sm" disabled={busy || environmentName === deliveryEnvironment.name}>Save environment</Button></div>
     </form>}
+    {previewLinks && <div className="grid gap-1">
+      <label className="flex items-center gap-2 text-sm font-medium">
+        <input type="checkbox" checked={previewLinks.enabled} disabled={busy || !previewLinks.offered} aria-describedby={`preview-links-${projectId}`}
+          onChange={event => { const enabled = event.target.checked; void act(async () => { const saved = await savePreviewLinks(orgId, projectId, enabled); if (mounted.current) setPreviewLinks(saved); }, 'Preview link setting saved.'); }} />
+        Send a preview link
+      </label>
+      <p id={`preview-links-${projectId}`} className="text-sm text-muted-foreground">When a delivery changes a web app, the agent starts it and adds a Preview link to the thread. Uses more of the thread's time.{!previewLinks.offered && ' This installation has no preview runtime.'}</p>
+    </div>}
     <PanelAddAction label="Add variable" open={form !== null} disabled={busy || !records} onToggle={() => form ? setForm(null) : begin()} />
     {secretsAvailable && !form && <div><Button variant="outline" size="sm" onClick={() => begin(undefined, true)} disabled={busy}>Add secret</Button></div>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

@@ -139,23 +139,7 @@ async fn restore(
     preview: &Restorable,
     studio: Option<&(StudioClient, &'static Binding)>,
 ) -> anyhow::Result<()> {
-    std::fs::create_dir_all(LOGS)?;
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(format!("{LOGS}/{}.log", preview.port))?;
-    let mut app = launch(&preview.start, Path::new("/sandbox"), log)
-        .with_context(|| format!("Starting the app for port {}", preview.port))?;
-    tokio::spawn(async move {
-        let _ = app.wait().await;
-    });
-    ensure!(
-        ready(preview.port, &["/"]).await,
-        "Nothing answered on port {} within {}s; see {LOGS}/{}.log",
-        preview.port,
-        READY_WITHIN.as_secs(),
-        preview.port
-    );
+    serve(preview.port, &preview.start).await?;
     if let Some((client, binding)) = studio {
         declare(
             client,
@@ -168,6 +152,30 @@ async fn restore(
         )
         .await?;
     }
+    Ok(())
+}
+
+/// Starts the app on `port` with `start` unless something already answers there, and
+/// waits until it answers. The app outlives the caller: this process reaps it.
+pub(crate) async fn serve(port: u16, start: &str) -> anyhow::Result<()> {
+    if answers(port, "/").await {
+        return Ok(());
+    }
+    std::fs::create_dir_all(LOGS)?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(format!("{LOGS}/{port}.log"))?;
+    let mut app = launch(start, Path::new("/sandbox"), log)
+        .with_context(|| format!("Starting the app for port {port}"))?;
+    tokio::spawn(async move {
+        let _ = app.wait().await;
+    });
+    ensure!(
+        ready(port, &["/"]).await,
+        "Nothing answered on port {port} within {}s; see {LOGS}/{port}.log",
+        READY_WITHIN.as_secs(),
+    );
     Ok(())
 }
 

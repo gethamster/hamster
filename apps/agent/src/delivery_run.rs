@@ -154,6 +154,10 @@ pub(crate) struct Report {
     /// so no screenshot problem rejects the report: `attach` names each one instead.
     #[serde(default)]
     screenshots: Value,
+    /// The app to open as the thread's preview, when the project asks for one. Kept as the
+    /// session wrote it, so no preview problem rejects the report: [`preview`] names it.
+    #[serde(default)]
+    preview: Value,
 }
 
 impl Report {
@@ -266,6 +270,8 @@ pub(crate) trait Effects: Send + Sync {
     async fn publishable(&self, runs: &[String]) -> anyhow::Result<()>;
     /// Sends one screenshot to the thread (`team.delivery_screenshot`).
     async fn attach(&self, arguments: Value) -> anyhow::Result<Value>;
+    /// Starts the app unless it already answers, then declares it (`team.preview`).
+    async fn preview(&self, open: crate::preview::Open) -> anyhow::Result<Value>;
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value>;
     /// Shows the thread's members where the delivery is. Never fails the delivery.
     async fn say(&self, progress: &str);
@@ -474,6 +480,12 @@ fn task(status: &Value, places: &[PathBuf], message: Option<&str>) -> String {
     let asked = message.map_or_else(String::new, |message| {
         format!("\n\nWhat was asked of this thread, as written:\n{message}")
     });
+    let preview = if previews_asked(status) {
+        "\n\nThis project asks for a preview link: when the change has a web app, add \
+         `preview` to the report as the guide says."
+    } else {
+        ""
+    };
     format!(
         "You are the coding session of System delivery thread {thread}. Deliver its accepted \
          scope. First read {root}/{GUIDE_FILE}: it says how to branch, publish, check and \
@@ -481,7 +493,7 @@ fn task(status: &Value, places: &[PathBuf], message: Option<&str>) -> String {
          Scope (knowledge revision {revision}):\n{scope}\n\
          Decisions the scope requires:\n{decisions}\n\
          Methods to follow:\n{methods}\n\n\
-         The code:\n{places}{asked}",
+         The code:\n{places}{asked}{preview}",
         root = crate::coding::sandbox_dirs().0.display(),
         revision = binding["revision"].as_str().unwrap_or("unknown"),
         scope = pins(&binding["scope"]),
@@ -722,6 +734,39 @@ fn summary(report: &Report, unattached: &[String]) -> String {
     }
     summary.push_str(&places);
     summary
+}
+
+/// Whether the project asks for a preview link. Studio sends `previewLink` only where it
+/// offers `team.preview`; a Studio of an earlier release sends nothing, which means no.
+fn previews_asked(status: &Value) -> bool {
+    status["previewLink"].as_bool() == Some(true)
+}
+
+/// Opens the report's `preview` entry as the thread's preview. `Err` says, for the member,
+/// why there is none. One bounded wait for the app; no session turn and no retry.
+async fn preview<E: Effects>(
+    effects: &E,
+    input: &Input,
+    progress: &Progress,
+    report: &Report,
+) -> Result<Value, String> {
+    if report.preview.is_null() {
+        return Err("the coding session found no web app to show".into());
+    }
+    let entry: crate::preview::Restorable = serde_json::from_value(report.preview.clone())
+        .map_err(|error| format!("the report's preview entry is not valid ({error})"))?;
+    let open = crate::preview::Open {
+        operation_id: format!("{}:preview:{}", input.operation_id, progress.turns),
+        port: entry.port,
+        name: entry.name,
+        start: entry.start,
+    };
+    open.validate()
+        .map_err(|error| format!("the report's preview entry is not valid ({error:#})"))?;
+    effects
+        .preview(open)
+        .await
+        .map_err(|error| format!("{error:#}"))
 }
 
 /// `text` cut to at most `bytes`, at a character boundary.
@@ -1233,7 +1278,8 @@ async fn after<E: Effects>(
     // Staging, 16 November 2026, thread 7a970964: a member wrote "hold off, use SQLite" while
     // the session worked. The message reached this agent's inbox, but this call completed
     // the thread first, so the session never saw it and the change shipped as first asked.
-    if newest_message(&effects.status().await?) > progress.seen_sequence.unwrap_or(0) {
+    let status = effects.status().await?;
+    if newest_message(&status) > progress.seen_sequence.unwrap_or(0) {
         return Ok(Step::Done(json!({"state":"messageWaiting",
             "next":"A member sent a message while the session worked, and the session has not seen it. The work is not complete. Read the message, then call delivery_run with a new operationId and the member's words as message."})));
     }
@@ -1247,7 +1293,19 @@ async fn after<E: Effects>(
     progress.unattached = Some((progress.turns, unattached.clone()));
     effects.save(progress)?;
     let summary = summary(&report, &unattached);
+    // Never holds up completion: a preview that does not open is named, not repaired.
+    let preview = match previews_asked(&status) {
+        true => Some(preview(effects, input, progress, &report).await),
+        false => None,
+    };
     let mut next = "The delivery is complete and published. Suspend with knowledge_files action suspend, then tell the member what was delivered in one or two sentences.".to_owned();
+    match &preview {
+        Some(Ok(_)) => next.push_str(" Also tell them the thread has a Preview link to the changed app."),
+        Some(Err(problem)) => next.push_str(&format!(
+            " The project asks for a preview link, but none was opened: {problem}. Tell them so in one sentence."
+        )),
+        None => {}
+    }
     if !unattached.is_empty() {
         next.push_str(
             " Also tell them which screenshots were not attached, why, and where the files are: \
@@ -1266,6 +1324,11 @@ async fn after<E: Effects>(
                 json!({"state":"completed","summary":summary,"validationRuns":runs,"next":next});
             if !unattached.is_empty() {
                 done["unattachedScreenshots"] = json!(unattached);
+            }
+            match preview {
+                Some(Ok(opened)) => done["preview"] = opened["preview"].clone(),
+                Some(Err(problem)) => done["previewProblem"] = json!(problem),
+                None => {}
             }
             done
         }
@@ -1555,6 +1618,11 @@ impl Effects for Sandbox {
 
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value> {
         self.client.execute("team.complete", arguments).await
+    }
+
+    async fn preview(&self, open: crate::preview::Open) -> anyhow::Result<Value> {
+        crate::preview_runtime::serve(open.port, &open.start).await?;
+        crate::preview::declare(&self.client, &open).await
     }
 
     async fn say(&self, progress: &str) {
