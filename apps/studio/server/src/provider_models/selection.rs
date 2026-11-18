@@ -155,15 +155,12 @@ pub(crate) async fn selected_on(
     // shared workspace, which never carries personal credentials, so the choice could
     // never run there: use the instance default instead.
     let private = delivery || (hosted_transport()? && personal_chief(conn, context).await?);
-    let role = if let Some(specialist) = specialist {
-        match specialist {
-            "researcher" | "product-author" | "architect" | "planner" | "knowledge-curator" => {
-                "discovery"
-            }
-            "delivery-steward" => "delivery",
-            _ => return Err(AppError::Forbidden),
-        }
-    } else if delivery {
+    // System has two agents, Chief and a thread's delivery agent. No other agent identity
+    // selects a model.
+    if specialist.is_some() {
+        return Err(AppError::Forbidden);
+    }
+    let role = if delivery {
         "delivery"
     } else if thread {
         // A thread's work that is not a delivery here, such as work started before thread

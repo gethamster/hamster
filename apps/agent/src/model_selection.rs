@@ -87,10 +87,7 @@ async fn resolve(
         }
         None => anyhow::bail!("Model selection requires admitted runtime scope"),
     };
-    // Only the admitted callback's canonical specialist identity can select a role;
-    // Studio derives it again from its verified native claims.
-    let scope = client.broker_scope();
-    let role = role(scope["specialist"].as_str(), crate::minion::thread_minion());
+    let role = role(crate::minion::thread_minion());
     let response: Response = serde_json::from_value(
         client
             .execute("model.selection", json!({"role":role,"model":packaged}))
@@ -137,15 +134,13 @@ async fn resolve(
 }
 
 /// The Settings role this agent's work names. Studio decides the role again and ignores
-/// this value: a thread's work is Delivery and Chief's work is Discovery.
-fn role(specialist: Option<&str>, thread_minion: bool) -> &'static str {
-    match specialist {
-        Some("researcher" | "product-author" | "architect" | "planner" | "knowledge-curator") => {
-            "discovery"
-        }
-        Some("delivery-steward") => "delivery",
-        _ if thread_minion => "delivery",
-        _ => "discovery",
+/// this value: a thread's work is Delivery and Chief's work is Discovery. System has these
+/// two agents and no others.
+fn role(thread_minion: bool) -> &'static str {
+    if thread_minion {
+        "delivery"
+    } else {
+        "discovery"
     }
 }
 
@@ -268,8 +263,8 @@ mod advertised_window_tests {
 
     #[test]
     fn chief_names_discovery_and_a_thread_names_delivery() {
-        assert_eq!(role(None, false), "discovery");
-        assert_eq!(role(None, true), "delivery");
+        assert_eq!(role(false), "discovery");
+        assert_eq!(role(true), "delivery");
     }
 
     #[test]
