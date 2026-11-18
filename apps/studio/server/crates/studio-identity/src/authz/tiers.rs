@@ -14,7 +14,7 @@ use uuid::Uuid;
 pub const TIER_SOURCE: &str = "role";
 /// Tier numbers stored in `authz_roles.tier`.
 pub const READ_ONLY_TIER: i16 = 1;
-pub const MEMBER_TIER: i16 = 2;
+pub const CONTRIBUTOR_TIER: i16 = 2;
 pub const ADMIN_TIER: i16 = 3;
 /// Actions a Contributor does not hold.
 const ADMIN_ONLY_ACTIONS: [&str; 3] = ["manage_access", "manage_org", "delegate"];
@@ -26,7 +26,7 @@ pub fn tier_roles() -> [(&'static str, i16, Vec<&'static str>); 3] {
         ("Read only", READ_ONLY_TIER, READ_ONLY_ACTIONS.to_vec()),
         (
             "Contributor",
-            MEMBER_TIER,
+            CONTRIBUTOR_TIER,
             ACTIONS
                 .iter()
                 .copied()
@@ -44,11 +44,7 @@ pub(crate) fn is_tier_name(name: &str) -> bool {
 
 /// The actions a grant's issuer must hold delegably. `manage_org` exists only at the
 /// organization, so a tier role granted below it does not ask for it.
-pub(crate) fn delegated_actions(
-    actions: Vec<String>,
-    tier: Option<i16>,
-    at_org: bool,
-) -> Vec<String> {
+pub fn delegated_actions(actions: Vec<String>, tier: Option<i16>, at_org: bool) -> Vec<String> {
     if tier.is_none() || at_org {
         return actions;
     }

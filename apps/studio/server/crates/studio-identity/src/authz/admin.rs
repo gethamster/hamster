@@ -6,6 +6,7 @@ mod projects;
 mod structure;
 use super::{
     ACTIONS, Authorization, TIER_SOURCE,
+    tier_guard::{TierChange, ensure_admin_remains, has_admin},
     tiers::{delegated_actions, is_tier_name},
 };
 use crate::{
@@ -430,17 +431,38 @@ pub async fn create_grant_as(
             expiry = Some(ceiling)
         }
     }
-    let source = if tier.is_some() {
-        replace_tier_assignment(s, &mut tx, actor, org, &input).await?;
+    let change = match tier {
+        Some(_) => Some(
+            TierChange::begin(
+                &s.authz,
+                &mut tx,
+                actor,
+                org,
+                input.resource_id,
+                (&input.subject_type, input.subject_id),
+            )
+            .await?,
+        ),
+        None => None,
+    };
+    let source = if change.is_some() {
+        drop_tier_assignment(&mut tx, org, &input).await?;
         TIER_SOURCE
     } else {
         "explicit"
     };
+    // A tier's delegation comes from the tier itself: an Admin tier always delegates within
+    // its scope (authz_scope_grants), and the other tiers hold no delegate action. A tier row
+    // is therefore stored as not delegable, whatever was asked.
+    let delegable = input.delegable && tier.is_none();
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,expires_at,source) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)").bind(id).bind(org).bind(input.resource_id).bind(input.subject_type).bind(input.subject_id).bind(input.role_id).bind(input.effect).bind(input.delegable).bind(expiry).bind(source).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,expires_at,source) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)").bind(id).bind(org).bind(input.resource_id).bind(&input.subject_type).bind(input.subject_id).bind(input.role_id).bind(&input.effect).bind(delegable).bind(expiry).bind(source).execute(&mut *tx).await?;
     let mut authority = actions;
     authority.push("delegate".into());
     sqlx::query("INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions) VALUES($1,$2,$3,$4,$5)").bind(id).bind(org).bind(actor).bind(input.resource_id).bind(authority).execute(&mut *tx).await?;
+    if let Some(change) = change {
+        change.finish(&s.authz, &mut tx).await?;
+    }
     Authorization::bump_in_tx(
         &mut tx,
         org,
@@ -476,26 +498,19 @@ async fn ensure_tier_target(
         None => Err(AppError::NotFound),
     }
 }
-/// A subject holds one tier on a resource. Replacing it removes the earlier tier, so the
-/// actor must also be able to delegate that tier's actions, as `remove_grant_as` asks.
-async fn replace_tier_assignment(
-    s: &AppState,
+/// A subject holds one tier on a resource: the new tier replaces the earlier one.
+/// `TierChange::begin` has already checked the actor's authority to remove it.
+async fn drop_tier_assignment(
     conn: &mut PgConnection,
-    actor: Uuid,
     org: Uuid,
     input: &GrantInput,
 ) -> AppResult<()> {
-    let existing = sqlx::query_as::<_, (Uuid, Vec<String>, Option<i16>)>("SELECT g.id,r.actions,r.tier FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.resource_id=$2 AND g.subject_type=$3 AND g.subject_id=$4 AND g.source=$5").bind(org).bind(input.resource_id).bind(&input.subject_type).bind(input.subject_id).bind(TIER_SOURCE).fetch_optional(&mut *conn).await?;
-    let Some((id, actions, tier)) = existing else {
-        return Ok(());
-    };
-    let actions = delegated_actions(actions, tier, input.resource_id == org);
-    s.authz
-        .require_delegation_in_tx(conn, actor, org, input.resource_id, &actions)
-        .await?;
-    sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND id=$2")
+    sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND resource_id=$2 AND subject_type=$3 AND subject_id=$4 AND source=$5")
         .bind(org)
-        .bind(id)
+        .bind(input.resource_id)
+        .bind(&input.subject_type)
+        .bind(input.subject_id)
+        .bind(TIER_SOURCE)
         .execute(&mut *conn)
         .await?;
     Ok(())
@@ -519,11 +534,13 @@ pub async fn remove_grant_as(s: &AppState, actor: Uuid, org: Uuid, id: Uuid) -> 
     s.authz
         .require_delegation_in_tx(&mut tx, actor, org, resource, &actions)
         .await?;
+    let had_admin = has_admin(&mut tx, org).await?;
     sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND id=$2")
         .bind(org)
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    ensure_admin_remains(&mut tx, org, had_admin).await?;
     Authorization::bump_in_tx(
         &mut tx,
         org,

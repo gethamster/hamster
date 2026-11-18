@@ -2,6 +2,7 @@
 mod admin;
 mod admin_policy;
 mod identity_roles;
+mod tier_guard;
 mod tiers;
 use crate::error::{AppError, AppResult};
 pub use admin::router;
@@ -11,7 +12,8 @@ pub use admin::{
     remove_grant_as, rename_in_tx,
 };
 pub use tiers::{
-    ADMIN_TIER, MEMBER_TIER, READ_ONLY_TIER, TIER_SOURCE, converge_tier_roles, tier_roles,
+    ADMIN_TIER, CONTRIBUTOR_TIER, READ_ONLY_TIER, TIER_SOURCE, converge_tier_roles,
+    delegated_actions, tier_roles,
 };
 /// Project scope, resource scope, approved read sources and their revisions.
 type QueryScopes = (Option<Uuid>, Option<Uuid>, Vec<Uuid>, Vec<i64>);

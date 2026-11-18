@@ -87,17 +87,51 @@ impl Fixture {
         resource: Uuid,
         tier: i16,
     ) -> anyhow::Result<Uuid> {
+        Ok(self
+            .give(actor, user, resource, self.role(tier), false)
+            .await?)
+    }
+
+    /// Grant any role through `create_grant_as`, keeping its refusal.
+    async fn give(
+        &self,
+        actor: Uuid,
+        user: Uuid,
+        resource: Uuid,
+        role: Uuid,
+        delegable: bool,
+    ) -> AppResult<Uuid> {
         let input = GrantInput {
             resource_id: resource,
             subject_type: "user".into(),
             subject_id: user,
-            role_id: self.role(tier),
+            role_id: role,
             effect: "allow".into(),
-            delegable: false,
+            delegable,
             expires_at: None,
         };
         let created = create_grant_as(&self.state, actor, self.org, input).await?;
-        Ok(serde_json::from_value(created["id"].clone())?)
+        serde_json::from_value(created["id"].clone())
+            .map_err(|error| AppError::Internal(error.into()))
+    }
+
+    async fn role_named(&self, name: &str) -> anyhow::Result<Uuid> {
+        Ok(
+            sqlx::query_scalar("SELECT id FROM authz_roles WHERE org_id=$1 AND name=$2")
+                .bind(self.org)
+                .bind(name)
+                .fetch_one(&self.state.pool)
+                .await?,
+        )
+    }
+
+    /// A member holding a delegable Content steward grant from the owner: every action but
+    /// manage_org.
+    async fn steward(&self) -> anyhow::Result<(Uuid, Uuid)> {
+        let user = self.member().await?;
+        let role = self.role_named("Content steward").await?;
+        let grant = self.give(self.owner, user, self.org, role, true).await?;
+        Ok((user, grant))
     }
 
     async fn allows(&self, user: Uuid, resource: Uuid, action: &str) -> anyhow::Result<bool> {
@@ -125,7 +159,7 @@ async fn postgres_admin_tier_delegates_without_a_delegable_grant() -> anyhow::Re
         let admin = f.member().await?;
         let grantee = f.member().await?;
         f.grant(f.owner, admin, f.org, ADMIN_TIER).await?;
-        let id = f.grant(admin, grantee, f.project, MEMBER_TIER).await?;
+        let id = f.grant(admin, grantee, f.project, CONTRIBUTOR_TIER).await?;
         let (source, expires): (String, Option<chrono::DateTime<Utc>>) =
             sqlx::query_as("SELECT source,expires_at FROM authz_grants WHERE id=$1")
                 .bind(id)
@@ -179,7 +213,7 @@ async fn postgres_nearest_tier_wins() -> anyhow::Result<()> {
         assert!(!f.allows(raised, f.other_thread, "edit").await?);
         // An expired project tier masks nothing.
         let expired = f.member().await?;
-        f.grant(f.owner, expired, f.org, MEMBER_TIER).await?;
+        f.grant(f.owner, expired, f.org, CONTRIBUTOR_TIER).await?;
         let id = f.grant(f.owner, expired, f.project, READ_ONLY_TIER).await?;
         sqlx::query("UPDATE authz_grants SET expires_at=$2 WHERE id=$1")
             .bind(id)
@@ -208,6 +242,143 @@ async fn postgres_nearest_tier_wins() -> anyhow::Result<()> {
         f.grant(f.owner, hosted, f.project, READ_ONLY_TIER).await?;
         assert!(!f.allows(hosted, f.thread, "edit").await?);
         assert!(f.allows(hosted, f.other_thread, "edit").await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_a_tier_never_lowers_someone_beyond_the_actor() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_lowering_authority", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        // A steward cannot remove the owner's administrator grant, so cannot replace it
+        // with a tier either.
+        let (steward, _) = f.steward().await?;
+        let refused = f
+            .give(steward, f.owner, f.org, f.role(READ_ONLY_TIER), false)
+            .await;
+        assert!(matches!(refused, Err(AppError::Forbidden)), "{refused:?}");
+        assert!(f.allows(f.owner, f.org, "manage_org").await?);
+        assert!(f.allows(f.owner, f.thread, "manage_access").await?);
+        // A project Admin cannot mask an organization Admin's tier on the project.
+        let org_admin = f.member().await?;
+        f.grant(f.owner, org_admin, f.org, ADMIN_TIER).await?;
+        let project_admin = f.member().await?;
+        f.grant(f.owner, project_admin, f.project, ADMIN_TIER)
+            .await?;
+        let refused = f
+            .give(
+                project_admin,
+                org_admin,
+                f.project,
+                f.role(READ_ONLY_TIER),
+                false,
+            )
+            .await;
+        assert!(matches!(refused, Err(AppError::Forbidden)), "{refused:?}");
+        assert!(f.allows(org_admin, f.thread, "manage_access").await?);
+        // Nor an organization Contributor's.
+        let contributor = f.member().await?;
+        f.grant(f.owner, contributor, f.org, CONTRIBUTOR_TIER)
+            .await?;
+        let refused = f
+            .give(
+                project_admin,
+                contributor,
+                f.project,
+                f.role(READ_ONLY_TIER),
+                false,
+            )
+            .await;
+        assert!(matches!(refused, Err(AppError::Forbidden)), "{refused:?}");
+        assert!(f.allows(contributor, f.thread, "edit").await?);
+        // Organization authority can.
+        f.grant(org_admin, contributor, f.project, READ_ONLY_TIER)
+            .await?;
+        assert!(!f.allows(contributor, f.thread, "edit").await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_the_last_admin_stays() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_last_admin", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        // The owner is the only admin, through bootstrap grants a root tier would strip.
+        let read_only = f.role(READ_ONLY_TIER);
+        let refused = f.give(f.owner, f.owner, f.org, read_only, false).await;
+        assert!(matches!(refused, Err(AppError::Conflict(_))), "{refused:?}");
+        assert!(f.allows(f.owner, f.org, "manage_org").await?);
+        // Removing the only manage_org grant is refused too.
+        let administrator = f.role_named("Organization administrator").await?;
+        let only: Uuid = sqlx::query_scalar(
+            "SELECT id FROM authz_grants WHERE org_id=$1 AND subject_id=$2 AND role_id=$3",
+        )
+        .bind(f.org)
+        .bind(f.owner)
+        .bind(administrator)
+        .fetch_one(&pool)
+        .await?;
+        let refused = remove_grant_as(&f.state, f.owner, f.org, only).await;
+        assert!(matches!(refused, Err(AppError::Conflict(_))), "{refused:?}");
+        assert!(f.allows(f.owner, f.org, "manage_org").await?);
+        // An admin the owner made stays valid only while the owner can delegate manage_org
+        // (grant lineage), so the owner stepping down would still leave none.
+        let made = f.member().await?;
+        f.grant(f.owner, made, f.org, ADMIN_TIER).await?;
+        let contributor = f.role(CONTRIBUTOR_TIER);
+        let refused = f.give(f.owner, f.owner, f.org, contributor, false).await;
+        assert!(matches!(refused, Err(AppError::Conflict(_))), "{refused:?}");
+        // With an admin of their own standing (here through the tenant identity), the owner
+        // can step down to a tier.
+        let admin = f.member().await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$2,'user',$3,$4,'allow','tenant_identity')")
+            .bind(Uuid::new_v4()).bind(f.org).bind(admin).bind(f.role(ADMIN_TIER)).execute(&pool).await?;
+        f.grant(f.owner, f.owner, f.org, CONTRIBUTOR_TIER).await?;
+        assert!(!f.allows(f.owner, f.org, "manage_org").await?);
+        assert!(f.allows(admin, f.org, "manage_org").await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_an_invalid_tier_masks_nothing() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_invalid_mask", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let lowered = f.member().await?;
+        f.grant(f.owner, lowered, f.org, CONTRIBUTOR_TIER).await?;
+        let (steward, steward_grant) = f.steward().await?;
+        f.grant(steward, lowered, f.project, READ_ONLY_TIER).await?;
+        assert!(!f.allows(lowered, f.thread, "edit").await?);
+        // The issuer loses the authority the Read only tier came from.
+        remove_grant_as(&f.state, f.owner, f.org, steward_grant).await?;
+        assert!(f.allows(lowered, f.thread, "read").await?);
+        assert!(f.allows(lowered, f.thread, "edit").await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_a_tier_is_stored_without_delegation() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_not_delegable", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let member = f.member().await?;
+        let contributor = f.role(CONTRIBUTOR_TIER);
+        let id = f
+            .give(f.owner, member, f.project, contributor, true)
+            .await?;
+        let delegable: bool = sqlx::query_scalar("SELECT delegable FROM authz_grants WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+        assert!(!delegable, "a tier row is stored as not delegable");
         Ok(())
     })
     .await
