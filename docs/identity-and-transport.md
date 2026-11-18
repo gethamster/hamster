@@ -83,6 +83,19 @@ revocation checks retain their existing validation. Without this setting,
 requests use the public issuer's origin. For the origin in the file, TLS trusts the
 file's `issuer_ca_file` and the built-in public roots.
 
+On a Standalone installation the identity launcher
+([`run.py`](../apps/studio/deploy/identity/run.py)) writes this setting. When it runs
+the native identity service for a public HTTPS issuer, each service identity file it
+writes names the identity service's loopback listener, such as
+`http://127.0.0.1:17314`. Studio, the agent and thread owner, sandbox access and
+sandbox preview load those files, so their token, key and introspection requests stay
+on the host. They do not depend on the public route (DNS, the edge proxy, and back to
+the host) to reach their own identity service. The files change when the identity
+service starts, and a service reads its file when it starts. A loopback issuer and a
+container installation keep the issuer address. Two callers do not use the files:
+sandbox access verifies registered tokens at the public issuer address, and the
+OpenShell gateway reads the issuer from its own configuration.
+
 On hosted Kubernetes, each tenant's `studio-internal` Service sends port 443 to the
 `studio-proxy` TLS listener (8443). That listener sends the identity routes to the
 tenant's identity service when the `Host` header is the public tenant host. Its

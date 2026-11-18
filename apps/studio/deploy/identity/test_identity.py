@@ -26,6 +26,7 @@ boot=module("identity_run","run.py")
 builder=module("identity_build","build-native.py")
 launcher=module("identity_launch","launch-studio.py")
 assembler=module("identity_assemble","assemble-native.py")
+authorization=module("identity_authorization","authorization.py")
 
 
 class IdentityInstaller(unittest.TestCase):
@@ -65,6 +66,38 @@ class IdentityInstaller(unittest.TestCase):
             boot.canonical_origin(origin)
         for origin in ("http://identity.example","https://identity.example/","https://u:p@identity.example","https://identity.example:443","https://identity.example?token=bad"):
             with self.assertRaises(ValueError): boot.canonical_origin(origin)
+
+    def test_native_services_reach_a_public_issuer_on_its_loopback_listener(self):
+        public=boot.canonical_origin("https://workspace.example")
+        local=boot.canonical_origin("http://localhost:17314")
+        self.assertEqual(boot.service_transport_origin(True,public,17314),"http://127.0.0.1:17314")
+        # A loopback issuer is already direct; a container installation keeps the issuer address.
+        self.assertIsNone(boot.service_transport_origin(True,local,17314))
+        self.assertIsNone(boot.service_transport_origin(False,public,17314))
+
+    def test_service_identity_files_name_the_transport_origin_only_when_given(self):
+        def request(path,data=None,method=None):
+            if path.endswith("/apps/_search"): return {"result":[]}
+            if "/apps/" in path: return {"appId":"app","clientId":"client","clientSecret":"fixture"}
+            if path=="/v2/users/new": return {}
+            if path.endswith("/secret"): return {"clientSecret":"fixture"}
+            subject=path.rsplit("/",1)[1]
+            return {"user":{"userId":subject,"details":{"resourceOwner":"org"},"machine":{},
+                            "state":"USER_STATE_ACTIVE","preferredLoginName":"login-"+subject}}
+        issuer="https://workspace.example"
+        roles=("studio","runtime","sandbox-owner","network-policy")
+        for origin in ("http://127.0.0.1:17314",None):
+            with self.subTest(origin=origin), tempfile.TemporaryDirectory() as temp:
+                state=Path(temp)
+                authorization.reconcile(state,issuer,"org","project",request,
+                                        lambda path,text: path.write_text(text),lambda path: None,
+                                        transport_origin=origin)
+                for role in roles:
+                    value=json.loads((state/f"{role}-identity.json").read_text())
+                    # Every service still verifies the public issuer, whatever the route.
+                    self.assertEqual(value["issuer"],issuer)
+                    self.assertEqual(value.get("issuer_transport_origin"),origin)
+                    self.assertEqual("issuer_transport_origin" in value,origin is not None)
 
     def test_private_state_rejects_links_permissions_and_preserves_bytes(self):
         with tempfile.TemporaryDirectory() as temp:
