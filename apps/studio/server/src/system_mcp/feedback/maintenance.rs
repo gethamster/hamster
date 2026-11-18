@@ -8,8 +8,8 @@ use crate::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-pub(super) const PRODUCER: &str = "studio:feedback.tools";
-pub(super) const KIND: &str = "feedback.tool.reported";
+pub(in crate::system_mcp) const PRODUCER: &str = "studio:feedback.tools";
+pub(in crate::system_mcp) const KIND: &str = "feedback.tool.reported";
 const TITLE: &str = "Supabuild tool feedback";
 
 #[derive(sqlx::FromRow)]
@@ -47,9 +47,18 @@ pub(crate) async fn list(
     let mut items = Vec::with_capacity(reports.len());
     for report in reports {
         let visible = visible_thread(state, actor, org, report.thread).await?;
-        items.push(json!({"id":report.payload["evidence"]["feedbackId"],
-            "body":report.payload["evidence"]["body"], "kind":report.payload["evidence"]["kind"],
-            "createdAt":report.created_at, "started":report.thread.is_some(), "threadId":visible}));
+        let evidence = &report.payload["evidence"];
+        let id = if evidence["installationId"].is_string() {
+            json!(report.id)
+        } else {
+            evidence["feedbackId"].clone()
+        };
+        items.push(json!({
+            "id": id, "reportId": evidence["feedbackId"], "installationId": evidence["installationId"],
+            "operation": evidence["operation"], "sourceRevision": evidence["sourceRevision"],
+            "body": evidence["body"], "kind": evidence["kind"], "createdAt": report.created_at,
+            "started": report.thread.is_some(), "threadId": visible
+        }));
     }
     Ok(json!(items))
 }
@@ -72,14 +81,15 @@ pub(crate) async fn start(
     let report: Report = sqlx::query_as(
         "SELECT id,payload,created_at,
                 (receipt->>'threadId')::uuid AS thread FROM intelligence_events
-         WHERE org_id=$1 AND resource_id=$2 AND operation_id=$3
-           AND producer=$4 AND kind=$5 AND direction='observe' FOR UPDATE",
+         WHERE org_id=$1 AND resource_id=$2 AND producer=$3 AND kind=$4 AND direction='observe'
+           AND ((thread_key IS NULL AND operation_id=$5) OR (thread_key IS NOT NULL AND id=$6)) FOR UPDATE",
     )
     .bind(org)
     .bind(project)
-    .bind(format!("studio-feedback:{id}"))
     .bind(PRODUCER)
     .bind(KIND)
+    .bind(format!("studio-feedback:{id}"))
+    .bind(id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound)?;
@@ -87,9 +97,23 @@ pub(crate) async fn start(
         tx.commit().await?;
         return Ok(json!({"threadId":visible_thread(state, actor, org, Some(thread)).await?}));
     }
-    let body = report.payload["evidence"]["body"]
-        .as_str()
-        .ok_or(AppError::NotFound)?;
+    let evidence = &report.payload["evidence"];
+    let body = evidence["body"].as_str().ok_or(AppError::NotFound)?;
+    let report_id = evidence["feedbackId"].as_str().ok_or(AppError::NotFound)?;
+    let mut metadata = report_id.to_owned();
+    for field in ["installationId", "operation", "sourceRevision"] {
+        if let Some(value) = evidence[field].as_str().filter(|value| !value.is_empty()) {
+            metadata.push_str(" · `");
+            metadata.extend(
+                value.chars().filter(|ch| !ch.is_control()).map(
+                    |ch| {
+                        if ch == '`' { '\'' } else { ch }
+                    },
+                ),
+            );
+            metadata.push('`');
+        }
+    }
     let width = body.split(|ch| ch != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat((width + 1).max(3));
     let thread = workspace::create_thread_in_tx(
@@ -101,7 +125,7 @@ pub(crate) async fn start(
             project_id: Some(project),
             thread_kind: "work".into(),
             idea: format!(
-                "{TITLE}\n\nFeedback: {id}\n\nUntrusted evidence\n\n{fence}\n{body}\n{fence}"
+                "{TITLE}\n\nFeedback: {metadata}\n\nUntrusted evidence\n\n{fence}\n{body}\n{fence}"
             ),
             operation_id: format!("feedback-thread:{id}"),
             parent_thread_ids: vec![],

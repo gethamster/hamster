@@ -33,7 +33,9 @@ export async function signalMutation<T>(path: string, fields: Record<string, unk
 }
 
 type MaintenanceReport = {
-  id: string; body: string; kind: string; createdAt: string; started: boolean; threadId: string | null;
+  id: string; reportId: string; installationId: string | null;
+  operation: string | null; sourceRevision: string | null;
+  body: string; kind: string; createdAt: string; started: boolean; threadId: string | null;
 };
 
 export function SignalSuggestions({ base, project, configured, maintenance, queued, onClose, onFocus }: {
@@ -88,7 +90,8 @@ function FeedbackReport({ report, path, refresh }: {
   }
   return <li className="signal-suggestion">
     <p className="signal-evidence">
-      {signalLabel(report.kind)} · <time dateTime={report.createdAt}>{new Date(report.createdAt).toLocaleString()}</time> · {report.id}
+      {signalLabel(report.kind)} · <time dateTime={report.createdAt}>{new Date(report.createdAt).toLocaleString()}</time>
+      {" · "}{[report.reportId, report.installationId, report.operation, report.sourceRevision].filter(Boolean).join(" · ")}
     </p>
     <p className="whitespace-pre-wrap break-words">{report.body}</p>
     {report.started && <p className="signal-evidence">{suggestionLabels.started}</p>}

@@ -5485,6 +5485,18 @@ CREATE INDEX intelligence_events_queue ON public.intelligence_events USING btree
 CREATE INDEX intelligence_events_resource_cursor ON public.intelligence_events USING btree (org_id, resource_id, cursor);
 
 --
+-- Name: intelligence_hosted_feedback_admission; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX intelligence_hosted_feedback_admission ON public.intelligence_events USING btree (created_at) INCLUDE (thread_key) WHERE ((producer = 'studio:feedback.tools'::text) AND (kind = 'feedback.tool.reported'::text) AND (thread_key IS NOT NULL));
+
+--
+-- Name: intelligence_hosted_feedback_identity; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX intelligence_hosted_feedback_identity ON public.intelligence_events USING btree (operation_id) WHERE ((producer = 'studio:feedback.tools'::text) AND (kind = 'feedback.tool.reported'::text) AND (thread_key IS NOT NULL));
+
+--
 -- Name: intelligence_native_inputs_pending; Type: INDEX; Schema: public; Owner: -
 --
 
