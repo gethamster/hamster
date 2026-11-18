@@ -622,18 +622,32 @@ async fn change_membership(
     Path((org, user)): Path<(Uuid, Uuid)>,
     Json(input): Json<MembershipInput>,
 ) -> AppResult<Json<Value>> {
+    change_membership_as(&s, u.user_id, org, user, input.active).await?;
+    Ok(Json(json!({"ok":true})))
+}
+/// Suspend or restore `user`'s membership as `actor`, an organization admin. Restoring also
+/// needs delegation of each grant stored for `user` at that moment. Settings > People and the
+/// actor's agent both use it. Someone who is not a member of `org` is `NotFound`; a membership
+/// already as asked changes nothing.
+pub async fn change_membership_as(
+    s: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    user: Uuid,
+    active: bool,
+) -> AppResult<()> {
     let mut tx = s.pool.begin().await?;
     lock_org(&mut tx, org).await?;
     s.authz
-        .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
+        .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
-    if input.active {
+    if active {
         let grants=sqlx::query("SELECT g.resource_id,r.actions FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND (g.subject_type='user' AND g.subject_id=$2 OR g.subject_type='group' AND EXISTS(SELECT 1 FROM authz_group_members gm WHERE gm.org_id=$1 AND gm.user_id=$2 AND gm.group_id=g.subject_id))").bind(org).bind(user).fetch_all(&mut *tx).await?;
         for grant in grants {
             s.authz
                 .require_delegation_in_tx(
                     &mut tx,
-                    u.user_id,
+                    actor,
                     org,
                     grant.get("resource_id"),
                     &grant.get::<Vec<String>, _>("actions"),
@@ -641,23 +655,34 @@ async fn change_membership(
                 .await?;
         }
     }
+    let current: Option<bool> =
+        sqlx::query_scalar("SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2")
+            .bind(org)
+            .bind(user)
+            .fetch_optional(&mut *tx)
+            .await?;
+    match current {
+        None => return Err(AppError::NotFound),
+        Some(current) if current == active => return Ok(()),
+        Some(_) => {}
+    }
     sqlx::query("UPDATE memberships SET active=$3 WHERE org_id=$1 AND user_id=$2")
         .bind(org)
         .bind(user)
-        .bind(input.active)
+        .bind(active)
         .execute(&mut *tx)
         .await?;
     Authorization::bump_in_tx(
         &mut tx,
         org,
-        u.user_id,
+        actor,
         org,
         "membership.status",
-        json!({"userId":user,"active":input.active}),
+        json!({"userId":user,"active":active}),
     )
     .await?;
     tx.commit().await?;
-    Ok(Json(json!({"ok":true})))
+    Ok(())
 }
 
 async fn update_role(

@@ -475,6 +475,14 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(json!({"grantId": uuid()}), &["grantId"]),
         ),
         (
+            crate::system_mcp::people::SUSPEND,
+            object(json!({"memberId": uuid()}), &["memberId"]),
+        ),
+        (
+            crate::system_mcp::people::RESTORE,
+            object(json!({"memberId": uuid()}), &["memberId"]),
+        ),
+        (
             "source.get",
             object(json!({"wait":{"type":"string","enum":["github"]}}), &[]),
         ),

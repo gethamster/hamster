@@ -383,6 +383,8 @@ fn effect(operation: &str) -> Effect {
         | "invitations.revoke"
         | "grants.create"
         | "grants.remove"
+        | "members.suspend"
+        | "members.restore"
         | crate::system_mcp::feedback::TOOLS_OPERATION
         | crate::system_mcp::feedback::PROJECT_OPERATION => Effect::Records,
         other => panic!("classify {other} before routing to it"),
@@ -480,6 +482,8 @@ fn search_and_read_split_queries_from_lookups() {
         [
             "invitations.revoke",
             "grants.remove",
+            "members.suspend",
+            "members.restore",
             "team.answer",
             "team.stop",
             "chief.update",
@@ -1612,6 +1616,20 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "grants.remove",
             json!({"grantId":D}),
+        ),
+        (
+            Verb::Update,
+            format!("members/{D}/suspension"),
+            None,
+            "members.suspend",
+            json!({"memberId":D}),
+        ),
+        (
+            Verb::Update,
+            format!("members/{D}/restoration"),
+            None,
+            "members.restore",
+            json!({"memberId":D}),
         ),
     ];
     let mut operations: Vec<&str> = Vec::new();

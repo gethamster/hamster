@@ -5,8 +5,8 @@ mod identity_roles;
 use crate::error::{AppError, AppResult};
 pub use admin::router;
 pub use admin::{
-    GrantInput, ProjectInput, RenameInput, UnitInput, create_grant_as, create_project_in_tx,
-    create_unit_in_tx, remove_grant_as, rename_in_tx,
+    GrantInput, ProjectInput, RenameInput, UnitInput, change_membership_as, create_grant_as,
+    create_project_in_tx, create_unit_in_tx, remove_grant_as, rename_in_tx,
 };
 /// Project scope, resource scope, approved read sources and their revisions.
 type QueryScopes = (Option<Uuid>, Option<Uuid>, Vec<Uuid>, Vec<i64>);

@@ -994,6 +994,233 @@ async fn postgres_invitation_handoff_never_creates_an_invitation() -> anyhow::Re
     }).await
 }
 
+/// One `update` call through `grant`'s agent connection.
+async fn update_as(state: &AppState, grant: &Grant, path: String) -> anyhow::Result<Value> {
+    let guard = agent_access::operation_guard(state, grant.id).await?;
+    let arguments = json!({"path": path});
+    let response = call_as(
+        state.clone(),
+        grant.clone(),
+        Some(guard),
+        "update",
+        arguments,
+    )
+    .await?;
+    Ok(response["result"].clone())
+}
+
+/// Whether `member`'s membership row in their organization is active.
+async fn membership_active(pool: &sqlx::PgPool, member: &Grant) -> anyhow::Result<bool> {
+    let sql = "SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2";
+    let row: bool = sqlx::query_scalar(sql)
+        .bind(member.org_id)
+        .bind(member.actor_id)
+        .fetch_one(pool)
+        .await?;
+    Ok(row)
+}
+
+/// An organization admin's agent suspends and restores a member through People's own
+/// function. A suspended member's own connection stops at its next call and works again
+/// once restored. Suspending one's own membership, or someone who is not a member, is
+/// refused and changes nothing.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_member_suspension() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_member_suspension", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let member_id = teammate.actor_id;
+
+        let suspended =
+            update_as(&state, &owner, format!("members/{member_id}/suspension")).await?;
+        assert_eq!(
+            suspended["structuredContent"]["active"], false,
+            "{suspended}"
+        );
+        assert!(!membership_active(&pool, &teammate).await?);
+        // Every agent request re-reads the connection's grant (`authenticate_token`).
+        let refused = agent_access::home_grant(&state, teammate.id).await;
+        assert!(
+            refused.is_err(),
+            "a suspended member's connection still works"
+        );
+
+        let own = owner.actor_id;
+        let refused = update_as(&state, &owner, format!("members/{own}/suspension")).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "invalid_input", "{refused}");
+        let sentence = "Use another administrator to suspend your membership.";
+        assert_eq!(error["message"], sentence, "{refused}");
+        assert!(membership_active(&pool, &owner).await?);
+
+        let stranger = uuid::Uuid::new_v4();
+        let refused = update_as(&state, &owner, format!("members/{stranger}/suspension")).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "not_found", "{refused}");
+
+        let restored =
+            update_as(&state, &owner, format!("members/{member_id}/restoration")).await?;
+        assert_eq!(restored["structuredContent"]["active"], true, "{restored}");
+        assert!(membership_active(&pool, &teammate).await?);
+        agent_access::home_grant(&state, teammate.id).await?;
+
+        let audited: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE action='agent.operation' \
+             AND data->>'operation' IN ('members.suspend','members.restore')",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(audited, 4, "every call, refused or not, is audited");
+        Ok(())
+    })
+    .await
+}
+
+/// A member without organization administration is refused, and a later administrator, who
+/// may not hand out organization administration, is refused restoring another one, as on
+/// People.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_suspension_rules() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_suspension_rules", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let reader = viewer(&state, &owner, "Reader").await?;
+        let target = teammate.actor_id;
+        let path = format!("members/{target}/suspension");
+
+        let refused = update_as(&state, &reader, path.clone()).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "forbidden", "{refused}");
+        assert_eq!(
+            error["message"], "You do not have access to this action.",
+            "{refused}"
+        );
+        assert!(membership_active(&pool, &teammate).await?);
+
+        // A later administrator holds manage_org without delegating it, as the Access page
+        // grants it; restoring another administrator would hand it back.
+        let manager = viewer(&state, &owner, "Later administrator").await?;
+        let make_admin = "INSERT INTO authz_grants\
+                          (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+                          SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
+                          WHERE org_id=$2 AND name='Organization administrator'";
+        for admin in [manager.actor_id, target] {
+            sqlx::query(make_admin)
+                .bind(uuid::Uuid::new_v4())
+                .bind(owner.org_id)
+                .bind(admin)
+                .execute(&pool)
+                .await?;
+        }
+
+        let suspended = update_as(&state, &manager, path).await?;
+        assert_eq!(
+            suspended["structuredContent"]["active"], false,
+            "{suspended}"
+        );
+        let refused = update_as(&state, &manager, format!("members/{target}/restoration")).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "forbidden", "{refused}");
+        assert_eq!(
+            error["message"], "You do not have access to this action.",
+            "{refused}"
+        );
+        assert!(!membership_active(&pool, &teammate).await?);
+        Ok(())
+    })
+    .await
+}
+
+/// The organization's authorization revision and its invalidation rows.
+async fn invalidations(pool: &sqlx::PgPool, org: uuid::Uuid) -> anyhow::Result<(i64, i64)> {
+    let revision = "SELECT auth_revision FROM organizations WHERE id=$1";
+    let revision: i64 = sqlx::query_scalar(revision)
+        .bind(org)
+        .fetch_one(pool)
+        .await?;
+    let rows = "SELECT count(*) FROM authz_invalidation_outbox WHERE org_id=$1";
+    let rows: i64 = sqlx::query_scalar(rows).bind(org).fetch_one(pool).await?;
+    Ok((revision, rows))
+}
+
+/// A suspension or restoration repeated changes nothing: the first call bumps the
+/// organization's authorization once, the same call again returns the same result and
+/// bumps nothing.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_repeated_membership_change() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_repeated_suspension", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let target = teammate.actor_id;
+        for (change, active) in [("suspension", false), ("restoration", true)] {
+            let path = format!("members/{target}/{change}");
+            let (revision, rows) = invalidations(&pool, owner.org_id).await?;
+            let first = update_as(&state, &owner, path.clone()).await?;
+            let after_first = invalidations(&pool, owner.org_id).await?;
+            assert_eq!(after_first, (revision + 1, rows + 1), "{change}: {first}");
+
+            let again = update_as(&state, &owner, path).await?;
+            assert_eq!(again["structuredContent"], first["structuredContent"]);
+            assert_eq!(again["structuredContent"]["active"], active, "{again}");
+            let after_again = invalidations(&pool, owner.org_id).await?;
+            assert_eq!(after_again, after_first, "{change} again: {again}");
+            assert_eq!(membership_active(&pool, &teammate).await?, active);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A suspension or restoration answers `active` as `read members` reports it: a restored
+/// member whose account is inactive is still inactive there, and an ordinary one is active.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_restoration_state() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_restoration_state", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let inactive = viewer(&state, &owner, "Inactive account").await?;
+        let ordinary = viewer(&state, &owner, "Ordinary").await?;
+        sqlx::query("UPDATE users SET active=false WHERE id=$1")
+            .bind(inactive.actor_id)
+            .execute(&pool)
+            .await?;
+        for (teammate, listed) in [(&inactive, false), (&ordinary, true)] {
+            let id = teammate.actor_id;
+            update_as(&state, &owner, format!("members/{id}/suspension")).await?;
+            let path = format!("members/{id}/restoration");
+            let restored = update_as(&state, &owner, path).await?;
+            assert!(membership_active(&pool, teammate).await?, "{restored}");
+            let answered = &restored["structuredContent"]["active"];
+            assert_eq!(*answered, listed, "{restored}");
+
+            let read = json!({"path": "members"});
+            let guard = agent_access::operation_guard(&state, owner.id).await?;
+            let (state, owner) = (state.clone(), owner.clone());
+            let response = call_as(state, owner, Some(guard), "read", read).await?;
+            let members = &response["result"]["structuredContent"]["members"];
+            let row = members
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["memberId"] == json!(id));
+            assert_eq!(row.unwrap()["active"], *answered, "{response}");
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// A member of `admin`'s organization who may only read it, with an agent connection to the
 /// admin's project.
 async fn viewer(state: &AppState, admin: &Grant, name: &str) -> anyhow::Result<Grant> {

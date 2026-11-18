@@ -17,10 +17,27 @@ pub const INVITE: &str = "invitations.create";
 pub const REVOKE_INVITATION: &str = "invitations.revoke";
 pub const GRANT: &str = "grants.create";
 pub const REMOVE_GRANT: &str = "grants.remove";
-pub const OPERATIONS: [&str; 5] = [MEMBERS, INVITE, REVOKE_INVITATION, GRANT, REMOVE_GRANT];
+pub const SUSPEND: &str = "members.suspend";
+pub const RESTORE: &str = "members.restore";
+pub const OPERATIONS: [&str; 7] = [
+    MEMBERS,
+    INVITE,
+    REVOKE_INVITATION,
+    GRANT,
+    REMOVE_GRANT,
+    SUSPEND,
+    RESTORE,
+];
 
 /// Most members one read lists, as Settings > People does.
 const MEMBERS_MAX: i64 = 500;
+
+/// A member's `active` as `read members` reports it: their membership and their account.
+macro_rules! member_active {
+    () => {
+        "m.active AND u.active"
+    };
+}
 
 pub(super) async fn execute(
     state: &AppState,
@@ -72,6 +89,29 @@ pub(super) async fn execute(
             crate::authz::remove_grant_as(state, grant.actor_id, grant.org_id, id).await?;
             Ok(json!({"grantId": id, "removed": true}))
         }
+        SUSPEND | RESTORE => {
+            let member = id(args, "memberId")?;
+            let restore = operation == RESTORE;
+            // People offers no Suspend on one's own row; the identity API's sentence for it.
+            if member == grant.actor_id && !restore {
+                return Err(AppError::Invalid(
+                    "Use another administrator to suspend your membership.".into(),
+                ));
+            }
+            let org = grant.org_id;
+            crate::authz::change_membership_as(state, grant.actor_id, org, member, restore).await?;
+            let listed = concat!(
+                "SELECT ",
+                member_active!(),
+                " FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.user_id=$2"
+            );
+            let active: bool = sqlx::query_scalar(listed)
+                .bind(org)
+                .bind(member)
+                .fetch_one(&state.pool)
+                .await?;
+            Ok(json!({"memberId": member, "active": active}))
+        }
         _ => Err(AppError::Invalid("Unsupported people operation.".into())),
     }
 }
@@ -116,8 +156,10 @@ async fn members(state: &AppState, grant: &Grant, hosted: bool) -> AppResult<Val
         .authz
         .check_in_tx(&mut tx, grant.actor_id, org, org, "manage_org")
         .await?;
-    let members: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('memberId',u.id,'name',u.name,'email',u.email,'kind',m.kind,'active',m.active AND u.active,\
+    let members: Vec<Value> = sqlx::query_scalar(concat!(
+        "SELECT jsonb_build_object('memberId',u.id,'name',u.name,'email',u.email,'kind',m.kind,'active',",
+        member_active!(),
+        ",\
          'groups',COALESCE((SELECT jsonb_agg(jsonb_build_object('groupId',g.id,'name',g.name) ORDER BY g.name,g.id) FROM authz_group_members gm JOIN authz_groups g ON g.org_id=gm.org_id AND g.id=gm.group_id WHERE gm.org_id=$1 AND gm.user_id=u.id),'[]'::jsonb),\
          'grants',COALESCE((SELECT jsonb_agg(jsonb_build_object('grantId',g.id,'roleId',r.id,'role',r.name,'effect',g.effect,'expiresAt',g.expires_at,'via',grp.name,\
            'resource',jsonb_build_object('id',res.id,'kind',res.kind,'name',COALESCE(p.name,b.name,o.name,initcap(replace(res.kind,'_',' '))))) ORDER BY r.name,g.id) \
@@ -128,7 +170,7 @@ async fn members(state: &AppState, grant: &Grant, hosted: bool) -> AppResult<Val
            AND (g.subject_type='user' AND g.subject_id=u.id OR g.subject_type='group' AND EXISTS(SELECT 1 FROM authz_group_members x WHERE x.org_id=$1 AND x.user_id=u.id AND x.group_id=g.subject_id)) \
            AND authz_permission_valid($1,$2,res.id,'manage_access',false,ARRAY[]::uuid[])),'[]'::jsonb)) \
          FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 ORDER BY u.name,u.id LIMIT $3",
-    )
+    ))
     .bind(org)
     .bind(grant.actor_id)
     .bind(MEMBERS_MAX)
