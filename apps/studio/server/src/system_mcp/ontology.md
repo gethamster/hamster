@@ -251,6 +251,9 @@ one for the operation in question.
 | create | `feedback/<feedbackId>/entries?key=<key>&type=<type>[&category=<category>&priority=<priority>&status=<status>&duplicateOf=<feedbackId>]` | optional | Appends an entry without changing the original report. Types: `evidence`, `revision`, `status change`, `resolution`, `withdrawal`, `regroup`, `duplicate`. A regroup requires category and priority; a status change requires `new`, `triaged`, `in thread`, `resolved` or `withdrawn`; a duplicate links another of your reports. Evidence and revision entries require a body. |
 | create | `feedback?key=<key>[&traceId=<traceId>&category=<category>&priority=<priority>]` | required, up to 4,000 characters | Records the report in this connector's project and returns `feedbackId` and `replayed`. Category is `studio`, `delivery`, `agents`, `docs` or `other`; priority is `low`, `normal`, `high` or `urgent`. Defaults are `unclassified` and `normal`. Discovery can suggest a Thread for the report. A 32-digit hexadecimal OpenTelemetry trace ID can link the report to telemetry in the same project. |
 
+For a tool report, `read feedback/<feedbackId>` returns where it was recorded
+and its status, without the report text.
+
 ## threads
 
 Delivery threads in this project. Chief creates them; each has its own agent
