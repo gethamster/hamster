@@ -342,6 +342,8 @@ fn effect(operation: &str) -> Effect {
         | "signals.inference"
         | "signals.issue"
         | "signals.issues"
+        | crate::system_mcp::feedback::LIST_OPERATION
+        | crate::system_mcp::feedback::GET_OPERATION
         | "signals.suggestions"
         | "signals.credentials"
         | "incidents.list"
@@ -392,7 +394,8 @@ fn effect(operation: &str) -> Effect {
         | "members.groups.add"
         | "members.groups.remove"
         | crate::system_mcp::feedback::TOOLS_OPERATION
-        | crate::system_mcp::feedback::PROJECT_OPERATION => Effect::Records,
+        | crate::system_mcp::feedback::PROJECT_OPERATION
+        | crate::system_mcp::feedback::ENTRY_OPERATION => Effect::Records,
         other => panic!("classify {other} before routing to it"),
     }
 }
@@ -478,6 +481,7 @@ fn search_and_read_split_queries_from_lookups() {
             "chief.start",
             crate::system_mcp::feedback::TOOLS_OPERATION,
             crate::system_mcp::feedback::PROJECT_OPERATION,
+            crate::system_mcp::feedback::ENTRY_OPERATION,
             "knowledge.create",
             "source.our_git.create",
             "projects.create",
@@ -1470,11 +1474,14 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Create,
-            "feedback?key=report-1&traceId=0000000000000000000000000000000a".into(),
+            "feedback?key=report-1&traceId=0000000000000000000000000000000a&category=studio&priority=high".into(),
             Some("Checkout lost the cart."),
             crate::system_mcp::feedback::PROJECT_OPERATION,
-            json!({"operationId":"report-1","body":"Checkout lost the cart.","traceId":"0000000000000000000000000000000a"}),
+            json!({"operationId":"report-1","body":"Checkout lost the cart.","traceId":"0000000000000000000000000000000a","category":"studio","priority":"high"}),
         ),
+        (Verb::Read, "feedback".into(), None, crate::system_mcp::feedback::LIST_OPERATION, json!({})),
+        (Verb::Read, format!("feedback/{D}"), None, crate::system_mcp::feedback::GET_OPERATION, json!({"feedbackId":D})),
+        (Verb::Create, format!("feedback/{D}/entries?key=regroup-1&type=regroup&category=docs&priority=normal"), None, crate::system_mcp::feedback::ENTRY_OPERATION, json!({"feedbackId":D,"operationId":"regroup-1","type":"regroup","category":"docs","priority":"normal"})),
         (
             Verb::Create,
             "memory?key=remember-1".into(),

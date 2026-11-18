@@ -292,7 +292,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 92] = [
+pub(super) static ROUTES: [Route; 95] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -472,10 +472,51 @@ pub(super) static ROUTES: [Route; 92] = [
         verb: Verb::Create,
         key: Some("operationId"),
         body: Body::Required("body"),
-        query: &[Query::Text("traceId", "traceId")],
+        query: &[
+            Query::Text("traceId", "traceId"),
+            Query::Text("category", "category"),
+            Query::Text("priority", "priority"),
+        ],
         ..base(
             &[Seg::Lit("feedback")],
             crate::system_mcp::feedback::PROJECT_OPERATION,
+        )
+    },
+    base(
+        &[Seg::Lit("feedback")],
+        crate::system_mcp::feedback::LIST_OPERATION,
+    ),
+    base(
+        &[
+            Seg::Lit("feedback"),
+            Seg::Id {
+                name: "feedbackId",
+                arg: "feedbackId",
+            },
+        ],
+        crate::system_mcp::feedback::GET_OPERATION,
+    ),
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Optional("body"),
+        query: &[
+            Query::Text("type", "type"),
+            Query::Text("category", "category"),
+            Query::Text("priority", "priority"),
+            Query::Text("status", "status"),
+            Query::Text("duplicateOf", "duplicateOf"),
+        ],
+        ..base(
+            &[
+                Seg::Lit("feedback"),
+                Seg::Id {
+                    name: "feedbackId",
+                    arg: "feedbackId",
+                },
+                Seg::Lit("entries"),
+            ],
+            crate::system_mcp::feedback::ENTRY_OPERATION,
         )
     },
     base(

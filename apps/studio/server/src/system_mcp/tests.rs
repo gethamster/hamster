@@ -2903,6 +2903,29 @@ async fn postgres_project_feedback_is_scoped_and_replays() -> anyhow::Result<()>
 
         let other = send("Checkout lost the cart.", unrelated.clone()).await?;
         assert_ne!(other["feedbackId"], first["feedbackId"]);
+        let call = |verb: &'static str, path: String, grant: agent_access::Grant| {
+            let state = state.clone();
+            async move {
+                let guard = agent_access::operation_guard(&state, grant.id).await?;
+                let reply = call_as(state, grant, Some(guard), verb, json!({"path":path})).await?;
+                anyhow::Ok(reply["result"]["structuredContent"].clone())
+            }
+        };
+        let id = first["feedbackId"].as_str().unwrap();
+        let list = call("read", "feedback".into(), reporter.clone()).await?;
+        assert_eq!(list["items"][0]["feedbackId"], id);
+        assert_eq!(list["groups"]["unclassified"]["normal"][0], id);
+        let entry = format!("feedback/{id}/entries?key=regroup&type=regroup&category=docs&priority=high");
+        call("create", entry.clone(), reporter.clone()).await?;
+        call("create", entry, reporter.clone()).await?;
+        let report = call("read", format!("feedback/{id}"), reporter.clone()).await?;
+        assert_eq!(report["body"], "Checkout lost the cart.");
+        assert_eq!(report["category"], "docs");
+        assert_eq!(report["priority"], "high");
+        assert_eq!(report["entries"].as_array().unwrap().len(), 1);
+        assert!(report["studioUrl"].is_string());
+        let hidden = call("read", format!("feedback/{id}"), unrelated.clone()).await?;
+        assert_eq!(hidden["error"]["code"], "not_found");
         let rows: Vec<(uuid::Uuid, Value)> = sqlx::query_as(
             "SELECT resource_id, payload->'evidence' FROM intelligence_events
              WHERE producer='studio:signals.feedback' ORDER BY cursor",

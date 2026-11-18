@@ -571,7 +571,15 @@ impl SystemMcp {
             Ok(tools::Resolved::Call(call)) if call.operation() == feedback::TOOLS_OPERATION => {
                 self.feedback(&call.arguments, access, context).await?
             }
-            Ok(tools::Resolved::Call(call)) if call.operation() == feedback::PROJECT_OPERATION => {
+            Ok(tools::Resolved::Call(call))
+                if [
+                    feedback::PROJECT_OPERATION,
+                    feedback::LIST_OPERATION,
+                    feedback::GET_OPERATION,
+                    feedback::ENTRY_OPERATION,
+                ]
+                .contains(&call.operation()) =>
+            {
                 tools::outcome(&call, self.project_feedback(&call, access).await?)
             }
             Ok(tools::Resolved::Call(call))
@@ -1324,11 +1332,19 @@ impl SystemMcp {
         access: &Access,
     ) -> Result<Result<Value, AppError>, ErrorData> {
         let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
-        let outcome = feedback::record_project(&self.state, &access.grant, &call.arguments).await;
+        let outcome = match call.operation() {
+            feedback::PROJECT_OPERATION => {
+                feedback::record_project(&self.state, &access.grant, &call.arguments).await
+            }
+            feedback::ENTRY_OPERATION => {
+                feedback::append_project(&self.state, &access.grant, &call.arguments).await
+            }
+            _ => feedback::read_project(&self.state, &access.grant, &call.arguments).await,
+        };
         let recorded = agent_access::audit_operation(
             &self.state,
             &access.grant,
-            feedback::PROJECT_OPERATION,
+            call.operation(),
             &call.arguments,
             outcome.is_ok(),
         )

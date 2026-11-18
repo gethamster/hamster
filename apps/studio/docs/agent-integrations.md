@@ -195,3 +195,8 @@ Cursor automations accept their configured webhook URL and bearer token.
 [Cursor automations](https://cursor.com/docs/cloud-agent/automations) describe those
 receiver contracts. Other public HTTPS POST endpoints can use their own API-key
 headers and JSON templates through the same destination settings.
+
+
+Project feedback can be listed with `read feedback` and read with `read feedback/<feedbackId>` by its author. `create feedback` accepts optional `category` (`studio`, `delivery`, `agents`, `docs`, `other`) and `priority` (`low`, `normal`, `high`, `urgent`); omitted values read as unclassified and normal. Add dated changes with `create feedback/<feedbackId>/entries?key=<key>&type=<type>`. For regrouping, use `type=regroup&category=unclassified&priority=normal`. The link opens the project's Knowledge page; it does not yet display feedback.
+
+After deployment, the reporting member should list their feedback to obtain the full IDs, then append a regroup entry for each of the reports beginning `07bd4764`, `4c2d8450`, and `093ecbfd`, using a different key for each. This step is not run by deployment and does not overwrite the original reports.
