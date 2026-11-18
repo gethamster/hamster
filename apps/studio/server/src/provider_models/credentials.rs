@@ -8,7 +8,19 @@ pub(crate) async fn for_call(state: &AppState, row: &PgRow) -> AppResult<Zeroizi
         .await
         .map_err(|_| unavailable())?
 }
+/// The credential authority a test's claims export from, in place of the operator's.
+#[cfg(test)]
+pub(super) static TEST_SOURCE: std::sync::Mutex<Option<std::sync::Arc<dyn Source>>> =
+    std::sync::Mutex::new(None);
+
 async fn configured(state: &AppState, row: &PgRow) -> AppResult<Zeroizing<String>> {
+    #[cfg(test)]
+    {
+        let source = TEST_SOURCE.lock().unwrap().clone();
+        if let Some(source) = source {
+            return from_source(state, row, &*source, 300).await;
+        }
+    }
     let path = studio_core::env::var("STUDIO_PROVIDER_CREDENTIALS_CONFIG")
         .map_err(|_| AppError::Unavailable("Studio cannot read the credentials for the selected model. Reconnect the provider in Settings.".into()))?;
     let raw = tokio::fs::read(path).await.map_err(|_| unavailable())?;

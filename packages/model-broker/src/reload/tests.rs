@@ -1294,7 +1294,7 @@ async fn an_unreachable_studio_is_logged_once_with_its_failure() {
     let tls = format!("https://127.0.0.1:{port}");
     for (case, failure) in [
         ("refused", "connection refused"),
-        ("proxy", "its proxy answered 502-504"),
+        ("proxy", "Studio or its proxy answered 502"),
         ("certificate", "certificate not trusted"),
     ] {
         let mut f = Fixture::new().await;

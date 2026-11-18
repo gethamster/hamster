@@ -4,10 +4,12 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::time::Duration;
 use zeroize::Zeroizing;
 
-/// Studio could not take the request: no connection, or a 502-504 from its proxy while
-/// it restarts. Distinct from a refusal, so a caller may wait for Studio and try again. A
-/// late or lost reply is not this, and neither is Studio's own 500: Studio may already
-/// have committed the request. It holds the kind of failure as far as the error tells it.
+/// Studio could not take the request: no connection, or a 502-504. Its proxy answers
+/// those while it restarts, and Studio itself answers 503 for a request it gave up before
+/// it committed anything (a claim it could not admit in time). Distinct from a refusal, so
+/// a caller may wait for Studio and try again. A late or lost reply is not this, and
+/// neither is Studio's own 500: Studio may already have committed the request. It holds
+/// the kind of failure as far as the error tells it.
 #[derive(Debug)]
 pub(crate) struct Unavailable(pub(crate) &'static str);
 impl std::fmt::Display for Unavailable {
@@ -17,7 +19,7 @@ impl std::fmt::Display for Unavailable {
 }
 impl std::error::Error for Unavailable {}
 
-/// Studio answered the request with an error status other than its proxy's 502-504.
+/// Studio answered the request with an error status other than 502-504.
 #[derive(Debug)]
 pub(crate) struct Refused(pub reqwest::StatusCode);
 impl std::fmt::Display for Refused {
@@ -40,6 +42,36 @@ pub(crate) fn refusal(error: &anyhow::Error) -> Option<reqwest::StatusCode> {
         .map(|refused| refused.0)
         .filter(reqwest::StatusCode::is_client_error)
 }
+
+/// Why a claim that reached Studio got no lease, for the broker's log: Studio's status,
+/// no reply in time, or a reply the broker could not use. Only the kind is named. The
+/// client's own error text carries the request URL, and Studio's body is not read.
+pub(crate) fn claim_failure(error: &anyhow::Error) -> String {
+    if let Some(refused) = error.downcast_ref::<Refused>() {
+        return format!("Studio answered {}", refused.0.as_u16());
+    }
+    if error.downcast_ref::<Late>().is_some() {
+        return "no reply within 5 seconds".into();
+    }
+    if error.downcast_ref::<serde_json::Error>().is_some() {
+        return "the reply was not a lease".into();
+    }
+    match error.downcast_ref::<reqwest::Error>() {
+        Some(error) if error.is_timeout() => "no reply within 5 seconds".into(),
+        Some(_) => "the connection ended before the reply was complete".into(),
+        None => "the reply was not a lease".into(),
+    }
+}
+
+/// The authority gave no complete reply within the request deadline.
+#[derive(Debug)]
+struct Late;
+impl std::fmt::Display for Late {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Studio authority timeout")
+    }
+}
+impl std::error::Error for Late {}
 
 /// What a configuration says about one authority: its endpoint, its trust bundle and its
 /// credential, each checked. Building one opens nothing.
@@ -133,8 +165,13 @@ impl Authority {
                     error.into()
                 }
             })?;
-            if matches!(response.status().as_u16(), 502..=504) {
-                return Err(Unavailable("its proxy answered 502-504").into());
+            // The status alone does not say which of the two answered: the proxy while
+            // Studio restarts, or Studio itself when it could not take the request now.
+            match response.status().as_u16() {
+                502 => return Err(Unavailable("Studio or its proxy answered 502").into()),
+                503 => return Err(Unavailable("Studio or its proxy answered 503").into()),
+                504 => return Err(Unavailable("Studio or its proxy answered 504").into()),
+                _ => {}
             }
             if !response.status().is_success() {
                 return Err(Refused(response.status()).into());
@@ -152,7 +189,7 @@ impl Authority {
             Ok(serde_json::from_slice(&bytes)?)
         })
         .await
-        .map_err(|_| anyhow::anyhow!("Studio authority timeout"))?
+        .map_err(|_| anyhow::Error::new(Late))?
     }
 }
 
