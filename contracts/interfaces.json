@@ -94,7 +94,7 @@
       }
     },
     "studio-git": {
-      "summary": "Our Git over HTTP under /git/, with Studio authorizing each request (/internal/git/authorize, /internal/git/receive-pack). The agent's git in a sandbox is the client.",
+      "summary": "Our Git over HTTP under /git/. Studio serves these routes itself: it authorizes each request and forwards it to the Git service. An older edge that serves /git/ still calls /internal/git/authorize and /internal/git/receive-pack, which Studio keeps. The agent's git in a sandbox is the client.",
       "provider": "studio",
       "serves": {"min": 1, "max": 1},
       "consumers": {

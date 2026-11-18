@@ -21,7 +21,7 @@ pub(super) async fn receive(
     }
 }
 
-async fn receive_request(
+pub(super) async fn receive_request(
     state: &AppState,
     headers: &HeaderMap,
     body: Body,
@@ -326,13 +326,7 @@ async fn forward(
     prelude: Prelude,
     delegated: Option<HeaderValue>,
 ) -> Result<Response, StatusCode> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(3600))
-        .build()
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let client = streaming_transport()?;
     let url = config
         .auth_url
         .join(&format!("/{repository}.git/git-receive-pack"))

@@ -152,16 +152,23 @@ permissions remain in Studio's role model. Each human Git authorization checks
 the current verified ZITADEL identity and Studio grant, including revocation;
 an email-domain allowlist alone does not grant project access.
 
-The Git edge must apply [the authorization configuration](../deploy/git-access.nginx.conf)
-to every repository route. Adapt its two private loopback ports to the
-installation. Set `STUDIO_GIT_AUTH_URL` to the Git service's loopback
+Studio serves `/git/` itself. It authorizes each request, then forwards it to the
+Git service on loopback, so an installation needs no Git rules in its edge: the
+edge passes `/git/` to Studio like any other path. A clone or push is large and
+slow, so on `/git/` the edge must allow large request bodies, must not buffer
+requests or responses, and must allow a transfer to run for an hour. Without `STUDIO_GIT_AUTH_URL`
+Studio answers `/git/` with 404. Pushes use the canonical
+`/git/<owner>/<repository>.git` form.
+
+An edge that already applies [the authorization configuration](../deploy/git-access.nginx.conf)
+keeps working: Studio still serves the two internal routes that file calls. Do not
+add that file to a new installation. Set `STUDIO_GIT_AUTH_URL` to the Git service's loopback
 `/_auth/me` URL and `STUDIO_BOOTSTRAP_ORGANIZATION_ID` to the owning organization.
 `STUDIO_GIT_SERVICE_PRINCIPALS_JSON` explicitly lists existing installation
 service principals whose Git credentials retain their host-level authority.
-Never put human email addresses in that list. The edge forwards the original
-credential to Studio, which verifies it with the private Git service rather
-than trusting caller-supplied identity headers. Keep the Git service private so
-clients cannot bypass the edge. Authorization failures deny the operation.
+Never put human email addresses in that list. Studio verifies the original
+credential with the private Git service rather than trusting caller-supplied
+identity headers. Keep the Git service private so clients cannot bypass Studio. Authorization failures deny the operation.
 
 The receive-pack route also passes through Studio, which reads only the bounded
 Git command prelude and streams the pack unchanged. Configure the existing
@@ -187,8 +194,9 @@ commands as an authorized attempt; the Git receive result determines whether
 the push actually succeeded. Other host protections still evaluate normally.
 The merger principal must not bypass protected refs beyond the base branch.
 
-Install the receive-pack proxy before any broader canonical-repository nginx
-regex; route both URL families through it. Keep request buffering disabled.
+Where an edge still carries the nginx rules, install the receive-pack proxy before
+any broader canonical-repository nginx regex, route both URL families through it,
+and keep request buffering disabled.
 Compressed receive-pack bodies and malformed or oversized command preludes
 are rejected; the Git pack itself is streamed.
 

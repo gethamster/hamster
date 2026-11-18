@@ -119,8 +119,27 @@ impl OurGit {
             ),
             // Enrollment stores the delivery credential for threads.
             ("STUDIO_OUR_GIT_ENROLL_TOKEN", self.tokens.delivery.clone()),
+            // Studio serves `/git/` itself: it verifies each credential with WALGIT on
+            // loopback, and these principals are the installation's own.
+            (
+                "STUDIO_GIT_AUTH_URL",
+                format!("http://{}/_auth/me", loopback()),
+            ),
+            (
+                "STUDIO_GIT_SERVICE_PRINCIPALS_JSON",
+                r#"["source","delivery","read"]"#.into(),
+            ),
+            (
+                "STUDIO_GIT_MERGE_SERVICE_PRINCIPALS_JSON",
+                r#"["source"]"#.into(),
+            ),
         ]
     }
+}
+
+/// Where Studio, and only this machine, reaches WALGIT directly.
+fn loopback() -> String {
+    format!("127.0.0.1:{}", ports().our_git)
 }
 
 /// Start (or keep) the service when enabled and no external host is configured.
@@ -304,9 +323,12 @@ fn run_walgit(layout: &Layout, tokens: &Tokens, config: &Path) -> Result<()> {
         env_file.to_string_lossy().into_owned(),
         format!("{name}:/object-data"),
     );
-    // Published on no port: only the edge reaches it.
+    // Published on loopback for Studio; sandboxes reach only the edge.
+    let publish = loopback();
+    let port = format!("{publish}:8080");
     let current = || {
-        docker(&["port", &name]).is_ok_and(|ports| ports.is_empty())
+        docker(&["port", &name, "8080/tcp"])
+            .is_ok_and(|bindings| bindings.lines().any(|line| line.trim() == publish))
             && docker(&[
                 "inspect",
                 "--format",
@@ -325,6 +347,8 @@ fn run_walgit(layout: &Layout, tokens: &Tokens, config: &Path) -> Result<()> {
             &env_path,
             "-v",
             &volume,
+            "-p",
+            &port,
             IMAGE,
         ],
         (config, "/config"),
@@ -442,6 +466,10 @@ mod tests {
         assert_ne!(
             environment["STUDIO_OUR_GIT_MERGE_TOKEN"],
             environment["STUDIO_OUR_GIT_DELIVERY_TOKEN"]
+        );
+        assert_eq!(
+            environment["STUDIO_GIT_AUTH_URL"],
+            format!("http://127.0.0.1:{}/_auth/me", ports().our_git)
         );
     }
 }
