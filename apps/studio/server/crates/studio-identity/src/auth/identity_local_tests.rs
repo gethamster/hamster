@@ -432,19 +432,6 @@ async fn private_invitation_child(test: &str, case: &str) -> anyhow::Result<bool
     }
     let fixture = signup_fixture_with_policy(true, case != "password_disabled").await?;
     let config = &fixture.client.config;
-    if case == "password_rules" {
-        fixture
-            .client
-            .request(
-                HttpMethod::POST,
-                "/fixture/password-policy",
-                Some(json!({
-                    "minLength":12,"hasLowercase":true,"hasUppercase":true,
-                    "hasNumber":true,"hasSymbol":true
-                })),
-            )
-            .await?;
-    }
     let mut child = tokio::process::Command::new(std::env::current_exe()?);
     child
         .args([
@@ -1014,7 +1001,7 @@ async fn signup_fixture_with_policy(
     let users = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
     let fixture = users.clone();
     let policy_status = Arc::new(tokio::sync::Mutex::new(StatusCode::OK));
-    let passwords = Arc::new(PasswordPolicyFixture::default());
+    let passwords = Arc::new(PasswordRefusalFixture::default());
     let app = Router::new().fallback(move |request: axum::extract::Request| {
             let fixture = fixture.clone();
             let policy_status = policy_status.clone();
@@ -1450,8 +1437,7 @@ async fn password_sign_in_resolves_an_opaque_subject_and_rejects_ambiguous_accou
 
 #[tokio::test]
 #[ignore = "requires STUDIO_PASSWORD_TEST_CONFIG from an isolated loopback identity installation"]
-async fn real_identity_reset_sign_out_and_email_sign_in_resolve_the_same_subject()
--> anyhow::Result<()> {
+async fn real_identity_reset_retry() -> anyhow::Result<()> {
     let path = std::env::var("STUDIO_PASSWORD_TEST_CONFIG")?;
     let configured: Value = serde_json::from_slice(&std::fs::read(path)?)?;
     let value = |key: &str| {
@@ -1485,20 +1471,49 @@ async fn real_identity_reset_sign_out_and_email_sign_in_resolve_the_same_subject
     let suffix = Uuid::new_v4().simple().to_string();
     let subject = format!("platform-{suffix}");
     let email = format!("reset-{suffix}@example.test");
-    let password = format!("Fixture-reset-{suffix}");
+    let password = format!("Fixture-reset-1-{suffix}!");
     z.request(HttpMethod::POST,"/v2/users/human",Some(json!({
         "userId":subject,"username":format!("internal-{suffix}"),"organization":{"orgId":z.config.org_id},
         "profile":{"givenName":"Reset","familyName":"Fixture"},"email":{"email":email,"isVerified":true}
     }))).await?;
     let result: anyhow::Result<()> = async {
-        let reset = z.request(HttpMethod::POST,&format!("/v2/users/{subject}/password_reset"),Some(json!({"returnCode":{}}))).await?;
+        let reset = z
+            .request(
+                HttpMethod::POST,
+                &format!("/v2/users/{subject}/password_reset"),
+                Some(json!({"returnCode":{}})),
+            )
+            .await?;
+        let policy = z.password_policy().await?;
+        anyhow::ensure!(
+            policy["hasSymbol"] == true,
+            "real identity test requires a password policy with symbols"
+        );
+        let code = value_string(&reset, "/verificationCode")?;
+        assert_password_rule(
+            z.request(
+                HttpMethod::POST,
+                &format!("/v2/users/{subject}/password"),
+                Some(json!({
+                    "newPassword":{"password":format!("FixtureReset1{suffix}"),"changeRequired":false},
+                    "verificationCode":code
+                })),
+            )
+            .await,
+            PASSWORD_NEEDS_SYMBOL,
+        );
         z.request(HttpMethod::POST,&format!("/v2/users/{subject}/password"),Some(json!({
-            "newPassword":{"password":password,"changeRequired":false},"verificationCode":value_string(&reset,"/verificationCode")?
+            "newPassword":{"password":password,"changeRequired":false},"verificationCode":code
         }))).await?;
         let recovered = z.request(HttpMethod::POST,"/v2/sessions",Some(json!({
             "checks":{"user":{"userId":subject},"password":{"password":password}},"lifetime":"300s"
         }))).await?;
-        z.request(HttpMethod::DELETE,&format!("/v2/sessions/{}",value_string(&recovered,"/sessionId")?),None).await?;
+        z.request(
+            HttpMethod::DELETE,
+            &format!("/v2/sessions/{}", value_string(&recovered, "/sessionId")?),
+            None,
+        )
+        .await?;
         let signed_in = z.authenticate_password(&email,&password).await?;
         let session_id = value_string(&signed_in,"/sessionId")?;
         let session = z.get_session(session_id).await?;
@@ -1557,203 +1572,88 @@ fn password_complexity_ids_name_rules() {
 }
 
 #[tokio::test]
-async fn password_preflight_reset_retry() -> anyhow::Result<()> {
+async fn provider_password_refusals_name_rules() -> anyhow::Result<()> {
     const TEST: &str = concat!(
         "auth::identity::local_account_tests::",
-        "password_preflight_reset_retry"
+        "provider_password_refusals_name_rules"
     );
-    if private_invitation_child(TEST, "password_rules").await? {
+    if private_invitation_child(TEST, "password_refusals").await? {
         return Ok(());
     }
     let config =
         IdentityConfig::from_env()?.ok_or_else(|| anyhow::anyhow!("missing fixture config"))?;
     let client = ZitadelClient::new(config)?;
-    let valid = format!("{}{}{}{}", "a".repeat(12), 'A', '1', '!');
-    let cases = [
+    for (path, kind, family, unknown) in [
         (
-            format!("{}{}{}{}", 'a', 'A', '1', '!'),
-            "The new password is too short. Follow the password requirements below.",
+            "/v2/users/provider-refusal/password",
+            IdentityRequestKind::General,
+            "DOMAIN",
+            "Identity request was rejected. Check the supplied information.",
         ),
         (
-            format!("{}{}{}", "A".repeat(12), '1', '!'),
-            "The new password must contain a lowercase letter.",
+            "/v2/users/human",
+            IdentityRequestKind::PasswordSignup,
+            "COMMA",
+            "Could not create this account. Check your email and the password requirements.",
         ),
         (
-            format!("{}{}{}", "a".repeat(12), '1', '!'),
-            "The new password must contain an uppercase letter.",
-        ),
-        (
-            format!("{}{}{}", "a".repeat(12), 'A', '!'),
-            "The new password must contain a number.",
-        ),
-        (
-            format!("{}{}{}", "a".repeat(12), 'A', '1'),
-            "The new password must contain a symbol.",
-        ),
-    ];
-    for (index, (password, expected)) in cases.iter().enumerate() {
-        let path = format!("/v2/users/reset-{index}/password");
-        let reset = |password: &str| {
-            json!({
-                "newPassword":{"password":password,"changeRequired":false},
-                "verificationCode":concat!("fixture-", "reset-", "code")
-            })
-        };
-        assert_password_rule(
-            client
-                .request(HttpMethod::POST, &path, Some(reset(password)))
-                .await,
-            expected,
-        );
-        let calls = client
-            .request(HttpMethod::GET, "/fixture/password-calls", None)
-            .await?;
-        assert_eq!(calls["paths"].as_array().unwrap().len(), index);
-        client
-            .request(HttpMethod::POST, &path, Some(reset(&valid)))
-            .await?;
-    }
-    let calls = client
-        .request(HttpMethod::GET, "/fixture/password-calls", None)
-        .await?;
-    assert_eq!(calls["paths"].as_array().unwrap().len(), cases.len());
-    Ok(())
-}
-
-#[tokio::test]
-async fn password_preflight_creation_change() -> anyhow::Result<()> {
-    const TEST: &str = concat!(
-        "auth::identity::local_account_tests::",
-        "password_preflight_creation_change"
-    );
-    if private_invitation_child(TEST, "password_rules").await? {
-        return Ok(());
-    }
-    let config =
-        IdentityConfig::from_env()?.ok_or_else(|| anyhow::anyhow!("missing fixture config"))?;
-    let client = ZitadelClient::new(config)?;
-    let weak = "a".repeat(12);
-    let expected = "The new password must contain an uppercase letter.";
-    assert_password_rule(
-        client
-            .create_password_account(json!({"password":{"password":weak}}))
-            .await,
-        expected,
-    );
-    let created = client
-        .create_local_account("policy@example.test", "Policy", &weak)
-        .await;
-    assert_password_rule(created, expected);
-    let valid = format!("{}{}{}{}", "a".repeat(12), 'A', '1', '!');
-    let subject = client
-        .create_local_account("policy@example.test", "Policy", &valid)
-        .await?;
-    assert_password_rule(
-        client.change_password(&subject, Some(&valid), &weak).await,
-        expected,
-    );
-    let calls = client
-        .request(HttpMethod::GET, "/fixture/password-calls", None)
-        .await?;
-    assert_eq!(calls["paths"], json!(["/v2/users/human"]));
-    client
-        .change_password(&subject, Some(&valid), &valid)
-        .await?;
-    let calls = client
-        .request(HttpMethod::GET, "/fixture/password-calls", None)
-        .await?;
-    assert_eq!(calls["paths"].as_array().unwrap().len(), 2);
-    client
-        .request(
-            HttpMethod::POST,
-            "/fixture/password-policy",
-            Some(Value::Null),
-        )
-        .await?;
-    let fallback = client
-        .create_local_account("fallback@example.test", "Fallback", &weak)
-        .await?;
-    assert!(
-        !fallback.is_empty(),
-        "a policy outage must retain provider behavior"
-    );
-    for (identifier, expected) in [
-        (
-            "VoaRj",
-            "The new password must contain an uppercase letter.",
-        ),
-        (
-            "unknown",
+            "/v2/users/human",
+            IdentityRequestKind::General,
+            "COMMA",
             "Identity request was rejected. Check the supplied information.",
         ),
     ] {
-        client
-            .request(
-                HttpMethod::POST,
-                "/fixture/password-error",
-                Some(
-                    json!({"code":3,"message":format!("Localized refusal (DOMAIN-{identifier})")}),
-                ),
-            )
-            .await?;
-        let result = client
-            .request(
-                HttpMethod::POST,
-                "/v2/users/provider-refusal/password",
-                Some(json!({"newPassword":{"password":valid}})),
-            )
-            .await;
-        if identifier != "unknown" {
-            assert_password_rule(result, expected);
-            continue;
+        for (identifier, expected) in [
+            ("HuJf6", Some(PASSWORD_TOO_SHORT)),
+            ("co3Xw", Some(PASSWORD_NEEDS_LOWERCASE)),
+            ("VoaRj", Some(PASSWORD_NEEDS_UPPERCASE)),
+            ("ZBv4H", Some(PASSWORD_NEEDS_NUMBER)),
+            ("ZDLwA", Some(PASSWORD_NEEDS_SYMBOL)),
+            ("unknown", None),
+        ] {
+            let error = json!({
+                "code":3,"message":format!("Mot de passe refusé ({family}-{identifier})")
+            });
+            client
+                .request(HttpMethod::POST, "/fixture/password-error", Some(error))
+                .await?;
+            let field = if path == "/v2/users/human" {
+                "password"
+            } else {
+                "newPassword"
+            };
+            let request = json!({field:{"password":"Fixture-password-1!"}});
+            let result = client
+                .send_typed(HttpMethod::POST, path, Some(request), true, kind)
+                .await;
+            if let Some(expected) = expected {
+                assert_password_rule(result, expected);
+                continue;
+            }
+            let error = result.expect_err("unknown provider refusal must remain rejected");
+            assert!(matches!(&error, AppError::Invalid(message) if message == unknown));
+            let (status, body) = error.answer();
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(body, json!({"error":unknown}));
         }
-        let error = result.expect_err("unknown provider refusal must remain rejected");
-        assert!(matches!(&error, AppError::Invalid(message) if message == expected));
-        let (status, body) = error.answer();
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(body, json!({"error":expected}));
     }
     Ok(())
 }
 
 #[derive(Default)]
-struct PasswordPolicyFixture {
-    policy: tokio::sync::Mutex<Value>,
+struct PasswordRefusalFixture {
     error: tokio::sync::Mutex<Value>,
-    calls: tokio::sync::Mutex<Vec<String>>,
 }
 
 async fn password_fixture_reply(
-    fixture: &PasswordPolicyFixture,
+    fixture: &PasswordRefusalFixture,
     method: &axum::http::Method,
     path: &str,
     body: &Value,
 ) -> Option<(StatusCode, Json<Value>)> {
-    match (method.as_str(), path) {
-        ("POST", "/fixture/password-error") => {
-            *fixture.error.lock().await = body.clone();
-            return Some((StatusCode::OK, Json(json!({}))));
-        }
-        ("POST", "/fixture/password-policy") => {
-            *fixture.policy.lock().await = body.clone();
-            return Some((StatusCode::OK, Json(json!({}))));
-        }
-        ("GET", "/fixture/password-calls") => {
-            return Some((
-                StatusCode::OK,
-                Json(json!({"paths":*fixture.calls.lock().await})),
-            ));
-        }
-        ("GET", "/management/v1/policies/password/complexity") => {
-            let policy = fixture.policy.lock().await;
-            let status = if policy.is_null() {
-                StatusCode::SERVICE_UNAVAILABLE
-            } else {
-                StatusCode::OK
-            };
-            return Some((status, Json(json!({"policy":*policy}))));
-        }
-        _ => {}
+    if method == axum::http::Method::POST && path == "/fixture/password-error" {
+        *fixture.error.lock().await = body.clone();
+        return Some((StatusCode::OK, Json(json!({}))));
     }
 
     if method != axum::http::Method::POST
@@ -1765,24 +1665,5 @@ async fn password_fixture_reply(
     if !error.is_null() {
         return Some((StatusCode::BAD_REQUEST, Json(error.clone())));
     }
-    let mut calls = fixture.calls.lock().await;
-    calls.push(path.to_owned());
-    if path == "/v2/users/human" || fixture.policy.lock().await.is_null() {
-        return None;
-    }
-    if body.get("verificationCode").is_some() {
-        assert!(
-            body["verificationCode"] == concat!("fixture-", "reset-", "code"),
-            "the original reset proof must be retained"
-        );
-        if calls
-            .iter()
-            .filter(|called| called.as_str() == path)
-            .count()
-            > 1
-        {
-            return Some((StatusCode::BAD_REQUEST, Json(json!({}))));
-        }
-    }
-    Some((StatusCode::OK, Json(json!({}))))
+    None
 }

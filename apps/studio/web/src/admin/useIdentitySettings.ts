@@ -13,8 +13,8 @@ export type IdentityData = {
   invitationPolicyError: string | null;
 };
 
-/** Existing identity API shared by People account actions and organization sign-in configuration.
- * A form's rejection shows in `error`, as does a failed first load or Try again; a button passes its own `toastId`, as `Mutate` does. */
+/** Unhandled form refusals and failed reads use `error`; `onError` can consume field refusals.
+ * Button actions supply `toastId`, as `Mutate` does. */
 export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boolean>) {
   const [data, setData] = useState<IdentityData | null>(null);
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false);
