@@ -282,7 +282,10 @@ When the installation configures `STUDIO_OUR_GIT_ENROLL_TOKEN`, Source settings
 lists the Our Git repositories that credential can see, through
 `GET .../source/our-git/available` (organization administration). Choose
 repositories and their base branches, then save the selection. Studio enrolls
-any newly selected repository with installation access. **Connect by name** and
+any newly selected repository with installation access. The list leaves out, and
+installation access refuses, a repository under another organization's own owner
+(`system-<organization id>`); repositories under any other owner are the
+installation's and every organization may connect them. **Connect by name** and
 **Connect repository** (with a delivery token) remain for repositories the
 listing does not show.
 

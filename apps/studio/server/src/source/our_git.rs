@@ -165,6 +165,11 @@ pub(super) async fn enroll_installation(
         .authz
         .check(user.user_id, org, org, "manage_org")
         .await?;
+    // The installation credential reads every repository. It must not connect another
+    // organization's repository; the same answer as a repository that does not exist.
+    if owned_by_another_organization(&input.full_name, org) {
+        return Err(AppError::NotFound);
+    }
     let token = studio_core::env::var("STUDIO_OUR_GIT_ENROLL_TOKEN").map_err(|_| {
         AppError::Unavailable("Installation source access is not configured.".into())
     })?;
@@ -180,6 +185,18 @@ pub(super) async fn enroll_installation(
         }),
     )
     .await
+}
+
+/// Whether `full_name` is under the owner Studio gives another organization
+/// (`system-<organization id>`). Any other owner is an installation repository that an
+/// operator made, which every organization of the installation may connect.
+pub(super) fn owned_by_another_organization(full_name: &str, org: Uuid) -> bool {
+    let owner = full_name.split('/').next().unwrap_or_default();
+    owner.strip_prefix("system-").is_some_and(|id| {
+        id.len() == 32
+            && id.bytes().all(|b| b.is_ascii_hexdigit())
+            && !id.eq_ignore_ascii_case(&org.simple().to_string())
+    })
 }
 
 fn configuration(input: &Enrollment) -> AppResult<system_provider_library::Configuration> {
@@ -476,6 +493,29 @@ pub(super) async fn activate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installation_access_does_not_reach_another_organizations_owner() {
+        let (ours, theirs) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let path = |org: Uuid, name: &str| format!("system-{}/{name}", org.simple());
+        assert!(!owned_by_another_organization(&path(ours, "app"), ours));
+        assert!(owned_by_another_organization(&path(theirs, "app"), ours));
+        assert!(owned_by_another_organization(
+            &path(theirs, "app")
+                .to_uppercase()
+                .replace("SYSTEM", "system"),
+            ours
+        ));
+        // The owner alone, as the repository list gives it.
+        assert!(owned_by_another_organization(
+            &format!("system-{}", theirs.simple()),
+            ours
+        ));
+        // An operator's repositories are not an organization's own.
+        for shared in ["team/app", "system-team/app", "system-123/app", "app"] {
+            assert!(!owned_by_another_organization(shared, ours), "{shared}");
+        }
+    }
     fn packet(value: &str) -> String {
         format!("{:04x}{value}", value.len() + 4)
     }
