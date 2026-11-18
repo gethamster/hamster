@@ -3,8 +3,8 @@
 //! operators, not the vendor. The agent calls it itself when a tool fails, misleads it or lacks
 //! what the task needs, or when the person asks to send feedback. Each report is a
 //! `mcp_feedback` row naming the grant that sent it; an optional screenshot goes to knowledge
-//! object storage. When an operator names a maintenance project, the report is also queued for
-//! Discovery there. The image arrives as base64 with its MIME type, the shape of an MCP image
+//! object storage. When an operator names a maintenance project, its maintainers can see
+//! the report. The image arrives as base64 with its MIME type, the shape of an MCP image
 //! content block, since tool arguments are JSON and hosts cannot attach files to them.
 use super::{mcp_apps, tools};
 use crate::{
@@ -23,6 +23,7 @@ use sqlx::PgConnection;
 use std::sync::LazyLock;
 use uuid::Uuid;
 
+pub(crate) mod maintenance;
 mod project;
 
 pub(super) use project::{
@@ -37,7 +38,6 @@ pub(super) const PROJECT_OPERATION: &str = "feedback.project.submit";
 pub(super) const TOOLS_OPERATION: &str = "feedback.tools.submit";
 const INTAKE_PRODUCER: &str = "studio:signals.feedback";
 const INTAKE_KIND: &str = "signals.feedback.received";
-const MAINTENANCE_PROJECT_ENV: &str = "STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID";
 
 pub const NAME: &str = "submit_feedback";
 /// The `agent.operation` audit label of a report, outside the `external_agents` catalogue.
@@ -249,17 +249,18 @@ pub async fn record(
     client: Option<&Implementation>,
     report: Report,
 ) -> AppResult<Value> {
-    let maintenance = match studio_core::env::var(MAINTENANCE_PROJECT_ENV) {
-        Ok(value) => match Uuid::parse_str(value.trim()) {
-            Ok(id) => Some(id),
-            Err(_) => {
-                tracing::warn!("Invalid Studio feedback maintenance project ID");
-                None
-            }
-        },
-        Err(_) => None,
-    };
-    record_tool_report(state, grant, client, report, maintenance).await
+    record_tool_report(state, grant, client, report, maintenance_project_id()).await
+}
+
+#[cfg(test)]
+tokio::task_local! { static TEST_MAINTENANCE_PROJECT: Option<Uuid>; }
+
+fn maintenance_project_id() -> Option<Uuid> {
+    #[cfg(test)]
+    if let Ok(project) = TEST_MAINTENANCE_PROJECT.try_with(|project| *project) {
+        return project;
+    }
+    crate::config::feedback_maintenance_project()
 }
 
 async fn record_tool_report(
@@ -348,36 +349,47 @@ async fn lock_reporter(conn: &mut PgConnection, actor: Uuid) -> AppResult<()> {
     Ok(())
 }
 
+async fn active_maintenance_org(conn: &mut PgConnection, project: Uuid) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT p.org_id FROM projects p JOIN resources r
+         ON r.id=p.id AND r.org_id=p.org_id AND r.kind='project'
+         WHERE p.id=$1 AND p.archived_at IS NULL FOR SHARE OF p FOR KEY SHARE OF r",
+    )
+    .bind(project)
+    .fetch_optional(conn)
+    .await?)
+}
+
+pub(crate) async fn is_active_maintenance(
+    conn: &mut PgConnection,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<bool> {
+    Ok(maintenance_project_id() == Some(project)
+        && active_maintenance_org(conn, project).await? == Some(org))
+}
+
 async fn enqueue_tool_report(
     conn: &mut PgConnection,
     project: Uuid,
     id: Uuid,
     report: &Report,
 ) -> AppResult<()> {
-    let organization: Option<Uuid> = sqlx::query_scalar(
-        "SELECT p.org_id FROM projects p
-         JOIN resources r ON r.id=p.id AND r.org_id=p.org_id AND r.kind='project'
-         WHERE p.id=$1 FOR KEY SHARE OF p, r",
-    )
-    .bind(project)
-    .fetch_optional(&mut *conn)
-    .await?;
-    let Some(organization) = organization else {
+    let Some(organization) = active_maintenance_org(conn, project).await? else {
         tracing::warn!("Studio feedback maintenance project is unavailable");
         return Ok(());
     };
 
-    // Keep the reporter's project, client, tool arguments, and screenshot in the original
-    // report. Discovery in the maintenance project receives the description for its audience.
+    // Keep original source context out of the maintenance project's report.
     enqueue_in_tx(
         conn,
         organization,
         &Envelope {
             resource_id: project,
-            producer: INTAKE_PRODUCER.into(),
+            producer: maintenance::PRODUCER.into(),
             operation_id: format!("studio-feedback:{id}"),
-            direction: "inbox".into(),
-            kind: INTAKE_KIND.into(),
+            direction: "observe".into(),
+            kind: maintenance::KIND.into(),
             payload: json!({
                 "title": "Supabuild tool feedback",
                 "summary": "A report about a Supabuild tool.",
@@ -397,8 +409,56 @@ fn receipt(id: Uuid, replayed: bool) -> Value {
     json!({
         "feedbackId": id,
         "replayed": replayed,
-        "message": "Recorded for the people who run this Supabuild installation: one report covers this problem. Carry on with the task.",
+        "message": concat!("Recorded for the people who run this Supabuild installation: one report covers this problem. Carry on with the task. ",
+            "Read feedback/<feedbackId> in the same project for its status."),
     })
+}
+
+pub(super) async fn read_report(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Value> {
+    match read_project(state, grant, args).await {
+        Err(AppError::NotFound) => {}
+        outcome => return outcome,
+    }
+    let id = args["feedbackId"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or(AppError::NotFound)?;
+    let (project, org, thread): (Option<Uuid>, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT e.resource_id,e.org_id,(e.receipt->>'threadId')::uuid
+         FROM mcp_feedback f LEFT JOIN intelligence_events e
+           ON e.operation_id=$5 AND e.producer=$6 AND e.kind=$7 AND e.direction='observe'
+         WHERE f.id=$1 AND f.actor_id=$2 AND f.org_id=$3 AND f.project_id=$4",
+    )
+    .bind(id)
+    .bind(grant.actor_id)
+    .bind(grant.org_id)
+    .bind(grant.project_id)
+    .bind(format!("studio-feedback:{id}"))
+    .bind(maintenance::PRODUCER)
+    .bind(maintenance::KIND)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let Some((project, org)) = project.zip(org) else {
+        return Ok(json!({"feedbackId":id,"destination":"installation","status":"saved"}));
+    };
+    let mut receipt = json!({"feedbackId":id,"destination":"maintenance",
+        "status":if thread.is_some() {"started"} else {"available"}});
+    if let Some(thread) = thread {
+        match crate::agent_access::grant_in(state, grant, &project.to_string()).await {
+            Ok((_, covered)) if covered.id == project => {
+                if crate::signal_discovery::visible_thread(state, grant.actor_id, org, Some(thread))
+                    .await?
+                    .is_some()
+                {
+                    receipt["threadId"] = json!(thread);
+                }
+            }
+            Ok(_) | Err(AppError::Forbidden | AppError::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(receipt)
 }
 
 /// A recorded report, or its refusal with the codes, statuses and masking the path tools use.

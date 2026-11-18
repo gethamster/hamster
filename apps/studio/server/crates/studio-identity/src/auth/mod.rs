@@ -548,7 +548,15 @@ async fn session(State(state): State<AppState>, user: CurrentUser) -> AppResult<
     let row=sqlx::query("SELECT u.id,u.name,u.email,s.csrf_token FROM users u JOIN browser_sessions s ON s.user_id=u.id WHERE s.id=$1 AND u.id=$2")
         .bind(user.session_id).bind(user.user_id).fetch_one(&state.pool).await?;
     let organizations = state.authz.accessible_organizations(user.user_id).await?;
-    let projects = state.authz.accessible_projects(user.user_id).await?;
+    let mut projects = state.authz.accessible_projects(user.user_id).await?;
+    if let Some(maintenance) = crate::config::feedback_maintenance_project() {
+        let id = maintenance.to_string();
+        if let Some(project) = projects.iter_mut().find(|project| {
+            project["id"].as_str() == Some(id.as_str()) && project["archived"] == false
+        }) {
+            project["maintenanceFeedback"] = json!(true);
+        }
+    }
     let manages_instance = match identity::IdentityConfig::from_env()? {
         Some(config) => identity::installation_admin(&state.pool, &user, &config.issuer).await?,
         None => false,

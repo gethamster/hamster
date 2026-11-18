@@ -1,5 +1,16 @@
 use std::{env, net::SocketAddr, path::PathBuf};
 
+pub fn feedback_maintenance_project() -> Option<uuid::Uuid> {
+    let value = studio_core::env::var("STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID").ok()?;
+    match value.trim().parse() {
+        Ok(project) => Some(project),
+        Err(_) => {
+            tracing::warn!("Invalid Studio feedback maintenance project ID");
+            None
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Config {
     pub federation: crate::auth::federation::FederationConfig,

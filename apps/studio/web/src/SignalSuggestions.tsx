@@ -32,19 +32,35 @@ export async function signalMutation<T>(path: string, fields: Record<string, unk
   }
 }
 
-export function SignalSuggestions({ base, project, queued, onClose, onFocus }: {
+type MaintenanceReport = {
+  id: string; body: string; kind: string; createdAt: string; started: boolean; threadId: string | null;
+};
+
+export function SignalSuggestions({ base, project, configured, maintenance, queued, onClose, onFocus }: {
   base: string;
   project: string;
+  configured: boolean;
+  maintenance: boolean;
   queued?: SignalSuggestion;
   onClose: () => void;
   onFocus?: () => void;
 }) {
-  const data = useSignalRead<{ items: SignalSuggestion[] }>(`${base}/suggestions`, 4000);
+  const data = useSignalRead<{ items: SignalSuggestion[] }>(configured ? `${base}/suggestions` : null, 4000);
+  const feedback = useSignalRead<MaintenanceReport[]>(maintenance ? `${base}/feedback` : null, 4000, true);
   const items = data.data?.items ?? [];
   const visible = data.refused ? [] : queued && !items.some(item => item.id === queued.id) ? [queued, ...items] : items;
   return <section className="signal-detail" aria-label="Suggested Threads">
     <PanelContentHeader title={<h2 className="panel-title-typography" tabIndex={-1} ref={element => { if (element && onFocus) { element.focus({ preventScroll: true }); onFocus(); } }}>Suggested Threads</h2>}
       actions={<Button variant="ghost" size="icon-sm" aria-label="Close suggested Threads" onClick={onClose}><X aria-hidden="true" /></Button>} />
+    {maintenance && <section aria-label="Feedback">
+      <h3>Feedback</h3>
+      <SignalResults loading={feedback.loading} error={feedback.error} refresh={feedback.refresh}>
+        {feedback.data && <ul className="signal-suggestions">
+          {feedback.data.map(report => <FeedbackReport key={report.id} report={report}
+            path={`${base}/feedback/${report.id}/start`} refresh={feedback.refresh} />)}
+        </ul>}
+      </SignalResults>
+    </section>}
     <SignalResults loading={data.loading && !visible.length} error={data.error} refresh={data.refresh}
       empty={data.data && !visible.length ? "No suggested Threads yet." : undefined}>
       {visible.length > 0 && <ul className="signal-suggestions" aria-label="Thread suggestions">
@@ -52,6 +68,38 @@ export function SignalSuggestions({ base, project, queued, onClose, onFocus }: {
       </ul>}
     </SignalResults>
   </section>;
+}
+
+function FeedbackReport({ report, path, refresh }: {
+  report: MaintenanceReport; path: string; refresh: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [uncertain, setUncertain] = useState("");
+  async function start() {
+    setBusy(true);
+    setUncertain("");
+    try {
+      if (await runAction(() => signalMutation(path, {}), { toastId: "signals:start-thread", onUncertain: setUncertain }) === "ok") {
+        refresh();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <li className="signal-suggestion">
+    <p className="signal-evidence">
+      {signalLabel(report.kind)} · <time dateTime={report.createdAt}>{new Date(report.createdAt).toLocaleString()}</time> · {report.id}
+    </p>
+    <p className="whitespace-pre-wrap break-words">{report.body}</p>
+    {report.started && <p className="signal-evidence">{suggestionLabels.started}</p>}
+    <div className="flex flex-wrap gap-2">
+      {report.threadId && <a className={buttonVariants({ size: "sm", variant: "outline" })}
+        href={`#thread=${encodeURIComponent(report.threadId)}`}>Open Thread <ArrowUpRight aria-hidden="true" /></a>}
+      {!report.started && <Button size="sm" disabled={busy}
+        onClick={() => void start()}>{busy ? "Starting…" : "Start Thread"}</Button>}
+    </div>
+    {uncertain && !report.started && <p className="uncertain-line" role="alert">{uncertain}</p>}
+  </li>;
 }
 
 function Suggestion({ item, base, project, onChanged }: {

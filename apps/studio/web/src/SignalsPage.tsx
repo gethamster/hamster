@@ -70,14 +70,17 @@ export function SignalsPage({ orgId, active = true }: { orgId: string; active?: 
     if (project !== route.project) window.location.hash = signalsHash(tabOf(route.view), "", { project });
   }, [active, project, route.project, route.view]);
 
-  return <SignalActivity.Provider value={active}><ProjectSignals active={active} key={activeProject} orgId={orgId} project={activeProject} route={route} configured={!!config?.backendProjectId} accessible={!!config} /></SignalActivity.Provider>;
+  return <SignalActivity.Provider value={active}><ProjectSignals active={active} key={activeProject} orgId={orgId}
+    project={activeProject} route={route} configured={!!config?.backendProjectId}
+    maintenance={!!config?.maintenanceFeedback} accessible={!!config} /></SignalActivity.Provider>;
 }
 
-function ProjectSignals({ orgId, project, route, configured, accessible, active }: {
+function ProjectSignals({ orgId, project, route, configured, maintenance, accessible, active }: {
   orgId: string;
   project: string;
   route: Route;
   configured: boolean;
+  maintenance: boolean;
   accessible: boolean;
   active: boolean;
 }) {
@@ -107,6 +110,7 @@ function ProjectSignals({ orgId, project, route, configured, accessible, active 
   const suggestButton = useRef<HTMLButtonElement>(null);
   const focusSuggestions = useRef(false);
   const base = `/api/v1/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(project)}/telemetry`;
+  const canOpenSuggestions = configured || maintenance;
   const sourceList = useSignalRead<{ items: SignalSource[] }>(configured ? `${base}/sources` : null);
   const rawQuery = view === "alerts" ? "" : queries[view];
   const query = useSignalSearch(rawQuery);
@@ -217,7 +221,7 @@ function ProjectSignals({ orgId, project, route, configured, accessible, active 
   return <ReorderablePanels hidden={!active} scope={`signals:${orgId}`} className="signals-panels">
     <Panel id="list" label="Signals" surface="plain" hidden={stacked && (suggestions || !!route.signal)} minWidth={320}>
       <ListPanel title="Signals" className="signals-list"
-        actions={configured && view !== "alerts" && <Button ref={suggestButton} variant="outline" size="sm" aria-expanded={suggestions} onClick={suggestions ? closeSuggestions : openSuggestions}>Suggested Threads</Button>}>
+        actions={canOpenSuggestions && view !== "alerts" && <Button ref={suggestButton} variant="outline" size="sm" aria-expanded={suggestions} onClick={suggestions ? closeSuggestions : openSuggestions}>Suggested Threads</Button>}>
         <PageTabs variant="tabs" ariaLabel="Signals views" value={view} items={tabs} onChange={nextView => navigate(nextView)}>
           {configured && view !== "alerts" && <ListToolbar
             search={<SearchInput label={`Search ${view}`} placeholder={view === "traces" ? "Trace ID or operation" : `Search ${view}`}
@@ -248,7 +252,8 @@ function ProjectSignals({ orgId, project, route, configured, accessible, active 
     <Panel id="detail" label="Signal details" hidden={!suggestions && !route.signal} minWidth={320}>
       {busy && <p className="signal-evidence" role="status">Requesting investigation…</p>}
       {investigationUncertain && <p className="uncertain-line" role="alert">{investigationUncertain}</p>}
-      {configured && suggestions ? <SignalSuggestions base={base} project={project} queued={queued} onClose={closeSuggestions}
+      {suggestions ? <SignalSuggestions base={base} project={project} queued={queued}
+        configured={configured} maintenance={maintenance} onClose={closeSuggestions}
         onFocus={active && focusSuggestions.current ? () => { focusSuggestions.current = false; } : undefined} />
         : configured && traceDetails ? <SignalTraceDetail key={detailKey} base={base} traceId={route.signal} window={windowForDetail} selected={route.span}
           onSelect={span => { window.location.hash = signalsHash("traces", route.signal, { ...windowForDetail, project, span: traceSpanKey(span) }); }}
