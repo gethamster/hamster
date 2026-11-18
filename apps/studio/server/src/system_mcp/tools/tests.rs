@@ -1371,6 +1371,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Update,
+            "source/export?kind=gitlab&remote=https://gitlab.com/team/app.git".into(),
+            Some("glpat-x"),
+            "source.export.connect",
+            json!({"kind":"gitlab","remote":"https://gitlab.com/team/app.git","body":"glpat-x"}),
+        ),
+        (
+            Verb::Update,
             "source/export/removal".into(),
             None,
             "source.export.remove",
@@ -3072,4 +3079,20 @@ fn running_work_offers_updates_and_forbids_a_later_promise() {
     let mut quiet = shown("running", "state");
     with_waiting_work_offer(&mut quiet, &receiving);
     assert_eq!(quiet["content"].as_array().unwrap().len(), 1);
+}
+
+/// A token misplaced in the path is refused without being repeated. The body has no schema
+/// limit, because a schema refusal repeats the value: `export::access_token` checks it.
+#[test]
+fn an_export_token_is_never_repeated_in_a_route_refusal() {
+    let path = "source/export?kind=gitlab&remote=https://gitlab.com/team/app.git";
+    let refusal = route(
+        Verb::Update,
+        &args(&format!("{path}&token=glpat-SECRET"), None),
+    )
+    .err()
+    .unwrap();
+    assert!(!refusal.to_string().contains("SECRET"), "{refusal}");
+    let long = "x".repeat(5000);
+    assert!(route(Verb::Update, &args(path, Some(&long))).is_ok());
 }

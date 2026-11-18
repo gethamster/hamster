@@ -100,7 +100,7 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 17] = [
         Verb::Create,
         &[Seg::Lit("source"), Seg::Lit("export")],
         None,
-        "update with path source/export?kind=<github|gitlab|bitbucket|gitea>&remote=<HTTPS address> and no body; the person enters the access token in Supabuild",
+        "update with path source/export?kind=<github|gitlab|bitbucket|gitea>&remote=<HTTPS address> and no body; the person enters the access token in Supabuild, or pastes it in chat for the body",
     ),
     (
         Verb::Delete,
@@ -687,8 +687,8 @@ pub(super) static ROUTES: [Route; 92] = [
             crate::system_mcp::source_export::OUR_GIT_CREATE,
         )
     },
-    // Checks the address and sends the person to Supabuild to enter the access token. It
-    // stores nothing and takes no body, so a repeat changes nothing.
+    // Without a body: checks the address and sends the person to Supabuild to enter the
+    // access token; stores nothing. With the token as body: connects the export.
     Route {
         verb: Verb::Update,
         body: Body::Optional("body"),

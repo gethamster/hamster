@@ -419,6 +419,32 @@ pub(super) async fn save(
     Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
     Json(input): Json<Target>,
 ) -> AppResult<Json<Value>> {
+    save_in(
+        &state,
+        user,
+        org,
+        project,
+        id,
+        input.kind,
+        &input.remote,
+        &input.token,
+    )
+    .await
+    .map(Json)
+}
+
+/// What `save` does, for a caller that already holds the member's identity.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn save_in(
+    state: &AppState,
+    user: CurrentUser,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+    kind: Kind,
+    remote: &str,
+    token: &str,
+) -> AppResult<Value> {
     state
         .authz
         .check(user.user_id, org, org, "manage_org")
@@ -428,14 +454,14 @@ pub(super) async fn save(
             "This installation has no credential storage, so it cannot keep an access token for another Git host.".into(),
         ));
     }
-    access_token(&input.token)?;
-    let development = development(&state);
-    let remote = parse_remote(&input.remote, development)?;
+    access_token(token)?;
+    let development = development(state);
+    let remote = parse_remote(remote, development)?;
     let pin = pinned(&remote, development).await?;
     let scratch = tempfile::tempdir().map_err(|error| AppError::Internal(error.into()))?;
     let (code, _) = git(
         scratch.path(),
-        &input.kind.authorization(&input.token),
+        &kind.authorization(token),
         QUICK,
         &with_pin(&pin, &["ls-remote", "--heads", remote.as_str()]),
     )
@@ -445,11 +471,8 @@ pub(super) async fn save(
     }
     // A repository that is not this project's fails before any token is stored.
     repository(&mut *state.pool.acquire().await?, org, project, id).await?;
-    let reference = secret_store::store(project, Uuid::new_v4(), &input.token).await?;
-    let stored = store(
-        &state, &user, org, project, id, input.kind, &remote, &reference,
-    )
-    .await;
+    let reference = secret_store::store(project, Uuid::new_v4(), token).await?;
+    let stored = store(state, &user, org, project, id, kind, &remote, &reference).await;
     let revoke = match &stored {
         // The replaced token is unreachable now; a save that failed keeps the old one.
         Ok((_, prior)) => prior.clone(),
@@ -461,7 +484,7 @@ pub(super) async fn save(
             tracing::warn!(%error, "an unused source export token was not revoked");
         }
     }
-    Ok(Json(stored?.0))
+    Ok(stored?.0)
 }
 
 /// Record the target in one transaction; returns it with the reference it replaced.

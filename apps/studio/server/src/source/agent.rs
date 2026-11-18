@@ -1,7 +1,7 @@
 //! What a member's agent does with Our Git through the System MCP: create a repository and
 //! connect or remove an export. Each call runs the operation the browser admin API runs,
-//! under the member's own `manage_org`. An access token never passes through here: the
-//! person enters it in Supabuild, and `export::save` stores it.
+//! under the member's own `manage_org`. The person enters an export's access token in
+//! Supabuild, or their agent passes it once to `export_save`; `export::save_in` stores it.
 use super::{
     create::{self, Creation},
     export::{self, Kind},
@@ -108,7 +108,7 @@ pub(crate) fn connect_url(origin: &str, project: Uuid, kind: &str, remote: &str)
     )
 }
 
-/// Check the export address and host kind, as `export::save` does but without an access
+/// Check the export address and host kind, as `export::save_in` does but without an access
 /// token and without contacting the other host. Stores nothing.
 pub(crate) async fn export_connect(
     state: &AppState,
@@ -144,6 +144,58 @@ pub(crate) async fn export_connect(
         "host": address.host_str().unwrap_or_default(),
         "connectUrl": connect_url(state.config.origin(), project, kind, address.as_str()),
     }))
+}
+
+/// Connect the selected repository's export with an access token the person gave their
+/// agent: what the Source settings form does on save. A token for the address already
+/// connected replaces the stored one. Another address is refused, so one call cannot move
+/// the team's export without the removal step.
+pub(crate) async fn export_save(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    kind: &str,
+    remote: &str,
+    token: &str,
+) -> AppResult<Value> {
+    require_admin(state, actor, org).await?;
+    let kind = Kind::parse(kind).ok_or_else(|| {
+        AppError::Invalid("Use one of these hosts: github, gitlab, bitbucket, gitea.".into())
+    })?;
+    export::access_token(token)?;
+    let development = export::development(state);
+    let address = export::parse_remote(remote, development)?;
+    export::public_host(&address, development)?;
+    let Some(repository) = selected_repository(state, org, project).await? else {
+        return Err(AppError::NotConfigured(
+            "This project has no Our Git repository. Create one first, then connect the export."
+                .into(),
+        ));
+    };
+    let connected: Option<String> =
+        sqlx::query_scalar("SELECT remote FROM source_export_targets WHERE repository_id=$1")
+            .bind(repository)
+            .fetch_optional(&state.pool)
+            .await?;
+    if let Some(connected) = connected.filter(|connected| connected != address.as_str()) {
+        return Err(AppError::Conflict(format!(
+            "This repository already has an export to {connected}. Remove it first with update source/export/removal, then connect the new address."
+        )));
+    }
+    let mut saved = export::save_in(
+        state,
+        user(actor),
+        org,
+        project,
+        repository,
+        kind,
+        address.as_str(),
+        token,
+    )
+    .await?;
+    saved["host"] = json!(address.host_str().unwrap_or_default());
+    Ok(saved)
 }
 
 /// Remove the selected repository's export target and revoke its token. Whether one was

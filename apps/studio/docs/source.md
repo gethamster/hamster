@@ -327,17 +327,22 @@ path removes the copy's connection and revokes the stored token; the repository
 on the other host is not changed.
 
 An organization administrator's agent can set up the same flow through the System
-MCP, and the access token never passes through chat or the MCP.
+MCP. By default the access token does not pass through chat or the MCP.
 `create source/our-git/repositories?key=<key>` creates a repository in Our Git
 with a first commit, enrolls it and selects it, as the Source settings "Create
-repository" flow does. `update source/export?kind=<host>&remote=<address>` takes
-no body and no token. It checks the host kind and the address with the same rules
-as the request above, but without a token and without contacting the other host.
+repository" flow does. `update source/export?kind=<host>&remote=<address>` with
+no body checks the host kind and the address with the same rules as the request
+above, but without a token and without contacting the other host.
 It stores nothing, and returns `connectUrl`: the Source settings page with the
 export form filled in (`#settings/projects/{project}/source?export=<kind>&remote=<address>`).
 The person checks the host shown, pastes the token and saves; the form never
 submits itself. The agent then waits with `read source?wait=export&remote=<address>`,
 which holds up to 45 seconds until the copy is `current`, `failed` or `diverged`.
+A person who prefers to paste the token in chat can: the same call with the token
+as body runs the request above for the selected repository. The agent says first
+that the token then stays in the chat's history. A token for the address already
+connected replaces the stored one; another address is refused until the export
+is removed, so one call cannot move the team's export.
 `update source/export/removal` removes the connection as `DELETE` does. After an
 agent submits a change in an Our Git repository with no copy, the result carries
 an `exportOffer`; a change submitted before the copy is connected gets its pull
