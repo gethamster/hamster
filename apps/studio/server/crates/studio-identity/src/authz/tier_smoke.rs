@@ -143,6 +143,7 @@ async fn postgres_admin_tier_delegates_without_a_delegable_grant() -> anyhow::Re
         let tiers: Vec<i16> = sqlx::query_scalar("SELECT r.tier FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id WHERE g.org_id=$1 AND g.subject_id=$2 AND g.source='role'")
             .bind(f.org).bind(grantee).fetch_all(&pool).await?;
         assert_eq!(tiers, [READ_ONLY_TIER], "a new tier replaces the subject's tier there");
+        assert!(f.allows(grantee, f.thread, "read").await?);
         assert!(!f.allows(grantee, f.thread, "edit").await?);
         assert!(
             f.grant(project_admin, grantee, f.other_project, READ_ONLY_TIER)
@@ -198,6 +199,15 @@ async fn postgres_nearest_tier_wins() -> anyhow::Result<()> {
         f.grant(f.owner, invited, f.org, READ_ONLY_TIER).await?;
         assert!(f.allows(invited, f.thread, "read").await?);
         assert!(!f.allows(invited, f.thread, "edit").await?);
+        // A tier role held through the tenant identity is weighed, never masks itself, and
+        // yields to a closer tier assignment.
+        let hosted = f.member().await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$2,'user',$3,$4,'allow','tenant_identity')")
+            .bind(Uuid::new_v4()).bind(f.org).bind(hosted).bind(f.role(ADMIN_TIER)).execute(&pool).await?;
+        assert!(f.allows(hosted, f.thread, "edit").await?);
+        f.grant(f.owner, hosted, f.project, READ_ONLY_TIER).await?;
+        assert!(!f.allows(hosted, f.thread, "edit").await?);
+        assert!(f.allows(hosted, f.other_thread, "edit").await?);
         Ok(())
     })
     .await

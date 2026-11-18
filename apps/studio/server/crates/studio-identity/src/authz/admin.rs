@@ -4,7 +4,10 @@ mod overview;
 mod projects;
 #[path = "admin_structure.rs"]
 mod structure;
-use super::{ACTIONS, Authorization, TIER_SOURCE, tiers::delegated_actions};
+use super::{
+    ACTIONS, Authorization, TIER_SOURCE,
+    tiers::{delegated_actions, is_tier_name},
+};
 use crate::{
     AppState,
     auth::CurrentUser,
@@ -277,7 +280,7 @@ async fn create_role(
     Path(org): Path<Uuid>,
     Json(input): Json<RoleInput>,
 ) -> AppResult<Json<Value>> {
-    if input.name.trim().starts_with("Owner: ") {
+    if input.name.trim().starts_with("Owner: ") || is_tier_name(input.name.trim()) {
         return Err(AppError::Invalid("This role name is reserved.".into()));
     }
     if input.actions.is_empty()
@@ -365,13 +368,13 @@ pub async fn create_grant_as(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound)?;
-    if tier.is_some() {
-        ensure_tier_target(&mut tx, org, &input).await?;
-    }
     let actions = delegated_actions(actions, tier, input.resource_id == org);
     s.authz
         .require_delegation_in_tx(&mut tx, actor, org, input.resource_id, &actions)
         .await?;
+    if tier.is_some() {
+        ensure_tier_target(&mut tx, org, &input).await?;
+    }
     let valid: bool = if input.subject_type == "user" {
         sqlx::query_scalar("SELECT authz_member_valid($1,$2)")
             .bind(org)
@@ -796,7 +799,7 @@ async fn update_role(
     Path((org, role)): Path<(Uuid, Uuid)>,
     Json(input): Json<RoleInput>,
 ) -> AppResult<Json<Value>> {
-    if input.name.trim().starts_with("Owner: ") {
+    if input.name.trim().starts_with("Owner: ") || is_tier_name(input.name.trim()) {
         return Err(AppError::Invalid("This role name is reserved.".into()));
     }
     if input.actions.is_empty()

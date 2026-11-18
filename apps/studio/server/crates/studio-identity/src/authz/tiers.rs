@@ -37,6 +37,11 @@ pub fn tier_roles() -> [(&'static str, i16, Vec<&'static str>); 3] {
     ]
 }
 
+/// Whether `name` is a tier role's name, which custom roles cannot take.
+pub(crate) fn is_tier_name(name: &str) -> bool {
+    tier_roles().iter().any(|(tier, _, _)| *tier == name)
+}
+
 /// The actions a grant's issuer must hold delegably. `manage_org` exists only at the
 /// organization, so a tier role granted below it does not ask for it.
 pub(crate) fn delegated_actions(

@@ -181,7 +181,7 @@ CREATE FUNCTION public.authz_scope_grants(org_uuid uuid, actor_uuid uuid, resour
  weighed AS MATERIALIZED (
   SELECT g.id,g.effect,g.delegable,r.actions,g.resource_id,g.expires_at,g.subject_type,g.subject_id,g.source,
    r.tier IS NOT NULL AND g.effect='allow' AS tiered,
-   r.tier IS NOT NULL AND g.effect='allow' AND (g.expires_at IS NULL OR g.expires_at>now()) AS live_tier,
+   g.source='role' AND r.tier IS NOT NULL AND g.effect='allow' AND (g.expires_at IS NULL OR g.expires_at>now()) AS live_tier,
    r.tier=3 AND g.effect='allow' AND (g.resource_id=org_uuid OR EXISTS(SELECT 1 FROM a WHERE a.id=g.resource_id AND a.kind='project')) AS admin,
    CASE WHEN g.resource_id=org_uuid THEN 129 ELSE (SELECT min(a.depth) FROM a WHERE a.id=g.resource_id) END AS depth
   FROM actor_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id

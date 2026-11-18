@@ -8,10 +8,10 @@
 --
 -- authz_scope_grants now weighs tier grants by scope:
 --   * Nearest scope wins. For one subject (a user, or a group), an allowing tier grant on an
---     ancestor is dropped when the same subject holds a live (allowing, unexpired) tier grant
---     on a closer scope. Tier grants on the same scope combine. The organization is always the
+--     ancestor is dropped when the same subject holds a live tier assignment (source='role',
+--     allowing, unexpired) on a closer scope. Tier grants on the same scope combine. The organization is always the
 --     farthest scope. Deny grants never mask and are never masked.
---   * At the organization, a live tier grant replaces the same subject's tenant_identity,
+--   * At the organization, a live tier assignment replaces the same subject's tenant_identity,
 --     invitation and bootstrap grants there, so Studio can lower a hosted member.
 --   * Admin implies delegation: an allowing Admin tier grant on the organization or on a
 --     project is returned as delegable, so its holder can delegate every action the role holds
@@ -47,7 +47,7 @@ CREATE OR REPLACE FUNCTION authz_scope_grants(org_uuid uuid, actor_uuid uuid, re
  weighed AS MATERIALIZED (
   SELECT g.id,g.effect,g.delegable,r.actions,g.resource_id,g.expires_at,g.subject_type,g.subject_id,g.source,
    r.tier IS NOT NULL AND g.effect='allow' AS tiered,
-   r.tier IS NOT NULL AND g.effect='allow' AND (g.expires_at IS NULL OR g.expires_at>now()) AS live_tier,
+   g.source='role' AND r.tier IS NOT NULL AND g.effect='allow' AND (g.expires_at IS NULL OR g.expires_at>now()) AS live_tier,
    r.tier=3 AND g.effect='allow' AND (g.resource_id=org_uuid OR EXISTS(SELECT 1 FROM a WHERE a.id=g.resource_id AND a.kind='project')) AS admin,
    CASE WHEN g.resource_id=org_uuid THEN 129 ELSE (SELECT min(a.depth) FROM a WHERE a.id=g.resource_id) END AS depth
   FROM actor_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id
