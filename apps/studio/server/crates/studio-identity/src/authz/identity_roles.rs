@@ -35,7 +35,7 @@ impl Authorization {
         // set is current, so neither pod rewrites the other's grants.
         let tier_names: &[&str] = match role {
             Some("admin") => &["Admin"],
-            Some("member") => &["Member"],
+            Some("member") => &["Contributor"],
             _ => &[],
         };
         let current = existing == expected || (!tier_names.is_empty() && existing == tier_names);

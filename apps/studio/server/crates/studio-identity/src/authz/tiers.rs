@@ -1,4 +1,4 @@
-//! The three access tiers: Read only, Member and Admin.
+//! The three access tiers: Read only, Contributor and Admin.
 //!
 //! A tier is a built-in role with `authz_roles.tier` set (migration 0154). A member's tier on
 //! the organization or a project is one grant with `source='role'`; `authz_scope_grants`
@@ -16,7 +16,7 @@ pub const TIER_SOURCE: &str = "role";
 pub const READ_ONLY_TIER: i16 = 1;
 pub const MEMBER_TIER: i16 = 2;
 pub const ADMIN_TIER: i16 = 3;
-/// Actions a Member does not hold.
+/// Actions a Contributor does not hold.
 const ADMIN_ONLY_ACTIONS: [&str; 3] = ["manage_access", "manage_org", "delegate"];
 const READ_ONLY_ACTIONS: [&str; 3] = ["read", "comment", "git_read"];
 
@@ -25,7 +25,7 @@ pub fn tier_roles() -> [(&'static str, i16, Vec<&'static str>); 3] {
     [
         ("Read only", READ_ONLY_TIER, READ_ONLY_ACTIONS.to_vec()),
         (
-            "Member",
+            "Contributor",
             MEMBER_TIER,
             ACTIONS
                 .iter()

@@ -1,4 +1,4 @@
--- Three access tiers (expand step): Read only (1), Member (2) and Admin (3).
+-- Three access tiers (expand step): Read only (1), Contributor (2) and Admin (3).
 --
 -- A tier is a built-in role with authz_roles.tier set. Studio seeds the three tier roles in
 -- every organization when it starts (no backfill here) and keeps the earlier built-in roles
