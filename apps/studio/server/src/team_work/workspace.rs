@@ -20,6 +20,8 @@ const RECOVERING: &str =
 pub(crate) const REQUESTED: &str =
     "Chief's workspace is waiting for a start attempt. It has not started yet.";
 
+/// The sandbox budget has no free slot (`capacity::hold_workspaces`).
+const NO_ROOM: &str = "All sandboxes are in use. Chief's workspace starts when one is free. This can take some minutes.";
 /// A background copy or an event stream found the workspace asleep and left it asleep.
 const SLEEPING: &str = "Chief's workspace is asleep. Send Chief a message to wake it.";
 
@@ -31,7 +33,7 @@ pub fn is_starting(error: &AppError) -> bool {
         AppError::Unavailable(message) => {
             matches!(
                 message.as_str(),
-                WAKING | STARTING | RECOVERING | REQUESTED | SLEEPING
+                WAKING | STARTING | RECOVERING | REQUESTED | SLEEPING | NO_ROOM
             )
         }
         _ => false,
@@ -172,8 +174,11 @@ async fn routed(
         return Err(AppError::Unavailable(RECOVERING.into()));
     }
     if phase == "requested" && !attempting {
+        let full = super::capacity::room(&mut *tx).await? == Some(0);
         tx.commit().await?;
-        return Err(AppError::Unavailable(REQUESTED.into()));
+        return Err(AppError::Unavailable(
+            if full { NO_ROOM } else { REQUESTED }.into(),
+        ));
     }
     match phase.as_str() {
         "idle" | "suspended" | "stopping" if !activity => {
@@ -194,8 +199,11 @@ async fn routed(
         "suspended" | "stopping" => {
             sqlx::query("UPDATE team_workspaces SET wake_requested_at=COALESCE(wake_requested_at,now()),updated_at=now() WHERE project_id=$1")
                 .bind(project).execute(&mut *tx).await?;
+            let full = super::capacity::room(&mut *tx).await? == Some(0);
             tx.commit().await?;
-            return Err(AppError::Unavailable(WAKING.into()));
+            return Err(AppError::Unavailable(
+                if full { NO_ROOM } else { WAKING }.into(),
+            ));
         }
         _ => {}
     }
@@ -533,6 +541,7 @@ pub(crate) async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
             "generation":r.get::<i64,_>("generation"),"quietSeconds":r.get::<i64,_>("quiet"),
             "resumeRequestedAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("resume").map(|at| at.to_rfc3339()),
             "applicationRevision":r.get::<Option<String>,_>("application_revision")})).collect();
+    super::capacity::hold_workspaces(&state.pool, &mut environments).await?;
     minion::with_model_providers(state, &mut environments).await?;
     Ok(environments)
 }

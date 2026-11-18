@@ -385,6 +385,39 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     assert_eq!(want(&state, second).await?, "stop");
+    // The budget runs three threads and one workspace. With one workspace on, the two
+    // that wait to wake have room while at most one thread sandbox runs. With no room,
+    // the owner is not asked to wake them.
+    let waking = || async {
+        anyhow::Ok(
+            crate::team_work::workspace::desired(&state)
+                .await?
+                .iter()
+                .filter(|e| e["phase"] == "suspended" && e["want"] == "run")
+                .count(),
+        )
+    };
+    let free = room(&pool).await?.expect("budgeted");
+    assert_eq!(
+        waking().await?,
+        free.min(2),
+        "wakes fill the free slots only"
+    );
+    let stopped: Vec<(Uuid, String)> = sqlx::query_as("SELECT thread_id,phase FROM team_delivery_environments WHERE phase IN ('requested','suspended')")
+        .fetch_all(&pool)
+        .await?;
+    sqlx::query("UPDATE team_delivery_environments SET phase='active' WHERE phase IN ('requested','suspended')")
+        .execute(&pool)
+        .await?;
+    assert_eq!(room(&pool).await?, Some(0));
+    assert_eq!(waking().await?, 0, "no room: every wake is held");
+    for (thread, phase) in stopped {
+        sqlx::query("UPDATE team_delivery_environments SET phase=$2 WHERE thread_id=$1")
+            .bind(thread)
+            .bind(phase)
+            .execute(&pool)
+            .await?;
+    }
     sqlx::query("UPDATE team_workspaces SET wake_requested_at=NULL WHERE phase='suspended'")
         .execute(&pool)
         .await?;

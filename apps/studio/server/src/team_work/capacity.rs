@@ -47,6 +47,48 @@ async fn workspaces(executor: impl sqlx::PgExecutor<'_>) -> AppResult<(usize, us
     Ok((running as usize, kept as usize))
 }
 
+/// Running sandboxes the quota still has room for: the budget's threads and one
+/// workspace, less every thread and workspace sandbox that runs. None without a budget.
+pub(super) async fn room(executor: impl sqlx::PgExecutor<'_>) -> AppResult<Option<usize>> {
+    let Some(budget) = budget()? else {
+        return Ok(None);
+    };
+    let running: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM team_delivery_environments WHERE phase=ANY($1))
+              +(SELECT count(*) FROM team_workspaces WHERE phase IN ('starting','active','idle','stopping','lost'))",
+    )
+    .bind(&RUNNING[..])
+    .fetch_one(executor)
+    .await?;
+    Ok(Some((budget.running + 1).saturating_sub(running as usize)))
+}
+
+/// Holds back each project workspace that waits to start or wake (`environments`, from
+/// `workspace::desired`, earliest change first) while no running slot is free: its `run`
+/// becomes `stop`, so the owner is never asked for a sandbox the quota would refuse.
+/// It starts when a thread sandbox stops or another workspace sleeps; threads leave it
+/// that slot (`workspaces`).
+// ponytail: the retained count (stopped sandboxes kept) is not held here; add it when an
+// installation has more projects than the quota keeps sandboxes.
+pub(super) async fn hold_workspaces(
+    pool: &sqlx::PgPool,
+    environments: &mut [Value],
+) -> AppResult<()> {
+    let Some(mut room) = room(pool).await? else {
+        return Ok(());
+    };
+    for environment in environments.iter_mut().filter(|e| {
+        e["want"] == "run" && matches!(e["phase"].as_str(), Some("requested" | "suspended"))
+    }) {
+        if room > 0 {
+            room -= 1;
+        } else {
+            environment["want"] = json!("stop");
+        }
+    }
+    Ok(())
+}
+
 /// The installation's budget, or none where its sandbox namespace bounds no thread
 /// sandboxes (a local stack). Both values or neither.
 fn budget() -> anyhow::Result<Option<Budget>> {
