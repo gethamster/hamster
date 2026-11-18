@@ -36,7 +36,7 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
         request<ProjectAccessOptions>(`${base}/projects/${encodeURIComponent(projectId)}/access-options`, { signal }),
         canManageOrganization ? request<AdminData>(base, { signal }) : Promise.resolve(null),
       ]);
-      next = { kind: 'access', data: { projects: [options.project], members: options.members, groups: options.groups, roles: options.roles, resources: overview?.resources ?? [] } };
+      next = { kind: 'access', data: { projects: [options.project], members: options.members, groups: options.groups, roles: options.roles, tiers: options.tiers, resources: overview?.resources ?? [] } };
     } else {
       next = { kind: 'organization', data: await request<AdminData>(base, { signal }) };
     }

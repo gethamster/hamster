@@ -8,7 +8,7 @@ import { DetailRow } from '@/components/DetailRow';
 import { ListRow } from '@/components/ListRow';
 import { SettingsRow, SettingsStatus } from '@/components/SettingsSection';
 import { Choice, FormActions, NameField, formClass, formValue } from './AdminControls';
-import { actionLabels, personLabel, permissions, type PageProps, type Role } from './admin-types';
+import { actionLabels, adminOnlyActions, personLabel, permissions, tierSummary, type PageProps, type Role } from './admin-types';
 
 export function GroupsPage({ data, base, busy, mutate }: PageProps) {
   const [adding, setAdding] = useState(false);
@@ -48,6 +48,8 @@ export function RolesPage({ data, base, busy, mutate }: PageProps) {
   const [editing, setEditing] = useState<Role | 'new' | null>(null);
   const role = editing && editing !== 'new' ? editing : null;
   const [validation, setValidation] = useState('');
+  // Admin rights come only from the Admin role, so a custom role does not offer them.
+  const customActions = data.actions.filter(action => !adminOnlyActions.includes(action));
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
@@ -57,18 +59,30 @@ export function RolesPage({ data, base, busy, mutate }: PageProps) {
     if (await mutate(role ? `${base}/roles/${role.id}` : `${base}/roles`, { name: formValue(values, 'name'), actions }, { method: role ? 'PUT' : 'POST' })) setEditing(null);
   }
   return <>
-    <PanelContentHeader title="Roles" actions={<PanelAddAction label="Add role" open={!!editing} disabled={busy} onToggle={() => { setEditing(editing ? null : 'new'); setValidation(''); }} />} />
-    {editing && <form onSubmit={submit} className={formClass} key={role?.id || 'new'}>
-      <fieldset disabled={busy} className="grid gap-4">
-        {role && <h3 className="text-sm font-medium">Edit {role.name}</h3>}
-        <NameField value={role?.name} />
-        <SettingsRow label="Permissions" control={<fieldset className="grid gap-3 sm:grid-cols-2"><legend className="sr-only">Permissions</legend>{data.actions.map(action => <label key={action} className="flex items-center gap-2 text-sm"><input type="checkbox" name="actions" value={action} defaultChecked={role?.actions.includes(action)} />{actionLabels[action] || action}</label>)}</fieldset>} />
-        {role && <p className="text-sm text-muted-foreground">Permission changes apply to everyone with this role. To add permissions to an assigned role, create a new role.</p>}
-        {validation && <p role="alert" className="text-sm text-destructive">{validation}</p>}
-        <FormActions busy={busy} label={role ? 'Save' : 'Create'} />
-      </fieldset>
-    </form>}
-    {!data.roles.length && <SettingsStatus label="No roles yet." />}
-    <DividedList card>{data.roles.map(item => <DetailRow key={item.id} icon={<Shield size={16} />} title={item.name} meta={permissions(item.actions)} actions={item.builtin ? <span className="text-xs text-muted-foreground">Built-in</span> : <Button size="sm" variant="secondary" disabled={busy} onClick={() => { setEditing(item); setValidation(''); }}>Edit</Button>} />)}</DividedList>
+    <PanelContentHeader title="Roles" />
+    <section className="grid gap-3" aria-labelledby="default-roles-heading">
+      <h3 id="default-roles-heading" className="text-sm font-medium">Default roles</h3>
+      <p className="text-sm text-muted-foreground">Each person has one of these roles in the workspace. A role set on a project replaces it there.</p>
+      <DividedList card>{(data.tiers ?? []).map(tier => <DetailRow key={tier.id} icon={<Shield size={16} />} title={tier.name} meta={tierSummary(tier.tier)} />)}</DividedList>
+    </section>
+    <section className="grid gap-3" aria-labelledby="custom-roles-heading">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 id="custom-roles-heading" className="text-sm font-medium">Custom roles</h3>
+        <PanelAddAction label="Add custom role" open={!!editing} disabled={busy} onToggle={() => { setEditing(editing ? null : 'new'); setValidation(''); }} />
+      </div>
+      <p className="text-sm text-muted-foreground">A custom role adds permissions to a person’s role. It cannot manage access or the workspace.</p>
+      {editing && <form onSubmit={submit} className={formClass} key={role?.id || 'new'}>
+        <fieldset disabled={busy} className="grid gap-4">
+          {role && <h4 className="text-sm font-medium">Edit {role.name}</h4>}
+          <NameField value={role?.name} />
+          <SettingsRow label="Permissions" control={<fieldset className="grid gap-3 sm:grid-cols-2"><legend className="sr-only">Permissions</legend>{customActions.map(action => <label key={action} className="flex items-center gap-2 text-sm"><input type="checkbox" name="actions" value={action} defaultChecked={role?.actions.includes(action)} />{actionLabels[action] || action}</label>)}</fieldset>} />
+          {role && <p className="text-sm text-muted-foreground">Permission changes apply to everyone with this role. To add permissions to an assigned role, create a new role.</p>}
+          {validation && <p role="alert" className="text-sm text-destructive">{validation}</p>}
+          <FormActions busy={busy} label={role ? 'Save' : 'Create'} />
+        </fieldset>
+      </form>}
+      {!data.roles.length && <SettingsStatus label="No custom roles yet." />}
+      <DividedList card>{data.roles.map(item => <DetailRow key={item.id} icon={<Shield size={16} />} title={item.name} meta={permissions(item.actions)} actions={item.builtin ? <span className="text-xs text-muted-foreground">Built-in</span> : <Button size="sm" variant="secondary" disabled={busy} onClick={() => { setEditing(item); setValidation(''); }}>Edit</Button>} />)}</DividedList>
+    </section>
   </>;
 }
