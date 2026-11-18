@@ -159,10 +159,17 @@ pub struct Config {
     /// Where this service reaches a tenant's identity service instead of the tenant's
     /// public issuer address: an HTTPS origin with one `{team_namespace}`, such as
     /// `https://studio-internal.{team_namespace}.svc.cluster.local`. TLS to it trusts
-    /// `private_ca_file`; requests still name the public issuer host, and tokens are
-    /// verified against the public issuer. Absent, the public address is used.
+    /// the tenant's enrolled Studio CA, as the Studio authorization call does; requests
+    /// still name the public issuer host, and tokens are verified against the public
+    /// issuer. A tenant without an enrolled Studio CA, or whose in-cluster route fails,
+    /// uses the public address. Absent, the public address is used.
     #[serde(default)]
     pub tenant_issuer_transport_origin_template: Option<String>,
+    /// When set, only these team namespaces use
+    /// `tenant_issuer_transport_origin_template`; the rest keep the public address.
+    /// Absent, every tenant uses it.
+    #[serde(default)]
+    pub tenant_issuer_transport_namespaces: Option<BTreeSet<String>>,
     /// Expected audience of the provisioner's Google ID token. May be empty when
     /// `local_provisioner_token_file` is set, which replaces the Google path.
     #[serde(default)]

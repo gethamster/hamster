@@ -64,17 +64,23 @@ pub struct Identity {
     /// SHA-256 of the local provisioner token, read once at startup. When present
     /// it is the only provisioner credential.
     local_provisioner: Option<[u8; 32]>,
-    authorities:
-        Arc<tokio::sync::Mutex<std::collections::HashMap<String, system_identity::Authority>>>,
+    authorities: Arc<tokio::sync::Mutex<std::collections::HashMap<String, TenantAuthority>>>,
     /// The in-cluster route to each tenant's identity service, when configured.
     issuer_transport: Option<IssuerTransport>,
 }
 
-/// [`Config::tenant_issuer_transport_origin_template`] and the CA that signs its TLS.
+/// [`Config::tenant_issuer_transport_origin_template`] and the namespaces it serves.
 #[derive(Clone)]
 struct IssuerTransport {
     template: String,
-    ca_pem: Arc<[u8]>,
+    namespaces: Option<std::collections::BTreeSet<String>>,
+}
+
+/// A tenant issuer's authority, and whether it goes through the in-cluster route.
+#[derive(Clone)]
+struct TenantAuthority {
+    authority: system_identity::Authority,
+    in_cluster: bool,
 }
 impl Identity {
     #[cfg(test)]
@@ -98,18 +104,14 @@ impl Identity {
             .as_deref()
             .map(load_local_provisioner_token)
             .transpose()?;
-        let issuer_transport = config
-            .tenant_issuer_transport_origin_template
-            .as_ref()
-            .map(|template| -> anyhow::Result<_> {
-                Ok(IssuerTransport {
+        let issuer_transport =
+            config
+                .tenant_issuer_transport_origin_template
+                .as_ref()
+                .map(|template| IssuerTransport {
                     template: template.clone(),
-                    ca_pem: std::fs::read(&config.private_ca_file)
-                        .context("read the private CA for the tenant issuer transport")?
-                        .into(),
-                })
-            })
-            .transpose()?;
+                    namespaces: config.tenant_issuer_transport_namespaces.clone(),
+                });
         Ok(Self {
             policy,
             google: Arc::new(RwLock::new(None)),
@@ -129,24 +131,48 @@ impl Identity {
             .map_err(|refusal| refusal.report(IdentityContext::Authenticate).error)?;
         Ok(presented.principal)
     }
-    /// The tenant issuer's authority, reached through the configured in-cluster origin.
+    /// The tenant issuer's authority. It goes through the configured in-cluster origin
+    /// when the tenant is in scope and has an enrolled Studio CA: that CA signs the
+    /// tenant's private listener, as the Studio authorization call trusts it.
     fn authority(
         &self,
         principal: &system_identity::Principal,
         registration: &crate::store::Registration,
-        team_namespace: &str,
+        binding: &crate::store::Binding,
+    ) -> Result<TenantAuthority, system_identity::Error> {
+        let authority = Self::public_authority(principal, registration)?;
+        let transport = self.issuer_transport.as_ref().filter(|transport| {
+            transport
+                .namespaces
+                .as_ref()
+                .is_none_or(|namespaces| namespaces.contains(&binding.team_namespace))
+        });
+        Ok(match (transport, &binding.studio_ca_pem) {
+            (Some(transport), Some(studio_ca)) => TenantAuthority {
+                authority: authority.with_transport_origin(
+                    &crate::config::tenant_issuer_transport_origin(
+                        &transport.template,
+                        &binding.team_namespace,
+                    ),
+                    Some(studio_ca.as_bytes()),
+                )?,
+                in_cluster: true,
+            },
+            _ => TenantAuthority {
+                authority,
+                in_cluster: false,
+            },
+        })
+    }
+
+    fn public_authority(
+        principal: &system_identity::Principal,
+        registration: &crate::store::Registration,
     ) -> Result<system_identity::Authority, system_identity::Error> {
-        let authority = system_identity::Authority::new(
+        system_identity::Authority::new(
             principal.issuer(),
             registration.issuer_ca_pem.as_deref().map(str::as_bytes),
-        )?;
-        match &self.issuer_transport {
-            Some(transport) => authority.with_transport_origin(
-                &crate::config::tenant_issuer_transport_origin(&transport.template, team_namespace),
-                Some(&transport.ca_pem),
-            ),
-            None => Ok(authority),
-        }
+        )
     }
 
     /// The registered caller a token belongs to and when the token expires, however it
@@ -189,11 +215,11 @@ impl Identity {
             if authorities.len() >= 1000 {
                 authorities.clear();
             }
-            match authorities.entry(key) {
+            match authorities.entry(key.clone()) {
                 std::collections::hash_map::Entry::Occupied(entry) => entry.get().clone(),
                 std::collections::hash_map::Entry::Vacant(entry) => entry
                     .insert(
-                        self.authority(&principal, &registration, &binding.team_namespace)
+                        self.authority(&principal, &registration, &binding)
                             .map_err(|_| {
                                 identity_refusal(
                                     "authority_configuration_invalid",
@@ -205,10 +231,38 @@ impl Identity {
                     .clone(),
             }
         };
-        let verified = authority
+        let verified = match authority
+            .authority
             .verify(token, &registration.audience, 300)
             .await
-            .map_err(|error| verification_refusal(&error))?;
+        {
+            Err(error) if authority.in_cluster && in_cluster_route_failed(&error) => {
+                tracing::warn!(
+                    team_namespace = %binding.team_namespace,
+                    reason = verification_reason(&error),
+                    "in-cluster identity route failed; using the public issuer address"
+                );
+                let public = Self::public_authority(&principal, &registration)
+                    .map_err(|error| verification_refusal(&error))?;
+                // A route that cannot work as configured stays off for this tenant until
+                // restart; an unanswered request retries it next time.
+                if !matches!(
+                    error,
+                    system_identity::Error::Unavailable | system_identity::Error::Failed
+                ) {
+                    self.authorities.lock().await.insert(
+                        key,
+                        TenantAuthority {
+                            authority: public.clone(),
+                            in_cluster: false,
+                        },
+                    );
+                }
+                public.verify(token, &registration.audience, 300).await
+            }
+            result => result,
+        }
+        .map_err(|error| verification_refusal(&error))?;
         if verified.principal != principal {
             return Err(identity_refusal(
                 "verified_principal_mismatch",
@@ -360,6 +414,15 @@ fn token_principal(token: &str) -> Result<system_identity::Principal, &'static s
 
 /// An issuer that gave no answer decided nothing about the token: the caller waits and
 /// asks again. Only the issuer's or the token's own fault is an invalid identity.
+/// An in-cluster failure the public route may not share. A token or principal the
+/// issuer refused is final on either route.
+fn in_cluster_route_failed(error: &system_identity::Error) -> bool {
+    !matches!(
+        error,
+        system_identity::Error::InvalidToken | system_identity::Error::InvalidPrincipal
+    )
+}
+
 fn verification_refusal(error: &system_identity::Error) -> IdentityRefusal {
     use system_identity::Error;
     match error {
@@ -678,5 +741,84 @@ mod local_refusal_response_tests {
                 expected,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod issuer_transport_tests {
+    use super::*;
+    use crate::test_fixture::{fixture, mint};
+
+    const TEMPLATE: &str = "https://studio-internal.{team_namespace}.svc.cluster.local";
+
+    fn with_transport(identity: &Identity, namespaces: Option<&[&str]>) -> Identity {
+        Identity {
+            issuer_transport: Some(IssuerTransport {
+                template: TEMPLATE.into(),
+                namespaces: namespaces.map(|n| n.iter().map(|s| s.to_string()).collect()),
+            }),
+            authorities: Default::default(),
+            ..identity.clone()
+        }
+    }
+
+    /// The in-cluster route trusts the tenant's enrolled Studio CA, not
+    /// `private_ca_file`, and only for tenants in scope that have one.
+    #[tokio::test]
+    async fn the_in_cluster_route_trusts_the_tenant_studio_ca_in_scope() {
+        let f = fixture().await;
+        let (registration, binding) = f
+            .app
+            .store
+            .registration_for(
+                &system_identity::Principal::new(&f.app.config.issuer, "tenant:tenant-a")
+                    .expect("principal"),
+            )
+            .expect("registration lookup")
+            .expect("tenant-a is registered");
+        let principal = registration.principal.clone();
+        let route = |identity: &Identity, binding: &crate::store::Binding| {
+            identity
+                .authority(&principal, &registration, binding)
+                .map(|authority| authority.in_cluster)
+        };
+        let all = with_transport(&f.app.identity, None);
+        assert_eq!(route(&all, &binding).ok(), Some(true));
+        // The Studio CA, not the private CA, signs the route: a bad one is refused.
+        let bad_ca = crate::store::Binding {
+            studio_ca_pem: Some("not a certificate".into()),
+            ..binding.clone()
+        };
+        assert!(route(&all, &bad_ca).is_err());
+        let no_ca = crate::store::Binding {
+            studio_ca_pem: None,
+            ..binding.clone()
+        };
+        assert_eq!(route(&all, &no_ca).ok(), Some(false));
+        let other = with_transport(&f.app.identity, Some(&["team-other"]));
+        assert_eq!(route(&other, &binding).ok(), Some(false));
+        let listed = with_transport(&f.app.identity, Some(&[binding.team_namespace.as_str()]));
+        assert_eq!(route(&listed, &binding).ok(), Some(true));
+    }
+
+    /// A tenant whose in-cluster route cannot be reached is still verified, through
+    /// its public issuer address.
+    #[tokio::test]
+    async fn a_failed_in_cluster_route_falls_back_to_the_public_issuer() {
+        let f = fixture().await;
+        let identity = with_transport(&f.app.identity, None);
+        let token = mint(&f.state, "tenant:tenant-a");
+        let presented = identity
+            .authenticate_token(&f.app.store, &token)
+            .await
+            .unwrap_or_else(|refusal| panic!("refused: {}", refusal.reason));
+        assert_eq!(presented.principal.subject(), "tenant:tenant-a");
+        // A refused token stays refused on the fallback.
+        let refused = identity
+            .authenticate_token(&f.app.store, &format!("{token}.invalid"))
+            .await
+            .err()
+            .expect("token must be refused");
+        assert_eq!(refused.reason, "invalid_token");
     }
 }

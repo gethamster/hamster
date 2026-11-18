@@ -140,6 +140,7 @@ impl FixtureConfig {
             owner_installation_providers: Default::default(),
             owner_image_repository: None,
             tenant_issuer_transport_origin_template: None,
+            tenant_issuer_transport_namespaces: None,
             studio_endpoint_template: format!(
                 "{access_origin}/dogfood/tenant/{{tenant}}/internal/sandbox/authorize"
             ),

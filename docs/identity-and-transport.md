@@ -106,7 +106,9 @@ Sandbox access verifies each tenant's tokens against that tenant's issuer. Its
 configuration may set `tenant_issuer_transport_origin_template` to an HTTPS origin
 with one `{team_namespace}` placeholder, such as
 `https://studio-internal.{team_namespace}.svc.cluster.local`. TLS to it trusts
-`private_ca_file`. Sandbox access refuses a configuration key it does not know, so
+the tenant's enrolled Studio CA (not `private_ca_file`), and a failed in-cluster
+route falls back to the public issuer address. `tenant_issuer_transport_namespaces`
+limits the route to listed team namespaces. Sandbox access refuses a configuration key it does not know, so
 deploy the release that reads this key before the configuration that sets it.
 
 ## Retained integrations

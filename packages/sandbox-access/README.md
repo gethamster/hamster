@@ -90,8 +90,11 @@ client-secret file, and API introspection credentials.
 The optional `tenant_issuer_transport_origin_template` (for example
 `https://studio-internal.{team_namespace}.svc.cluster.local`) makes tenant token
 checks reach each tenant's identity service through its in-cluster listener, not
-its public issuer address. TLS to it trusts `private_ca_file`, and requests name the
-public issuer host. The configuration refuses keys it does not know, so deploy the
+its public issuer address. TLS to it trusts the tenant's enrolled Studio CA, the
+same CA the Studio authorization call trusts, and requests name the public issuer
+host. A tenant without that CA, or whose in-cluster route fails, falls back to the
+public address. `tenant_issuer_transport_namespaces`, when set, limits the route to
+the listed team namespaces for a canary. The configuration refuses keys it does not know, so deploy the
 release that reads this key first. The installation service and policy identities must match the
 configured issuer and audience; each tenant runtime retains its separately enrolled issuer and audience. Files must be owner-only regular files; projected
 Secrets must be materialized privately by the installation. The policy principal
