@@ -19,7 +19,9 @@ pub const GRANT: &str = "grants.create";
 pub const REMOVE_GRANT: &str = "grants.remove";
 pub const SUSPEND: &str = "members.suspend";
 pub const RESTORE: &str = "members.restore";
-pub const OPERATIONS: [&str; 7] = [
+pub const ADD_TO_GROUP: &str = "members.groups.add";
+pub const REMOVE_FROM_GROUP: &str = "members.groups.remove";
+pub const OPERATIONS: [&str; 9] = [
     MEMBERS,
     INVITE,
     REVOKE_INVITATION,
@@ -27,7 +29,13 @@ pub const OPERATIONS: [&str; 7] = [
     REMOVE_GRANT,
     SUSPEND,
     RESTORE,
+    ADD_TO_GROUP,
+    REMOVE_FROM_GROUP,
 ];
+
+/// The operations that also refuse an organization admin who cannot delegate a role they
+/// would hand out: for such an admin, the members refusal's admin-only step is false.
+pub const DELEGATING: [&str; 3] = [RESTORE, ADD_TO_GROUP, REMOVE_FROM_GROUP];
 
 /// Most members one read lists, as Settings > People does.
 const MEMBERS_MAX: i64 = 500;
@@ -36,6 +44,32 @@ const MEMBERS_MAX: i64 = 500;
 macro_rules! member_active {
     () => {
         "m.active AND u.active"
+    };
+}
+
+/// The grants `read members` lists for the subjects `$subjects` selects (`g` is the grant):
+/// live ones, on resources whose access the reader (`$2`) manages, in organization `$1`.
+macro_rules! visible_grants {
+    ($($subjects:expr),+) => {
+        concat!(
+            "COALESCE((SELECT jsonb_agg(jsonb_build_object(",
+            "'grantId',g.id,'roleId',r.id,'role',r.name,'effect',g.effect,",
+            "'expiresAt',g.expires_at,'via',grp.name,'resource',jsonb_build_object(",
+            "'id',res.id,'kind',res.kind,",
+            "'name',COALESCE(p.name,b.name,o.name,initcap(replace(res.kind,'_',' ')))",
+            ")) ORDER BY r.name,g.id) FROM authz_grants g ",
+            "JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id ",
+            "JOIN resources res ON res.org_id=g.org_id AND res.id=g.resource_id ",
+            "LEFT JOIN projects p ON p.id=res.id ",
+            "LEFT JOIN business_units b ON b.id=res.id ",
+            "LEFT JOIN organizations o ON o.id=res.id ",
+            "LEFT JOIN authz_groups grp ",
+            "ON g.subject_type='group' AND grp.org_id=g.org_id AND grp.id=g.subject_id ",
+            "WHERE g.org_id=$1 AND (g.expires_at IS NULL OR g.expires_at>now()) AND (",
+            $($subjects),+,
+            ") AND authz_permission_valid($1,$2,res.id,'manage_access',false,ARRAY[]::uuid[])",
+            "),'[]'::jsonb)"
+        )
     };
 }
 
@@ -112,6 +146,23 @@ pub(super) async fn execute(
                 .await?;
             Ok(json!({"memberId": member, "active": active}))
         }
+        ADD_TO_GROUP | REMOVE_FROM_GROUP => {
+            let (member, group) = (id(args, "memberId")?, id(args, "groupId")?);
+            let remove = operation == REMOVE_FROM_GROUP;
+            let (actor, org) = (grant.actor_id, grant.org_id);
+            crate::authz::change_group_membership_as(state, actor, org, group, member, remove)
+                .await?;
+
+            let in_group = "SELECT EXISTS(SELECT 1 FROM authz_group_members \
+                            WHERE org_id=$1 AND group_id=$2 AND user_id=$3)";
+            let in_group: bool = sqlx::query_scalar(in_group)
+                .bind(org)
+                .bind(group)
+                .bind(member)
+                .fetch_one(&state.pool)
+                .await?;
+            Ok(json!({"memberId": member, "groupId": group, "inGroup": in_group}))
+        }
         _ => Err(AppError::Invalid("Unsupported people operation.".into())),
     }
 }
@@ -161,14 +212,13 @@ async fn members(state: &AppState, grant: &Grant, hosted: bool) -> AppResult<Val
         member_active!(),
         ",\
          'groups',COALESCE((SELECT jsonb_agg(jsonb_build_object('groupId',g.id,'name',g.name) ORDER BY g.name,g.id) FROM authz_group_members gm JOIN authz_groups g ON g.org_id=gm.org_id AND g.id=gm.group_id WHERE gm.org_id=$1 AND gm.user_id=u.id),'[]'::jsonb),\
-         'grants',COALESCE((SELECT jsonb_agg(jsonb_build_object('grantId',g.id,'roleId',r.id,'role',r.name,'effect',g.effect,'expiresAt',g.expires_at,'via',grp.name,\
-           'resource',jsonb_build_object('id',res.id,'kind',res.kind,'name',COALESCE(p.name,b.name,o.name,initcap(replace(res.kind,'_',' '))))) ORDER BY r.name,g.id) \
-           FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id JOIN resources res ON res.org_id=g.org_id AND res.id=g.resource_id \
-           LEFT JOIN projects p ON p.id=res.id LEFT JOIN business_units b ON b.id=res.id LEFT JOIN organizations o ON o.id=res.id \
-           LEFT JOIN authz_groups grp ON g.subject_type='group' AND grp.org_id=g.org_id AND grp.id=g.subject_id \
-           WHERE g.org_id=$1 AND (g.expires_at IS NULL OR g.expires_at>now()) \
-           AND (g.subject_type='user' AND g.subject_id=u.id OR g.subject_type='group' AND EXISTS(SELECT 1 FROM authz_group_members x WHERE x.org_id=$1 AND x.user_id=u.id AND x.group_id=g.subject_id)) \
-           AND authz_permission_valid($1,$2,res.id,'manage_access',false,ARRAY[]::uuid[])),'[]'::jsonb)) \
+         'grants',",
+        visible_grants!(
+            "g.subject_type='user' AND g.subject_id=u.id OR g.subject_type='group' AND EXISTS(",
+            "SELECT 1 FROM authz_group_members x ",
+            "WHERE x.org_id=$1 AND x.user_id=u.id AND x.group_id=g.subject_id)"
+        ),
+        ") \
          FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 ORDER BY u.name,u.id LIMIT $3",
     ))
     .bind(org)
@@ -182,10 +232,13 @@ async fn members(state: &AppState, grant: &Grant, hosted: bool) -> AppResult<Val
     .bind(org)
     .fetch_all(&mut *tx)
     .await?;
-    let groups: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('groupId',id,'name',name) FROM authz_groups WHERE org_id=$1 ORDER BY name,id",
-    )
+    let groups: Vec<Value> = sqlx::query_scalar(concat!(
+        "SELECT jsonb_build_object('groupId',ag.id,'name',ag.name,'grants',",
+        visible_grants!("g.subject_type='group' AND g.subject_id=ag.id"),
+        ") FROM authz_groups ag WHERE ag.org_id=$1 ORDER BY ag.name,ag.id"
+    ))
     .bind(org)
+    .bind(grant.actor_id)
     .fetch_all(&mut *tx)
     .await?;
     let mut result = json!({

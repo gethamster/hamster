@@ -1221,6 +1221,487 @@ async fn postgres_restoration_state() -> anyhow::Result<()> {
     .await
 }
 
+/// One call of `verb` on `path` through `grant`'s agent connection.
+async fn path_call(
+    state: &AppState,
+    grant: &Grant,
+    verb: &str,
+    path: String,
+) -> anyhow::Result<Value> {
+    let guard = agent_access::operation_guard(state, grant.id).await?;
+    let arguments = json!({"path": path});
+    let (state, grant) = (state.clone(), grant.clone());
+    let response = call_as(state, grant, Some(guard), verb, arguments).await?;
+    Ok(response["result"].clone())
+}
+
+/// A group of `org` holding `role` on the organization with `effect`, expired when `expired`.
+async fn group_with(
+    pool: &sqlx::PgPool,
+    org: uuid::Uuid,
+    role: &str,
+    effect: &str,
+    expired: bool,
+) -> anyhow::Result<uuid::Uuid> {
+    let group = uuid::Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_groups(id,org_id,name) VALUES($1,$2,$3)")
+        .bind(group)
+        .bind(org)
+        .bind(format!("{role} {group}"))
+        .execute(pool)
+        .await?;
+
+    let grant = "INSERT INTO authz_grants\
+        (id,org_id,resource_id,subject_type,subject_id,role_id,effect,expires_at) \
+        SELECT $1,$2,$2,'group',$3,id,$5,CASE WHEN $6 THEN now()-interval '1 day' END \
+        FROM authz_roles WHERE org_id=$2 AND name=$4";
+    let granted = sqlx::query(grant)
+        .bind(uuid::Uuid::new_v4())
+        .bind(org)
+        .bind(group)
+        .bind(role)
+        .bind(effect)
+        .bind(expired)
+        .execute(pool)
+        .await?;
+    assert_eq!(granted.rows_affected(), 1, "{role} exists");
+    Ok(group)
+}
+
+/// Whether `user` is in `group` of `org`.
+async fn in_group(
+    pool: &sqlx::PgPool,
+    org: uuid::Uuid,
+    group: uuid::Uuid,
+    user: uuid::Uuid,
+) -> anyhow::Result<bool> {
+    let sql = "SELECT EXISTS(SELECT 1 FROM authz_group_members \
+        WHERE org_id=$1 AND group_id=$2 AND user_id=$3)";
+    let found: bool = sqlx::query_scalar(sql)
+        .bind(org)
+        .bind(group)
+        .bind(user)
+        .fetch_one(pool)
+        .await?;
+    Ok(found)
+}
+
+/// The organization's revision and invalidation rows, and its `group.membership` audit events.
+async fn group_effects(pool: &sqlx::PgPool, org: uuid::Uuid) -> anyhow::Result<(i64, i64, i64)> {
+    let (revision, rows) = invalidations(pool, org).await?;
+    let audit = "SELECT count(*) FROM audit_events WHERE org_id=$1 AND action='group.membership'";
+    let audited: i64 = sqlx::query_scalar(audit).bind(org).fetch_one(pool).await?;
+    Ok((revision, rows, audited))
+}
+
+/// An organization admin's agent adds a member to a group and removes them, as Settings >
+/// Groups does: `read members` lists the group and the member holds its access only while in it.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_group_membership() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_group_membership", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let (org, user) = (owner.org_id, teammate.actor_id);
+        let group = group_with(&pool, org, "Editor", "allow", false).await?;
+        let edits = || state.authz.check(user, org, owner.project_id, "edit");
+        assert!(
+            edits().await.is_err(),
+            "a Viewer cannot edit before the group"
+        );
+
+        let added = path_call(
+            &state,
+            &owner,
+            "create",
+            format!("members/{user}/groups?group={group}"),
+        )
+        .await?;
+        let expected = json!({"memberId": user, "groupId": group, "inGroup": true});
+        assert_eq!(added["structuredContent"], expected, "{added}");
+        edits().await?;
+        let listed = path_call(&state, &owner, "read", "members".into()).await?;
+        let members = listed["structuredContent"]["members"].as_array().unwrap();
+        let row = members
+            .iter()
+            .find(|m| m["memberId"] == json!(user))
+            .unwrap();
+        assert_eq!(row["groups"][0]["groupId"], json!(group), "{listed}");
+
+        let removal = format!("members/{user}/groups/{group}/removal");
+        let removed = path_call(&state, &owner, "update", removal).await?;
+        let expected = json!({"memberId": user, "groupId": group, "inGroup": false});
+        assert_eq!(removed["structuredContent"], expected, "{removed}");
+        assert!(edits().await.is_err(), "the group's access goes with it");
+        Ok(())
+    })
+    .await
+}
+
+/// The same add or removal again changes nothing: no revision, invalidation or audit event.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_repeated_group_change() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_repeated_group_change", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let (org, user) = (owner.org_id, teammate.actor_id);
+        let group = group_with(&pool, org, "Editor", "allow", false).await?;
+        let add = ("create", format!("members/{user}/groups?group={group}"));
+        let removal = ("update", format!("members/{user}/groups/{group}/removal"));
+        for (verb, path) in [add, removal] {
+            let (revision, rows, audited) = group_effects(&pool, org).await?;
+            let first = path_call(&state, &owner, verb, path.clone()).await?;
+            let after_first = group_effects(&pool, org).await?;
+            assert_eq!(
+                after_first,
+                (revision + 1, rows + 1, audited + 1),
+                "{first}"
+            );
+
+            let again = path_call(&state, &owner, verb, path.clone()).await?;
+            assert_eq!(again["structuredContent"], first["structuredContent"]);
+            assert_eq!(
+                group_effects(&pool, org).await?,
+                after_first,
+                "{path} again"
+            );
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Changing a group's members needs delegation of every role stored on the group, in both
+/// directions, including a denied or expired one the member list leaves out.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_group_delegation() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_group_delegation", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let org = owner.org_id;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let user = teammate.actor_id;
+        let manager = viewer(&state, &owner, "Later administrator").await?;
+        let admin_role = "INSERT INTO authz_grants\
+                          (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+                          SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
+                          WHERE org_id=$2 AND name='Organization administrator'";
+        sqlx::query(admin_role)
+            .bind(uuid::Uuid::new_v4())
+            .bind(org)
+            .bind(manager.actor_id)
+            .execute(&pool)
+            .await?;
+
+        let role = "Organization administrator";
+        let admins = group_with(&pool, org, role, "allow", false).await?;
+        let denied = group_with(&pool, org, role, "deny", false).await?;
+        let expired = group_with(&pool, org, role, "allow", true).await?;
+        for group in [admins, denied, expired] {
+            let add = format!("members/{user}/groups?group={group}");
+            let refused = path_call(&state, &manager, "create", add.clone()).await?;
+            assert_eq!(
+                refused["structuredContent"]["error"]["code"], "forbidden",
+                "{refused}"
+            );
+            assert!(!in_group(&pool, org, group, user).await?);
+
+            path_call(&state, &owner, "create", add).await?;
+            let removal = format!("members/{user}/groups/{group}/removal");
+            let refused = path_call(&state, &manager, "update", removal).await?;
+            assert_eq!(
+                refused["structuredContent"]["error"]["code"], "forbidden",
+                "{refused}"
+            );
+            assert!(in_group(&pool, org, group, user).await?);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A guest or an inactive member is refused on add; a suspended member's entry can be
+/// removed; a caller without organization administration is refused.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_group_refusals() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_group_refusals", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let org = owner.org_id;
+        let group = group_with(&pool, org, "Editor", "allow", false).await?;
+        let guest = viewer(&state, &owner, "Guest").await?;
+        let inactive = viewer(&state, &owner, "Inactive").await?;
+        let suspended = viewer(&state, &owner, "Suspended").await?;
+        let change = "UPDATE memberships SET kind=$3, active=$4 WHERE org_id=$1 AND user_id=$2";
+        for (person, kind, active) in [(&guest, "guest", true), (&inactive, "member", false)] {
+            sqlx::query(change)
+                .bind(org)
+                .bind(person.actor_id)
+                .bind(kind)
+                .bind(active)
+                .execute(&pool)
+                .await?;
+        }
+        let add = |user: uuid::Uuid| format!("members/{user}/groups?group={group}");
+
+        let refused = path_call(&state, &owner, "create", add(guest.actor_id)).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "invalid_input", "{refused}");
+        assert_eq!(
+            error["message"], "Share artifacts with guests directly.",
+            "{refused}"
+        );
+        let refused = path_call(&state, &owner, "create", add(inactive.actor_id)).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "forbidden", "{refused}");
+
+        let user = suspended.actor_id;
+        path_call(&state, &owner, "create", add(user)).await?;
+        path_call(
+            &state,
+            &owner,
+            "update",
+            format!("members/{user}/suspension"),
+        )
+        .await?;
+        let removal = format!("members/{user}/groups/{group}/removal");
+        let removed = path_call(&state, &owner, "update", removal).await?;
+        assert_eq!(removed["structuredContent"]["inGroup"], false, "{removed}");
+
+        let reader = viewer(&state, &owner, "Reader").await?;
+        let refused = path_call(&state, &reader, "create", add(user)).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "forbidden", "{refused}");
+        for person in [&guest, &inactive, &suspended] {
+            assert!(!in_group(&pool, org, group, person.actor_id).await?);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A group that is not this organization's, from another organization or made up, is not
+/// found in both directions; on add, so is a person who is not a member here. Nothing changes
+/// in either organization.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_group_other_org() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_group_other_org", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let other = member(&state, "Other owner").await?;
+        let outsider = viewer(&state, &other, "Outsider").await?;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let theirs = group_with(&pool, other.org_id, "Editor", "allow", false).await?;
+        let ours = group_with(&pool, owner.org_id, "Editor", "allow", false).await?;
+        path_call(
+            &state,
+            &other,
+            "create",
+            format!("members/{}/groups?group={theirs}", outsider.actor_id),
+        )
+        .await?;
+        let before = (
+            group_effects(&pool, owner.org_id).await?,
+            group_effects(&pool, other.org_id).await?,
+        );
+
+        let (stranger, mine) = (outsider.actor_id, teammate.actor_id);
+        let (unknown, nobody) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        for (verb, path) in [
+            ("create", format!("members/{mine}/groups?group={unknown}")),
+            ("create", format!("members/{stranger}/groups?group={ours}")),
+            ("create", format!("members/{nobody}/groups?group={ours}")),
+            ("create", format!("members/{mine}/groups?group={theirs}")),
+            (
+                "update",
+                format!("members/{stranger}/groups/{theirs}/removal"),
+            ),
+            ("update", format!("members/{mine}/groups/{unknown}/removal")),
+        ] {
+            let result = path_call(&state, &owner, verb, path.clone()).await?;
+            let error = &result["structuredContent"]["error"];
+            assert_eq!(error["code"], "not_found", "{path}: {result}");
+            let after = (
+                group_effects(&pool, owner.org_id).await?,
+                group_effects(&pool, other.org_id).await?,
+            );
+            assert_eq!(after, before, "{path}: {result}");
+            assert!(in_group(&pool, other.org_id, theirs, stranger).await?);
+            assert!(!in_group(&pool, other.org_id, theirs, mine).await?);
+        }
+        assert!(!in_group(&pool, owner.org_id, ours, stranger).await?);
+        Ok(())
+    })
+    .await
+}
+
+/// Restoration and group changes refuse an organization admin who cannot delegate a role
+/// they would hand out, so their refusal names no admin-only next step; suspension refuses
+/// only non-admins, and keeps its.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_refusal_recovery() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_refusal_recovery", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let org = owner.org_id;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let manager = viewer(&state, &owner, "Later administrator").await?;
+        let make_admin = "INSERT INTO authz_grants\
+            (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+            SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
+            WHERE org_id=$2 AND name='Organization administrator'";
+        for admin in [manager.actor_id, teammate.actor_id] {
+            sqlx::query(make_admin)
+                .bind(uuid::Uuid::new_v4())
+                .bind(org)
+                .bind(admin)
+                .execute(&pool)
+                .await?;
+        }
+        let admins = group_with(&pool, org, "Organization administrator", "allow", false).await?;
+        let user = teammate.actor_id;
+        path_call(
+            &state,
+            &owner,
+            "update",
+            format!("members/{user}/suspension"),
+        )
+        .await?;
+
+        for (verb, path) in [
+            ("update", format!("members/{user}/restoration")),
+            ("create", format!("members/{user}/groups?group={admins}")),
+            ("update", format!("members/{user}/groups/{admins}/removal")),
+        ] {
+            let refused = path_call(&state, &manager, verb, path.clone()).await?;
+            let error = &refused["structuredContent"]["error"];
+            assert_eq!(error["code"], "forbidden", "{path}: {refused}");
+            assert_eq!(error["recovery"], "", "{path}: {refused}");
+        }
+
+        let reader = viewer(&state, &owner, "Reader").await?;
+        for (verb, path) in [
+            ("update", format!("members/{}/suspension", manager.actor_id)),
+            ("update", format!("members/{user}/restoration")),
+            ("create", format!("members/{user}/groups?group={admins}")),
+        ] {
+            let refused = path_call(&state, &reader, verb, path.clone()).await?;
+            let error = &refused["structuredContent"]["error"];
+            assert_eq!(error["code"], "forbidden", "{path}: {refused}");
+            assert_ne!(error["recovery"], "", "{path}: {refused}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The item of `list` whose `key` is `id`, or null.
+fn with_id(list: &Value, key: &str, id: uuid::Uuid) -> Value {
+    let items = list.as_array().cloned().unwrap_or_default();
+    let found = items.into_iter().find(|item| item[key] == json!(id));
+    found.unwrap_or(Value::Null)
+}
+
+/// `read members` lists what each group grants, before anyone is in it, under the same
+/// filter as the grants it lists on a member.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+async fn postgres_group_grants() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_group_grants", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let org = owner.org_id;
+        let group = group_with(&pool, org, "Viewer", "allow", false).await?;
+        let on = "INSERT INTO authz_grants\
+            (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+            SELECT $1,$2,$3,'group',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$5";
+        let grant_on = |resource: uuid::Uuid, role: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let query = sqlx::query(on).bind(uuid::Uuid::new_v4()).bind(org);
+                query
+                    .bind(resource)
+                    .bind(group)
+                    .bind(role)
+                    .execute(&pool)
+                    .await?;
+                anyhow::Ok(())
+            }
+        };
+        grant_on(owner.project_id, "Editor").await?;
+
+        let listed = path_call(&state, &owner, "read", "members".into()).await?;
+        let entry = with_id(&listed["structuredContent"]["groups"], "groupId", group);
+        let grants = entry["grants"].as_array().cloned().unwrap_or_default();
+        let mut held: Vec<String> = grants
+            .iter()
+            .map(|g| format!("{} on {}", g["role"], g["resource"]["kind"]))
+            .collect();
+        held.sort();
+        let expected = [r#""Editor" on "project""#, r#""Viewer" on "organization""#];
+        assert_eq!(held, expected, "{listed}");
+
+        // A private thread blocks an administrator's access authority over it.
+        let private = uuid::Uuid::new_v4();
+        let thread = "INSERT INTO resources(id,org_id,parent_id,kind,private,creator_id) \
+            VALUES($1,$2,$2,'thread',true,$3)";
+        sqlx::query(thread)
+            .bind(private)
+            .bind(org)
+            .bind(owner.actor_id)
+            .execute(&pool)
+            .await?;
+        grant_on(private, "Editor").await?;
+        let teammate = viewer(&state, &owner, "Teammate").await?;
+        let manager = viewer(&state, &owner, "Later administrator").await?;
+        let make_admin = "INSERT INTO authz_grants\
+            (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+            SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
+            WHERE org_id=$2 AND name='Organization administrator'";
+        sqlx::query(make_admin)
+            .bind(uuid::Uuid::new_v4())
+            .bind(org)
+            .bind(manager.actor_id)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO authz_group_members(org_id,group_id,user_id) VALUES($1,$2,$3)")
+            .bind(org)
+            .bind(group)
+            .bind(teammate.actor_id)
+            .execute(&pool)
+            .await?;
+
+        let listed = path_call(&state, &manager, "read", "members".into()).await?;
+        let read = &listed["structuredContent"];
+        let group_grants = with_id(&read["groups"], "groupId", group)["grants"].clone();
+        let row = with_id(&read["members"], "memberId", teammate.actor_id);
+        let rows = row["grants"].as_array().cloned().unwrap_or_default();
+        let through_group: Vec<Value> = rows.into_iter().filter(|g| !g["via"].is_null()).collect();
+        assert_eq!(group_grants, json!(through_group), "{listed}");
+        assert!(
+            !listed.to_string().contains(&private.to_string()),
+            "{listed}"
+        );
+        assert_eq!(group_grants.as_array().map(Vec::len), Some(2), "{listed}");
+        Ok(())
+    })
+    .await
+}
+
 /// A member of `admin`'s organization who may only read it, with an agent connection to the
 /// admin's project.
 async fn viewer(state: &AppState, admin: &Grant, name: &str) -> anyhow::Result<Grant> {

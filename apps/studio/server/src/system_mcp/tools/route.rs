@@ -16,7 +16,7 @@ pub const CHANGES_SUBMIT: &str = "changes.submit";
 pub const CHANGES_APPROVE: &str = "changes.approve";
 pub const CHANGES_REJECT: &str = "changes.reject";
 
-pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 16] = [
+pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 17] = [
     // `delete` is no longer a listed tool: ending a thing is an update to its end state.
     (
         Verb::Delete,
@@ -47,6 +47,12 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 16] = [
         &[Seg::Lit("grants"), ACCESS_GRANT],
         None,
         "update with path grants/<grantId>/removal",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("members"), MEMBER, Seg::Lit("groups"), GROUP],
+        None,
+        "update with path members/<memberId>/groups/<groupId>/removal",
     ),
     (
         Verb::Delete,
@@ -231,6 +237,10 @@ const MEMBER: Seg = Seg::Id {
     name: "memberId",
     arg: "memberId",
 };
+const GROUP: Seg = Seg::Id {
+    name: "groupId",
+    arg: "groupId",
+};
 const MESSAGE: Seg = Seg::Id {
     name: "messageId",
     arg: "messageId",
@@ -282,7 +292,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 90] = [
+pub(super) static ROUTES: [Route; 92] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -330,6 +340,28 @@ pub(super) static ROUTES: [Route; 90] = [
         ..base(
             &[Seg::Lit("members"), MEMBER, Seg::Lit("restoration")],
             people::RESTORE,
+        )
+    },
+    Route {
+        verb: Verb::Create,
+        query: &[Query::Text("group", "groupId")],
+        requires: Some("group"),
+        ..base(
+            &[Seg::Lit("members"), MEMBER, Seg::Lit("groups")],
+            people::ADD_TO_GROUP,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[
+                Seg::Lit("members"),
+                MEMBER,
+                Seg::Lit("groups"),
+                GROUP,
+                Seg::Lit("removal"),
+            ],
+            people::REMOVE_FROM_GROUP,
         )
     },
     base(&[Seg::Lit("features"), DOCUMENT], "collaboration.feature"),

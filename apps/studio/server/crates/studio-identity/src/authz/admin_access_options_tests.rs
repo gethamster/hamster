@@ -930,3 +930,88 @@ async fn postgres_grant_and_revoke_handlers_enforce_role_and_scope_ceilings() ->
         Ok(())
     }).await
 }
+
+/// The organization's revision, invalidation rows and `group.membership` audit events.
+async fn group_effects(pool: &PgPool, org: Uuid) -> anyhow::Result<Value> {
+    let effects = "SELECT jsonb_build_array(\
+        (SELECT auth_revision FROM organizations WHERE id=$1),\
+        (SELECT count(*) FROM authz_invalidation_outbox WHERE org_id=$1),\
+        (SELECT count(*) FROM audit_events WHERE org_id=$1 AND action='group.membership'))";
+    Ok(sqlx::query_scalar(effects)
+        .bind(org)
+        .fetch_one(pool)
+        .await?)
+}
+
+/// Settings > Groups goes through `change_group_membership_as`: the same call again changes
+/// nothing, a made-up group is not found, and an administrator who cannot delegate a role
+/// stored on the group is refused.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_group_page() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("group_page", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let post = |actor: Uuid, group: Uuid, remove: bool| {
+            let f = &f;
+            let path = format!(
+                "/api/v1/admin/organizations/{}/groups/{group}/members",
+                f.org
+            );
+            async move {
+                let mut request = f.request(Some(actor), &path).await?;
+                *request.method_mut() = axum::http::Method::POST;
+                let headers = request.headers_mut();
+                headers.insert("origin", f.state.config.public_origin.parse()?);
+                headers.insert("x-studio-csrf", "access-fixture-csrf".parse()?);
+                headers.insert("content-type", "application/json".parse()?);
+                let body = json!({"userId": f.recipient, "remove": remove});
+                *request.body_mut() = Body::from(serde_json::to_vec(&body)?);
+                let router = super::super::router().with_state(f.state.clone());
+                anyhow::Ok(router.oneshot(request).await?.status())
+            }
+        };
+
+        for remove in [true, false] {
+            let before = group_effects(&pool, f.org).await?;
+            assert_eq!(post(f.owner, f.group, remove).await?, StatusCode::OK);
+            let changed = group_effects(&pool, f.org).await?;
+            assert_ne!(changed, before, "remove={remove}");
+            assert_eq!(post(f.owner, f.group, remove).await?, StatusCode::OK);
+            assert_eq!(
+                group_effects(&pool, f.org).await?,
+                changed,
+                "remove={remove} again"
+            );
+            let unknown = post(f.owner, Uuid::new_v4(), remove).await?;
+            assert_eq!(unknown, StatusCode::NOT_FOUND, "remove={remove}");
+            assert_eq!(group_effects(&pool, f.org).await?, changed);
+        }
+
+        let mut tx = pool.begin().await?;
+        let admin = "Organization administrator";
+        let authz = &f.state.authz;
+        authz
+            .internal_grant(&mut tx, f.org, f.org, f.reader, admin, "test", false)
+            .await?;
+        let grant = "INSERT INTO authz_grants\
+            (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+            SELECT $1,$2,$2,'group',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$4";
+        sqlx::query(grant)
+            .bind(Uuid::new_v4())
+            .bind(f.org)
+            .bind(f.group)
+            .bind(admin)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        for remove in [true, false] {
+            assert_eq!(
+                post(f.reader, f.group, remove).await?,
+                StatusCode::FORBIDDEN,
+                "remove={remove}"
+            );
+        }
+        Ok(())
+    })
+    .await
+}

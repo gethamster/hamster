@@ -696,13 +696,27 @@ impl SystemMcp {
             outcome.is_ok(),
         )
         .await;
-        Ok(tools::outcome(
-            call,
-            match recorded {
-                Ok(()) => guard.commit().await.and(outcome),
-                Err(error) => Err(error),
-            },
-        ))
+        let outcome = match recorded {
+            Ok(()) => guard.commit().await.and(outcome),
+            Err(error) => Err(error),
+        };
+        // A refused organization admin was refused for delegation or the target, not for
+        // lacking administration: the refusal then names no admin-only step.
+        let delegating = people::DELEGATING.contains(&call.operation());
+        let refused = matches!(outcome, Err(AppError::Forbidden));
+        let (actor, org) = (access.grant.actor_id, access.grant.org_id);
+        let authz = &self.state.authz;
+        let admin =
+            delegating && refused && authz.check(actor, org, org, "manage_org").await.is_ok();
+        match tools::settle(call, outcome) {
+            Ok(body) => Ok(tools::result(body, false)),
+            Err(mut refusal) => {
+                if admin {
+                    refusal["error"]["recovery"] = Value::String(String::new());
+                }
+                Ok(tools::result(refusal, true))
+            }
+        }
     }
 
     async fn invitations(&self) -> Result<Value, AppError> {

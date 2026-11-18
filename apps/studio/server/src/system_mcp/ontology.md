@@ -645,9 +645,11 @@ Settings > Access show them. Organization admins only.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `members` | none | Lists the organization's members, each with `memberId`, `name`, `email`, `kind` (`member` or `guest`), `active`, `groups` and `grants`: the roles that reach them, each with `grantId`, `role`, `roleId`, `effect`, `expiresAt`, `resource` (`id`, `kind`, `name`) and `via`, the group it comes through, or null. It lists only grants on resources whose access the person manages. Also `roles` (`roleId`, `name`, `actions`), `groups` (`groupId`, `name`), `organizationId`, `projectId`, and `invitations` pending on a local instance (`invitationId`, `subject`, `expiresAt`) or `invitationsNote` on a hosted one. |
+| read | `members` | none | Lists the organization's members, each with `memberId`, `name`, `email`, `kind` (`member` or `guest`), `active`, `groups` and `grants`: the roles that reach them, each with `grantId`, `role`, `roleId`, `effect`, `expiresAt`, `resource` (`id`, `kind`, `name`) and `via`, the group it comes through, or null. It lists only grants on resources whose access the person manages. Also `roles` (`roleId`, `name`, `actions`), `groups` (`groupId`, `name`, `grants`), `organizationId`, `projectId`, and `invitations` pending on a local instance (`invitationId`, `subject`, `expiresAt`) or `invitationsNote` on a hosted one. |
 | update | `members/<memberId>/suspension` | none | Organization admins only. Confirm with the person first. |
 | update | `members/<memberId>/restoration` | none | Organization admins only. |
+| create | `members/<memberId>/groups?group=<groupId>` | none | Organization admins only. |
+| update | `members/<memberId>/groups/<groupId>/removal` | none | Organization admins only. Confirm with the person first. |
 
 ## grants
 

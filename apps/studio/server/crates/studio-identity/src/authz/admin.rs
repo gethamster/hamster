@@ -155,60 +155,116 @@ async fn group_member(
     Path((org, group)): Path<(Uuid, Uuid)>,
     Json(input): Json<GroupMemberInput>,
 ) -> AppResult<Json<Value>> {
+    change_group_membership_as(&s, u.user_id, org, group, input.user_id, input.remove).await?;
+    Ok(Json(json!({"ok":true})))
+}
+/// Add `user` to `group` of `org`, or remove them, as `actor`, an organization admin who can
+/// delegate each role stored on the group. Settings > Groups and the actor's agent both use it.
+/// A group not in `org`, or on add someone with no membership in `org`, is `NotFound`; a
+/// membership already as asked changes nothing.
+pub async fn change_group_membership_as(
+    s: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    group: Uuid,
+    user: Uuid,
+    remove: bool,
+) -> AppResult<()> {
     let mut tx = s.pool.begin().await?;
     lock_org(&mut tx, org).await?;
     s.authz
-        .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
+        .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
+    let group_known = "SELECT EXISTS(SELECT 1 FROM authz_groups WHERE org_id=$1 AND id=$2)";
+    let group_known: bool = sqlx::query_scalar(group_known)
+        .bind(org)
+        .bind(group)
+        .fetch_one(&mut *tx)
+        .await?;
+    let member = "SELECT EXISTS(SELECT 1 FROM memberships WHERE org_id=$1 AND user_id=$2)";
+    let member: bool = sqlx::query_scalar(member)
+        .bind(org)
+        .bind(user)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !group_known || (!remove && !member) {
+        return Err(AppError::NotFound);
+    }
     let grants=sqlx::query("SELECT g.resource_id,r.actions FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.subject_type='group' AND g.subject_id=$2").bind(org).bind(group).fetch_all(&mut *tx).await?;
     for grant in grants {
         s.authz
             .require_delegation_in_tx(
                 &mut tx,
-                u.user_id,
+                actor,
                 org,
                 grant.get("resource_id"),
                 &grant.get::<Vec<String>, _>("actions"),
             )
             .await?;
     }
-    let guest:bool=sqlx::query_scalar("SELECT COALESCE((SELECT kind='guest' FROM memberships WHERE org_id=$1 AND user_id=$2),false)").bind(org).bind(input.user_id).fetch_one(&mut *tx).await?;
-    if guest && !input.remove {
+    let guest = "SELECT COALESCE((SELECT kind='guest' FROM memberships \
+        WHERE org_id=$1 AND user_id=$2),false)";
+    let guest: bool = sqlx::query_scalar(guest)
+        .bind(org)
+        .bind(user)
+        .fetch_one(&mut *tx)
+        .await?;
+    if guest && !remove {
         return Err(AppError::Invalid(
             "Share artifacts with guests directly.".into(),
         ));
     }
-    if input.remove {
-        sqlx::query(
-            "DELETE FROM authz_group_members WHERE org_id=$1 AND group_id=$2 AND user_id=$3",
-        )
-        .bind(org)
-        .bind(group)
-        .bind(input.user_id)
-        .execute(&mut *tx)
-        .await?;
-    } else {
+    if !remove {
         let active: bool = sqlx::query_scalar("SELECT authz_member_valid($1,$2)")
             .bind(org)
-            .bind(input.user_id)
+            .bind(user)
             .fetch_one(&mut *tx)
             .await?;
         if !active {
             return Err(AppError::Forbidden);
         }
-        sqlx::query("INSERT INTO authz_group_members(org_id,group_id,user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING").bind(org).bind(group).bind(input.user_id).execute(&mut *tx).await?;
+    }
+    let present: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM authz_group_members WHERE org_id=$1 AND group_id=$2 AND user_id=$3)",
+    )
+    .bind(org)
+    .bind(group)
+    .bind(user)
+    .fetch_one(&mut *tx)
+    .await?;
+    if present != remove {
+        return Ok(());
+    }
+    if remove {
+        sqlx::query(
+            "DELETE FROM authz_group_members WHERE org_id=$1 AND group_id=$2 AND user_id=$3",
+        )
+        .bind(org)
+        .bind(group)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        let add = "INSERT INTO authz_group_members(org_id,group_id,user_id) \
+            VALUES($1,$2,$3) ON CONFLICT DO NOTHING";
+        sqlx::query(add)
+            .bind(org)
+            .bind(group)
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
     }
     Authorization::bump_in_tx(
         &mut tx,
         org,
-        u.user_id,
+        actor,
         org,
         "group.membership",
-        json!({"groupId":group,"userId":input.user_id,"remove":input.remove}),
+        json!({"groupId":group,"userId":user,"remove":remove}),
     )
     .await?;
     tx.commit().await?;
-    Ok(Json(json!({"ok":true})))
+    Ok(())
 }
 #[derive(Deserialize)]
 struct RoleInput {

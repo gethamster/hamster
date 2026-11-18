@@ -483,6 +483,20 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(json!({"memberId": uuid()}), &["memberId"]),
         ),
         (
+            crate::system_mcp::people::ADD_TO_GROUP,
+            object(
+                json!({"memberId": uuid(), "groupId": uuid()}),
+                &["memberId", "groupId"],
+            ),
+        ),
+        (
+            crate::system_mcp::people::REMOVE_FROM_GROUP,
+            object(
+                json!({"memberId": uuid(), "groupId": uuid()}),
+                &["memberId", "groupId"],
+            ),
+        ),
+        (
             "source.get",
             object(
                 json!({"wait":{"type":"string","enum":["github","export"]},"remote":text()}),

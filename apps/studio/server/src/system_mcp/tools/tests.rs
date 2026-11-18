@@ -389,6 +389,8 @@ fn effect(operation: &str) -> Effect {
         | "grants.remove"
         | "members.suspend"
         | "members.restore"
+        | "members.groups.add"
+        | "members.groups.remove"
         | crate::system_mcp::feedback::TOOLS_OPERATION
         | crate::system_mcp::feedback::PROJECT_OPERATION => Effect::Records,
         other => panic!("classify {other} before routing to it"),
@@ -471,6 +473,7 @@ fn search_and_read_split_queries_from_lookups() {
         [
             "invitations.create",
             "grants.create",
+            "members.groups.add",
             "team.retry",
             "chief.start",
             crate::system_mcp::feedback::TOOLS_OPERATION,
@@ -489,6 +492,7 @@ fn search_and_read_split_queries_from_lookups() {
             "grants.remove",
             "members.suspend",
             "members.restore",
+            "members.groups.remove",
             "team.answer",
             "team.stop",
             "chief.update",
@@ -1665,6 +1669,20 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "members.restore",
             json!({"memberId":D}),
+        ),
+        (
+            Verb::Create,
+            format!("members/{D}/groups?group={T}"),
+            None,
+            "members.groups.add",
+            json!({"memberId":D,"groupId":T}),
+        ),
+        (
+            Verb::Update,
+            format!("members/{D}/groups/{T}/removal"),
+            None,
+            "members.groups.remove",
+            json!({"memberId":D,"groupId":T}),
         ),
     ];
     let mut operations: Vec<&str> = Vec::new();
