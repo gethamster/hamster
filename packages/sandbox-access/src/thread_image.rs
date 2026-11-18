@@ -314,7 +314,10 @@ pub async fn download(
     Query(target): Query<Target>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let principal = app.identity.authenticate(&app.store, &headers).await?;
+    let principal = app
+        .identity
+        .authenticate(&app.store, &headers, "thread_image")
+        .await?;
     let (binding, caller) = app
         .store
         .caller(&principal)

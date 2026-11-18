@@ -31,7 +31,10 @@ use serde_json::json;
 /// `POST /v1/owner/workloads`: converges each runtime's configured owner
 /// placements and returns `{"tenant_id", "owner_workloads"}` in enrollment's shape.
 pub async fn refresh(State(app): State<App>, headers: HeaderMap) -> Result<Response, ApiError> {
-    let principal = app.identity.authenticate(&app.store, &headers).await?;
+    let principal = app
+        .identity
+        .authenticate(&app.store, &headers, "owner_workloads")
+        .await?;
     let (binding, caller) = app
         .store
         .caller(&principal)

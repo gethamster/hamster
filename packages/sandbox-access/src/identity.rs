@@ -24,7 +24,53 @@ pub(crate) struct Presented {
 pub(crate) struct IdentityRefusal {
     pub(crate) reason: &'static str,
     pub(crate) error: ApiError,
+    /// The token's claimed issuer and subject. Neither is secret. Unset until the token parses.
+    pub(crate) principal: Option<(String, String)>,
+    /// The owner-facing route that asked, when the caller named one.
+    pub(crate) route: Option<&'static str>,
 }
+
+/// The least time between two logged refusals for one principal and reason.
+const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(600);
+const REFUSAL_LOG_CAPACITY: usize = 1024;
+
+/// Lets the first refusal for a principal through, then at most one per interval, and
+/// counts the ones it held back so the next logged line can say so.
+#[derive(Default)]
+pub(crate) struct RefusalLimiter {
+    seen: std::collections::HashMap<String, (Instant, u64)>,
+}
+
+impl RefusalLimiter {
+    /// `Some(suppressed)` when the refusal should be logged, with the count held back
+    /// since the last logged one; `None` when it should stay quiet.
+    pub(crate) fn admit(&mut self, key: &str, now: Instant, interval: Duration) -> Option<u64> {
+        if self.seen.len() >= REFUSAL_LOG_CAPACITY && !self.seen.contains_key(key) {
+            self.seen
+                .retain(|_, (logged, _)| now.duration_since(*logged) < interval);
+            if self.seen.len() >= REFUSAL_LOG_CAPACITY {
+                return Some(0);
+            }
+        }
+        match self.seen.get_mut(key) {
+            Some((logged, suppressed)) if now.duration_since(*logged) < interval => {
+                *suppressed += 1;
+                None
+            }
+            Some((logged, suppressed)) => {
+                let held = std::mem::take(suppressed);
+                *logged = now;
+                Some(held)
+            }
+            None => {
+                self.seen.insert(key.to_owned(), (now, 0));
+                Some(0)
+            }
+        }
+    }
+}
+
+static REFUSAL_LIMITER: std::sync::Mutex<Option<RefusalLimiter>> = std::sync::Mutex::new(None);
 
 #[derive(Clone, Copy)]
 pub(crate) enum IdentityContext {
@@ -48,9 +94,44 @@ impl IdentityRefusal {
         Some((site, self.reason))
     }
 
+    pub(crate) fn with_route(mut self, route: &'static str) -> Self {
+        self.route = Some(route);
+        self
+    }
+
+    fn with_principal(mut self, principal: &system_identity::Principal) -> Self {
+        self.principal = Some((
+            principal.issuer().to_owned(),
+            principal.subject().to_owned(),
+        ));
+        self
+    }
+
     pub(crate) fn report(self, context: IdentityContext) -> Self {
         if let Some((site, reason)) = self.diagnostic(context) {
-            tracing::warn!(site, reason, "sandbox_identity_refused");
+            let route = self.route.unwrap_or("unspecified");
+            match &self.principal {
+                Some((issuer, subject)) => {
+                    let key = format!("{issuer}\n{subject}\n{reason}");
+                    let admitted = REFUSAL_LIMITER
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .get_or_insert_with(RefusalLimiter::default)
+                        .admit(&key, Instant::now(), REFUSAL_LOG_INTERVAL);
+                    if let Some(suppressed) = admitted {
+                        tracing::warn!(
+                            site,
+                            route,
+                            reason,
+                            issuer = %issuer,
+                            subject = %subject,
+                            suppressed,
+                            "sandbox_identity_refused"
+                        );
+                    }
+                }
+                None => tracing::warn!(site, route, reason, "sandbox_identity_refused"),
+            }
         }
         self
     }
@@ -124,11 +205,17 @@ impl Identity {
         &self,
         store: &crate::store::Store,
         headers: &HeaderMap,
+        route: &'static str,
     ) -> Result<system_identity::Principal, ApiError> {
         let presented = self
             .authenticate_token(store, bearer(headers)?)
             .await
-            .map_err(|refusal| refusal.report(IdentityContext::Authenticate).error)?;
+            .map_err(|refusal| {
+                refusal
+                    .with_route(route)
+                    .report(IdentityContext::Authenticate)
+                    .error
+            })?;
         Ok(presented.principal)
     }
     /// The tenant issuer's authority. It goes through the configured in-cluster origin
@@ -186,6 +273,17 @@ impl Identity {
         let principal = token_principal(token).map_err(|reason| {
             identity_refusal(reason, StatusCode::UNAUTHORIZED, "invalid_identity")
         })?;
+        self.authenticate_principal(store, token, &principal)
+            .await
+            .map_err(|refusal| refusal.with_principal(&principal))
+    }
+
+    async fn authenticate_principal(
+        &self,
+        store: &crate::store::Store,
+        token: &str,
+        principal: &system_identity::Principal,
+    ) -> Result<Presented, IdentityRefusal> {
         let (registration, binding) = store
             .registration_for(&principal)
             .map_err(|_| {
@@ -219,7 +317,7 @@ impl Identity {
                 std::collections::hash_map::Entry::Occupied(entry) => entry.get().clone(),
                 std::collections::hash_map::Entry::Vacant(entry) => entry
                     .insert(
-                        self.authority(&principal, &registration, &binding)
+                        self.authority(principal, &registration, &binding)
                             .map_err(|_| {
                                 identity_refusal(
                                     "authority_configuration_invalid",
@@ -242,7 +340,7 @@ impl Identity {
                     reason = verification_reason(&error),
                     "in-cluster identity route failed; using the public issuer address"
                 );
-                let public = Self::public_authority(&principal, &registration)
+                let public = Self::public_authority(principal, &registration)
                     .map_err(|error| verification_refusal(&error))?;
                 // A route that cannot work as configured stays off for this tenant until
                 // restart; an unanswered request retries it next time.
@@ -263,7 +361,7 @@ impl Identity {
             result => result,
         }
         .map_err(|error| verification_refusal(&error))?;
-        if verified.principal != principal {
+        if verified.principal != *principal {
             return Err(identity_refusal(
                 "verified_principal_mismatch",
                 StatusCode::UNAUTHORIZED,
@@ -388,6 +486,8 @@ fn identity_refusal(
     IdentityRefusal {
         reason,
         error: ApiError(status, code),
+        principal: None,
+        route: None,
     }
     .report(IdentityContext::Validator)
 }
@@ -820,5 +920,63 @@ mod issuer_transport_tests {
             .err()
             .expect("token must be refused");
         assert_eq!(refused.reason, "invalid_token");
+    }
+}
+
+#[cfg(test)]
+mod refusal_limiter_tests {
+    use super::*;
+
+    #[test]
+    fn first_refusal_logs_then_one_per_interval_with_a_suppressed_count() {
+        let mut limiter = RefusalLimiter::default();
+        let start = Instant::now();
+        let interval = Duration::from_secs(600);
+        assert_eq!(limiter.admit("a", start, interval), Some(0));
+        for second in 1..=20 {
+            assert_eq!(
+                limiter.admit("a", start + Duration::from_secs(second), interval),
+                None
+            );
+        }
+        // A different principal is not held back by the first.
+        assert_eq!(limiter.admit("b", start, interval), Some(0));
+        assert_eq!(
+            limiter.admit("a", start + Duration::from_secs(601), interval),
+            Some(20)
+        );
+        assert_eq!(
+            limiter.admit("a", start + Duration::from_secs(602), interval),
+            None
+        );
+    }
+
+    #[test]
+    fn a_full_table_never_grows_and_still_logs_new_principals() {
+        let mut limiter = RefusalLimiter::default();
+        let now = Instant::now();
+        let interval = Duration::from_secs(600);
+        for n in 0..REFUSAL_LOG_CAPACITY {
+            limiter.admit(&n.to_string(), now, interval);
+        }
+        assert_eq!(limiter.admit("new", now, interval), Some(0));
+        assert!(limiter.seen.len() <= REFUSAL_LOG_CAPACITY);
+    }
+
+    #[test]
+    fn a_refusal_carries_the_principal_and_route() {
+        let principal = system_identity::Principal::new(
+            "https://issuer.example".to_owned(),
+            "tenant:a".to_owned(),
+        )
+        .expect("principal");
+        let refusal = identity_refusal("registration_missing", StatusCode::UNAUTHORIZED, "x")
+            .with_principal(&principal)
+            .with_route("drain");
+        assert_eq!(
+            refusal.principal,
+            Some(("https://issuer.example".into(), "tenant:a".into()))
+        );
+        assert_eq!(refusal.route, Some("drain"));
     }
 }

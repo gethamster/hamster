@@ -126,7 +126,10 @@ struct Studio {
 
 /// The calling tenant's Studio, or why not.
 async fn caller(app: &App, headers: &HeaderMap) -> Result<store::Binding, ApiError> {
-    let principal = app.identity.authenticate(&app.store, headers).await?;
+    let principal = app
+        .identity
+        .authenticate(&app.store, headers, "github")
+        .await?;
     let (binding, caller) = app
         .store
         .caller(&principal)

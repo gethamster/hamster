@@ -8,7 +8,10 @@ use axum::{
 use serde_json::{Value, json};
 
 pub async fn targets(State(app): State<App>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
-    let principal = app.identity.authenticate(&app.store, &headers).await?;
+    let principal = app
+        .identity
+        .authenticate(&app.store, &headers, "preparation_targets")
+        .await?;
     let (binding, caller) = app
         .store
         .caller(&principal)

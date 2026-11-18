@@ -127,7 +127,10 @@ pub async fn stopped(drain: &Drain, stop: impl Future<Output = ()>) {
 /// model call is in progress. The answer is 200 with a body that stays open until the
 /// caller closes it, or 503 `stopping` when this process takes no new call.
 pub async fn hold(State(app): State<App>, headers: HeaderMap) -> Result<Response, ApiError> {
-    let principal = app.identity.authenticate(&app.store, &headers).await?;
+    let principal = app
+        .identity
+        .authenticate(&app.store, &headers, "drain")
+        .await?;
     app.store
         .caller(&principal)
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?
