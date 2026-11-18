@@ -735,7 +735,7 @@ impl StudioClient {
         let started = std::time::Instant::now();
         let call_id = uuid::Uuid::new_v4();
         let result = if waits_for_studio(capability) {
-            wait::ride_through(Wait::CALLER, Call::Plain, || async {
+            wait::ride_through(Wait::CALLER, call_of(capability), || async {
                 self.execute_inner(capability, arguments.clone(), call_id, started)
                     .await
                     .map_err(|error| waiting(capability, error))
@@ -816,6 +816,20 @@ impl StudioClient {
 /// Whether this client waits for a Studio that a call did not reach. It does for every
 /// capability but a model call's reservation: the model call owns that wait
 /// (`model_broker::wait_out_unavailability`), and two waits on one path would add up.
+/// Capabilities that only read, so a send of unknown outcome may be repeated. Model
+/// selection runs at every step; one transient Studio error must not end the session.
+fn reads_only(capability: &str) -> bool {
+    capability == "model.selection"
+}
+
+fn call_of(capability: &str) -> Call {
+    if reads_only(capability) {
+        Call::Identified
+    } else {
+        Call::Plain
+    }
+}
+
 fn waits_for_studio(capability: &str) -> bool {
     capability != "budget.reserve"
 }
@@ -828,6 +842,11 @@ fn waits_for_studio(capability: &str) -> bool {
 fn waiting(capability: &str, error: anyhow::Error) -> Failed<anyhow::Error> {
     let reach = match error.downcast_ref::<CapabilityError>() {
         Some(refused) if refused.unreached() => Reach::Unreached,
+        // A read has no effect to repeat, so a proxy's 502-504 or an unmarked 503 is an
+        // outage to wait out, not an answer.
+        Some(refused) if reads_only(capability) && matches!(refused.status.as_u16(), 502..=504) => {
+            Reach::Unknown
+        }
         Some(_) => Reach::Answered,
         None => error
             .chain()
@@ -961,6 +980,35 @@ mod capability_result_tests {
         }
         let local = waiting("team.progress", anyhow::anyhow!("Invalid capability"));
         assert_eq!(local.reach, Reach::Answered);
+    }
+
+    /// Model selection only reads, so a 502-504 is waited out; a refusal and every other
+    /// capability's unmarked failure stay final.
+    #[test]
+    fn model_selection_waits_out_a_transient_studio_error() {
+        use super::{Reach, call_of, waiting};
+        for status in [
+            StatusCode::BAD_GATEWAY,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::GATEWAY_TIMEOUT,
+        ] {
+            let error = capability_result("model.selection", status, b"").unwrap_err();
+            let reach = waiting("model.selection", error).reach;
+            assert!(
+                call_of("model.selection").resends(reach),
+                "{status} ended model selection"
+            );
+            let error = capability_result("team.progress", status, b"").unwrap_err();
+            let reach = waiting("team.progress", error).reach;
+            assert_eq!(reach, Reach::Answered, "{status} on a write");
+        }
+        let refused = capability_result(
+            "model.selection",
+            StatusCode::FORBIDDEN,
+            br#"{"error":"denied"}"#,
+        )
+        .unwrap_err();
+        assert_eq!(waiting("model.selection", refused).reach, Reach::Answered);
     }
 
     #[test]
