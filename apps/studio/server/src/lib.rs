@@ -13,6 +13,7 @@ pub mod integrations;
 pub mod intelligence;
 pub mod knowledge_files;
 mod log_redact;
+mod our_git_child;
 pub mod managed_releases;
 pub mod model_access;
 pub mod platform_telemetry;

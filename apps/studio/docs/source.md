@@ -160,6 +160,22 @@ requests or responses, and must allow a transfer to run for an hour. Without `ST
 Studio answers `/git/` with 404. Pushes use the canonical
 `/git/<owner>/<repository>.git` form.
 
+Studio can also start the Git service itself. Set `STUDIO_OUR_GIT_PROGRAM` to the
+service program. Studio then starts it as its own child process on the address in
+`STUDIO_GIT_AUTH_URL`, gives it the `source`, `delivery` and `read` principals from
+`STUDIO_OUR_GIT_MERGE_TOKEN`, `STUDIO_OUR_GIT_DELIVERY_TOKEN` and
+`STUDIO_OUR_GIT_READ_TOKEN`, and starts it again when it stops. The service reads
+its storage settings (`WALGIT__STORE__*`, `WALGIT__CACHE__*`) from Studio's
+environment. Keep its cache directory on disk, not in memory.
+
+The service shares Studio's memory limit, and a container that reaches its limit
+is stopped whole. Studio therefore stops the service when the container's memory
+that cannot be dropped reaches 80% of the limit, and lets at most two Git transfers
+run per repository at once. While the service restarts, `/git/` answers 503. This
+guard is not absolute: a jump to the limit in less than a fifth of a second still
+stops the container. Give Studio room for the service: a 400 MB push used about
+430 MiB.
+
 An edge that already applies [the authorization configuration](../deploy/git-access.nginx.conf)
 keeps working: Studio still serves the two internal routes that file calls. Do not
 add that file to a new installation. Set `STUDIO_GIT_AUTH_URL` to the Git service's loopback

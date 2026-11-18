@@ -297,6 +297,7 @@ async fn serve() -> anyhow::Result<()> {
         state.clone(),
     ));
     let update_poller = crate::system_updates::start_poller();
+    let our_git_child = crate::our_git_child::start()?;
     let shutdown = Shutdown::on_signal()?;
     // A replacement Studio binds the same port before this one stops, so requests stay
     // answered during an update.
@@ -348,6 +349,9 @@ async fn serve() -> anyhow::Result<()> {
     vocabulary_watch.abort();
     continuation_links.abort();
     our_git_policies.abort();
+    if let Some(child) = our_git_child {
+        child.abort();
+    }
     member_emails.abort();
     if let Some(poller) = update_poller {
         poller.abort();
