@@ -1,6 +1,6 @@
 //! Guards on a tier assignment. A new tier on a resource masks the subject's tier grants on
 //! the resource's ancestors and, at the organization, replaces the subject's tenant identity,
-//! invitation and bootstrap grants there (migration 0154). Giving a tier can therefore lower
+//! invitation and bootstrap grants there (migration 0155). Giving a tier can therefore lower
 //! someone, so it asks for the authority that removing those grants asks for.
 use super::{ACTIONS, Authorization, TIER_SOURCE, tiers::delegated_actions};
 use crate::error::{AppError, AppResult};

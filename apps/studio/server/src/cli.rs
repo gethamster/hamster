@@ -294,7 +294,7 @@ async fn serve() -> anyhow::Result<()> {
     // Our Git repositories created before migration 0121 get the base-branch rules
     // creation now sets; the task stops once none is left to check.
     let our_git_policies = tokio::spawn(crate::source::converge_policies(state.clone()));
-    // Organizations created before migration 0154 get the Read only, Contributor and Admin roles
+    // Organizations created before migration 0155 get the Read only, Contributor and Admin roles
     // new organizations are seeded with; each run adds only what is missing.
     let tier_roles = tokio::spawn(crate::authz::converge_tier_roles(state.pool.clone()));
     // Members who accepted an email invitation before recovery verified addresses can
