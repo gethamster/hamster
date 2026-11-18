@@ -25,3 +25,16 @@ export function exportHost(remote) {
     return address.protocol === 'https:' ? address.host : '';
   } catch { return ''; }
 }
+
+// Settings rewrites its hash when it opens, before the export form mounts, so the link is kept here
+// as the page loads and each time the hash changes.
+// ponytail: kept until the next link or reload, so reopening Source shows the same filled form; clear on save if that annoys.
+let link = '';
+const keep = () => { if (/^#settings\/projects\/[^/]+\/source\?/.test(location.hash)) link = location.hash; };
+if (typeof window !== 'undefined') { keep(); window.addEventListener('hashchange', keep); }
+
+/** The export form values of the last Source settings link followed, when that link was for this project. */
+export function linkedExport(projectPath, hash = link) {
+  const project = /^#settings\/projects\/([^/]+)\//.exec(hash)?.[1];
+  return project && projectPath.includes(`/${project}/`) ? exportPrefill(hash) : null;
+}

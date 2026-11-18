@@ -9,7 +9,7 @@ import {ConfirmInline} from './components/ConfirmInline';
 import {DetailRow} from './components/DetailRow';
 import {DividedList} from './components/DividedList';
 import {runAction} from './run-action';
-import {exportHost,exportPrefill} from './source-export-prefill.mjs';
+import {exportHost,linkedExport} from './source-export-prefill.mjs';
 
 export type ExportKind = 'github'|'gitlab'|'bitbucket'|'gitea';
 export type SourceExportState = {repositoryId:string;kind:ExportKind;remote:string;state:'pending'|'current'|'failed'|'diverged';detail:string|null;pullRequestDetail?:string|null;pushedSha:string|null;updatedAt:string};
@@ -27,7 +27,7 @@ export function SourceExports({base,repositories,available,exports,refresh}:{bas
  const latest=useRef(refresh);latest.current=refresh;
  useEffect(()=>{if(!pending)return;const timer=setInterval(()=>void latest.current(),POLL_MS);return()=>clearInterval(timer)},[pending]);
  // A link from an agent fills the form for the first repository; the person still enters the token and saves.
- const [prefill]=useState(()=>exportPrefill(window.location.hash) as {kind:ExportKind;remote:string}|null);
+ const [prefill]=useState(()=>linkedExport(base) as {kind:ExportKind;remote:string}|null);
  if(!repositories.length)return null;
  if(!available)return <p className="text-sm text-muted-foreground">Export to another Git host is not available on this installation.</p>;
  return <section className="grid gap-2" aria-label="Export to another Git host"><h3 className="text-sm font-medium">Export to another Git host</h3>

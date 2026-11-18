@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { exportHost, exportPrefill } from './source-export-prefill.mjs';
+import { exportHost, exportPrefill, linkedExport } from './source-export-prefill.mjs';
 
 const link = (query) => `#settings/projects/p1/source?${query}`;
 
@@ -30,4 +30,11 @@ test('the host to check is shown only for a complete https address', () => {
   assert.equal(exportHost('http://github.com/a/b'), '');
   assert.equal(exportHost('https://'), '');
   assert.equal(exportHost(''), '');
+});
+
+test('a link fills the form only for its own project', () => {
+  const hash = '#settings/projects/p1/source?export=gitlab&remote=https%3A%2F%2Fgitlab.com%2Fteam%2Fapp.git';
+  assert.deepEqual(linkedExport('/api/orgs/o1/projects/p1/source', hash), { kind: 'gitlab', remote: 'https://gitlab.com/team/app.git' });
+  assert.equal(linkedExport('/api/orgs/o1/projects/p2/source', hash), null);
+  assert.equal(linkedExport('/api/orgs/o1/projects/p1/source', ''), null);
 });
