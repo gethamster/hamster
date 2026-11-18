@@ -2,8 +2,38 @@
 //! proposal, answering a thread that needs them), so a client needs the exact place to send
 //! them. Links use the web app's hash routes on Studio's public origin and add no access:
 //! opening one still requires the person's own sign-in and grants.
+use regex::{Captures, Regex};
 use serde_json::{Value, json};
+use std::sync::LazyLock;
 use uuid::Uuid;
+
+/// A Studio route on any origin: a thread, Knowledge or Releases page, or an app preview.
+/// Only these route shapes match, so other URLs and text that resembles one stay as written.
+static STUDIO_LINK: LazyLock<Regex> = LazyLock::new(|| {
+    const ID: &str = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+    Regex::new(&format!(
+        r"(?P<origin>https?://[A-Za-z0-9.\-]+(?::[0-9]+)?)(?P<route>/?#(?:thread={ID}|knowledge&project={ID}|releases\?project={ID})|/sandbox-previews/open/{ID}/[0-9]+)"
+    ))
+    .expect("the Studio link pattern is valid")
+});
+
+/// Answer text with every Studio link on the instance's own origin. A Studio route on another
+/// host is a link the model composed, so its origin is replaced with `origin` and the route
+/// kept. The rest of the text, and every other URL, stays as written.
+pub fn pin_origin(text: &str, origin: &str) -> String {
+    let origin = origin.trim_end_matches('/');
+    STUDIO_LINK
+        .replace_all(text, |link: &Captures| {
+            let seen = &link["origin"];
+            let seen = if seen.eq_ignore_ascii_case(origin) {
+                seen
+            } else {
+                origin
+            };
+            format!("{seen}{}", &link["route"])
+        })
+        .into_owned()
+}
 
 /// `{origin}/#knowledge&project=…&doc=…&revision=…`, as the Knowledge page shares documents.
 pub(crate) fn document(origin: &str, project: Uuid, id: &str, revision: Option<&str>) -> String {
@@ -255,5 +285,27 @@ mod tests {
         let mut unchanged = json!({"threadId":thread_id,"sourceChange":null});
         annotate("team.get", &mut unchanged, ORIGIN, project);
         assert!(unchanged["sourceChange"].is_null());
+    }
+
+    #[test]
+    fn pin_origin_rewrites_only_studio_routes_on_another_host() {
+        let (project, id) = (Uuid::new_v4(), Uuid::new_v4());
+        let wrong = format!(
+            "[a](https://wrong.example/#thread={id}) [b](http://wrong.dev:8080/#knowledge&project={project}) [c](https://wrong.example/#releases?project={project}&change=x) https://wrong.example/sandbox-previews/open/{id}/5173"
+        );
+        let right = format!(
+            "[a](https://studio.example/#thread={id}) [b](https://studio.example/#knowledge&project={project}) [c](https://studio.example/#releases?project={project}&change=x) https://studio.example/sandbox-previews/open/{id}/5173"
+        );
+        assert_eq!(pin_origin(&wrong, ORIGIN), right);
+        assert_eq!(pin_origin(&right, "https://Studio.example/"), right);
+        for text in [
+            "plain prose with no link",
+            "https://wrong.example/page#thread=abc",
+            "https://wrong.example/docs/#thread=11111111-1111-1111-1111-111111111111",
+            "wrong.example/#thread=11111111-1111-1111-1111-111111111111",
+            "#thread=11111111-1111-1111-1111-111111111111",
+        ] {
+            assert_eq!(pin_origin(text, ORIGIN), text);
+        }
     }
 }

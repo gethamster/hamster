@@ -3,6 +3,7 @@
 //! never runs Chief itself. State is read from Studio's stored transcript (ADR 0008),
 //! in the invocation shape MCP clients already understand.
 use super::*;
+use crate::system_mcp::links;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::time::Duration;
@@ -404,10 +405,10 @@ pub(super) fn progress(turn: &[Value]) -> Value {
 /// What a turn that failed had done before it stopped: its steps, its most recent tools and
 /// how many delivery threads it started. A failed ask is not an ask that never ran, and a
 /// client that reads only "failed" asks again and starts the work a second time.
-fn stopped(turn: &[Value]) -> (Value, Vec<Value>) {
+fn stopped(turn: &[Value], origin: &str) -> (Value, Vec<Value>) {
     let mut report = progress(turn);
     let steps = report["stepsCompleted"].as_u64().unwrap_or(0);
-    let started = started_threads(turn);
+    let started = started_threads(turn, origin);
     let threads = match started.len() {
         0 => String::new(),
         1 => " It had started 1 delivery thread.".to_owned(),
@@ -430,15 +431,21 @@ fn stopped(turn: &[Value]) -> (Value, Vec<Value>) {
 }
 
 /// Delivery threads a turn started, from the results of its `create_thread` calls. The IDs
-/// and states are Studio's own, not agent-written text.
-fn started_threads(turn: &[Value]) -> Vec<Value> {
+/// and states are Studio's own, not agent-written text, and each link is built here from
+/// Studio's origin: Chief is never left to compose one.
+fn started_threads(turn: &[Value], origin: &str) -> Vec<Value> {
     turn.iter()
         .filter(|e| e["type"] == "action.result")
         .filter_map(|e| {
             let result = &e["data"]["result"];
             let thread = result["output"]["threadId"].as_str()?;
-            (result["toolName"] == "create_thread")
-                .then(|| json!({"threadId": thread, "state": result["output"]["state"]}))
+            (result["toolName"] == "create_thread").then(|| {
+                let mut started = json!({"threadId": thread, "state": result["output"]["state"]});
+                if let Ok(id) = Uuid::parse_str(thread) {
+                    started["studioUrl"] = json!(links::thread(origin, &id.to_string()));
+                }
+                started
+            })
         })
         .collect()
 }
@@ -474,8 +481,8 @@ fn published(turn: &[Value]) -> Vec<Value> {
 
 /// A failed ask's fields: its error with the recovery that fits what the turn had done, what it
 /// had done (`progress`), what it published, and the delivery threads it started.
-fn failure(turn: &[Value], error: Option<Value>) -> serde_json::Map<String, Value> {
-    let (report, started) = stopped(turn);
+fn failure(turn: &[Value], origin: &str, error: Option<Value>) -> serde_json::Map<String, Value> {
+    let (report, started) = stopped(turn, origin);
     let mut fields = serde_json::Map::new();
     fields.insert("status".into(), json!("failed"));
     fields.insert(
@@ -537,13 +544,14 @@ const CONTINUE: &str = r#"Chief received this ask and worked on it, so do not as
 const ASK_AGAIN: &str = r#"Chief did no work on this ask. Ask again (create discovery?key=<key>) with a new key, or follow up in the same conversation (message discovery/<invocationId>?key=<key>)."#;
 
 /// The final reply as a result object. A caller that wants JSON asks for it in the body and
-/// parses `text` itself.
-fn result(reply: Value) -> Value {
+/// parses `text` itself. A Studio link in it on another origin is one the model composed, so
+/// it leaves on Studio's own origin (`links::pin_origin`).
+fn result(reply: Value, origin: &str) -> Value {
     let text = reply
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| reply.to_string());
-    json!({ "text": text })
+    json!({ "text": links::pin_origin(&text, origin) })
 }
 
 /// One ask's status. `operation` names the ask's delivery when a key is retried; otherwise
@@ -617,7 +625,7 @@ pub(crate) async fn invocation(
     });
     match status(events, &requests) {
         ("failed", error) => {
-            for (field, content) in failure(events, error) {
+            for (field, content) in failure(events, state.config.origin(), error) {
                 value[field] = content;
             }
         }
@@ -632,10 +640,10 @@ pub(crate) async fn invocation(
         }
         ("completed", reply) => {
             value["status"] = json!("completed");
-            value["result"] = result(reply.unwrap_or(Value::Null));
+            value["result"] = result(reply.unwrap_or(Value::Null), state.config.origin());
             value["published"] = json!(published(events));
             // The delivery runs on after this answer: the client offers updates now.
-            let started = started_threads(events);
+            let started = started_threads(events, state.config.origin());
             if !started.is_empty() {
                 value["startedThreads"] = json!(started);
             }
@@ -974,7 +982,7 @@ mod tests {
             json!({"type":"turn.failed","data":{"message":"A model call was interrupted before it finished and was not repeated, so this turn stopped."}}),
         ];
         assert_eq!(status(&turn, &[]).0, "failed");
-        let (report, started) = stopped(&turn);
+        let (report, started) = stopped(&turn, "https://studio.example");
         assert_eq!(report["stepsCompleted"], 2);
         assert_eq!(
             report["summary"],
@@ -982,19 +990,61 @@ mod tests {
         );
         assert_eq!(
             started,
-            vec![json!({"threadId":"13bd2396-7067-497c-9191-b55055d70eae","state":"queued"})]
+            vec![
+                json!({"threadId":"13bd2396-7067-497c-9191-b55055d70eae","state":"queued","studioUrl":"https://studio.example/#thread=13bd2396-7067-497c-9191-b55055d70eae"})
+            ]
         );
         // A turn that failed before any step started nothing, and says so.
-        let (report, started) = stopped(&[
-            json!({"type":"message.received"}),
-            json!({"type":"turn.failed","data":{"message":"boom"}}),
-        ]);
+        let (report, started) = stopped(
+            &[
+                json!({"type":"message.received"}),
+                json!({"type":"turn.failed","data":{"message":"boom"}}),
+            ],
+            "https://studio.example",
+        );
         assert_eq!(
             report["summary"],
             "Chief stopped before it completed a step."
         );
         assert!(started.is_empty());
         assert!(CONTINUE.contains("do not ask again") && ASK_AGAIN.contains("Ask again"));
+    }
+
+    /// A thread a turn started carries the link Studio builds from its configured origin,
+    /// whatever that origin is, and none when the ID is not a thread ID.
+    #[test]
+    fn a_started_thread_carries_a_link_from_the_configured_origin() {
+        let id = "13bd2396-7067-497c-9191-b55055d70eae";
+        let turn = [
+            json!({"type":"action.result","data":{"result":{"toolName":"create_thread","output":{"threadId":id,"state":"queued"}}}}),
+            json!({"type":"action.result","data":{"result":{"toolName":"create_thread","output":{"threadId":"../x","state":"queued"}}}}),
+        ];
+        for origin in [
+            "https://acme.example",
+            "http://127.0.0.1:17310",
+            "http://localhost:3000",
+        ] {
+            let started = started_threads(&turn, origin);
+            assert_eq!(started[0]["studioUrl"], format!("{origin}/#thread={id}"));
+            assert!(started[1].get("studioUrl").is_none());
+        }
+    }
+
+    /// A reply's Studio link on the wrong host leaves on Studio's origin; the rest of the
+    /// reply is untouched.
+    #[test]
+    fn a_reply_never_links_a_studio_page_on_another_host() {
+        let id = "5762b87d-ca6c-4753-bea9-5a0d96b50a00";
+        let origin = "https://foundry.example";
+        let text = format!(
+            "Thread: https://invented.example/#thread={id}. Right: {origin}/#thread={id}. Docs: https://docs.example/#thread=notes and https://other.example/page."
+        );
+        assert_eq!(
+            result(json!(text), origin)["text"],
+            format!(
+                "Thread: {origin}/#thread={id}. Right: {origin}/#thread={id}. Docs: https://docs.example/#thread=notes and https://other.example/page."
+            )
+        );
     }
 
     /// A capture's card says "saved" only from what the turn published: each changed document
@@ -1052,6 +1102,7 @@ mod tests {
                 publication("r1", &["a"]),
                 failed.clone(),
             ],
+            "https://studio.example",
             error(),
         );
         assert_eq!(after_publishing["status"], "failed");
@@ -1072,10 +1123,15 @@ mod tests {
                 json!({"type":"step.completed"}),
                 failed.clone(),
             ],
+            "https://studio.example",
             error(),
         );
         assert_eq!(worked["error"]["recovery"], CONTINUE);
-        let before_anything = failure(&[json!({"type":"message.received"}), failed], error());
+        let before_anything = failure(
+            &[json!({"type":"message.received"}), failed],
+            "https://studio.example",
+            error(),
+        );
         assert_eq!(before_anything["published"], json!([]));
         assert_eq!(before_anything["error"]["recovery"], ASK_AGAIN);
     }
@@ -1548,9 +1604,12 @@ mod tests {
 
     #[test]
     fn results_are_the_reply_text() {
-        assert_eq!(result(json!("plain")), json!({"text":"plain"}));
         assert_eq!(
-            result(json!("{\"ok\":1}")),
+            result(json!("plain"), "https://studio.example"),
+            json!({"text":"plain"})
+        );
+        assert_eq!(
+            result(json!("{\"ok\":1}"), "https://studio.example"),
             json!({"text":"{\"ok\":1}"}),
             "a reply that looks like JSON stays text, whatever the body asked for"
         );
