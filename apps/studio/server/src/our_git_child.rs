@@ -1,7 +1,7 @@
 //! Studio starts Our Git as its own child process, so one program serves Git in local
 //! development, an own instance and a hosted tenant. `STUDIO_OUR_GIT_PROGRAM` names the
-//! Git service program; without it Studio starts nothing. The service listens where
-//! `STUDIO_GIT_AUTH_URL` points and takes its tokens from Studio's own token settings.
+//! Git service program and `STUDIO_GIT_AUTH_URL` the address it listens on; without
+//! both Studio starts nothing. The service listens where `STUDIO_GIT_AUTH_URL` points and takes its tokens from Studio's own token settings.
 //! Its storage settings (`WALGIT__STORE__*`, `WALGIT__CACHE__*`) pass through unchanged.
 //!
 //! The child shares Studio's memory limit, and a container that reaches its limit is
@@ -38,8 +38,11 @@ pub fn start() -> anyhow::Result<Option<tokio::task::JoinHandle<()>>> {
     let Some(program) = std::env::var_os("STUDIO_OUR_GIT_PROGRAM").filter(|v| !v.is_empty()) else {
         return Ok(None);
     };
-    let auth = std::env::var("STUDIO_GIT_AUTH_URL")
-        .map_err(|_| anyhow::anyhow!("STUDIO_OUR_GIT_PROGRAM needs STUDIO_GIT_AUTH_URL"))?;
+    // The image always names the program. An installation turns Our Git on by naming
+    // the address it must listen on.
+    let Ok(auth) = std::env::var("STUDIO_GIT_AUTH_URL") else {
+        return Ok(None);
+    };
     let url = url::Url::parse(&auth)?;
     let listen = url
         .socket_addrs(|| None)?

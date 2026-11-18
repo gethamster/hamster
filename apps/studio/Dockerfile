@@ -90,10 +90,37 @@ cargo build --release --locked --jobs 16
 cp target/release/studio /studio
 BUILD
 
-FROM debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251 AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git python3 \
+# Our Git (WALGIT) ships inside Studio, which starts it as a child process. It is built
+# from the commit `distribution/tracks.json` records for walgit. These stages read
+# nothing from this repository, so they rebuild only when the commit below changes.
+FROM node:24.13.1-bookworm-slim@sha256:a81a03dd965b4052269a57fac857004022b522a4bf06e7a739e25e18bce45af2 AS our-git-web
+ADD https://github.com/tobi/walgit.git#80e9a20b29e29aefd16a4dae6f8e274cce85cca5 /src
+WORKDIR /src/web
+RUN corepack enable && corepack prepare pnpm@10 --activate \
+    && pnpm install --frozen-lockfile && pnpm run build && test -f dist/index.html
+
+FROM rust:1.98.1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS our-git
+RUN apt-get update && apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev pkg-config cmake perl python3 \
     && rm -rf /var/lib/apt/lists/*
+ADD https://github.com/tobi/walgit.git#80e9a20b29e29aefd16a4dae6f8e274cce85cca5 /src
+WORKDIR /src
+COPY --from=our-git-web /src/web/dist ./web/dist
+# The upstream toolchain file names an older compiler; build with the one this image has.
+ENV RUSTUP_TOOLCHAIN=1.98.1 WALGIT_BUILD_SHA=80e9a20b29e29aefd16a4dae6f8e274cce85cca5
+ARG TARGETARCH
+# Debug data is four fifths of the upstream binary; Studio's image does not carry it.
+RUN --mount=type=cache,id=our-git-cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=our-git-cargo-target-${TARGETARCH},target=/src/target,sharing=locked \
+    cargo build --release --locked -p walgit-cli --bin walgit \
+    && strip -o /walgit target/release/walgit
+
+# trixie has the Git 2.47 that Our Git needs; bookworm stops at 2.39.
+FROM debian:trixie-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git python3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && git -c pack.allowPackReuse=multi version
 COPY --from=backend /studio /usr/local/bin/studio
+COPY --from=our-git /walgit /usr/local/bin/walgit
 COPY --from=web /src/web/dist /app/web
 COPY packages/dependency-preparation/preparation.py /usr/local/lib/system/dependency-preparation/preparation.py
 COPY LICENSE /usr/share/licenses/oss-system/LICENSE
@@ -102,6 +129,7 @@ COPY LICENSE /usr/share/licenses/oss-system/LICENSE
 ARG SYSTEM_SOURCE_COMMIT
 RUN if [ -n "$SYSTEM_SOURCE_COMMIT" ]; then printf '%s\n' "$SYSTEM_SOURCE_COMMIT" > /usr/local/bin/studio.revision; fi
 USER 10001:10001
-ENV STUDIO_BIND=0.0.0.0:8080 STUDIO_WEB_DIR=/app/web
+# Studio starts Our Git only where STUDIO_GIT_AUTH_URL is also set.
+ENV STUDIO_BIND=0.0.0.0:8080 STUDIO_WEB_DIR=/app/web STUDIO_OUR_GIT_PROGRAM=/usr/local/bin/walgit
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/studio"]

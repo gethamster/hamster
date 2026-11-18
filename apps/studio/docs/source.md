@@ -160,8 +160,9 @@ requests or responses, and must allow a transfer to run for an hour. Without `ST
 Studio answers `/git/` with 404. Pushes use the canonical
 `/git/<owner>/<repository>.git` form.
 
-Studio can also start the Git service itself. Set `STUDIO_OUR_GIT_PROGRAM` to the
-service program. Studio then starts it as its own child process on the address in
+Studio can also start the Git service itself. `STUDIO_OUR_GIT_PROGRAM` names the
+service program; the Studio image sets it. Where `STUDIO_GIT_AUTH_URL` is also set,
+Studio starts it as its own child process on the address in
 `STUDIO_GIT_AUTH_URL`, gives it the `source`, `delivery` and `read` principals from
 `STUDIO_OUR_GIT_MERGE_TOKEN`, `STUDIO_OUR_GIT_DELIVERY_TOKEN` and
 `STUDIO_OUR_GIT_READ_TOKEN`, and starts it again when it stops. The service reads
