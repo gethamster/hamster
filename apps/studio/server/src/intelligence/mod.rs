@@ -15,6 +15,7 @@ pub mod outreach;
 pub mod presentation;
 pub mod research;
 pub(crate) mod runtime_affinity;
+mod slow_call;
 pub(crate) mod sources;
 pub(crate) mod workspace;
 
@@ -686,6 +687,19 @@ async fn native_operation(
     headers: HeaderMap,
     Json(input): Json<Operation>,
 ) -> AppResult<Json<Value>> {
+    let mut slow = slow_call::SlowCall::start(id, &input.capability, &input.arguments);
+    let result = native_operation_inner(state, id, headers, input, &mut slow).await;
+    slow.finished();
+    result
+}
+
+async fn native_operation_inner(
+    state: AppState,
+    id: Uuid,
+    headers: HeaderMap,
+    input: Operation,
+    slow: &mut slow_call::SlowCall,
+) -> AppResult<Json<Value>> {
     let (claims, minion) = native_claims(&state, &headers, id).await?;
     if minion.is_some() && !minion_permits(&input.capability, crate::team_work::preview::offered())
     {
@@ -844,6 +858,7 @@ async fn native_operation(
                 Value::String(claims.specialist.as_deref().unwrap_or("chief").into()),
             );
     }
+    slow.prepared();
     let result = execute(&state, &context, &input.capability, arguments).await?;
     // A delegation receipt references only the thread this call created. A vocabulary
     // run's snapshot lists knowledge file IDs, which a private thread may also hold as a
