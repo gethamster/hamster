@@ -21,10 +21,10 @@ const LOG_TARGET: &str = "studio::our_git_child";
 /// The watchdog stops the child when the container uses this share of its limit.
 const WATCHDOG_PERCENT: u64 = 80;
 const WATCHDOG_INTERVAL: Duration = Duration::from_millis(200);
-const FIRST_RESTART_DELAY: Duration = Duration::from_millis(500);
-const MAX_RESTART_DELAY: Duration = Duration::from_secs(30);
+pub(crate) const FIRST_RESTART_DELAY: Duration = Duration::from_millis(500);
+pub(crate) const MAX_RESTART_DELAY: Duration = Duration::from_secs(30);
 /// A child that ran this long had a sound start: the next restart is quick again.
-const SETTLED: Duration = Duration::from_secs(60);
+pub(crate) const SETTLED: Duration = Duration::from_secs(60);
 const CGROUP: &str = "/sys/fs/cgroup";
 
 struct Settings {
@@ -58,14 +58,14 @@ pub fn start() -> anyhow::Result<Option<tokio::task::JoinHandle<()>>> {
 }
 
 /// The child's process group, stopped when the supervisor ends for any reason.
-struct Group {
-    child: Child,
+pub(crate) struct Group {
+    pub(crate) child: Child,
     /// Kept from the start: a child that already exited no longer reports its id, and
     /// the Git processes it started may still run in its group.
-    id: Option<u32>,
+    pub(crate) id: Option<u32>,
 }
 impl Group {
-    fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         if let Some(id) = self.id {
             // The child leads its own group, so this also stops the Git processes it started.
             let _ = std::process::Command::new("kill")

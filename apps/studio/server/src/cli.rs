@@ -172,6 +172,9 @@ async fn outside_transaction(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx
 
 async fn serve() -> anyhow::Result<()> {
     let config = Arc::new(Config::from_env()?);
+    // The proxy also carries Studio's own token checks to the identity service, so it
+    // starts before anything that makes them.
+    let proxy_child = crate::proxy_child::start(config.bind)?;
     studio_identity::sandbox_access::require()?;
     crate::github::start(config.origin())?;
     crate::team_work::capacity::require()?;
@@ -350,6 +353,9 @@ async fn serve() -> anyhow::Result<()> {
     continuation_links.abort();
     our_git_policies.abort();
     if let Some(child) = our_git_child {
+        child.abort();
+    }
+    if let Some(child) = proxy_child {
         child.abort();
     }
     member_emails.abort();

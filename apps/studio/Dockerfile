@@ -116,9 +116,10 @@ RUN --mount=type=cache,id=our-git-cargo-registry-${TARGETARCH},target=/usr/local
 
 # trixie has the Git 2.47 that Our Git needs; bookworm stops at 2.39.
 FROM debian:trixie-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git python3 \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git nginx python3 \
     && rm -rf /var/lib/apt/lists/* \
-    && git -c pack.allowPackReuse=multi version
+    && git -c pack.allowPackReuse=multi version \
+    && nginx -v
 COPY --from=backend /studio /usr/local/bin/studio
 COPY --from=our-git /walgit /usr/local/bin/walgit
 COPY --from=web /src/web/dist /app/web
@@ -129,7 +130,9 @@ COPY LICENSE /usr/share/licenses/oss-system/LICENSE
 ARG SYSTEM_SOURCE_COMMIT
 RUN if [ -n "$SYSTEM_SOURCE_COMMIT" ]; then printf '%s\n' "$SYSTEM_SOURCE_COMMIT" > /usr/local/bin/studio.revision; fi
 USER 10001:10001
-# Studio starts Our Git only where STUDIO_GIT_AUTH_URL is also set.
-ENV STUDIO_BIND=0.0.0.0:8080 STUDIO_WEB_DIR=/app/web STUDIO_OUR_GIT_PROGRAM=/usr/local/bin/walgit
+# Studio starts Our Git only where STUDIO_GIT_AUTH_URL is also set, and its proxy (nginx)
+# only where STUDIO_PROXY_LISTEN is set.
+ENV STUDIO_BIND=0.0.0.0:8080 STUDIO_WEB_DIR=/app/web STUDIO_OUR_GIT_PROGRAM=/usr/local/bin/walgit \
+    STUDIO_PROXY_PROGRAM=/usr/sbin/nginx
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/studio"]

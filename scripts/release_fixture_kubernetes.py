@@ -203,6 +203,21 @@ class Cluster:
                                 for digest in (expected, proof['platform_sha256'])),
                         'Running container differs from signed release artifact')
                 seen.add(component)
+            # Helper steps that copy files before a pod starts run the nginx image. Once
+            # Studio runs its proxy itself, they are where that image still runs.
+            nginx = expected_pins.get('nginx')
+            nginx_proof = self.image_proofs[(nginx['uri'], nginx['sha256'], nginx['bytes'])] if nginx else {}
+            for row in pod.get('status', {}).get('initContainerStatuses', []):
+                declared = next((container.get('image', '') for container in pod.get('spec', {}).get('initContainers', [])
+                                 if container.get('name') == row.get('name')), '')
+                if not nginx or '@sha256:' not in declared or canonical_image(declared) != nginx_proof.get('root_reference'):
+                    continue
+                require(isinstance(row.get('state', {}).get('terminated'), dict)
+                        and row['state']['terminated'].get('exitCode') == 0
+                        and any(str(row.get('imageID', '')).endswith('sha256:' + digest)
+                                for digest in (snapshot['artifact_digests'].get('nginx'), nginx_proof['platform_sha256'])),
+                        'Init container differs from signed release artifact')
+                seen.add('nginx')
             live.append(pod)
         require(any(pod['metadata']['name'] == 'native-agent-0' for pod in live), 'Release Agent pod is absent')
         require(seen == set(snapshot['artifact_digests']), 'Incomplete Kubernetes artifact coverage')

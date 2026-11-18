@@ -1,0 +1,197 @@
+use super::*;
+use std::collections::HashMap;
+
+fn proxy(settings: &[(&str, &str)]) -> anyhow::Result<Option<Proxy>> {
+    let settings: HashMap<String, String> = settings
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    Proxy::from_settings(
+        |name| settings.get(name).cloned(),
+        8080,
+        Some("10.0.0.10".into()),
+    )
+}
+
+const FULL: &[(&str, &str)] = &[
+    ("STUDIO_PROXY_LISTEN", "0.0.0.0:8081"),
+    ("STUDIO_PROXY_TLS_LISTEN", "0.0.0.0:8443"),
+    ("STUDIO_PROXY_TLS_CERT", "/etc/studio-tls/tls.crt"),
+    ("STUDIO_PROXY_TLS_KEY", "/etc/studio-tls/tls.key"),
+    ("STUDIO_PUBLIC_ORIGIN", "https://team.example.dev"),
+    (
+        "STUDIO_PROXY_IDENTITY_UPSTREAM",
+        "http://tenant-identity.team-a.svc.cluster.local:8080",
+    ),
+    (
+        "STUDIO_SANDBOX_PREVIEW_UPSTREAM",
+        "http://sandbox-preview.team-a.svc.cluster.local:8082",
+    ),
+    ("STUDIO_GIT_AUTH_URL", "http://127.0.0.1:17460/_auth/me"),
+];
+
+/// The plain server block and the TLS server block, in that order.
+fn servers(config: &str) -> (&str, &str) {
+    let tls = config
+        .find("listen 0.0.0.0:8443 ssl;")
+        .expect("TLS listener");
+    config.split_at(tls)
+}
+
+#[test]
+fn without_a_listener_studio_runs_no_proxy() {
+    assert!(
+        proxy(&[("STUDIO_PUBLIC_ORIGIN", "https://team.example.dev")])
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn the_plain_listener_faces_the_public_and_the_tls_listener_stays_private() {
+    let config = proxy(FULL).unwrap().unwrap().render("/tmp/studio-proxy");
+    let (plain, tls) = servers(&config);
+    for rule in [
+        "location ~ ^/internal(?:/|$) { return 404; }",
+        "set $sandbox_preview http://sandbox-preview.team-a.svc.cluster.local:8082;",
+        "resolver 10.0.0.10 valid=10s ipv6=off;",
+        "client_max_body_size 0;",
+    ] {
+        assert!(plain.contains(rule), "plain listener has {rule}");
+        assert!(!tls.contains(rule), "TLS listener lacks {rule}");
+    }
+    assert!(tls.contains("ssl_certificate /etc/studio-tls/tls.crt;"));
+    for server in [plain, tls] {
+        assert!(server.contains("server_name team.example.dev;"));
+        assert!(
+            server.contains("proxy_pass http://tenant-identity.team-a.svc.cluster.local:8080;")
+        );
+        assert!(server.contains(
+            "location ~ ^/(admin/v1|management/v1|system/v1|v2|debug)(/|$) { return 404; }"
+        ));
+        assert!(server.contains("proxy_pass http://127.0.0.1:8080;"));
+        assert!(server.contains("proxy_set_header Host team.example.dev;"));
+    }
+    assert!(config.contains("pid /tmp/studio-proxy/nginx.pid;"));
+}
+
+#[test]
+fn optional_routes_stay_out_until_their_setting_is_set() {
+    let config = proxy(&FULL[..5])
+        .unwrap()
+        .unwrap()
+        .render("/tmp/studio-proxy");
+    assert!(config.contains("location ^~ /sandbox-previews { return 404; }"));
+    assert!(!config.contains("resolver "));
+    assert!(!config.contains("location /git/"));
+    assert!(!config.contains("oauth/v2"));
+}
+
+#[test]
+fn settings_that_would_change_the_configuration_are_refused() {
+    let with = |name: &str, value: &str| {
+        let mut settings = FULL.to_vec();
+        settings.retain(|(n, _)| *n != name);
+        settings.push((name, value));
+        proxy(&settings).map(|_| ())
+    };
+    assert!(with("STUDIO_PROXY_LISTEN", "8081; include /etc/passwd").is_err());
+    assert!(with("STUDIO_PROXY_TLS_CERT", "/x.crt; ssl_verify off").is_err());
+    assert!(
+        with(
+            "STUDIO_PROXY_IDENTITY_UPSTREAM",
+            "http://identity:8080/path"
+        )
+        .is_err()
+    );
+    assert!(with("STUDIO_SANDBOX_PREVIEW_UPSTREAM", "https://preview").is_err());
+    for origin in ["https://a;b", "https://a{b}", "https://a$b"] {
+        assert!(with("STUDIO_PUBLIC_ORIGIN", origin).is_err(), "{origin}");
+    }
+    for upstream in ["http://a;b:1", "http://a{b}:1", "http://a$b"] {
+        assert!(
+            with("STUDIO_PROXY_IDENTITY_UPSTREAM", upstream).is_err(),
+            "{upstream}"
+        );
+    }
+    assert!(with("STUDIO_PROXY_IDENTITY_UPSTREAM", "http://[fd00::1]:8080").is_ok());
+    let partial_tls: Vec<_> = FULL
+        .iter()
+        .copied()
+        .filter(|(n, _)| *n != "STUDIO_PROXY_TLS_KEY")
+        .collect();
+    assert!(proxy(&partial_tls).is_err(), "TLS needs all three settings");
+    let no_origin: Vec<_> = FULL
+        .iter()
+        .copied()
+        .filter(|(n, _)| *n != "STUDIO_PUBLIC_ORIGIN")
+        .collect();
+    assert!(proxy(&no_origin).is_err());
+}
+
+#[test]
+fn the_resolver_is_the_first_nameserver() {
+    assert_eq!(
+        nameserver("search a\nnameserver 169.254.20.10\nnameserver 10.0.0.1\n").as_deref(),
+        Some("169.254.20.10")
+    );
+    assert_eq!(
+        nameserver("nameserver fd00::a\n").as_deref(),
+        Some("[fd00::a]")
+    );
+    assert_eq!(nameserver("search a\n"), None);
+}
+
+#[tokio::test]
+async fn nginx_is_started_with_its_configuration_and_started_again_when_it_stops() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let log = directory.path().join("starts");
+    let program = directory.path().join("nginx");
+    std::fs::write(
+        &program,
+        format!("#!/bin/sh\necho \"$*\" >> {}\n", log.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = directory.path().join("nginx.conf");
+    let task = tokio::spawn(supervise(program, directory.path().into(), config.clone()));
+    let starts = || std::fs::read_to_string(&log).unwrap_or_default();
+    for _ in 0..100 {
+        if starts().lines().count() >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    task.abort();
+    let text = starts();
+    assert!(text.lines().count() >= 2, "restarted after exit: {text}");
+    assert_eq!(
+        text.lines().next().unwrap(),
+        format!(
+            "-e stderr -p {} -c {}",
+            directory.path().display(),
+            config.display()
+        )
+    );
+}
+
+#[test]
+fn studio_hears_the_scheme_the_public_uses() {
+    let https = proxy(FULL).unwrap().unwrap().render("/tmp/p");
+    assert!(
+        https.contains("X-Forwarded-Proto https;") && !https.contains("X-Forwarded-Proto http;")
+    );
+    let local = proxy(&[
+        ("STUDIO_PROXY_LISTEN", "127.0.0.1:8081"),
+        ("STUDIO_PUBLIC_ORIGIN", "http://localhost:18760"),
+    ])
+    .unwrap()
+    .unwrap()
+    .render("/tmp/p");
+    assert!(
+        local.contains("X-Forwarded-Proto http;")
+            && local.contains("server_name localhost;")
+            && local.contains("Host localhost:18760;")
+    );
+}

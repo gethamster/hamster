@@ -92,6 +92,22 @@ depend on the public route (Cloudflare, the load balancer, and back into the
 cluster) to reach its own tenant's identity service. A NetworkPolicy must let the
 process reach the Studio pod on port 8443.
 
+Studio can run that proxy itself, so the pod needs no `studio-proxy` container.
+The Studio image sets `STUDIO_PROXY_PROGRAM` to its nginx. Where `STUDIO_PROXY_LISTEN`
+is also set, Studio writes the proxy configuration from its own settings and starts
+nginx as a child process. It starts nginx again when nginx stops.
+
+| Setting | Effect |
+| --- | --- |
+| `STUDIO_PROXY_LISTEN` | The plain listener, such as `0.0.0.0:8081`. It refuses `/internal`. |
+| `STUDIO_PROXY_TLS_LISTEN`, `STUDIO_PROXY_TLS_CERT`, `STUDIO_PROXY_TLS_KEY` | The private TLS listener and its certificate files. Set all three or none. |
+| `STUDIO_PROXY_IDENTITY_UPSTREAM` | The identity service, such as `http://tenant-identity.<namespace>.svc.cluster.local:8080`. Both listeners send the identity routes there and refuse its administration APIs. |
+| `STUDIO_SANDBOX_PREVIEW_UPSTREAM` | The preview service for `/sandbox-previews` on the plain listener. While it is unset, that path answers 404. |
+
+Every other path goes to Studio with the host from `STUDIO_PUBLIC_ORIGIN`. Where Our
+Git is on (`STUDIO_GIT_AUTH_URL`), the plain listener also streams `/git/`. A setting
+that Studio cannot use stops Studio at start.
+
 Studio also reads the same origin from `STUDIO_ISSUER_TRANSPORT_ORIGIN`, under the same
 rules, when its file names none. Use the variable when an earlier Studio release reads
 the same file: that release refuses a file with a key it does not know, and ignores a
