@@ -586,6 +586,8 @@ async fn metered_stream(
             original.max_input_bytes
         )));
     }
+    // What the model selection asks for is this agent's own option, not the provider's.
+    let selected_output = crate::model_broker::take_selected_output(&mut request);
     let abort = adam::CancelToken::any(request.abort.clone());
     request.abort = Some(abort.clone());
     let watchdog = watch(
@@ -609,7 +611,7 @@ async fn metered_stream(
     };
     let call_id = uuid::Uuid::new_v4().to_string();
     let request_hash = format!("{:x}", Sha256::digest(&bytes));
-    let receipt=budget_rpc(&client, "budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(studio_error)?;
+    let receipt=budget_rpc(&client, "budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.or(selected_output).unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(studio_error)?;
     let max_bytes = reserved_output_bytes(&receipt, &call_id, &original)?;
     observation.admitted(&call_id);
     if model.provider() == "google.vertex.chat" || original.budget_id.is_some() {

@@ -10,6 +10,19 @@ pub(crate) struct Selection {
     pub context_window_tokens: Option<u64>,
     pub connection_id: Uuid,
     pub connection_revision: i64,
+    /// The work this selection serves (`discovery`, `delivery` or `system`). The saved row
+    /// can be Default's while the work is Chief's.
+    #[serde(skip)]
+    pub work: &'static str,
+    /// Whether the person's own choices apply to this work.
+    #[serde(skip)]
+    pub personal: bool,
+    /// The reasoning level a call names; absent leaves the model on its own default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    /// The output one call asks for, sized for the reasoning level in effect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
 }
 impl Selection {
     pub fn wire_provider(&self) -> &str {
@@ -169,7 +182,13 @@ pub(crate) async fn selected_on(
     } else {
         "discovery"
     };
-    for_scope(conn, context, private, role).await
+    Ok(for_scope(conn, context, private, role)
+        .await?
+        .map(|selection| Selection {
+            work: role,
+            personal: private,
+            ..selection
+        }))
 }
 pub(super) async fn for_scope(
     conn: &mut sqlx::PgConnection,
@@ -229,6 +248,10 @@ pub(super) async fn for_scope(
         model_id: model,
         connection_id: row.get("connection_id"),
         connection_revision: row.get("revision"),
+        work: "system",
+        personal: false,
+        reasoning_effort: None,
+        max_output_tokens: None,
     }))
 }
 pub(crate) async fn native(
@@ -247,6 +270,20 @@ pub(crate) async fn native(
     if let Some(selected) = &mut selection {
         selected.context_window_tokens =
             super::catalog::advertised_window(&selected.provider, &selected.model_id).await;
+        let advertised =
+            super::catalog::advertised_reasoning(&selected.provider, &selected.model_id).await;
+        let saved = if selected.work == "discovery" {
+            let mut conn = state.pool.acquire().await?;
+            super::reasoning::saved(&mut conn, context.actor_id, selected.personal).await?
+        } else {
+            None
+        };
+        let applied = super::reasoning::applied(
+            super::reasoning::wanted(selected.work, saved).as_deref(),
+            &advertised,
+        );
+        selected.reasoning_effort = applied.effort;
+        selected.max_output_tokens = Some(applied.max_output_tokens);
     }
     // An agent names its packaged model so the window follows what that model advertises
     // when no Settings choice applies.
