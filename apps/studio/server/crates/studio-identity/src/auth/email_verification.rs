@@ -11,6 +11,12 @@ use super::*;
 use reqwest::Method as HttpMethod;
 use std::time::Duration;
 
+mod mail_footers;
+
+const STARTUP_ATTEMPTS: usize = 8;
+const STARTUP_RETRY_INITIAL: Duration = Duration::from_secs(5);
+const STARTUP_RETRY_MAX: Duration = Duration::from_secs(300);
+
 /// Verify `id`'s email with a code issued for it now. Returns false when it was already verified.
 pub(super) async fn verify_with_issued_code(z: &ZitadelClient, id: &str) -> AppResult<bool> {
     let id = segment(id)?;
@@ -122,9 +128,13 @@ pub async fn heal_at_startup(state: AppState) {
         tracing::warn!("Member email verification skipped: identity transport unavailable");
         return;
     };
-    let mut delay = Duration::from_secs(5);
-    for attempt in 1..=8 {
-        match heal_invited_members(&state, &z).await {
+    tokio::join!(mail_footers::fill_missing(&z), heal_with_retry(&state, &z));
+}
+
+async fn heal_with_retry(state: &AppState, z: &ZitadelClient) {
+    let mut delay = STARTUP_RETRY_INITIAL;
+    for attempt in 1..=STARTUP_ATTEMPTS {
+        match heal_invited_members(state, z).await {
             Ok(healed) => {
                 tracing::info!(healed, "Member email verification reconciled");
                 return;
@@ -132,7 +142,7 @@ pub async fn heal_at_startup(state: AppState) {
             Err(error) => {
                 tracing::warn!(%error, attempt, "Member email verification failed; retrying");
                 tokio::time::sleep(delay).await;
-                delay = (delay * 2).min(Duration::from_secs(300));
+                delay = (delay * 2).min(STARTUP_RETRY_MAX);
             }
         }
     }
