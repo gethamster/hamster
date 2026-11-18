@@ -7,6 +7,10 @@ use serde_json::json;
 
 pub type AppResult<T> = Result<T, AppError>;
 
+/// What a person reads for an invitation link whose code no longer works.
+const INVITATION_LINK_DEAD: &str = "This invitation link no longer works. Sign in if you \
+    already joined, or ask an administrator for a new invitation.";
+
 /// Why a GitHub repository waits for its binder, the member who chose it.
 /// Callers that skip a waiting repository match this, never its words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +75,18 @@ pub enum AppError {
     /// A conflict whose body also names the call that resolves it (`recovery`).
     #[error("{message}")]
     ConflictWithRecovery { message: String, recovery: String },
+    /// A new identity was asked for an address that already has an account. The sentence
+    /// is the sign-in page's own (`Login.tsx`), so a form can place it on its email field.
+    #[error("An account with this email already exists.")]
+    ExistingAccount,
+    /// A reset link's code the identity service will not take: wrong, expired or spent.
+    /// The account site's sentence for the same refusal.
+    #[error("The verification code is invalid or expired. Request a new code.")]
+    ResetCodeDead,
+    /// An invitation link whose code the identity service will not take: wrong, used or
+    /// expired, which it does not tell apart.
+    #[error("{}", INVITATION_LINK_DEAD)]
+    InvitationLinkDead,
     /// A model refusal a person can act on: HTTP 409 with its code and sentence.
     #[error("{0}")]
     ModelRefusal(ModelRefusal),
@@ -273,6 +289,10 @@ impl AppError {
             Self::Invalid(message)
             | Self::PasswordPolicy(message)
             | Self::SourceGitHubReach(message) => (StatusCode::BAD_REQUEST, message.clone()),
+            Self::ResetCodeDead | Self::InvitationLinkDead => {
+                (StatusCode::BAD_REQUEST, self.to_string())
+            }
+            Self::ExistingAccount => (StatusCode::CONFLICT, self.to_string()),
             Self::Conflict(message) | Self::ConflictWithRecovery { message, .. } => {
                 (StatusCode::CONFLICT, message.clone())
             }
@@ -334,6 +354,15 @@ impl AppError {
         }
         if matches!(self, Self::WorkspaceStartFailed(_)) {
             body["code"] = json!("workspace_start_failed");
+        }
+        if matches!(self, Self::ExistingAccount) {
+            body["code"] = json!("existingAccount");
+        }
+        if matches!(self, Self::ResetCodeDead) {
+            body["code"] = json!("code_invalid_or_expired");
+        }
+        if matches!(self, Self::InvitationLinkDead) {
+            body["code"] = json!("invitation_link_dead");
         }
         (status, body)
     }

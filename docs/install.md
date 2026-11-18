@@ -43,36 +43,28 @@ authority on restart; it does not reopen setup.
 
 ### Invite the team
 
-A commissioned Standalone installation owns its private invitations while the
-setup-token setting remains configured and it has no bootstrap subject, account
-site or managed upstream provider configured. Keep these ownership settings for
-later teammate sign-ins. Public sign-up remains closed.
+Public sign-up remains closed.
 
 The identity provider must also allow local password authentication. If it does
 not, Studio hides new-identity invitations and refuses them before creating an
 account. Enable local authentication in the provider or invite an existing SSO
 identity by its user ID instead.
 
-1. Sign in as the installation administrator. Creating an identity requires a
-   sign-in within the last five minutes; complete reauthentication if prompted.
+1. Sign in as the installation administrator.
 2. Open Settings → People → Invitations → Invite a member. Under Identity,
    select **Create a new identity account**, then enter the teammate's name and
    email.
-3. Create the invitation and share the returned link privately. Studio sends no
-   email. The invitation expires after seven days; an administrator can revoke
-   it before acceptance.
+3. Create the invitation. If the identity service sends mail, People shows
+   "Invitation sent." and the teammate receives the link by email. Otherwise,
+   share the returned link privately; creating it requires a sign-in within the
+   last five minutes, so complete reauthentication if prompted. An administrator
+   can revoke it before acceptance.
 4. The teammate opens that installation's link and sets a password. They join
    the existing workspace with Editor and Executor access, not installation
    administration. Approval and Git access require separate roles.
 5. On later visits, the teammate signs in at the same Studio origin with their
    email and password. Do not use the first-owner setup capability or ordinary
    account creation to join the team.
-
-The workspace bot's `read invitations` explains this same private-link path.
-The bot cannot create a new identity or collect the teammate's password.
-Provisioned hosted tenants with a bootstrap owner, managed upstream provider
-or account site keep their SSO/account-site invitation policy; this procedure
-does not enable private-link identity creation there.
 
 ## Retained portable installer
 

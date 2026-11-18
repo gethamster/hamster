@@ -1,8 +1,9 @@
 //! Identity administration guarded by the same organization policy as Studio resources.
-use super::identity::{ZitadelClient, segment};
+use super::identity::{ZitadelClient, member_profile, segment};
 use super::*;
 use axum::extract::Path;
 use reqwest::Method as HttpMethod;
+use std::collections::HashMap;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -82,6 +83,9 @@ async fn record(
     tx.commit().await?;
     Ok(())
 }
+/// The People page's notice when the identity service's sign-in policy or mail cannot be read.
+const INVITATION_POLICY_UNAVAILABLE: &str = "Studio could not check the identity provider's \
+    sign-in policy. Restore provider access and refresh this page.";
 async fn overview(
     State(s): State<AppState>,
     u: CurrentUser,
@@ -89,40 +93,138 @@ async fn overview(
 ) -> AppResult<Json<Value>> {
     let z = authorize(&s, &u, org).await?;
     let manage_identity = manages_identity(&s, &u, &z).await?;
-    let (invite_new_identity, invitation_policy_error) = if manage_identity {
-        match z
-            .private_password_invitations_available(&s.config.federation)
-            .await
-        {
-            Ok(available) => (available, None),
-            Err(error) => {
-                tracing::warn!(organization = %org, %error, "Identity invitation policy check failed");
-                (
-                    false,
-                    Some(
-                        "Studio could not check the identity provider's sign-in policy. Restore provider access and refresh this page.",
-                    ),
-                )
-            }
-        }
+    let invitation_check = if manage_identity {
+        invitation_capabilities(&z).await.inspect_err(|error| {
+            tracing::warn!(organization = %org, %error, "Identity invitation policy check failed");
+        })
     } else {
-        (false, None)
+        Ok(InvitationCapabilities::default())
     };
+
+    let invitation_policy_error = invitation_check
+        .is_err()
+        .then_some(INVITATION_POLICY_UNAVAILABLE);
+    let invitations_offered = invitation_check.unwrap_or_default();
+
     let rows=sqlx::query("SELECT u.id,u.name,u.email,m.active,e.issuer,e.subject,e.recovery FROM memberships m JOIN users u ON u.id=m.user_id LEFT JOIN external_identities e ON e.user_id=u.id WHERE m.org_id=$1 ORDER BY u.name").bind(org).fetch_all(&s.pool).await?;
     let users=rows.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"name":r.get::<String,_>("name"),"email":r.get::<Option<String>,_>("email"),"active":r.get::<bool,_>("active"),"issuer":r.get::<Option<String>,_>("issuer"),"subject":r.get::<Option<String>,_>("subject"),"recovery":r.get::<Option<bool>,_>("recovery").unwrap_or(false)})).collect::<Vec<_>>();
     let rows = sqlx::query("SELECT id,name FROM identity_providers WHERE org_id=$1 ORDER BY name")
         .bind(org)
         .fetch_all(&s.pool)
         .await?;
-    let invite_rows=sqlx::query("SELECT id,subject,expires_at FROM identity_invitations WHERE org_id=$1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now()) ORDER BY expires_at").bind(org).fetch_all(&s.pool).await?;
-    let invitations=invite_rows.iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"subject":r.get::<String,_>("subject"),"expiresAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("expires_at")})).collect::<Vec<_>>();
+    let invitations = pending_invitations(&s, &z, org).await?;
     let providers = rows
         .iter()
         .map(|r| json!({"id":r.get::<String,_>("id"),"name":r.get::<String,_>("name")}))
         .collect::<Vec<_>>();
-    Ok(Json(
-        json!({"issuer":z.config.issuer,"mode":if z.config.hosted{"hosted"}else{"local"},"users":users,"providers":providers,"invitations":invitations,"invitationPolicyError":invitation_policy_error,"capabilities":{"manageIdentity":manage_identity,"inviteNewIdentity":invite_new_identity}}),
-    ))
+    let capabilities = json!({
+        "manageIdentity": manage_identity,
+        "inviteNewIdentity": invitations_offered.new_identity,
+        "emailInvitations": invitations_offered.emailed,
+    });
+    let mode = if z.config.hosted { "hosted" } else { "local" };
+    Ok(Json(json!({
+        "issuer": z.config.issuer,
+        "mode": mode,
+        "users": users,
+        "providers": providers,
+        "invitations": invitations,
+        "invitationPolicyError": invitation_policy_error,
+        "capabilities": capabilities,
+    })))
+}
+/// Pending invitations with the Studio user each identity already belongs to, if any.
+const PENDING_INVITATIONS: &str = "SELECT i.id,i.issuer,i.subject,i.expires_at,u.name,u.email \
+    FROM identity_invitations i \
+    LEFT JOIN external_identities e ON e.issuer=i.issuer AND e.subject=i.subject \
+    LEFT JOIN users u ON u.id=e.user_id \
+    WHERE i.org_id=$1 AND i.revoked_at IS NULL AND (i.expires_at IS NULL OR i.expires_at>now()) \
+    ORDER BY i.expires_at";
+
+/// Pending invitations, each naming its person as Members does: from the Studio user the
+/// identity already belongs to, otherwise from the identity service's profile, the fields
+/// admission copies into that user. A subject the service cannot name stays as it is.
+async fn pending_invitations(s: &AppState, z: &ZitadelClient, org: Uuid) -> AppResult<Vec<Value>> {
+    let rows = sqlx::query(PENDING_INVITATIONS)
+        .bind(org)
+        .fetch_all(&s.pool)
+        .await?;
+
+    let unnamed: Vec<String> = rows
+        .iter()
+        .filter(|r| r.get::<Option<String>, _>("name").is_none())
+        .filter(|r| r.get::<String, _>("issuer") == z.config.issuer)
+        .map(|r| r.get("subject"))
+        .collect();
+    let profiles = identity_profiles(z, &unnamed)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(organization = %org, %error, "Pending invitation profiles unavailable");
+            HashMap::new()
+        });
+
+    let pending = rows.iter().map(|r| {
+        let subject: String = r.get("subject");
+        let stored = (
+            r.get::<Option<String>, _>("name"),
+            r.get::<Option<String>, _>("email"),
+        );
+        let (name, email) = match stored {
+            (Some(name), email) => (Some(name), email),
+            (None, _) => profiles.get(&subject).cloned().unwrap_or_default(),
+        };
+        let id: Uuid = r.get("id");
+        let expires_at = r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("expires_at");
+        json!({
+            "id": id, "subject": subject, "name": name, "email": email, "expiresAt": expires_at,
+        })
+    });
+    Ok(pending.collect())
+}
+/// Display name and email of each identity in `subjects`, in one identity service request.
+async fn identity_profiles(
+    z: &ZitadelClient,
+    subjects: &[String],
+) -> AppResult<HashMap<String, (Option<String>, Option<String>)>> {
+    if subjects.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let query = json!({"queries": [{"inUserIdsQuery": {"userIds": subjects}}]});
+    let found = z
+        .request(HttpMethod::POST, "/v2/users", Some(query))
+        .await?;
+    let rows = found["result"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            let subject = row["userId"].as_str()?.to_owned();
+            let name = row
+                .pointer("/human/profile/displayName")
+                .and_then(Value::as_str);
+            let email = row.pointer("/human/email/email").and_then(Value::as_str);
+            Some((subject, (name.map(str::to_owned), email.map(str::to_owned))))
+        })
+        .collect())
+}
+#[derive(Default)]
+pub struct InvitationCapabilities {
+    pub new_identity: bool,
+    pub emailed: bool,
+}
+/// A new identity is invited wherever the identity service allows a local password: by email
+/// where it can send mail, otherwise by a private link the admin shares. People and the
+/// assistant both decide by it.
+pub async fn invitation_capabilities(z: &ZitadelClient) -> AppResult<InvitationCapabilities> {
+    if !z.local_passwords_allowed().await? {
+        return Ok(InvitationCapabilities::default());
+    }
+    Ok(InvitationCapabilities {
+        new_identity: true,
+        emailed: z.email_delivery().await?,
+    })
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -153,7 +255,7 @@ async fn create_user(
     if z.config.hosted && !i.recovery {
         return Err(AppError::Invalid("Hosted members sign in through SSO. Create only designated local recovery accounts here.".into()));
     }
-    let v=z.request(HttpMethod::POST,"/v2/users/human",Some(json!({"username":i.email,"organization":{"orgId":z.config.org_id},"profile":{"givenName":i.name,"familyName":"Member"},"email":{"email":i.email,"isVerified":true},"password":{"password":i.password,"changeRequired":false}}))).await?;
+    let v=z.request(HttpMethod::POST,"/v2/users/human",Some(json!({"username":i.email,"organization":{"orgId":z.config.org_id},"profile":member_profile(&i.name),"email":{"email":i.email,"isVerified":true},"password":{"password":i.password,"changeRequired":false}}))).await?;
     let subject = v["userId"].as_str().ok_or(AppError::Unauthorized)?;
     let mut tx = s.pool.begin().await?;
     s.authz
@@ -203,27 +305,28 @@ async fn invite_subject(
             invite_existing_as(&s, u.user_id, org, subject, &i.name).await?,
         ));
     }
-    // A new identity account comes with a password code, so it needs the installation
-    // admin's own recent sign-in.
+    // An emailed invitation hands the administrator no credential, so it is authorized as
+    // `invite_by_email_as` authorizes it, with no recent sign-in. A private link carries a
+    // password code, so it needs the installation admin's own recent sign-in.
+    let z = authorize_actor(&s, u.user_id, org).await?;
+    if !manages_identity(&s, &u, &z).await? {
+        return Err(AppError::Forbidden);
+    }
+    if z.email_delivery().await? {
+        let email = i.email.as_deref().unwrap_or_default();
+        let invited = invite_by_email_as(&s, u.user_id, org, email, &i.name).await?;
+        return Ok(Json(invited));
+    }
     let z = authorize_identity(&s, &u, org).await?;
-    if !z
-        .private_password_invitations_available(&s.config.federation)
-        .await?
-    {
+    if !z.local_passwords_allowed().await? {
         return Err(AppError::Invalid(
-            if z.config.permits_private_invitations(&s.config.federation) {
-                super::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED.into()
-            } else {
-                "Invite an existing SSO identity by its user ID.".into()
-            },
+            super::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED.into(),
         ));
     }
-    let email = i
-        .email
-        .as_deref()
-        .filter(|v| v.contains('@') && v.len() <= 200)
-        .ok_or_else(|| AppError::Invalid("Enter an email address.".into()))?;
-    let v=z.request(HttpMethod::POST,"/v2/users/human",Some(json!({"username":email,"organization":{"orgId":z.config.org_id},"profile":{"givenName":i.name,"familyName":"Member"},"email":{"email":email,"returnCode":{}}}))).await?;
+    let email = invited_address(i.email.as_deref())?;
+    // The private link creates a new identity; an address with an account is refused first.
+    unfinished_identity(&z, email).await?;
+    let v=z.request(HttpMethod::POST,"/v2/users/human",Some(json!({"username":email,"organization":{"orgId":z.config.org_id},"profile":member_profile(&i.name),"email":{"email":email,"returnCode":{}}}))).await?;
     let email_code = v["emailCode"].as_str().map(str::to_owned);
     let subject = v["userId"]
         .as_str()
@@ -237,6 +340,7 @@ async fn invite_subject(
         &subject,
         &i.name,
         i.email.as_deref(),
+        INVITATION_LIFETIME,
     )
     .await?;
     let sign_in = {
@@ -258,6 +362,101 @@ async fn invite_subject(
     };
     Ok(Json(json!({"invitationId":id,"signInUrl":sign_in})))
 }
+/// The address a new-identity invitation goes to, as the page's form checks it.
+fn invited_address(email: Option<&str>) -> AppResult<&str> {
+    email
+        .filter(|v| v.contains('@') && v.len() <= 200)
+        .ok_or_else(|| AppError::Invalid("Enter an email address.".into()))
+}
+/// An invitation the instance's identity service emails, as `actor`, an organization admin
+/// who is the installation's identity administrator: People and the actor's agent both use it.
+/// It needs no recent sign-in, because the invite code goes to the invitee's mailbox and never
+/// to the caller. Call it only where the identity service sends mail (`email_delivery`).
+pub async fn invite_by_email_as(
+    s: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    email: &str,
+    name: &str,
+) -> AppResult<Value> {
+    let z = authorize_actor(s, actor, org).await?;
+    if !super::identity::installation_administrator(&s.pool, actor).await? {
+        return Err(AppError::Forbidden);
+    }
+    if !z.local_passwords_allowed().await? {
+        return Err(AppError::Invalid(
+            super::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED.into(),
+        ));
+    }
+    let email = invited_address(Some(email))?;
+    invite_by_email(s, &z, actor, org, email, name).await
+}
+/// The emailed invitation itself: the identity service sends the invite code and Studio never
+/// sees it. The invitee is the identity whose email is
+/// the address, never one whose login name merely equals it. The invitation is recorded before
+/// the code is sent, so anyone holding a mailed code is admitted; a failed send leaves it
+/// pending, and since the identity still has no password, passkey or provider link, the next
+/// attempt renews it and sends a fresh code. An identity that already has one of those is
+/// refused: holding an address proves nothing about its mailbox (open sign-up never checks
+/// it), so only the emailed code may admit someone here. An administrator who means that
+/// account invites it by its identity user ID. When the address is someone else's login
+/// name, creating the user is refused by the identity service, whose usernames are unique.
+async fn invite_by_email(
+    s: &AppState,
+    z: &ZitadelClient,
+    actor: Uuid,
+    org: Uuid,
+    email: &str,
+    name: &str,
+) -> AppResult<Value> {
+    // The invitation expires when its code does, at most seven days; with no answer nothing
+    // is created.
+    let lifetime = z.invite_code_lifetime().await?.min(INVITATION_LIFETIME);
+    let subject = match unfinished_identity(z, email).await? {
+        Some(unfinished) => unfinished,
+        None => {
+            // `isVerified: false` asks for no email-verification code, so the identity service
+            // sends no mail of its own; verifying the invite code is the mailbox proof.
+            let user = json!({
+                "username": email,
+                "organization": {"orgId": z.config.org_id},
+                "profile": member_profile(name),
+                "email": {"email": email, "isVerified": false},
+            });
+            let created = z
+                .request(HttpMethod::POST, "/v2/users/human", Some(user))
+                .await?;
+            created["userId"]
+                .as_str()
+                .ok_or(AppError::Unauthorized)?
+                .to_owned()
+        }
+    };
+    let id = store_invitation(
+        s,
+        actor,
+        org,
+        &z.config.issuer,
+        &subject,
+        name,
+        Some(email),
+        lifetime,
+    )
+    .await?;
+    z.email_invite_code(&subject, &s.config.public_origin)
+        .await?;
+    Ok(json!({"invitationId": id, "sent": true, "email": email}))
+}
+/// The identity holding `email` that cannot sign in yet, if any. An identity that already
+/// can is refused as [`AppError::ExistingAccount`]: a new-identity invitation must not reach it.
+async fn unfinished_identity(z: &ZitadelClient, email: &str) -> AppResult<Option<String>> {
+    match z.find_by_email(email).await? {
+        Some(existing) if z.has_primary_sign_in_method(&existing).await? => {
+            Err(AppError::ExistingAccount)
+        }
+        found => Ok(found),
+    }
+}
 /// Invite an existing identity account of this installation's identity service, as `actor`,
 /// an organization admin. It needs no recent sign-in: the account already exists, so no
 /// password or recovery code is issued, and the teammate signs in at Studio's origin. People
@@ -277,10 +476,24 @@ pub async fn invite_existing_as(
     if remote["user"]["details"]["resourceOwner"].as_str() != Some(z.config.org_id.as_str()) {
         return Err(AppError::Forbidden);
     }
-    let id = store_invitation(s, actor, org, &z.config.issuer, &subject, name, None).await?;
+    let id = store_invitation(
+        s,
+        actor,
+        org,
+        &z.config.issuer,
+        &subject,
+        name,
+        None,
+        INVITATION_LIFETIME,
+    )
+    .await?;
     Ok(json!({"invitationId":id,"signInUrl":s.config.public_origin}))
 }
-/// Record an invitation, or renew the pending one for the same identity, for seven days.
+/// Seven days, in seconds: how long an invitation without an emailed code stays pending.
+const INVITATION_LIFETIME: i64 = 7 * 24 * 60 * 60;
+/// Record an invitation, or renew the pending one for the same identity, for `lifetime`
+/// seconds.
+#[allow(clippy::too_many_arguments)]
 async fn store_invitation(
     s: &AppState,
     actor: Uuid,
@@ -289,12 +502,25 @@ async fn store_invitation(
     subject: &str,
     name: &str,
     email: Option<&str>,
+    lifetime: i64,
 ) -> AppResult<Uuid> {
     let mut tx = s.pool.begin().await?;
     s.authz
         .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
-    let id: Uuid = sqlx::query_scalar("INSERT INTO identity_invitations(id,org_id,issuer,subject,invited_by,expires_at) VALUES($1,$2,$3,$4,$5,now()+interval '7 days') ON CONFLICT(org_id,issuer,subject) DO UPDATE SET invited_by=excluded.invited_by,expires_at=excluded.expires_at,revoked_at=NULL RETURNING id").bind(Uuid::new_v4()).bind(org).bind(issuer).bind(subject).bind(actor).fetch_one(&mut *tx).await?;
+    let store = "INSERT INTO identity_invitations(id,org_id,issuer,subject,invited_by,expires_at) \
+        VALUES($1,$2,$3,$4,$5,now()+make_interval(secs=>$6)) ON CONFLICT(org_id,issuer,subject) \
+        DO UPDATE SET invited_by=excluded.invited_by,expires_at=excluded.expires_at,revoked_at=NULL \
+        RETURNING id";
+    let id: Uuid = sqlx::query_scalar(store)
+        .bind(Uuid::new_v4())
+        .bind(org)
+        .bind(issuer)
+        .bind(subject)
+        .bind(actor)
+        .bind(lifetime as f64)
+        .fetch_one(&mut *tx)
+        .await?;
     crate::authz::Authorization::bump_in_tx(
         &mut tx,
         org,

@@ -88,6 +88,54 @@ async fn postgres_agent_recheck_follows_tenant_grant() -> anyhow::Result<()> {
     .await
 }
 
+/// A member the instance invited holds no tenant grant. The recheck finds none and must leave
+/// the invitation's own roles in place, so their agent keeps working.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+async fn postgres_agent_recheck_keeps_an_instance_invited_members_roles() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("agent_recheck_invited", |pool| async move {
+        let state = crate::auth::identity_tests::state(pool.clone()).await?;
+        let (identity, _credential) = identity(Arc::new(AtomicU8::new(0))).await?;
+        let owner = Uuid::new_v4();
+        let member = Uuid::new_v4();
+        for id in [owner, member] {
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Recheck test')")
+                .bind(id)
+                .execute(&pool)
+                .await?;
+        }
+        let org = state.authz.bootstrap_org(owner).await?;
+        sqlx::query(
+            "INSERT INTO external_identities(id,user_id,issuer,subject,recovery) \
+             VALUES($1,$2,$3,'invited-subject',false)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(member)
+        .bind(&identity.config.issuer)
+        .execute(&pool)
+        .await?;
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org)
+            .bind(member)
+            .execute(&mut *tx)
+            .await?;
+        state
+            .authz
+            .grant_invited_member_in_tx(&mut tx, org, member)
+            .await?;
+        tx.commit().await?;
+
+        let role = recheck_with(&state, &identity, org, member).await?;
+        assert_eq!(role, CurrentRole::Absent);
+        for action in ["read", "edit", "execute"] {
+            state.authz.check(member, org, org, action).await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 async fn unreachable_identity_refuses() -> anyhow::Result<()> {
     let (z, _credential) = identity(Arc::new(AtomicU8::new(MEMBER))).await?;

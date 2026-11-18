@@ -8,8 +8,8 @@ import { failedReadOutcome, userMessage } from "../api-errors.mjs";
 export type IdentityMember = { id: string; name: string; email?: string; active: boolean; recovery: boolean; subject?: string };
 export type IdentityData = {
   issuer: string; mode: string; users: IdentityMember[]; providers: { id: string; name: string }[];
-  invitations: { id: string; subject: string; expiresAt?: string }[];
-  capabilities?: { manageIdentity: boolean; inviteNewIdentity: boolean };
+  invitations: { id: string; subject: string; name?: string | null; email?: string | null; expiresAt?: string }[];
+  capabilities?: { manageIdentity: boolean; inviteNewIdentity: boolean; emailInvitations?: boolean };
   invitationPolicyError: string | null;
 };
 

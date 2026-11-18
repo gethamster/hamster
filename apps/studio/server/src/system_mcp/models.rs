@@ -23,7 +23,7 @@ pub(super) async fn execute(
     args: &Value,
 ) -> AppResult<Value> {
     let member = grant.actor_id;
-    let admin = provider_models::installation_administrator(state, member).await?;
+    let admin = crate::auth::identity::installation_administrator(&state.pool, member).await?;
     match operation {
         SETTINGS => provider_models::settings_for(state, member, admin).await,
         CATALOG => provider_models::catalog_for(state, member, id(args, "connectionId")?).await,

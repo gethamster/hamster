@@ -24,6 +24,8 @@ async function fixture(conditional = false, hosted = false, options = {}) {
   page.on('pageerror', error => errors.push(error.message));
   const requests = [];
   let configFailures = options.configFailures || 0;
+
+  const rejected = 'Identity request was rejected. Check the supplied information.';
   await page.route(url => url.pathname.startsWith('/auth/'), async route => {
     const request = route.request(), path = new URL(request.url()).pathname;
     const body = request.method() === 'POST' ? request.postDataJSON() : undefined;
@@ -59,7 +61,7 @@ async function fixture(conditional = false, hosted = false, options = {}) {
         : { redirectUrl: origin + '/password-complete' } });
     }
     const response = path === '/auth/session' ? {} : path === '/auth/config'
-      ? { instance: { name: 'Example workspace', origin }, methods: options.methods || { password: true, passkey: true }, configured: true, mode: 'off', identityMode: hosted ? 'hosted' : 'local', loginToken: 'binding', setupAvailable: !hosted, signupAvailable: !hosted, providers: hosted ? [{ id: 'upstream', name: 'Hamster', kind: 'identity' }] : [], autoProvider: options.autoProvider ?? null, useAnotherAccount: options.useAnotherAccount === true }
+      ? { instance: { name: options.unnamed ? 'Studio' : 'Example workspace', origin }, methods: options.methods || { password: true, passkey: true }, configured: true, mode: 'off', identityMode: hosted ? 'hosted' : 'local', loginToken: 'binding', setupAvailable: !hosted, signupAvailable: !hosted, providers: hosted ? [{ id: 'upstream', name: 'Hamster', kind: 'identity' }] : [], autoProvider: options.autoProvider ?? null, useAnotherAccount: options.useAnotherAccount === true }
       : path === '/auth/passkeys/begin' ? { flowId: 'passkey-flow', expiresIn: 300, publicKey: { challenge: 'AQID', rpId: '127.0.0.1', userVerification: 'required', allowCredentials: [] } }
       : path === '/auth/passkeys/finish' ? { redirectUrl: origin + '/passkey-complete' }
       : path === '/auth/password' && options.passwordReturn
@@ -71,12 +73,16 @@ async function fixture(conditional = false, hosted = false, options = {}) {
       }
       : path === '/auth/mfa/finish' ? { redirectUrl: origin + '/password-complete' }
       : path === '/auth/providers/upstream' ? { redirectUrl: origin + '/provider-complete' }
+      : path === '/auth/password/policy' ? { minLength: 12, hasUppercase: false, hasLowercase: false, hasNumber: false, hasSymbol: false }
+      : path === '/auth/recovery/finish' && options.refuseRecovery ? options.refusalBody || { error: rejected }
+      : path === '/auth/recovery/finish' ? { redirectUrl: origin + '/recovery-complete' }
       : path === '/auth/recovery/start' ? options.recoveryResponse
       : {};
     const passwordRejected = path === '/auth/password' && hosted && !options.passwordReturn;
+    const recoveryRefused = path === '/auth/recovery/finish' && options.refuseRecovery;
     let status = 200;
     if (path === '/auth/session') status = 401;
-    else if (passwordRejected) status = 400;
+    else if (passwordRejected || recoveryRefused) status = 400;
     await route.fulfill({
       status,
       contentType: 'application/json', body: JSON.stringify(response),
@@ -499,6 +505,165 @@ try {
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await page.getByRole('heading', { name: 'Verify your sign-in', exact: true }).waitFor();
     assert.equal(requests.find(request => request.path === '/auth/password').body.returnPath, '/?view=active');
+    await context.close();
+  }
+  // An invitation link opens the set-password screen under the invitation's own title, naming
+  // the instance, and finishes with the body it carries.
+  async function finishInvitation(hosted, hash, options = {}) {
+    const { context, page, requests } = await fixture(false, hosted, { path: `/#invite=${hash}`, ready: false, ...options });
+    const instance = options.unnamed ? 'Studio' : 'Example workspace';
+    await page.getByRole('heading', { name: `You’re invited to ${instance}`, exact: true }).waitFor();
+    await page.getByText('Choose a password to finish signing in.', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('heading', { name: 'Reset password', exact: true }).count(), 0);
+    assert.equal(new URL(page.url()).hash, '', 'the code leaves the address bar');
+    await page.getByLabel('New password', { exact: true }).fill('fixture-password');
+    await page.getByRole('button', { name: 'Set password and sign in', exact: true }).click();
+    await page.getByText('Complete', { exact: true }).waitFor();
+    const finished = requests.find(request => request.path === '/auth/recovery/finish').body;
+    await context.close();
+    return finished;
+  }
+  // A hosted instance's emailed invitation carries the identity service's own <user>:<code>.
+  assert.deepEqual(await finishInvitation(true, 'user-1:emailed-code'), {
+    subject: 'user-1', code: 'emailed-code', invite: true, password: 'fixture-password', loginToken: 'binding',
+  });
+  // An instance with no display name is reported as "Studio" (`instance_name`), so it invites to Studio.
+  assert.deepEqual(await finishInvitation(true, 'user-1:emailed-code', { unnamed: true }), {
+    subject: 'user-1', code: 'emailed-code', invite: true, password: 'fixture-password', loginToken: 'binding',
+  });
+  // A Standalone private link keeps its own payload and never claims an emailed code.
+  const standalone = { subject: 'user-2', code: 'reset-code', emailCode: 'email-code' };
+  const payload = Buffer.from(JSON.stringify(standalone)).toString('base64url');
+  assert.deepEqual(await finishInvitation(false, payload), {
+    ...standalone, password: 'fixture-password', loginToken: 'binding',
+  });
+  // A password reset link keeps the recovery title and sentence.
+  {
+    const { context, page } = await fixture(false, true, { path: '/#reset=user-5:reset-code', ready: false });
+    await page.getByRole('heading', { name: 'Reset password', exact: true }).waitFor();
+    await page.getByText('Choose a new password to finish signing in.', { exact: true }).waitFor();
+    await context.close();
+  }
+  // A link pasted into an instance tab already on sign-in changes only the fragment; the page
+  // still opens the set-password step, without a reload.
+  for (const [key, value, expected, heading] of [
+    ['invite', 'user-3:pasted-code', { subject: 'user-3', code: 'pasted-code', invite: true }, 'You’re invited to Example workspace'],
+    ['reset', 'user-4:reset-code', { subject: 'user-4', code: 'reset-code' }, 'Reset password'],
+  ]) {
+    const { context, page, requests } = await fixture(false, true);
+    await page.evaluate(() => { window.sameDocument = true; });
+    await page.goto(`${origin}/#${key}=${value}`);
+    await page.getByRole('heading', { name: heading, exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.sameDocument), true, `${key}: no reload`);
+    assert.equal(new URL(page.url()).hash, '', `${key}: the code leaves the address bar`);
+    await page.getByLabel('New password', { exact: true }).fill('fixture-password');
+    await page.getByRole('button', { name: 'Set password and sign in', exact: true }).click();
+    await page.getByText('Complete', { exact: true }).waitFor();
+    const finished = requests.find(request => request.path === '/auth/recovery/finish').body;
+    assert.deepEqual(finished, { ...expected, password: 'fixture-password', loginToken: 'binding' }, key);
+    await context.close();
+  }
+  {
+    const { context, page } = await fixture(false, true);
+    await page.goto(`${origin}/#invite=not-a-link`);
+    await page.getByText('This recovery link is invalid. Request a new link to reset your password.', { exact: true }).waitFor();
+    await context.close();
+  }
+  // A link pasted while another step is open replaces that step with the password entry.
+  async function pasteInvitation(page, requests) {
+    await page.evaluate(() => { window.location.hash = '#invite=user-9:pasted-code'; });
+    const invited = page.getByRole('heading', { name: 'You’re invited to Example workspace', exact: true });
+    await invited.waitFor();
+    await page.getByLabel('New password', { exact: true }).fill('typed-password');
+    await page.getByRole('button', { name: 'Set password and sign in', exact: true }).click();
+    await page.getByText('Complete', { exact: true }).waitFor();
+    const finished = requests.find(request => request.path === '/auth/recovery/finish').body;
+    const expected = { subject: 'user-9', code: 'pasted-code', invite: true, password: 'typed-password' };
+    assert.deepEqual(finished, { ...expected, loginToken: 'binding' });
+  }
+  {
+    const { context, page, requests } = await fixture();
+    await page.getByRole('button', { name: 'Forgot password?', exact: true }).click();
+    await page.getByRole('heading', { name: 'Recover your account', exact: true }).waitFor();
+    await pasteInvitation(page, requests);
+    await context.close();
+  }
+  {
+    const { context, page, requests } = await fixture();
+    await page.getByLabel('Email', { exact: true }).fill('person@example.test');
+    await page.getByLabel('Password', { exact: true }).fill('fixture-password');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('heading', { name: 'Verify your sign-in', exact: true }).waitFor();
+    await pasteInvitation(page, requests);
+    await context.close();
+  }
+  {
+    const refusedProvider = { path: '/?identityError=accessDenied' };
+    const { context, page, requests } = await fixture(false, true, refusedProvider);
+    await page.getByRole('button', { name: 'Use another Hamster account', exact: true }).waitFor();
+    await pasteInvitation(page, requests);
+    await context.close();
+  }
+  // A refused invitation code is not a dead end: the way back to sign-in is offered.
+  {
+    const spentLink = { path: '/#invite=user-10:spent-code', ready: false, refuseRecovery: true };
+    const { context, page } = await fixture(false, true, spentLink);
+    await page.getByLabel('New password', { exact: true }).fill('fixture-password');
+    await page.getByRole('button', { name: 'Set password and sign in', exact: true }).click();
+    const refusal = 'Identity request was rejected. Check the supplied information.';
+    await page.getByText(refusal, { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Back to sign in', exact: true }).click();
+    await page.getByRole('heading', { name: 'Sign in to Example workspace', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Forgot password?', exact: true }).waitFor();
+    await context.close();
+  }
+  // A dead link, invitation or reset, lands on the instance's sign-in page with its sentence
+  // in the sign-in error slot; the link is gone from the address, so a reload replays nothing.
+  for (const [link, error, code, subtitle] of [
+    ['#invite=user-11:spent-code',
+      'This invitation link no longer works. Sign in if you already joined, '
+        + 'or ask an administrator for a new invitation.',
+      'invitation_link_dead', 'Choose a password to finish signing in.'],
+    ['#reset=user-11:spent-code',
+      'The verification code is invalid or expired. Request a new code.',
+      'code_invalid_or_expired', 'Choose a new password to finish signing in.'],
+  ]) {
+    const deadLink = { path: `/${link}`, ready: false, refuseRecovery: true, refusalBody: { error, code } };
+    const { context, page } = await fixture(false, true, deadLink);
+    await page.getByText(subtitle, { exact: true }).waitFor();
+    await page.getByLabel('New password', { exact: true }).fill('fixture-password');
+    await page.getByRole('button', { name: 'Set password and sign in', exact: true }).click();
+    await page.getByRole('heading', { name: 'Sign in to Example workspace', exact: true }).waitFor();
+    assert.equal(await page.locator('#signin-error').innerText(), error, link);
+    assert.equal(await page.getByLabel('Email', { exact: true }).count(), 1, link);
+    assert.equal(await page.getByRole('button', { name: 'Forgot password?', exact: true }).count(), 1, link);
+    assert.equal(await page.getByLabel('New password', { exact: true }).count(), 0, link);
+    assert.equal(await page.getByRole('button', { name: 'Back to sign in', exact: true }).count(), 0, link);
+    assert.equal(new URL(page.url()).hash, '', link);
+    await page.reload();
+    await page.getByRole('heading', { name: 'Sign in to Example workspace', exact: true }).waitFor();
+    assert.equal(await page.getByLabel('New password', { exact: true }).count(), 0, link);
+    await context.close();
+  }
+  // A reset whose person has no access here gets sign-in's access-denied answer, with its
+  // controls, and no password entry inviting a retry.
+  {
+    const denied = 'This account does not have access to this instance. '
+      + 'Use another account or ask an administrator for access.';
+    const refusalBody = { error: denied, code: 'access_denied' };
+    const resetLink = {
+      path: '/#reset=user-12:fixture-code', ready: false, refuseRecovery: true, refusalBody,
+    };
+    const { context, page } = await fixture(false, true, resetLink);
+    await page.getByLabel('New password', { exact: true }).fill('fixture-password');
+    await page.getByRole('button', { name: 'Set password and sign in', exact: true }).click();
+    await page.getByRole('heading', { name: 'Sign in to Example workspace', exact: true }).waitFor();
+    assert.equal(await page.locator('#signin-error').innerText(), denied);
+    assert.equal(await page.getByLabel('New password', { exact: true }).count(), 0);
+    const button = (name) => page.getByRole('button', { name, exact: true });
+    assert.equal(await button('Set password and sign in').count(), 0);
+    assert.equal(await button('Use another Hamster account').count(), 1);
+    assert.equal(await page.getByRole('button', { name: 'Back to sign in', exact: true }).count(), 1);
     await context.close();
   }
   {

@@ -49,7 +49,9 @@ pub(crate) async fn authorize_credential(
     }
     match row.get::<String, _>("scope").as_str() {
         "personal" if row.get::<Option<Uuid>, _>("owner_user_id") == Some(actor) => Ok(()),
-        "instance" if current_instance_admin(pool, actor).await? => Ok(()),
+        "instance" if crate::auth::identity::installation_administrator(pool, actor).await? => {
+            Ok(())
+        }
         "organization" => {
             let authz = crate::authz::Authorization::new(pool.clone()).await?;
             let mut tx = pool.begin().await?;

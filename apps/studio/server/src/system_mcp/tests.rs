@@ -508,11 +508,13 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
 {
     let identity = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let account_origin = format!("http://{}", identity.local_addr()?);
-    for hosted in [false, true] {
+    // Tenant mode alone no longer makes invitations the account site's: what the installation
+    // can do does (`SystemMcp::ownership`). Without an identity service both are local.
+    for tenant in [false, true] {
         let mut state = state().await?;
         let config = Arc::make_mut(&mut state.config);
         config.public_origin = format!("{ORIGIN}/");
-        config.federation.mode = if hosted {
+        config.federation.mode = if tenant {
             crate::auth::federation::config::Mode::Tenant
         } else {
             crate::auth::federation::config::Mode::Off
@@ -531,79 +533,28 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
         .await?;
         let handoff = &read["result"]["structuredContent"];
         assert_eq!(read["result"]["isError"], false, "{read}");
-        assert_eq!(handoff["mode"], if hosted { "hosted" } else { "local" });
+        assert_eq!(handoff["mode"], "local");
         assert_eq!(
             handoff["message"],
-            if hosted {
-                "This connection cannot send invitations. No invitation was sent."
-            } else {
-                "This connection cannot create an identity account or send an email. No invitation was sent."
-            }
+            "This connection cannot create an identity account or send an email. No invitation was sent."
         );
         let text = handoff.to_string();
         assert!(text.contains(ORIGIN), "{read}");
         assert!(text.contains("Do not ask for a password"), "{read}");
         assert!(!text.contains("private-api.invalid"), "{read}");
-        if hosted {
-            assert_eq!(
-                handoff["steps"],
-                json!([
-                    format!(
-                        "If you also have this person's Hamster account connection and it lists invite_teammate, call status there. Find this instance ({ORIGIN}) among its instances by name and id; ask the person if the match is unclear."
-                    ),
-                    "Call invite_teammate there with that instance id and only the email addresses the person named. The teammate verifies their email and accepts once to join the organization and this instance; no separate Grant access step is needed.",
-                    "If you have no account connection, or it does not list invite_teammate, use the manual steps below.",
-                    format!(
-                        "An organization administrator opens {account_origin}, then Settings > Team > Invite, selects this instance ({ORIGIN}) in the Instance field if that field is available, and sends an email invitation."
-                    ),
-                    "The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there. If this instance was selected, accepting also grants access to it; no separate Grant access step is needed.",
-                    "Only if the form has no Instance field or the invitation was Organization only, an instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.",
-                    format!(
-                        "The teammate opens {ORIGIN} and signs in through SSO. With Member instance access, they get Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles, which a Supabuild administrator grants at {ORIGIN}/#settings/access (Settings > Access)."
-                    ),
-                    "Do not use Supabuild's Invite a member form for this hosted flow. It requires an existing SSO identity user ID."
-                ])
-            );
-            let role_step = handoff["steps"][6].as_str().unwrap();
-            assert!(
-                include_str!("ontology.md").contains(&format!(
-                    "7. {}",
-                    role_step.replace(ORIGIN, "{studioOrigin}")
-                )),
-                "ontology hosted roles must match the invitation handoff: {role_step}"
-            );
-            assert_eq!(
-                handoff["agentInstruction"],
-                "Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Supabuild or the account site for the person. Do not ask for a password."
-            );
-            assert!(text.contains(&account_origin), "{read}");
-            assert!(text.contains("Settings > Team > Invite"), "{read}");
-            assert!(text.contains("Access > Grant access"), "{read}");
-            assert!(
-                text.contains("With Member instance access, they get Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles"),
-                "{read}"
-            );
-            assert!(
-                text.contains(&format!("{ORIGIN}/#settings/access")),
-                "{read}"
-            );
-            assert!(!text.contains("Create a new identity account"), "{read}");
-            assert!(!text.contains("private invitation link"), "{read}");
-        } else {
-            assert!(!text.contains("invite_teammate"), "{read}");
-            assert_eq!(
-                handoff["agentInstruction"],
-                "Tell the person where to invite their teammate. Do not sign in to Supabuild or the account site for them. Do not ask for a password. Do not say an invitation was sent."
-            );
-            assert!(
-                text.contains(&format!("{ORIGIN}/#settings/people")),
-                "{read}"
-            );
-            assert!(text.contains("Create a new identity account"), "{read}");
-            assert!(text.contains("Editor and Executor"), "{read}");
-            assert!(!text.contains("Settings > Team > Invite"), "{read}");
-            assert!(!text.contains(&account_origin), "{read}");
-        }
+        assert!(!text.contains("invite_teammate"), "{read}");
+        assert_eq!(
+            handoff["agentInstruction"],
+            "Tell the person where to invite their teammate. Do not sign in to Supabuild or the account site for them. Do not ask for a password. Do not say an invitation was sent."
+        );
+        assert!(
+            text.contains(&format!("{ORIGIN}/#settings/people")),
+            "{read}"
+        );
+        assert!(text.contains("Create a new identity account"), "{read}");
+        assert!(text.contains("Editor and Executor"), "{read}");
+        assert!(!text.contains("Settings > Team > Invite"), "{read}");
+        assert!(!text.contains(&account_origin), "{read}");
         for verb in ["create", "update", "search", "message"] {
             let refused = call_as(
                 state.clone(),
@@ -616,19 +567,12 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
             let error = &refused["result"]["structuredContent"]["error"];
             assert_eq!(refused["result"]["isError"], true, "{refused}");
             if verb == "create" {
-                // A new identity account, or any invitation on a hosted instance, is the
-                // person's own step: refused before Studio or the identity service is called.
+                // A new identity account where nothing is mailed is the person's own step:
+                // refused before Studio or the identity service is called.
                 assert_eq!(error["code"], "forbidden", "{refused}");
                 let message = error["message"].as_str().unwrap();
                 assert!(message.ends_with("No invitation was sent."), "{refused}");
-                assert!(
-                    message.contains(if hosted {
-                        "account site"
-                    } else {
-                        "five minutes"
-                    }),
-                    "{refused}"
-                );
+                assert!(message.contains("five minutes"), "{refused}");
             } else {
                 assert_eq!(error["code"], "method_not_allowed", "{refused}");
                 assert_eq!(error["allow"], json!(["create", "read"]));
@@ -651,26 +595,6 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
                 "{refused}"
             );
         }
-        if hosted {
-            let revoke = call_as(
-                state.clone(),
-                grant.clone(),
-                None,
-                "update",
-                json!({"path":"invitations/33333333-3333-4333-8333-333333333333/revocation"}),
-            )
-            .await?;
-            let error = &revoke["result"]["structuredContent"]["error"];
-            assert_eq!(error["code"], "forbidden", "{revoke}");
-            assert!(
-                error["message"]
-                    .as_str()
-                    .unwrap()
-                    .ends_with("Nothing was revoked."),
-                "{revoke}"
-            );
-            assert_eq!(error["handoff"], *handoff);
-        }
     }
     // The lazy database and missing operation guard cannot perform writes. No identity
     // or account-site request is made either, even for create with a key and body.
@@ -682,11 +606,38 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
     Ok(())
 }
 
+/// Every local step a mailing installation's handoff returns is one of the ontology's.
+#[tokio::test]
+async fn ontology_mailed_steps() -> anyhow::Result<()> {
+    let state = state().await?;
+    let ontology = include_str!("ontology.md");
+    let mailed = server::invitation_handoff(&state.config, false, None, true);
+    for step in mailed["steps"].as_array().unwrap() {
+        let step = step.as_str().unwrap().replace(ORIGIN, "{studioOrigin}");
+        let numbered = ontology.lines().any(|line| {
+            let text = line.split_once(". ").map(|(_, text)| text);
+            text == Some(step.as_str())
+        });
+        assert!(numbered, "the ontology lacks the mailed step: {step}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn hosted_identity_handoff_without_an_account_address_does_not_invent_a_link()
 -> anyhow::Result<()> {
     let state = state().await?;
-    let handoff = server::invitation_handoff(&state.config, true, None);
+    let handoff = server::invitation_handoff(&state.config, true, None, false);
+    // The hosted steps match the ontology's.
+    let account = server::invitation_handoff(&state.config, true, Some(ORIGIN), false);
+    let role_step = account["steps"][6].as_str().unwrap();
+    assert!(
+        include_str!("ontology.md").contains(&format!(
+            "7. {}",
+            role_step.replace(ORIGIN, "{studioOrigin}")
+        )),
+        "ontology hosted roles must match the invitation handoff: {role_step}"
+    );
     let text = handoff.to_string();
     assert_eq!(handoff["mode"], "hosted");
     assert!(
@@ -740,6 +691,10 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
                     }
                 }),
             );
+            // No mail provider is active, as the identity service answers it: the mail read is
+            // an answer, not a failure.
+            let no_provider = || async { mail_provider_answer(&json!("none")) };
+            let app = app.route("/admin/v1/email", axum::routing::get(no_provider));
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
             let api_url = format!("http://{}", listener.local_addr()?);
             let provider = tokio::spawn(async move { axum::serve(listener, app).await });
@@ -794,18 +749,8 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr),
             );
-            assert_eq!(
-                queries.load(Ordering::SeqCst),
-                if matches!(
-                    case,
-                    "commissioned" | "commissioned_disabled" | "local" | "local_disabled"
-                ) {
-                    3
-                } else {
-                    0
-                },
-                "{case}: only independently owned identity guidance may query provider policy",
-            );
+            // Every case asks the identity service's sign-in policy, as People does.
+            assert!(queries.load(Ordering::SeqCst) > 0, "{case}");
         }
         return Ok(());
     };
@@ -817,10 +762,8 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     if case == "account" {
         config.federation.dashboard_origin = Some("https://accounts.example.com".into());
     }
-    let hosted = !matches!(
-        case.as_str(),
-        "commissioned" | "commissioned_disabled" | "local" | "local_disabled"
-    );
+    // People offers a private link wherever local passwords are allowed, every installation
+    // shape here included; only the disabled cases offer none, and they have no account site.
     let grant = grant_for("claude-code");
     let read = call_as(
         state.clone(),
@@ -832,23 +775,8 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     .await?;
     assert_eq!(read["result"]["isError"], false, "{read}");
     let handoff = &read["result"]["structuredContent"];
-    assert_eq!(
-        handoff["mode"],
-        if hosted { "hosted" } else { "local" },
-        "{read}"
-    );
-    if hosted {
-        assert_eq!(
-            *handoff,
-            server::invitation_handoff(
-                &state.config,
-                true,
-                matches!(case.as_str(), "account" | "account_env")
-                    .then_some("https://accounts.example.com"),
-            ),
-            "{read}",
-        );
-    } else if case.ends_with("_disabled") {
+    assert_eq!(handoff["mode"], "local", "{read}");
+    if case.ends_with("_disabled") {
         let text = handoff.to_string();
         assert!(text.contains("identity provider"), "{read}");
         assert!(text.contains("local authentication"), "{read}");
@@ -883,41 +811,23 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     assert_eq!(error["code"], "forbidden", "{refused}");
     assert_eq!(error["retryable"], false, "{refused}");
     assert_eq!(error["handoff"], *handoff, "{refused}");
-    assert!(
-        error["message"].as_str().unwrap().contains(if hosted {
-            "account site"
-        } else {
-            "five minutes"
-        }),
-        "{refused}",
-    );
-    for (verb, arguments, hosted_refusal) in [
-        ("read", json!({"path":"members"}), false),
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("five minutes"), "{refused}");
+    // Revocation first looks for Studio's stored invitation, so it needs the database:
+    // `postgres_invitations_outlive_mail` covers it.
+    for (verb, arguments) in [
+        ("read", json!({"path":"members"})),
         (
             "update",
             json!({"path":"grants/33333333-3333-4333-8333-333333333333/removal"}),
-            false,
         ),
         (
             "create",
             json!({"path":"invitations?subject=existing-account","body":"Teammate"}),
-            hosted,
-        ),
-        (
-            "update",
-            json!({"path":"invitations/33333333-3333-4333-8333-333333333333/revocation"}),
-            hosted,
         ),
     ] {
         let reply = call_as(state.clone(), grant.clone(), None, verb, arguments).await?;
-        if hosted_refusal {
-            assert_eq!(
-                reply["result"]["structuredContent"]["error"]["code"], "forbidden",
-                "{reply}"
-            );
-        } else {
-            assert_eq!(reply["error"]["code"], -32603, "{reply}");
-        }
+        assert_eq!(reply["error"]["code"], -32603, "{reply}");
     }
     let unsupported = call_as(
         state,
@@ -974,8 +884,10 @@ async fn postgres_invitation_handoff_never_creates_an_invitation() -> anyhow::Re
                 let reply = call_as(state.clone(), member.clone(), Some(guard), verb, arguments.clone()).await?;
                 assert_eq!(reply["result"]["isError"], verb == "create", "{reply}");
                 if verb == "create" {
-                    // Without an identity service a local admin's invitation has nowhere to go.
-                    let code = if !hosted && arguments["path"] != "invitations" { "not_configured" } else { "forbidden" };
+                    // Without an identity service an admin's invitation has nowhere to go, in
+                    // tenant mode too: only what the installation can do decides ownership.
+                    let new_identity = arguments["path"] == "invitations";
+                    let code = if new_identity { "forbidden" } else { "not_configured" };
                     assert_eq!(reply["result"]["structuredContent"]["error"]["code"], code, "{reply}");
                 }
             }
@@ -992,6 +904,558 @@ async fn postgres_invitation_handoff_never_creates_an_invitation() -> anyhow::Re
         );
         Ok(())
     }).await
+}
+
+/// The identity service's answers on a provisioned tenant that mails invitations: the
+/// sign-in policy, the mail provider, user search and creation. Every other call answers
+/// `{}`; all are logged, and `/fixture/calls` returns the log. `POST /fixture/settings` with
+/// `mail` (`active`, `none` for the service's "no active provider" answer, or `fail` for a
+/// 503) and `local` (whether local passwords are allowed) changes what it answers.
+fn mailing_identity_fixture() -> Router {
+    use axum::response::IntoResponse;
+    let log = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+    let users = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+    let settings = Arc::new(tokio::sync::Mutex::new(
+        json!({"mail":"active","local":true}),
+    ));
+    Router::new().fallback(move |request: Request| {
+        let (log, users, settings) = (log.clone(), users.clone(), settings.clone());
+        async move {
+            let path = request.uri().path().to_owned();
+            let method = request.method().as_str().to_owned();
+            let bytes = axum::body::to_bytes(request.into_body(), 16384)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            let mut log = log.lock().await;
+            if path == "/fixture/calls" {
+                return axum::Json(json!({"calls": *log})).into_response();
+            }
+            let mut settings = settings.lock().await;
+            if path == "/fixture/settings" {
+                *settings = body;
+                return axum::Json(json!({})).into_response();
+            }
+            log.push(json!({"method": method, "path": path, "body": body}));
+            if (method.as_str(), path.as_str()) == ("GET", "/admin/v1/email") {
+                return mail_provider_answer(&settings["mail"]);
+            }
+            let local = settings["local"].clone();
+            let users = &mut *users.lock().await;
+            axum::Json(mailing_identity_answer(&method, &path, &body, users, local)).into_response()
+        }
+    })
+}
+
+/// `/admin/v1/email` as the identity service answers it: the active provider, its "no active
+/// provider" refusal (404 with `QUERY-fwofw`, as `SMTPConfigActive` returns), or an outage.
+fn mail_provider_answer(mail: &Value) -> axum::response::Response {
+    use axum::http::StatusCode;
+    let (status, body) = match mail.as_str() {
+        Some("active") => (
+            StatusCode::OK,
+            json!({"config":{"state":"EMAIL_PROVIDER_ACTIVE","smtp":{}}}),
+        ),
+        Some("none") => (
+            StatusCode::NOT_FOUND,
+            json!({"code":5,"message":"Errors.SMTPConfig.NotFound (QUERY-fwofw)",
+                "details":[{"@type":"type.googleapis.com/zitadel.v1.ErrorDetail","id":"QUERY-fwofw"}]}),
+        ),
+        _ => (StatusCode::SERVICE_UNAVAILABLE, json!({})),
+    };
+    (status, axum::Json(body)).into_response()
+}
+
+fn mailing_identity_answer(
+    method: &str,
+    path: &str,
+    body: &Value,
+    users: &mut Vec<Value>,
+    local: Value,
+) -> Value {
+    match (method, path) {
+        ("GET", "/v2/settings/login") => json!({"settings":{"allowLocalAuthentication":local}}),
+        ("GET", "/admin/v1/secretgenerators/SECRET_GENERATOR_TYPE_INVITE_CODE") => {
+            json!({"secretGenerator":{"expiry":"259200s"}})
+        }
+        ("POST", "/v2/users") => {
+            let wanted = &body["queries"][0]["emailQuery"]["emailAddress"];
+            let holds = |user: &&Value| user["human"]["email"]["email"] == *wanted;
+            json!({"result": users.iter().filter(holds).cloned().collect::<Vec<_>>()})
+        }
+        ("POST", "/v2/users/human") => {
+            let id = uuid::Uuid::new_v4().to_string();
+            users.push(json!({"userId": id, "human": {"email": body["email"]}}));
+            json!({"userId": id})
+        }
+        _ => json!({}),
+    }
+}
+
+const MAILING_IDENTITY_CHILD: &str = "SYSTEM_MCP_MAILED_INVITATIONS";
+
+/// Runs `test` again in a child process configured as a provisioned tenant whose identity
+/// service is `mailing_identity_fixture`, and returns true here in the parent once it passed.
+/// In the child it returns false and the test runs.
+async fn mailing_identity_child(test: &str) -> anyhow::Result<bool> {
+    if std::env::var(MAILING_IDENTITY_CHILD).is_ok() {
+        return Ok(false);
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let fixture = mailing_identity_fixture();
+    let provider = tokio::spawn(async move { axum::serve(listener, fixture).await });
+    let mut token = tempfile::NamedTempFile::new()?;
+    std::io::Write::write_all(&mut token, b"disposable-provider-fixture-service-token")?;
+    let mut child = tokio::process::Command::new(std::env::current_exe()?);
+    child.args([test, "--exact", "--ignored", "--nocapture"]);
+    let path = token.path().to_string_lossy().into_owned();
+    for (name, value) in [
+        (MAILING_IDENTITY_CHILD, "mailed"),
+        ("STUDIO_OIDC_ISSUER", origin.as_str()),
+        ("STUDIO_ZITADEL_API_URL", origin.as_str()),
+        ("STUDIO_ZITADEL_SERVICE_TOKEN_FILE", path.as_str()),
+        ("STUDIO_OIDC_CLIENT_ID", "fixture-client"),
+        ("STUDIO_ZITADEL_ORG_ID", "fixture-org"),
+        ("STUDIO_IDENTITY_MODE", "hosted"),
+    ] {
+        child.env(name, value);
+    }
+    for name in [
+        "STUDIO_IDENTITY_SETUP_TOKEN_FILE",
+        "STUDIO_IDENTITY_BOOTSTRAP_SUBJECT",
+        "STUDIO_ZITADEL_SERVICE_KEY_FILE",
+        "STUDIO_ZITADEL_UPSTREAM_IDP_ID",
+        "STUDIO_FEDERATION_DASHBOARD_ORIGIN",
+    ] {
+        child.env_remove(name);
+    }
+    let output = child.output().await?;
+    provider.abort();
+    let (stdout, stderr) = (&output.stdout, &output.stderr);
+    let shown = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(stdout),
+        String::from_utf8_lossy(stderr)
+    );
+    anyhow::ensure!(output.status.success(), "{shown}");
+    Ok(true)
+}
+
+/// Where the installation's identity service mails invitations, an installation
+/// administrator's agent invites a new person by email through People's own function: one
+/// invite-code send, one stored invitation, an audited operation, and no code or link in the
+/// result. An organization admin who is not the installation administrator is refused before
+/// any identity call. The pending invitation is listed and revoked as on People.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_agent_invites_by_email() -> anyhow::Result<()> {
+    if mailing_identity_child("system_mcp::tests::postgres_agent_invites_by_email").await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_mailed_invitations", |pool| async move {
+        use events::tests::{member, state_for};
+        let mut state = state_for(pool.clone()).await?;
+        // A provisioned tenant: Tenant mode, and an identity service that mails.
+        Arc::make_mut(&mut state.config).federation.mode =
+            crate::auth::federation::config::Mode::Tenant;
+        let api = std::env::var("STUDIO_ZITADEL_API_URL")?;
+        let identity_calls = || async {
+            let log: Value = reqwest::get(format!("{api}/fixture/calls"))
+                .await?
+                .json()
+                .await?;
+            anyhow::Ok(log["calls"].as_array().cloned().unwrap_or_default())
+        };
+        let owner = member(&state, "Owner").await?;
+        installation_administrator(&pool, &owner, &api).await?;
+        let admin = viewer(&state, &owner, "Organization admin").await?;
+        organization_administrator(&pool, &admin).await?;
+        let call = |grant: &Grant, name: &'static str, arguments: Value| {
+            let (state, grant) = (state.clone(), grant.clone());
+            async move {
+                let guard = agent_access::operation_guard(&state, grant.id).await?;
+                let response = call_as(state, grant, Some(guard), name, arguments).await?;
+                anyhow::Ok(response["result"].clone())
+            }
+        };
+        let invite = json!({"path":"invitations?email=new@example.test","body":"New teammate"});
+
+        // An organization admin who is not the installation administrator: refused, with what
+        // is required as a field, before any identity call.
+        let before = identity_calls().await?.len();
+        let refused = call(&admin, "create", invite.clone()).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(error["code"], "forbidden", "{refused}");
+        assert_eq!(
+            error["message"], "You do not have access to this action.",
+            "{refused}"
+        );
+        assert_eq!(error["requires"], "installationAdministrator", "{refused}");
+        assert_eq!(identity_calls().await?.len(), before, "no identity call");
+
+        // Exactly one of email or subject.
+        for path in [
+            "invitations?email=new@example.test&subject=existing-account",
+            "invitations",
+        ] {
+            let wrong = call(
+                &owner,
+                "create",
+                json!({"path": path, "body": "New teammate"}),
+            )
+            .await?;
+            assert_eq!(
+                wrong["structuredContent"]["error"]["code"], "invalid_input",
+                "{wrong}"
+            );
+        }
+
+        let listed = call(&owner, "read", json!({"path":"members"})).await?;
+        assert_eq!(
+            listed["structuredContent"]["invitations"],
+            json!([]),
+            "{listed}"
+        );
+
+        // The installation administrator's agent invites by email.
+        let before = identity_calls().await?.len();
+        let invited = call(&owner, "create", invite).await?;
+        let result = &invited["structuredContent"];
+        assert_eq!(invited["isError"], false, "{invited}");
+        assert_eq!(result["sent"], true, "{invited}");
+        assert_eq!(result["email"], "new@example.test", "{invited}");
+        let invitation = result["invitationId"].as_str().unwrap().to_owned();
+        let text = invited.to_string();
+        for secret in ["#invite=", "signInUrl", "verificationCode", "inviteCode"] {
+            assert!(
+                !text.contains(secret),
+                "no code or link in the result: {invited}"
+            );
+        }
+        let calls = identity_calls().await?;
+        let sends = |call: &&Value| {
+            call["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("/invite_code"))
+        };
+        assert_eq!(calls[before..].iter().filter(sends).count(), 1, "{calls:?}");
+        let stored: Vec<uuid::Uuid> =
+            sqlx::query_scalar("SELECT id FROM identity_invitations WHERE org_id=$1")
+                .bind(owner.org_id)
+                .fetch_all(&pool)
+                .await?;
+        assert_eq!(stored, vec![invitation.parse::<uuid::Uuid>()?]);
+        let audited: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE action='agent.operation' \
+             AND data->>'grantId'=$1 AND data->>'operation'='invitations.create'",
+        )
+        .bind(owner.id.to_string())
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(audited, 1);
+
+        // Listed pending, then revoked as on People.
+        let listed = call(&owner, "read", json!({"path":"members"})).await?;
+        let pending = &listed["structuredContent"]["invitations"];
+        assert_eq!(pending.as_array().map(Vec::len), Some(1), "{listed}");
+        assert_eq!(pending[0]["invitationId"], invitation, "{listed}");
+        // The invite code's lifetime (72 hours here), not a fixed seven days.
+        let expires: chrono::DateTime<chrono::Utc> =
+            serde_json::from_value(pending[0]["expiresAt"].clone())?;
+        let hours = (expires - chrono::Utc::now()).num_minutes() as f64 / 60.0;
+        assert!((71.9..=72.0).contains(&hours), "{hours} hours: {listed}");
+        let revoke = json!({"path": format!("invitations/{invitation}/revocation")});
+        let revoked = call(&owner, "update", revoke).await?;
+        assert_eq!(revoked["structuredContent"]["revoked"], true, "{revoked}");
+        let listed = call(&owner, "read", json!({"path":"members"})).await?;
+        assert_eq!(
+            listed["structuredContent"]["invitations"],
+            json!([]),
+            "{listed}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// A provisioned tenant (Tenant mode) whose owner is the installation administrator, with a
+/// call helper for the owner's agent and the fixture's settings switch.
+struct MailingTenant {
+    state: AppState,
+    owner: Grant,
+    api: String,
+}
+
+impl MailingTenant {
+    async fn new(pool: sqlx::PgPool) -> anyhow::Result<Self> {
+        let mut state = events::tests::state_for(pool.clone()).await?;
+        Arc::make_mut(&mut state.config).federation.mode =
+            crate::auth::federation::config::Mode::Tenant;
+        let api = std::env::var("STUDIO_ZITADEL_API_URL")?;
+        let owner = events::tests::member(&state, "Owner").await?;
+        installation_administrator(&pool, &owner, &api).await?;
+        Ok(Self { state, owner, api })
+    }
+
+    async fn call(&self, name: &'static str, arguments: Value) -> anyhow::Result<Value> {
+        let (state, grant) = (self.state.clone(), self.owner.clone());
+        let guard = agent_access::operation_guard(&state, grant.id).await?;
+        let response = call_as(state, grant, Some(guard), name, arguments).await?;
+        Ok(response["result"].clone())
+    }
+
+    async fn identity(&self, mail: &str, local: bool) -> anyhow::Result<()> {
+        let settings = json!({"mail": mail, "local": local});
+        let url = format!("{}/fixture/settings", self.api);
+        reqwest::Client::new()
+            .post(url)
+            .json(&settings)
+            .send()
+            .await?;
+        Ok(())
+    }
+}
+
+/// Studio's own stored invitations never depend on the mail check: with the mail-provider
+/// read failing, or answering that no provider is active, `read members` still lists the
+/// pending invitation and revocation still works. A failed read is the identity request's
+/// failure where mail matters (a new invitation by email, the guidance), never another
+/// installation's refusal or steps.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_invitations_outlive_mail() -> anyhow::Result<()> {
+    const TEST: &str = "system_mcp::tests::postgres_invitations_outlive_mail";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_stored_invitations", |pool| async move {
+        let tenant = MailingTenant::new(pool).await?;
+        let mut pending = Vec::new();
+        for address in ["first@example.test", "second@example.test"] {
+            let path = format!("invitations?email={address}");
+            let invited = tenant
+                .call("create", json!({"path": path, "body": "Teammate"}))
+                .await?;
+            assert_eq!(invited["structuredContent"]["sent"], true, "{invited}");
+            pending.push(invited["structuredContent"]["invitationId"].clone());
+        }
+
+        for (mail, revoked) in [("fail", &pending[0]), ("none", &pending[1])] {
+            tenant.identity(mail, true).await?;
+            let listed = tenant.call("read", json!({"path":"members"})).await?;
+            let invitations = &listed["structuredContent"]["invitations"];
+            let listed_ids: Vec<&Value> = invitations
+                .as_array()
+                .map(|rows| rows.iter().map(|row| &row["invitationId"]).collect())
+                .unwrap_or_default();
+            assert!(listed_ids.contains(&revoked), "{mail}: {listed}");
+            let path = format!("invitations/{}/revocation", revoked.as_str().unwrap());
+            let done = tenant.call("update", json!({"path": path})).await?;
+            assert_eq!(done["structuredContent"]["revoked"], true, "{mail}: {done}");
+        }
+
+        // A failed read is the identity request's own failure, not the account-site refusal
+        // or the five-minute one, and not another installation's steps. That includes an
+        // invitation Studio never stored, whose answer depends on where invitations live.
+        tenant.identity("fail", true).await?;
+        let unknown = "invitations/33333333-3333-4333-8333-333333333333/revocation";
+        let invite = json!({"path":"invitations?email=third@example.test","body":"Teammate"});
+        let read = json!({"path":"invitations"});
+        let revoke = json!({"path": unknown});
+        for (verb, arguments) in [("create", invite), ("read", read), ("update", revoke)] {
+            let failed = tenant.call(verb, arguments).await?;
+            let error = &failed["structuredContent"]["error"];
+            assert_eq!(failed["isError"], true, "{verb}: {failed}");
+            assert_eq!(error["code"], "unavailable", "{verb}: {failed}");
+            assert!(error.get("handoff").is_none(), "{verb}: {failed}");
+        }
+        // An invitation Studio never stored is the account site's where People cannot create
+        // a new identity (local passwords off), as before.
+        tenant.identity("none", false).await?;
+        let refused = tenant.call("update", json!({"path": unknown})).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "forbidden", "{refused}");
+        assert!(
+            error["message"].as_str().unwrap().contains("account site"),
+            "{refused}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// `read members` adds the account-site note only on a definite answer that People cannot
+/// create a new identity here (local passwords off) and the installation does not permit
+/// private invitations. A mailing tenant, or one that shares private links, gets none; a
+/// failed mail read gets none and no error. The stored invitations are listed every time.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_members_note() -> anyhow::Result<()> {
+    if mailing_identity_child("system_mcp::tests::postgres_members_note").await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_members_note", |pool| async move {
+        let tenant = MailingTenant::new(pool).await?;
+        let invite = json!({"path":"invitations?email=noted@example.test","body":"Teammate"});
+        let invited = tenant.call("create", invite).await?;
+        let id = invited["structuredContent"]["invitationId"].clone();
+        let cases = [
+            ("active", true, false),
+            ("none", true, false),
+            ("none", false, true),
+        ];
+        for (mail, local, noted) in cases.into_iter().chain([("fail", true, false)]) {
+            tenant.identity(mail, local).await?;
+            let listed = tenant.call("read", json!({"path":"members"})).await?;
+            let members = &listed["structuredContent"];
+            assert_eq!(listed["isError"], false, "{mail}: {listed}");
+            assert_eq!(
+                members["invitations"][0]["invitationId"], id,
+                "{mail}: {listed}"
+            );
+            let note = members.get("invitationsNote").is_some();
+            assert_eq!(note, noted, "{mail}: {listed}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The emailed guidance checks what an emailed invitation needs, the identity service's
+/// local passwords, and agrees with `create invitations?email=`. With local passwords off
+/// People offers no new identity, so on a provisioned tenant both answer with the account
+/// site's handoff.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_emailed_guidance() -> anyhow::Result<()> {
+    const TEST: &str = "system_mcp::tests::postgres_emailed_guidance";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_emailed_guidance", |pool| async move {
+        let tenant = MailingTenant::new(pool).await?;
+        let disabled = crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED;
+        let read = json!({"path":"invitations"});
+
+        let guidance = tenant.call("read", read.clone()).await?;
+        let handoff = &guidance["structuredContent"];
+        assert_eq!(handoff["sendsEmail"], true, "{guidance}");
+        assert!(handoff.get("message").is_none(), "{guidance}");
+        assert!(!guidance.to_string().contains(disabled), "{guidance}");
+        // A mailed invitation lasts as long as its code; `expiresAt` says when.
+        let seven_days = "The invitation expires after seven days.";
+        assert!(!guidance.to_string().contains(seven_days), "{guidance}");
+        let invite = json!({"path":"invitations?email=on@example.test","body":"Teammate"});
+        let invited = tenant.call("create", invite).await?;
+        assert_eq!(invited["structuredContent"]["sent"], true, "{invited}");
+
+        tenant.identity("active", false).await?;
+        let guidance = tenant.call("read", read).await?;
+        assert_eq!(
+            guidance["structuredContent"]["mode"], "hosted",
+            "{guidance}"
+        );
+        let invite = json!({"path":"invitations?email=off@example.test","body":"Teammate"});
+        let refused = tenant.call("create", invite).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "forbidden", "{refused}");
+        assert_eq!(error["handoff"]["mode"], "hosted", "{refused}");
+        Ok(())
+    })
+    .await
+}
+
+/// The assistant follows the page: on a provisioned tenant whose identity service definitely
+/// has no mail provider, People offers a private link wherever local passwords are allowed,
+/// so `read invitations` gives the private-link steps and `read members` has no note. With
+/// local passwords off People offers no new identity, and the account site's handoff and
+/// note stay.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_assistant_follows_the_page() -> anyhow::Result<()> {
+    const TEST: &str = "system_mcp::tests::postgres_assistant_follows_the_page";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_follows_page", |pool| async move {
+        let tenant = MailingTenant::new(pool).await?;
+        let disabled = crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED;
+        let private_link = "Supabuild returns a private invitation link.";
+        let (read, members) = (json!({"path":"invitations"}), json!({"path":"members"}));
+
+        tenant.identity("none", true).await?;
+        let guidance = tenant.call("read", read.clone()).await?;
+        let handoff = &guidance["structuredContent"];
+        assert_eq!(handoff["mode"], "local", "{guidance}");
+        assert!(guidance.to_string().contains(private_link), "{guidance}");
+        assert!(!guidance.to_string().contains(disabled), "{guidance}");
+        let listed = tenant.call("read", members.clone()).await?;
+        assert!(
+            listed["structuredContent"].get("invitationsNote").is_none(),
+            "{listed}"
+        );
+
+        tenant.identity("none", false).await?;
+        let guidance = tenant.call("read", read).await?;
+        assert_eq!(
+            guidance["structuredContent"]["mode"], "hosted",
+            "{guidance}"
+        );
+        let listed = tenant.call("read", members).await?;
+        assert!(
+            listed["structuredContent"].get("invitationsNote").is_some(),
+            "{listed}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// Makes `member` the installation's identity administrator under `issuer`.
+async fn installation_administrator(
+    pool: &sqlx::PgPool,
+    member: &Grant,
+    issuer: &str,
+) -> anyhow::Result<()> {
+    let identity = uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,$3,'owner')",
+    )
+    .bind(identity)
+    .bind(member.actor_id)
+    .bind(issuer)
+    .execute(pool)
+    .await?;
+    sqlx::query("INSERT INTO identity_administrators(identity_id) VALUES($1)")
+        .bind(identity)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Replaces `member`'s organization roles with Organization administrator.
+async fn organization_administrator(pool: &sqlx::PgPool, member: &Grant) -> anyhow::Result<()> {
+    let (org, user) = (member.org_id, member.actor_id);
+    sqlx::query(
+        "DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2",
+    )
+    .bind(org)
+    .bind(user)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+         SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
+         WHERE org_id=$2 AND name='Organization administrator'",
+    )
+    .bind(uuid::Uuid::new_v4())
+    .bind(org)
+    .bind(user)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// One `update` call through `grant`'s agent connection.
@@ -3156,6 +3620,11 @@ async fn postgres_admitted_teammates_use_real_day_one_handlers() -> anyhow::Resu
                         json!({"sessionId":user["id"],"sessionToken":"fixture-session-proof"})
                     }
                     ("GET", "/v2/settings/login") => json!({"settings":{"allowLocalAuthentication":true}}),
+                    // The identity service's own answer when it has no mail: a private link.
+                    ("GET", "/admin/v1/email") => return (StatusCode::NOT_FOUND, axum::Json(json!({
+                        "code":5,"message":"SMTP configuration not found (QUERY-fwofw)",
+                        "details":[{"id":"QUERY-fwofw","message":"SMTP configuration not found"}],
+                    }))),
                     ("POST", "/management/v1/users/grants/_search") => {
                         let subject = &body["queries"][0]["userIdQuery"]["userId"];
                         let role = if subject == "admin" { "tenant_admin" } else { "tenant_member" };

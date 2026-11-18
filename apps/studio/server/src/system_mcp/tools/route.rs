@@ -299,7 +299,10 @@ pub(super) static ROUTES: [Route; 92] = [
     Route {
         verb: Verb::Create,
         body: Body::Required("name"),
-        query: &[Query::Text("subject", "subject")],
+        query: &[
+            Query::Text("subject", "subject"),
+            Query::Text("email", "email"),
+        ],
         ..base(&[Seg::Lit("invitations")], people::INVITE)
     },
     Route {

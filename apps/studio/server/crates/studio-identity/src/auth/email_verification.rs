@@ -29,7 +29,7 @@ pub(super) async fn verify_with_issued_code(z: &ZitadelClient, id: &str) -> AppR
     let issued = z
         .request(
             HttpMethod::POST,
-            &format!("/v2/users/{id}/email/resend"),
+            &format!("/v2/users/{id}/email/send"),
             Some(json!({"returnCode":{}})),
         )
         .await?;

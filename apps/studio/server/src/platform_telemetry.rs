@@ -151,12 +151,16 @@ pub(crate) fn result<T>(
             | AppError::ThreadMessagePermission { .. }
             | AppError::ReauthenticationRequired,
         ) => ("rejected", "authorization"),
-        Err(AppError::Invalid(_) | AppError::SourceGitHubReach(_)) => {
-            ("rejected", "invalid_arguments")
-        }
+        Err(
+            AppError::Invalid(_)
+            | AppError::SourceGitHubReach(_)
+            | AppError::ResetCodeDead
+            | AppError::InvitationLinkDead,
+        ) => ("rejected", "invalid_arguments"),
         Err(
             AppError::Conflict(_)
             | AppError::ConflictWithRecovery { .. }
+            | AppError::ExistingAccount
             | AppError::BinderWaiting(_)
             | AppError::MustLinkGitHub
             | AppError::LoginExpired,

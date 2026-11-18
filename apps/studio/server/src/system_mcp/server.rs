@@ -78,10 +78,14 @@ fn hold(fixed: Option<Duration>, progress: bool) -> Duration {
     })
 }
 
+/// The person's invitation steps. `mails`: this installation's identity service mails the
+/// invitation, so the agent may invite by email itself (`create invitations?email=`), and the
+/// local steps that name a private link or say no email is sent are left out.
 pub(super) fn invitation_handoff(
     config: &crate::config::Config,
     hosted: bool,
     account_origin: Option<&str>,
+    mails: bool,
 ) -> Value {
     let origin = config.origin();
     let steps = if hosted {
@@ -99,28 +103,49 @@ pub(super) fn invitation_handoff(
             "Do not use Supabuild's Invite a member form for this hosted flow. It requires an existing SSO identity user ID.".into(),
         ]
     } else {
-        vec![
+        let local: Vec<String> = vec![
             format!("An installation administrator opens {origin}/#settings/people, then Invitations > Invite a member > Create a new identity account."),
             "The administrator enters the teammate's name and email. Creating the identity requires a sign-in within the last five minutes.".into(),
             "Supabuild returns a private invitation link. The invitation expires after seven days. No email is sent. Share the link privately with the teammate.".into(),
             "The teammate opens the link and sets a password. They join this workspace with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.".into(),
             "Do not use Create an account on the login page to join this team. Use the private invitation link.".into(),
-        ]
+        ];
+        // Where the identity service mails the invitation, only the sentences still true stay.
+        match mails {
+            true => vec![
+                local[0].clone(),
+                "The administrator enters the teammate's name and email.".into(),
+                local[3].clone(),
+            ],
+            false => local,
+        }
     };
     let mut handoff = serde_json::json!({
         "mode": if hosted { "hosted" } else { "local" },
-        "message": if hosted {
-            "This connection cannot send invitations. No invitation was sent."
-        } else {
-            "This connection cannot create an identity account or send an email. No invitation was sent."
-        },
         "agentInstruction": if hosted {
             "Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Supabuild or the account site for the person. Do not ask for a password."
+        } else if mails {
+            concat!(
+                "Say an invitation was sent only when its result says sent. ",
+                "Do not sign in to Supabuild or the account site for the person. ",
+                "Do not ask for a password."
+            )
         } else {
             "Tell the person where to invite their teammate. Do not sign in to Supabuild or the account site for them. Do not ask for a password. Do not say an invitation was sent."
         },
         "steps": steps,
     });
+    // Facts, not sentences: the installation mails invitations, and this path invites by email.
+    if mails && !hosted {
+        handoff["sendsEmail"] = serde_json::json!(true);
+        handoff["create"] = serde_json::json!("invitations?email=<address>");
+    } else {
+        handoff["message"] = serde_json::json!(if hosted {
+            "This connection cannot send invitations. No invitation was sent."
+        } else {
+            "This connection cannot create an identity account or send an email. No invitation was sent."
+        });
+    }
     if hosted && account_origin.is_none() {
         handoff["accountSiteNote"] =
             serde_json::json!("This instance has not supplied the account site's address.");
@@ -144,6 +169,25 @@ fn with_handoff(structured: &mut Value, message: &Value, first: &str, handoff: V
     }
     structured["error"]["recovery"] = Value::String(recovery);
     structured["error"]["handoff"] = handoff;
+}
+
+/// The refusal for an organization admin who is not the installation's identity
+/// administrator: the generic forbidden answer, with what is required as a field.
+fn installation_administrator_required() -> Value {
+    let message = AppError::Forbidden.to_string();
+    let mut structured = tools::error("forbidden", 403, &message, "Nothing changed.");
+    structured["error"]["requires"] = serde_json::json!("installationAdministrator");
+    tools::result(structured, true)
+}
+
+/// A verb `invitations` does not take, refused with the person's steps. Where the
+/// installation mails invitations the handoff carries no refusal sentence; the route's own
+/// stays.
+fn misrouted_invitation(mut structured: Value, handoff: Value) -> Value {
+    let route = structured["error"]["message"].clone();
+    let message = handoff.get("message").cloned().unwrap_or(route);
+    with_handoff(&mut structured, &message, "Read invitations.", handoff);
+    structured
 }
 
 impl SystemMcp {
@@ -430,10 +474,8 @@ impl SystemMcp {
             {
                 match self.invitations().await {
                     Ok(handoff) => {
-                        let mut structured = refused["structuredContent"].take();
-                        let message = handoff["message"].clone();
-                        with_handoff(&mut structured, &message, "Read invitations.", handoff);
-                        tools::result(structured, true)
+                        let structured = refused["structuredContent"].take();
+                        tools::result(misrouted_invitation(structured, handoff), true)
                     }
                     Err(error) => {
                         let (status, message) = tools::failure(error);
@@ -639,32 +681,71 @@ impl SystemMcp {
 
     /// `members`, `invitations` and `grants` (`people.rs`), audited as agent operations. An
     /// invitation this connection may not issue or revoke is refused with the person's steps
-    /// from `read invitations`, before anything is called: a new identity account needs the
-    /// person's own recent browser sign-in, and a provisioned hosted instance's account site
-    /// owns its invitations.
+    /// from `read invitations`, before anything is called. A new identity account by email
+    /// needs the installation's identity administrator and an identity service that mails the
+    /// invitation; where it does not, the code would reach the caller, so it needs the person's
+    /// own recent browser sign-in. An unprovisioned hosted instance's account site owns its
+    /// invitations.
     async fn people(&self, call: &tools::Call, access: &Access) -> Result<Value, ErrorData> {
-        let handoff =
-            if call.operation() == people::INVITE && call.arguments.get("subject").is_none() {
-                self.invitations().await
-            } else {
-                crate::auth::identity::IdentityConfig::from_env()
-                    .and_then(|identity| self.invitation_ownership_handoff(identity.as_ref()))
-            };
+        let invite = call.operation() == people::INVITE;
+        let email = call.arguments.get("email").is_some();
+        let subject = call.arguments.get("subject").is_some();
+        let exactly_one = || {
+            let refusal = AppError::Invalid("Give exactly one of ?email= or ?subject=.".into());
+            Ok(tools::outcome(call, Err(refusal)))
+        };
+        if invite && email && subject {
+            return exactly_one();
+        }
+        // A new identity account: by email, or with no address at all.
+        let new_identity = invite && !subject;
+        if new_identity && email {
+            let actor = access.grant.actor_id;
+            let pool = &self.state.pool;
+            match crate::auth::identity::installation_administrator(pool, actor).await {
+                Ok(true) => {}
+                Ok(false) => return Ok(installation_administrator_required()),
+                Err(error) => return Ok(tools::outcome(call, Err(error))),
+            }
+        }
+        // Studio's own stored invitations never depend on the mail check: a stored invitation
+        // is revoked as on People, and `read members` lists them without reading it.
+        let handoff = match call.operation() {
+            _ if new_identity => self.invitations().await,
+            people::INVITE => self.ownership().await,
+            people::REVOKE_INVITATION => match self.stored_invitation(call, access).await {
+                Ok(true) => Ok(Value::Null),
+                Ok(false) => self.ownership().await,
+                Err(error) => Err(error),
+            },
+            _ => Ok(Value::Null),
+        };
         let handoff = match handoff {
             Ok(handoff) => handoff,
             Err(error) => return Ok(tools::outcome(call, Err(error))),
         };
         let hosted = handoff["mode"] == "hosted";
+        let account_site = match call.operation() {
+            people::MEMBERS => match self.account_site_holds_invitations().await {
+                Ok(account_site) => account_site,
+                Err(error) => return Ok(tools::outcome(call, Err(error))),
+            },
+            _ => false,
+        };
+        let mails = handoff["sendsEmail"] == true;
+        if new_identity && mails && !email {
+            return exactly_one();
+        }
         let refusal = match call.operation() {
             people::INVITE | people::REVOKE_INVITATION if hosted => Some(format!(
                 "This hosted instance's account site holds its invitations, not Supabuild. {}",
-                if call.operation() == people::INVITE {
+                if invite {
                     "No invitation was sent."
                 } else {
                     "Nothing was revoked."
                 }
             )),
-            people::INVITE if call.arguments.get("subject").is_none() => Some(
+            people::INVITE if new_identity && !mails => Some(
                 "This connection cannot create a new identity account: that needs the person's own Supabuild sign-in within the last five minutes. No invitation was sent.".to_owned(),
             ),
             _ => None,
@@ -685,7 +766,7 @@ impl SystemMcp {
             &access.grant,
             call.operation(),
             &call.arguments,
-            hosted,
+            account_site,
         )
         .await;
         let recorded = agent_access::audit_operation(
@@ -719,15 +800,12 @@ impl SystemMcp {
         }
     }
 
+    /// The steps for a new invitation, as People offers it. Where People offers none and no
+    /// account site holds the invitations, the existing disabled sentence says why.
     async fn invitations(&self) -> Result<Value, AppError> {
-        let identity = crate::auth::identity::IdentityConfig::from_env()?;
-        let mut handoff = self.invitation_ownership_handoff(identity.as_ref())?;
-        if handoff["mode"] == "local"
-            && let Some(identity) = identity
-            && !crate::auth::identity::ZitadelClient::new(identity)?
-                .private_password_invitations_available(&self.state.config.federation)
-                .await?
-        {
+        let (identity, offered) = self.offered().await?;
+        let mut handoff = self.invitation_ownership_handoff(identity.as_ref(), &offered)?;
+        if identity.is_some() && !offered.new_identity && handoff["mode"] == "local" {
             let message = crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED;
             handoff["message"] = serde_json::json!(message);
             handoff["steps"] = serde_json::json!([message]);
@@ -735,14 +813,82 @@ impl SystemMcp {
         Ok(handoff)
     }
 
+    /// Whether the invitation `update invitations/<id>/revocation` names is one Studio
+    /// stored for this organization.
+    async fn stored_invitation(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+    ) -> Result<bool, AppError> {
+        let Some(id) = call.arguments["invitationId"]
+            .as_str()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        else {
+            return Ok(false);
+        };
+        let stored = "SELECT EXISTS(SELECT 1 FROM identity_invitations WHERE id=$1 AND org_id=$2)";
+        Ok(sqlx::query_scalar(stored)
+            .bind(id)
+            .bind(access.grant.org_id)
+            .fetch_one(&self.state.pool)
+            .await?)
+    }
+
+    /// Whether `read members` adds the account site's note: a definite answer that People
+    /// offers no new identity here, on an installation whose account site holds its
+    /// invitations. A failed read gets no note; the list returns either way.
+    async fn account_site_holds_invitations(&self) -> Result<bool, AppError> {
+        let federation = &self.state.config.federation;
+        let Some(identity) = crate::auth::identity::IdentityConfig::from_env()? else {
+            return Ok(false);
+        };
+        if identity.permits_private_invitations(federation) {
+            return Ok(false);
+        }
+        let client = crate::auth::identity::ZitadelClient::new(identity)?;
+        let offered = crate::auth::identity_admin::invitation_capabilities(&client).await;
+        Ok(matches!(offered, Ok(offered) if !offered.new_identity))
+    }
+
+    /// What People offers on this installation (`invitation_capabilities`). A failed read is
+    /// that request's failure.
+    async fn offered(
+        &self,
+    ) -> Result<
+        (
+            Option<crate::auth::identity::IdentityConfig>,
+            crate::auth::identity_admin::InvitationCapabilities,
+        ),
+        AppError,
+    > {
+        let identity = crate::auth::identity::IdentityConfig::from_env()?;
+        let offered = match identity.clone() {
+            Some(identity) => {
+                let client = crate::auth::identity::ZitadelClient::new(identity)?;
+                crate::auth::identity_admin::invitation_capabilities(&client).await?
+            }
+            None => Default::default(),
+        };
+        Ok((identity, offered))
+    }
+
+    /// The invitation steps for what People offers. The account site holds the invitations
+    /// only where People offers no new identity and the installation has an account site.
+    async fn ownership(&self) -> Result<Value, AppError> {
+        let (identity, offered) = self.offered().await?;
+        self.invitation_ownership_handoff(identity.as_ref(), &offered)
+    }
+
     fn invitation_ownership_handoff(
         &self,
         identity: Option<&crate::auth::identity::IdentityConfig>,
+        offered: &crate::auth::identity_admin::InvitationCapabilities,
     ) -> Result<Value, AppError> {
-        let hosted = identity.is_some_and(|identity| {
-            !identity.permits_private_invitations(&self.state.config.federation)
-        }) || self.state.config.federation.mode
-            == crate::auth::federation::config::Mode::Tenant;
+        let mails = offered.emailed;
+        let hosted = !offered.new_identity
+            && identity.is_some_and(|identity| {
+                !identity.permits_private_invitations(&self.state.config.federation)
+            });
         let configured_origin = self.state.config.federation.dashboard_origin.as_deref();
         let environment_origin = if hosted && configured_origin.is_none() {
             studio_core::env::var("STUDIO_FEDERATION_DASHBOARD_ORIGIN").ok()
@@ -767,6 +913,7 @@ impl SystemMcp {
             &self.state.config,
             hosted,
             account_origin,
+            mails,
         ))
     }
 

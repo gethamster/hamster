@@ -1,8 +1,9 @@
 //! `members`, `invitations` and `grants`: what Settings > People and Settings > Access show and
 //! change, for an organization admin's agent, through the same Studio code those pages use and
-//! under the member's own live permissions. A step those pages tie to the person's own browser
-//! sign-in (creating an identity account) and invitations a hosted instance's account site owns
-//! are refused with the person's steps instead (`SystemMcp::people`).
+//! under the member's own live permissions. A new identity account is created only where the
+//! installation's identity service mails the invitation, so no code or link reaches the agent;
+//! elsewhere that step, and invitations a hosted instance's account site owns, are refused with
+//! the person's steps instead (`SystemMcp::people`).
 use crate::{
     AppState,
     agent_access::Grant,
@@ -78,12 +79,17 @@ pub(super) async fn execute(
     grant: &Grant,
     operation: &str,
     args: &Value,
-    hosted: bool,
+    account_site: bool,
 ) -> AppResult<Value> {
     match operation {
-        MEMBERS => members(state, grant, hosted).await,
+        MEMBERS => members(state, grant, account_site).await,
         INVITE => {
-            let subject = text(args, "subject")?;
+            let email = args.get("email").map(|_| text(args, "email")).transpose()?;
+            let subject = if email.is_none() {
+                Some(text(args, "subject")?)
+            } else {
+                None
+            };
             identity_admin(state, grant).await?;
             let name = args["name"].as_str().unwrap_or_default().trim();
             if name.is_empty() || name.len() > 200 {
@@ -91,14 +97,18 @@ pub(super) async fn execute(
                     "Give the teammate's name, at most 200 characters, as body.".into(),
                 ));
             }
-            let mut invited = crate::auth::identity_admin::invite_existing_as(
-                state,
-                grant.actor_id,
-                grant.org_id,
-                subject,
-                name,
-            )
-            .await?;
+            let (actor, org) = (grant.actor_id, grant.org_id);
+            if let Some(email) = email {
+                // The identity service mails the code; the result carries no code or link.
+                return crate::auth::identity_admin::invite_by_email_as(
+                    state, actor, org, email, name,
+                )
+                .await;
+            }
+            let subject = subject.unwrap_or_default();
+            let mut invited =
+                crate::auth::identity_admin::invite_existing_as(state, actor, org, subject, name)
+                    .await?;
             invited["sent"] = json!(false);
             invited["guidance"] = json!(
                 "Supabuild sends no email. Tell the person to send the teammate signInUrl. The teammate signs in there with their existing identity account within seven days."
@@ -198,9 +208,9 @@ fn id(args: &Value, name: &str) -> AppResult<Uuid> {
 
 /// `read members`: the organization's members as Settings > People lists them, each with the
 /// groups they belong to and the grants that reach them on resources whose access the reader
-/// manages, with the roles and groups a grant can name and, on a local instance, the pending
-/// invitations. Organization admins only, as the page.
-async fn members(state: &AppState, grant: &Grant, hosted: bool) -> AppResult<Value> {
+/// manages, with the roles and groups a grant can name and Studio's pending invitations; where
+/// the account site may hold invitations too, its note. Organization admins only, as the page.
+async fn members(state: &AppState, grant: &Grant, account_site: bool) -> AppResult<Value> {
     let org = grant.org_id;
     let mut tx = state.pool.begin().await?;
     state
@@ -248,18 +258,19 @@ async fn members(state: &AppState, grant: &Grant, hosted: bool) -> AppResult<Val
         "roles": roles,
         "groups": groups,
     });
-    if hosted {
+    if account_site {
         result["invitationsNote"] = json!(
             "This hosted instance's account site holds its invitations. Read invitations for the steps."
         );
-    } else {
-        result["invitations"] = Value::Array(sqlx::query_scalar(
-            "SELECT jsonb_build_object('invitationId',id,'subject',subject,'expiresAt',expires_at) FROM identity_invitations WHERE org_id=$1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now()) ORDER BY expires_at,id",
-        )
+    }
+    let pending = "SELECT jsonb_build_object('invitationId',id,'subject',subject,\
+        'expiresAt',expires_at) FROM identity_invitations WHERE org_id=$1 AND revoked_at IS NULL \
+        AND (expires_at IS NULL OR expires_at>now()) ORDER BY expires_at,id";
+    let invitations = sqlx::query_scalar(pending)
         .bind(org)
         .fetch_all(&mut *tx)
-        .await?);
-    }
+        .await?;
+    result["invitations"] = Value::Array(invitations);
     tx.commit().await?;
     Ok(result)
 }

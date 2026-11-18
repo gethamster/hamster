@@ -18,6 +18,24 @@ static HTTP: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::new(|
 
 /// What a person signing in is told when Zitadel could not complete it for now.
 const SIGN_IN_TRY_AGAIN: &str = "Sign-in did not finish. Try again in a few minutes.";
+/// The identity service refused a request, or Studio refused one it cannot answer safely.
+const IDENTITY_REQUEST_REJECTED: &str =
+    "Identity request was rejected. Check the supplied information.";
+/// The profile of an identity Studio creates for a person. The identity service needs a
+/// family name, and without a display name it joins given and family name; the display
+/// name is set to the name as typed, so "Member" never shows after it.
+pub(super) fn member_profile(name: &str) -> Value {
+    json!({"givenName": name, "familyName": "Member", "displayName": name})
+}
+/// The methods that let a person sign in on their own: the identity service's own rule for
+/// whether a user may still be invited (`UserV2InviteWriteModel.CreationAllowed` counts only
+/// password, passkey and provider link). Second factors (TOTP, U2F, one-time SMS or email
+/// codes, recovery codes) are listed beside them but cannot start a sign-in.
+const PRIMARY_SIGN_IN_METHODS: [&str; 3] = [
+    "AUTHENTICATION_METHOD_TYPE_PASSWORD",
+    "AUTHENTICATION_METHOD_TYPE_PASSKEY",
+    "AUTHENTICATION_METHOD_TYPE_IDP",
+];
 
 #[derive(Clone)]
 pub struct IdentityConfig {
@@ -119,6 +137,22 @@ pub async fn installation_admin(
     let allowed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id JOIN browser_sessions b ON b.identity_id=e.id WHERE e.user_id=$1 AND e.issuer=$2 AND b.id=$3 AND b.user_id=$1 AND b.login_kind IN ('oidc','recovery'))").bind(user.user_id).bind(issuer).bind(user.session_id).fetch_one(pool).await?;
     Ok(allowed)
 }
+/// Whether `actor`, an active user, holds the installation's identity administrator binding,
+/// without the browser session `installation_admin` checks: an agent connection acts as its
+/// person with none.
+pub async fn installation_administrator(pool: &sqlx::PgPool, actor: Uuid) -> AppResult<bool> {
+    let Some(config) = IdentityConfig::from_env()? else {
+        return Ok(false);
+    };
+    let held = "SELECT EXISTS(SELECT 1 FROM identity_administrators a \
+        JOIN external_identities e ON e.id=a.identity_id JOIN users u ON u.id=e.user_id \
+        WHERE e.user_id=$1 AND e.issuer=$2 AND u.active)";
+    Ok(sqlx::query_scalar(held)
+        .bind(actor)
+        .bind(config.issuer)
+        .fetch_one(pool)
+        .await?)
+}
 /// Refuse a session that did not sign in within the last five minutes, as
 /// changing identity security or the installation's GitHub App requires.
 pub async fn require_recent_authentication(
@@ -161,6 +195,105 @@ enum IdentityRequestKind {
     PasswordLogin,
     PasswordSignup,
     ExternalCreation,
+    EmailProvider,
+    /// A password set with a reset link's code.
+    PasswordReset,
+    /// An emailed invitation's code being verified.
+    InviteCode,
+}
+
+/// The identity service's answer when no email provider is active. A caller without
+/// permission also gets a 404, so only this detail id means "no mail".
+const NO_ACTIVE_EMAIL_PROVIDER: &str = "QUERY-fwofw";
+const ACTIVE_EMAIL_PROVIDER: &str = "EMAIL_PROVIDER_ACTIVE";
+
+fn error_detail_ids(bytes: &[u8]) -> Vec<String> {
+    let error: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
+    let details = error["details"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    details
+        .iter()
+        .filter_map(|detail| detail["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn names_existing_account(bytes: &[u8]) -> bool {
+    let error: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
+    let message = error["message"].as_str().unwrap_or_default();
+    message.to_lowercase().contains("already exists")
+}
+
+/// The identity service's ids for a reset code it will not take: wrong (`CODE-woT0xc`),
+/// expired (`CODE-QvUQ4P`), or spent or never issued (`COMMAND-2M9fs`).
+const DEAD_RESET_CODE: [&str; 3] = ["CODE-woT0xc", "CODE-QvUQ4P", "COMMAND-2M9fs"];
+
+fn names_dead_reset_code(bytes: &[u8]) -> bool {
+    error_detail_ids(bytes)
+        .iter()
+        .any(|id| DEAD_RESET_CODE.contains(&id.as_str()))
+}
+
+/// The identity service's one id for an invitation code it will not take, whether wrong, used
+/// or expired (`VerifyInviteCodeSetPassword`).
+const DEAD_INVITE_CODE: &str = "COMMAND-Wgn4q";
+
+fn signup_rejection(bytes: &[u8]) -> String {
+    let reason = password_rejection(bytes);
+    if reason.starts_with("The new password ") {
+        return reason;
+    }
+    "Could not create this account. Check your email and the password requirements.".into()
+}
+
+/// What the identity service says while it cannot answer: transport failure, 429 or 5xx.
+const SIGN_IN_UNAVAILABLE: &str = "Sign-in is unavailable. Try again in a few minutes.";
+
+/// Only the identity service's "no active provider" answer means no mail. While it cannot
+/// answer, the check is an outage, as the sign-in policy read reports one; any other refusal,
+/// such as a caller without permission, is the request refused.
+fn email_provider_failure(status: u16, bytes: &[u8]) -> AppError {
+    let details = error_detail_ids(bytes);
+    tracing::warn!(status, details = ?details, "Identity email provider check failed");
+    let no_provider = details.iter().any(|id| id == NO_ACTIVE_EMAIL_PROVIDER);
+    if status == StatusCode::NOT_FOUND.as_u16() && no_provider {
+        return AppError::NotFound;
+    }
+    if status == StatusCode::TOO_MANY_REQUESTS.as_u16() || status >= 500 {
+        return AppError::Unavailable(SIGN_IN_UNAVAILABLE.into());
+    }
+    AppError::Invalid(IDENTITY_REQUEST_REJECTED.into())
+}
+
+/// What the identity service's refusal of a `kind` request means for its caller.
+fn identity_failure(kind: IdentityRequestKind, status: u16, bytes: &[u8]) -> AppError {
+    use IdentityRequestKind as Kind;
+    match (kind, status) {
+        (Kind::EmailProvider, _) => email_provider_failure(status, bytes),
+        (Kind::PasswordReset, 400 | 409) if names_dead_reset_code(bytes) => AppError::ResetCodeDead,
+        (Kind::InviteCode, 400 | 409)
+            if error_detail_ids(bytes)
+                .iter()
+                .any(|id| id == DEAD_INVITE_CODE) =>
+        {
+            AppError::InvitationLinkDead
+        }
+        (Kind::ExternalCreation, 400 | 409) if names_existing_account(bytes) => {
+            AppError::Conflict("Sign in to your existing account to connect this provider.".into())
+        }
+        (Kind::PasswordLogin, 400 | 403 | 404) => {
+            AppError::Invalid("The email or password is incorrect.".into())
+        }
+        (Kind::PasswordLogin, _) => AppError::Unavailable(SIGN_IN_TRY_AGAIN.into()),
+        (_, 401) => AppError::Unauthorized,
+        (_, 403) => AppError::Forbidden,
+        (_, 404) => AppError::NotFound,
+        (Kind::PasswordChange, 400 | 409) => AppError::Invalid(password_rejection(bytes)),
+        (Kind::PasswordSignup, 400 | 409) => AppError::Invalid(signup_rejection(bytes)),
+        (_, 400 | 409) => AppError::Invalid(IDENTITY_REQUEST_REJECTED.into()),
+        _ => AppError::Unavailable(SIGN_IN_UNAVAILABLE.into()),
+    }
 }
 
 const PASSWORD_TOO_SHORT: &str =
@@ -250,16 +383,51 @@ impl ZitadelClient {
         .await
     }
 
-    /// A password invitation needs both installation ownership and provider permission.
-    pub async fn private_password_invitations_available(
-        &self,
-        federation: &super::federation::config::FederationConfig,
-    ) -> AppResult<bool> {
-        if !self.config.permits_private_invitations(federation) {
-            return Ok(false);
-        }
+    /// Whether the identity service lets an invited person set a local password.
+    pub async fn local_passwords_allowed(&self) -> AppResult<bool> {
         let policy = self.login_policy().await?;
         Ok(local_authentication_allowed(&policy["settings"]))
+    }
+
+    /// How long the identity service's invite codes live, in seconds: a mailed invitation
+    /// expires when its code does. A failed or unreadable answer is the request's failure.
+    pub async fn invite_code_lifetime(&self) -> AppResult<i64> {
+        let path = "/admin/v1/secretgenerators/SECRET_GENERATOR_TYPE_INVITE_CODE";
+        let generator = self.request(HttpMethod::GET, path, None).await?;
+        generator["secretGenerator"]["expiry"]
+            .as_str()
+            .and_then(|expiry| expiry.strip_suffix('s'))
+            .and_then(|seconds| seconds.parse::<f64>().ok())
+            .filter(|seconds| *seconds > 0.0)
+            .map(|seconds| seconds as i64)
+            .ok_or_else(|| AppError::Invalid(IDENTITY_REQUEST_REJECTED.into()))
+    }
+
+    /// Whether the identity service has an active email provider, so an invite code it sends
+    /// reaches the invitee. Without one it still accepts the send and drops the mail, so this
+    /// is asked first. Only its "no active provider" answer means no mail; any other failure
+    /// is an error, so nothing is created on a guess.
+    pub async fn email_delivery(&self) -> AppResult<bool> {
+        let provider = match self
+            .send_typed(
+                HttpMethod::GET,
+                "/admin/v1/email",
+                None,
+                true,
+                IdentityRequestKind::EmailProvider,
+            )
+            .await
+        {
+            Ok(provider) => provider,
+            Err(AppError::NotFound) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let config = &provider["config"];
+        let configured = config["smtp"].is_object() || config["http"].is_object();
+        if config["state"] == ACTIVE_EMAIL_PROVIDER && configured {
+            return Ok(true);
+        }
+        Err(AppError::Invalid(IDENTITY_REQUEST_REJECTED.into()))
     }
     pub async fn service_token(&self) -> AppResult<String> {
         self.service_token_for(None).await
@@ -420,6 +588,19 @@ impl ZitadelClient {
         )
         .await
     }
+    /// Sets `subject`'s password with a reset link's code; a dead code is
+    /// [`AppError::ResetCodeDead`].
+    async fn reset_password(&self, subject: &str, code: &str, password: &str) -> AppResult<Value> {
+        let new = json!({"password": password, "changeRequired": false});
+        self.send_typed(
+            HttpMethod::POST,
+            &format!("/v2/users/{subject}/password"),
+            Some(json!({"newPassword": new, "verificationCode": code})),
+            true,
+            IdentityRequestKind::PasswordReset,
+        )
+        .await
+    }
     pub async fn password_configured(&self, subject: &str) -> AppResult<bool> {
         self.authentication_method_configured(
             subject,
@@ -442,16 +623,35 @@ impl ZitadelClient {
         method: &str,
         unavailable: &str,
     ) -> AppResult<bool> {
-        let methods = self
+        let methods = self.authentication_methods(subject, unavailable).await?;
+        Ok(methods.iter().any(|m| m.as_str() == Some(method)))
+    }
+    /// Whether `subject` can sign in on their own yet: a password, passkey or provider link.
+    /// An identity without one, even with second factors, is an invitation not yet accepted.
+    pub async fn has_primary_sign_in_method(&self, subject: &str) -> AppResult<bool> {
+        let unavailable = "Sign-in is unavailable. Try again in a few minutes.";
+        let methods = self.authentication_methods(subject, unavailable).await?;
+        Ok(methods.iter().any(|method| {
+            method
+                .as_str()
+                .is_some_and(|method| PRIMARY_SIGN_IN_METHODS.contains(&method))
+        }))
+    }
+    async fn authentication_methods(
+        &self,
+        subject: &str,
+        unavailable: &str,
+    ) -> AppResult<Vec<Value>> {
+        let mut methods = self
             .request(
                 HttpMethod::GET,
                 &format!("/v2/users/{}/authentication_methods", segment(subject)?),
                 None,
             )
             .await?;
-        match methods.get("authMethodTypes") {
-            None => Ok(false),
-            Some(Value::Array(methods)) => Ok(methods.iter().any(|m| m.as_str() == Some(method))),
+        match methods.get_mut("authMethodTypes").map(Value::take) {
+            None => Ok(Vec::new()),
+            Some(Value::Array(methods)) => Ok(methods),
             _ => Err(AppError::Unavailable(unavailable.into())),
         }
     }
@@ -518,6 +718,43 @@ impl ZitadelClient {
             .map(segment)
             .transpose()
     }
+    /// The identity in this organization whose email is `email`, matched on the email field
+    /// alone: a username equal to the address is someone else's login, not this mailbox. More
+    /// than one holder is refused rather than guessed between.
+    pub(super) async fn find_by_email(&self, email: &str) -> AppResult<Option<String>> {
+        let by_email = json!({
+            "emailAddress": email,
+            "method": "TEXT_QUERY_METHOD_EQUALS_IGNORE_CASE",
+        });
+        let search = json!({
+            "queries": [
+                {"emailQuery": by_email},
+                {"organizationIdQuery": {"organizationId": self.config.org_id}}
+            ],
+            "query": {"limit": 2}
+        });
+        let users = self
+            .request(HttpMethod::POST, "/v2/users", Some(search))
+            .await?;
+        let rows = users["result"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let row = match rows {
+            [] => return Ok(None),
+            [row] => row,
+            _ => return Err(AppError::Invalid(IDENTITY_REQUEST_REJECTED.into())),
+        };
+        let stored = row.pointer("/human/email/email").and_then(Value::as_str);
+        if !stored.is_some_and(|stored| stored.eq_ignore_ascii_case(email)) {
+            return Err(AppError::Invalid(IDENTITY_REQUEST_REJECTED.into()));
+        }
+        row["userId"]
+            .as_str()
+            .or(row["id"].as_str())
+            .map(segment)
+            .transpose()
+    }
     async fn request_password_reset(&self, login: &str, public_origin: &str) -> AppResult<()> {
         if let Some(id) = self.resolve_login(login).await? {
             self.request(
@@ -527,6 +764,19 @@ impl ZitadelClient {
             )
             .await?;
         }
+        Ok(())
+    }
+    /// Have the identity service email `subject` its invite code, linked on this instance's own
+    /// address in the shape `/auth/recovery/finish` accepts. The code never reaches Studio.
+    pub async fn email_invite_code(&self, subject: &str, public_origin: &str) -> AppResult<()> {
+        let link = format!("{public_origin}/#invite={{{{.UserID}}}}:{{{{.Code}}}}");
+        let send = json!({"urlTemplate": link, "applicationName": instance_name()});
+        self.request(
+            HttpMethod::POST,
+            &format!("/v2/users/{}/invite_code", segment(subject)?),
+            Some(json!({ "sendCode": send })),
+        )
+        .await?;
         Ok(())
     }
     pub async fn password_policy(&self) -> AppResult<Value> {
@@ -573,7 +823,7 @@ impl ZitadelClient {
             .create_password_account(json!({
                 "username": email,
                 "organization": {"orgId": self.config.org_id},
-                "profile": {"givenName": name, "familyName": "Member"},
+                "profile": member_profile(name),
                 "email": {"email": email, "isVerified": true},
                 "password": {"password": password, "changeRequired": false},
             }))
@@ -664,54 +914,7 @@ impl ZitadelClient {
             {
                 return Err(AppError::PasswordPolicy(message.into()));
             }
-            if matches!(kind, IdentityRequestKind::ExternalCreation)
-                && matches!(status.as_u16(), 400 | 409)
-                && serde_json::from_slice::<Value>(&bytes)
-                    .ok()
-                    .and_then(|v| {
-                        v["message"]
-                            .as_str()
-                            .map(|m| m.to_lowercase().contains("already exists"))
-                    })
-                    .unwrap_or(false)
-            {
-                return Err(AppError::Conflict(
-                    "Sign in to your existing account to connect this provider.".into(),
-                ));
-            }
-            if matches!(kind, IdentityRequestKind::PasswordLogin) {
-                return Err(match status.as_u16() {
-                    400 | 403 | 404 => {
-                        AppError::Invalid("The email or password is incorrect.".into())
-                    }
-                    _ => AppError::Unavailable(SIGN_IN_TRY_AGAIN.into()),
-                });
-            }
-            return Err(match status.as_u16() {
-                401 => AppError::Unauthorized,
-                403 => AppError::Forbidden,
-                404 => AppError::NotFound,
-                400 | 409 => AppError::Invalid(match kind {
-                    IdentityRequestKind::PasswordChange => password_rejection(&bytes),
-                    IdentityRequestKind::PasswordSignup => {
-                        let reason = password_rejection(&bytes);
-                        if reason.starts_with("The new password ") {
-                            reason
-                        } else {
-                            "Could not create this account. Check your email and the password requirements.".into()
-                        }
-                    }
-                    IdentityRequestKind::PasswordLogin => {
-                        "The email or password is incorrect.".into()
-                    }
-                    IdentityRequestKind::General | IdentityRequestKind::ExternalCreation => {
-                        "Identity request was rejected. Check the supplied information.".into()
-                    }
-                }),
-                _ => AppError::Unavailable(
-                    "Sign-in is unavailable. Try again in a few minutes.".into(),
-                ),
-            });
+            return Err(identity_failure(kind, status.as_u16(), &bytes));
         }
         if bytes.is_empty() {
             Ok(json!({}))
@@ -1091,6 +1294,13 @@ async fn signup_password_policy(State(s): State<AppState>) -> AppResult<Json<Val
         .await
         .map(Json)
 }
+/// The name this instance shows on its sign-in page and in the invitations it emails.
+fn instance_name() -> String {
+    studio_core::env::var("STUDIO_DISPLAY_NAME")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "Studio".into())
+}
 async fn configuration(State(s): State<AppState>, h: HeaderMap) -> AppResult<Response> {
     let config = IdentityConfig::from_env()?;
     let token = cookie(&h, &cookie_name(&s, "login")).unwrap_or(random()?);
@@ -1130,10 +1340,7 @@ async fn configuration(State(s): State<AppState>, h: HeaderMap) -> AppResult<Res
         json!({"password":false,"passkey":false})
     };
     let another_account = cookie(&h, &cookie_name(&s, super::ANOTHER_ACCOUNT_HINT)).is_ok();
-    let instance_name = studio_core::env::var("STUDIO_DISPLAY_NAME")
-        .ok()
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| "Studio".into());
+    let instance_name = instance_name();
     let mut r = response(
         StatusCode::OK,
         json!({"instance":{"name":instance_name,"origin":s.config.public_origin},"methods":methods,"providers":providers,"configured":config.is_some(),"mode":s.config.federation.mode,"federationMode":s.config.federation.mode,"identityMode":config.as_ref().map(|c|if c.hosted{"hosted"}else{"local"}),"loginToken":token,"setupTokenRequired":first && config.as_ref().is_some_and(|c|c.setup_token_file.is_some()),"setupAvailable":first && config.as_ref().is_some_and(IdentityConfig::permits_owner_setup),"signupAvailable":config.as_ref().is_some_and(|c|!c.hosted),"issuer":config.as_ref().map(|c|&c.issuer),"local":local,"useAnotherAccount":another_account}),
@@ -1253,7 +1460,7 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
     } else if first && !s.config.bind.ip().is_loopback() && !s.config.local_container {
         return Err(AppError::Forbidden);
     }
-    let created=z.create_password_account(json!({"username":email,"organization":{"orgId":z.config.org_id},"profile":{"givenName":name,"familyName":"Member"},"email":{"email":email,"isVerified":true},"password":{"password":i.password,"changeRequired":false}})).await?;
+    let created=z.create_password_account(json!({"username":email,"organization":{"orgId":z.config.org_id},"profile":member_profile(name),"email":{"email":email,"isVerified":true},"password":{"password":i.password,"changeRequired":false}})).await?;
     let subject = value_string(&created, "/userId")?;
     let user = ensure_identity(
         &mut tx,
@@ -2287,6 +2494,9 @@ struct RecoveryFinish {
     password: String,
     login_token: String,
     email_code: Option<String>,
+    /// `code` is the identity service's emailed invite code, not a reset code.
+    #[serde(default)]
+    invite: bool,
 }
 /// A completed recovery proves the member's address, as an invitation does: its reset code
 /// was emailed there or issued by an identity administrator. An invitation link carries its
@@ -2308,6 +2518,68 @@ async fn verify_recovered_email(
     super::email_verification::verify_with_issued_code(z, id).await?;
     Ok(())
 }
+/// The rule an invitation's first password misses, in the words the identity service's own
+/// refusal maps to, or `None` when it meets the policy (byte length, then ASCII classes).
+fn invitation_password_refusal(policy: &Value, password: &str) -> Option<&'static str> {
+    let min_length = policy["minLength"].as_u64().unwrap_or(0);
+    if (password.len() as u64) < min_length {
+        return Some(PASSWORD_TOO_SHORT);
+    }
+    let classes: [(&str, fn(&u8) -> bool, &'static str); 4] = [
+        (
+            "hasLowercase",
+            u8::is_ascii_lowercase,
+            PASSWORD_NEEDS_LOWERCASE,
+        ),
+        (
+            "hasUppercase",
+            u8::is_ascii_uppercase,
+            PASSWORD_NEEDS_UPPERCASE,
+        ),
+        ("hasNumber", u8::is_ascii_digit, PASSWORD_NEEDS_NUMBER),
+        (
+            "hasSymbol",
+            |byte| !byte.is_ascii_alphanumeric(),
+            PASSWORD_NEEDS_SYMBOL,
+        ),
+    ];
+    let missing = classes.into_iter().find(|(field, satisfies, _)| {
+        policy[*field] == true && !password.bytes().any(|byte| satisfies(&byte))
+    });
+    missing.map(|(_, _, refusal)| refusal)
+}
+/// An instance's emailed invitation. Verifying its code spends it and verifies the address,
+/// then the first password is set with the service account's authority in a second call.
+/// The service's API takes the code and the password only in separate calls (its combined
+/// command is reached only from its own login pages), so the policy is checked here first.
+/// A failed policy read spends nothing.
+async fn accept_invite_code(
+    z: &ZitadelClient,
+    id: &str,
+    code: &str,
+    password: &str,
+) -> AppResult<()> {
+    // Only this path checks locally: the code is spent before the password is set.
+    let policy = z.password_policy().await?;
+    if let Some(refusal) = invitation_password_refusal(&policy, password) {
+        return Err(AppError::PasswordPolicy(refusal.into()));
+    }
+    z.send_typed(
+        HttpMethod::POST,
+        &format!("/v2/users/{id}/invite_code/verify"),
+        Some(json!({"verificationCode": code})),
+        true,
+        IdentityRequestKind::InviteCode,
+    )
+    .await?;
+    z.request(
+        HttpMethod::POST,
+        &format!("/v2/users/{id}/password"),
+        Some(json!({"newPassword": {"password": password, "changeRequired": false}})),
+    )
+    .await?;
+    Ok(())
+}
 async fn recovery_finish(
     State(s): State<AppState>,
     h: HeaderMap,
@@ -2316,8 +2588,25 @@ async fn recovery_finish(
     preauth(&s, &h, &i.login_token)?;
     let z = ZitadelClient::for_state(&s)?;
     let id = segment(&i.subject)?;
-    z.request(HttpMethod::POST,&format!("/v2/users/{id}/password"),Some(json!({"newPassword":{"password":i.password,"changeRequired":false},"verificationCode":i.code}))).await?;
-    verify_recovered_email(&z, &id, i.email_code).await?;
+    if i.invite {
+        // Studio mails every invite code for an invitation of its own; once that invitation
+        // is revoked, expired or consumed, its code admits nobody.
+        let pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM identity_invitations WHERE issuer=$1 AND subject=$2 \
+             AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now()))",
+        )
+        .bind(&z.config.issuer)
+        .bind(&i.subject)
+        .fetch_one(&s.pool)
+        .await?;
+        if !pending {
+            return Err(AppError::InvitationLinkDead);
+        }
+        accept_invite_code(&z, &id, &i.code, &i.password).await?;
+    } else {
+        z.reset_password(&id, &i.code, &i.password).await?;
+        verify_recovered_email(&z, &id, i.email_code).await?;
+    }
     let session=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":id},"password":{"password":i.password}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
     let result = complete(
         &s,
@@ -2344,7 +2633,7 @@ async fn recovery_finish(
         )
         .await?;
     }
-    result
+    signin::response(result)
 }
 
 #[derive(Deserialize)]
@@ -2904,7 +3193,7 @@ mod recovery_email_tests {
                 seen.lock().unwrap().push(format!("{method} {} {body}", uri.path()));
                 match (method.as_str(), uri.path()) {
                     ("GET", "/v2/users/member") => Json(json!({"user":{"userId":"member","human":{"email":{"email":"member@example.test","isVerified":verified}}}})).into_response(),
-                    ("POST", "/v2/users/member/email/resend") => Json(json!({"verificationCode":"issued-email-code"})).into_response(),
+                    ("POST", "/v2/users/member/email/send") => Json(json!({"verificationCode":"issued-email-code"})).into_response(),
                     ("POST", "/v2/users/member/email/verify") if body.contains("expired") => (StatusCode::BAD_REQUEST, Json(json!({"code":3,"message":"Code is expired"}))).into_response(),
                     _ => Json(json!({})).into_response(),
                 }
@@ -2939,7 +3228,7 @@ mod recovery_email_tests {
         let calls = calls.lock().unwrap().clone();
         assert_eq!(calls.len(), 3);
         assert!(
-            calls[1].starts_with("POST /v2/users/member/email/resend")
+            calls[1].starts_with("POST /v2/users/member/email/send")
                 && calls[1].contains("returnCode")
         );
         assert!(

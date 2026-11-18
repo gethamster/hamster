@@ -28,20 +28,44 @@ function signInReturnPath(): string {
   const fragment = /(?:^#|&)(?:invite|reset|setup)=/.test(url.hash) ? '' : url.hash;
   return url.pathname + url.search + fragment;
 }
-type Recovery = { subject: string; code: string; emailCode?: string };
+type Recovery = { subject: string; code: string; emailCode?: string; invite?: true };
 type Flow = { id: string; token: string; enrollment: boolean; expiresAt: number; secret?: string };
+function subjectAndCode(value: string | null): Recovery | null {
+  const at = value?.indexOf(':') ?? -1;
+  return value && at > 0 ? { subject: value.slice(0, at), code: value.slice(at + 1) } : null;
+}
 function recoveryLink(): Recovery | null {
   try {
     const hash = new URLSearchParams(window.location.hash.slice(1));
     const invite = hash.get('invite');
+    // A hosted instance's identity service emails `<user>:<code>`. A Standalone private link
+    // is a base64url payload, which never contains a colon.
+    const emailed = subjectAndCode(invite);
+    if (emailed) return { ...emailed, invite: true };
     if (invite) {
       const value = JSON.parse(new TextDecoder().decode(decode(invite)));
       if (typeof value.subject === 'string' && typeof value.code === 'string') return value;
     }
-    const reset = hash.get('reset');
-    if (reset && reset.indexOf(':') > 0) { const at = reset.indexOf(':'); return { subject: reset.slice(0, at), code: reset.slice(at + 1) }; }
+    const reset = subjectAndCode(hash.get('reset'));
+    if (reset) return reset;
   } catch { /* Invalid recovery links are handled without exposing their contents. */ }
   return null;
+}
+/** The `#invite=` or `#reset=` link in the address: its recovery, whether it is an invitation
+ * (both the emailed code and a private link), or `invalid` when it does not parse. */
+type RecoveryLink = { recovery: Recovery | null; invitation: boolean; invalid: boolean };
+const noLink: RecoveryLink = { recovery: null, invitation: false, invalid: false };
+function recoveryFragment(): RecoveryLink {
+  const keys = new URLSearchParams(window.location.hash.slice(1));
+  const invitation = keys.has('invite');
+  if (!invitation && !keys.has('reset')) return noLink;
+  const recovery = recoveryLink();
+  return { recovery, invitation, invalid: !recovery };
+}
+/** The server's codes for a link whose code the identity service will not take. */
+const DEAD_LINK_CODES: Record<string, true> = { code_invalid_or_expired: true, invitation_link_dead: true };
+function clearFragment() {
+  const url = new URL(window.location.href); url.hash = ''; window.history.replaceState(null, '', url);
 }
 // The local installer opens `#setup=CODE`; a fragment never reaches server logs.
 function setupLink(): string {
@@ -71,8 +95,10 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     try { const policy = await loadPasswordPolicy(); if (alive.current) setPasswordPolicy(policy); }
     catch (e) { if (alive.current) setPolicyError(userMessage(e, 'Password requirements are unavailable. Refresh the page.')); }
   }
-  const [recovery, setRecovery] = useState(recoveryLink);
-  const [invalidRecovery] = useState(() => /(?:^#|&)(?:invite|reset)=/.test(window.location.hash) && !recoveryLink());
+
+  const [link, setLink] = useState(noLink);
+  const { recovery, invitation, invalid: invalidRecovery } = link;
+
   const [flow, setFlow] = useState<Flow | null>(callbackFlow), [code, setCode] = useState('');
   const [passkeyPending, setPasskeyPending] = useState(false);
   const alive = useRef(true), operating = useRef(false), navigating = useRef(false), passkeyAbort = useRef<AbortController | null>(null);
@@ -87,9 +113,22 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   useEffect(() => {
     alive.current = true;
     void reload();
-    if (recovery || invalidRecovery || setupToken) { const url = new URL(window.location.href); url.hash = ''; window.history.replaceState(null, '', url); }
-    return () => { alive.current = false; passkeyAbort.current?.abort(); };
+    if (!openLink() && setupToken) clearFragment();
+    // A link pasted into this open tab changes only the fragment.
+    const openPastedLink = () => { openLink(); };
+    window.addEventListener('hashchange', openPastedLink);
+    return () => { alive.current = false; passkeyAbort.current?.abort(); window.removeEventListener('hashchange', openPastedLink); };
   }, []);
+  /** An `#invite=` or `#reset=` link in the address replaces whatever step was open with the
+   * password entry for that link, on page load and when only the fragment changes. */
+  function openLink(): boolean {
+    const pasted = recoveryFragment();
+    if (!pasted.recovery && !pasted.invalid) return false;
+    restart();
+    setScreen('login'); setError(''); setProviderFailure(''); setLink(pasted);
+    clearFragment();
+    return true;
+  }
   function restart() {
     setFlow(null); setCode(''); setPassword(''); setNotice('');
     setPasswordError('');
@@ -134,7 +173,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       if (sameDocument) window.location.reload();
       return;
     }
-    setRecovery(null); restart();
+    setLink(noLink); restart();
     await onAuthenticated();
   }
   async function act(work: () => Promise<void>) {
@@ -160,7 +199,13 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
         return;
       }
       if (bindingExpired(e)) restart();
-      if (e instanceof IdentityError && e.code === 'access_denied') setProviderFailure('accessDenied');
+      // Sign-in's access-denied answer, from a reset too: no password entry invites a retry.
+      if (e instanceof IdentityError && e.code === 'access_denied') {
+        setProviderFailure('accessDenied');
+        setLink(noLink);
+      }
+      // A dead link lands on sign-in, its sentence in the slot a redirected sign-in failure uses.
+      if (e instanceof IdentityError && e.code && DEAD_LINK_CODES[e.code]) { restart(); setLink(noLink); }
       setError(bindingExpired(e) ? 'Your sign-in session expired. Sign in again to restart verification.' : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? 'Passkey sign-in was cancelled or timed out. You can try again.' : userMessage(e, 'Sign-in failed. Try again.'));
     } finally { operating.current = false; if (alive.current && !navigating.current) setBusy(false); }
   }
@@ -235,10 +280,17 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     })();
     return () => controller.abort();
   }, [offerPasskey]);
-  function changeScreen(next: typeof screen) { restart(); setScreen(next); setError(''); setProviderFailure(''); }
-  const title = flow ? 'Verify your sign-in' : recovery ? 'Reset password' : screen === 'setup' ? 'Create your account' : screen === 'recover' ? 'Recover your account' : `Sign in to ${config?.instance?.name || 'Studio'}`;
+  function changeScreen(next: typeof screen) {
+    restart(); setLink(noLink); setScreen(next); setError(''); setProviderFailure('');
+  }
+  // A refused invitation or reset code leaves its password entry; the person returns to sign-in.
+  const backToSignIn = flow || screen === 'recover' || Boolean(recovery && error);
+  const instanceName = config?.instance?.name || 'Studio';
+  const recoveryTitle = invitation ? `You’re invited to ${instanceName}` : 'Reset password';
+  const title = flow ? 'Verify your sign-in' : recovery ? recoveryTitle : screen === 'setup' ? 'Create your account' : screen === 'recover' ? 'Recover your account' : `Sign in to ${instanceName}`;
+  const recoverySubtitle = invitation ? 'Choose a password to finish signing in.' : 'Choose a new password to finish signing in.';
   const subtitle = flow ? flow.enrollment ? 'Set up your authenticator to finish signing in.' : 'Enter the code from your authenticator.'
-    : recovery ? 'Choose a new password to finish signing in.' : screen === 'recover' ? 'Enter your email and we’ll send you a link to reset your password.' : '';
+    : recovery ? recoverySubtitle : screen === 'recover' ? 'Enter your email and we’ll send you a link to reset your password.' : '';
   const newPassword = screen === 'setup' || !!recovery;
   const passwordHint = passwordPolicy
     ? passwordRequirements(passwordPolicy)
@@ -340,7 +392,10 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       </>}
       {config.configured && normalLogin && !accessDenied && (config.setupAvailable || config.signupAvailable) && <p className="text-center text-sm text-muted-foreground">Don’t have an account? <Button variant="link" className={`${textLink} font-medium text-foreground`} disabled={busy} onClick={() => changeScreen('setup')}>Create an account</Button></p>}
       {screen === 'setup' && !flow && !recovery && <p className="text-center text-sm text-muted-foreground">Already have an account? <Button variant="link" className={`${textLink} font-medium text-foreground`} disabled={busy} onClick={() => changeScreen('login')}>Sign in</Button></p>}
-      {(flow || screen === 'recover') && <Button variant="ghost" size="sm" className="justify-self-center" disabled={busy} onClick={() => changeScreen('login')}><ArrowLeft aria-hidden="true" />{flow ? 'Restart sign-in' : 'Back to sign in'}</Button>}
+      {backToSignIn && <Button variant="ghost" size="sm" className="justify-self-center" disabled={busy}
+        onClick={() => changeScreen('login')}>
+        <ArrowLeft aria-hidden="true" />{flow ? 'Restart sign-in' : 'Back to sign in'}
+      </Button>}
     </>}
   </section></main>;
 }

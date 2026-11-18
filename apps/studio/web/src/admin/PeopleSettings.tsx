@@ -18,6 +18,19 @@ import { Choice, Field, FormSection } from './AdminControls';
 import { useIdentitySettings } from './useIdentitySettings';
 import type { PageProps } from './admin-types';
 
+/** The hosted Accounts line about regular members. Where the instance's identity service can
+ * send mail it emails new invitations, so the line keeps only its recovery sentence. */
+function regularMembersLine(canInviteNewIdentity: boolean, emailInvitations: boolean): string {
+  if (!canInviteNewIdentity) return 'Regular members sign in with single sign-on. This account provides recovery access.';
+  if (emailInvitations) return 'This account provides recovery access.';
+  return 'Invite regular members with a private invitation link from Invitations. This account provides recovery access.';
+}
+
+const invitationKinds = [
+  { id: 'existing', name: 'Existing identity account' },
+  { id: 'new', name: 'Create a new identity account' },
+];
+
 /** Membership remains available even when the optional identity service is unavailable. */
 export function PeopleSettings({ data: organization, base: organizationBase, busy: membershipBusy, mutate, orgId, onChanged, linkPanel, setPrivateLink }: PageProps & {
   orgId: string; onChanged: () => Promise<boolean>; linkPanel: ReactNode; setPrivateLink: (link: { label: string; url: string } | null) => void;
@@ -28,7 +41,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
   const [tab, setTab] = useState<'members' | 'invitations' | 'accounts'>('members');
   const [confirmSuspend, setConfirmSuspend] = useState<string | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
-  const [invitationKind, setInvitationKind] = useState<'existing' | 'new'>('existing');
+  const [chosenKind, setChosenKind] = useState<'existing' | 'new' | null>(null);
   const recoveryId = useId();
 
   const [passwordError, setPasswordError] = useState('');
@@ -39,8 +52,15 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
   const [policyError, setPolicyError] = useState('');
   const passwordPolicyId = `${recoveryId}-password-policy`;
 
+  const [emailError, setEmailError] = useState('');
+  const emailInput = useRef<HTMLInputElement>(null);
+  const emailErrorId = `${recoveryId}-email-error`;
+
   const manageIdentity = data?.capabilities?.manageIdentity === true;
   const canInviteNewIdentity = manageIdentity && data?.capabilities?.inviteNewIdentity === true;
+  const emailInvitations = data?.capabilities?.emailInvitations === true;
+  // Where the installation can mail an invitation, the form opens on a new person by email.
+  const invitationKind = chosenKind ?? (emailInvitations ? 'new' : 'existing');
   const createNewIdentity = canInviteNewIdentity && invitationKind === 'new';
 
   async function changeTab(value: typeof tab) {
@@ -82,10 +102,34 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
   }
   function invite(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
+
+    setEmailError('');
     setPrivateLink(null); void act(async () => {
-      const result = await request<{ signInUrl: string }>(`${base}/invitations`, { method: 'POST', body: JSON.stringify({ name: values.get('name'), subject: createNewIdentity ? undefined : values.get('subject'), email: createNewIdentity ? values.get('email') : undefined }) });
-      form.reset(); setPrivateLink({ label: 'Invitation link', url: result.signInUrl }); if (alive.current) setNotice('Invitation created. Share the link privately with the invited member.');
-    });
+      const body = createNewIdentity
+        ? { name: values.get('name'), email: values.get('email') }
+        : { name: values.get('name'), subject: values.get('subject') };
+      const result = await request<{ signInUrl: string } | { sent: true }>(`${base}/invitations`, {
+        method: 'POST', body: JSON.stringify(body),
+      });
+      form.reset();
+      if ('sent' in result) {
+        if (alive.current) setNotice('Invitation sent.');
+        return;
+      }
+      setPrivateLink({ label: 'Invitation link', url: result.signInUrl });
+      if (alive.current) setNotice('Invitation created. Share the link privately with the invited member.');
+    }, { onError: error => {
+      if (!(error instanceof ApiError) || error.code !== 'existingAccount') return false;
+
+      if (!alive.current) return true;
+      setEmailError(error.message);
+      requestAnimationFrame(() => {
+        if (!alive.current) return;
+        emailInput.current?.focus();
+        emailInput.current?.select();
+      });
+      return true;
+    } });
   }
   return <section className="grid w-full min-w-0 gap-6">
     <PanelContentHeader title="People" />
@@ -126,18 +170,31 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
       {tab === 'invitations' && data && <>
       <FormSection label="Invite a member" onSubmit={invite} aria-label="Invite a member">
         <fieldset className="grid min-w-0 gap-3" disabled={busy}>
-          {canInviteNewIdentity && <Choice label="Identity" value={invitationKind} disabled={busy} onValueChange={value => setInvitationKind(value as 'existing' | 'new')} items={[{ id: 'existing', name: 'Existing identity account' }, { id: 'new', name: 'Create a new identity account' }]} />}
+          {canInviteNewIdentity && <Choice label="Identity" value={invitationKind} disabled={busy}
+            onValueChange={value => setChosenKind(value as 'existing' | 'new')}
+            items={invitationKinds} />}
           <Field label="Name"><Input name="name" autoComplete="off" maxLength={200} required /></Field>
-          {!createNewIdentity ? <Field label="Identity user ID"><Input name="subject" autoComplete="off" required /></Field> : <Field label="Email"><Input name="email" type="email" autoComplete="off" required /></Field>}
+          {!createNewIdentity && <Field label="Identity user ID">
+            <Input name="subject" autoComplete="off" required />
+          </Field>}
+          {createNewIdentity && <Field label="Email">
+            <Input ref={emailInput} name="email" type="email" autoComplete="off"
+              aria-invalid={!!emailError || undefined}
+              aria-describedby={emailError ? emailErrorId : undefined}
+              onChange={() => setEmailError('')} required />
+          </Field>}
+          {createNewIdentity && emailError &&
+            <p id={emailErrorId} role="alert" className="text-sm text-destructive">{emailError}</p>}
           <Button type="submit" className="justify-self-start">Create</Button>
         </fieldset>
       </FormSection>
       <section className="grid gap-3" aria-labelledby="identity-invitations-heading"><h3 id="identity-invitations-heading" className="text-sm font-medium">Pending invitations</h3>
         {!data.invitations?.length && <SettingsStatus label="No pending invitations" />}
-        <DividedList card>{data.invitations?.map(invitation => <DetailRow key={invitation.id} icon={null} title={invitation.subject} meta={invitation.expiresAt && `Expires ${new Date(invitation.expiresAt).toLocaleString()}`}
+        <DividedList card>{data.invitations?.map(invitation => { const person = invitation.name ?? invitation.subject; return <DetailRow key={invitation.id} icon={null} title={person}
+          meta={<>{invitation.email && <span>{invitation.email} · </span>}{invitation.expiresAt && `Expires ${new Date(invitation.expiresAt).toLocaleString()}`}</>}
           actions={<Button variant="secondary" disabled={busy} aria-expanded={confirmRevoke === invitation.id} onClick={() => setConfirmRevoke(confirmRevoke === invitation.id ? null : invitation.id)}>Revoke invitation</Button>}
-          panel={confirmRevoke === invitation.id && <ConfirmInline label={`Revoke invitation for ${invitation.subject}`} message={`Revoke the invitation for ${invitation.subject}? You cannot undo this.`} confirmLabel="Revoke" busy={busy}
-            onConfirm={() => void act(async () => { await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' }); if (alive.current) setConfirmRevoke(null); }, { toastId: 'identity:revoke-invitation' })} onCancel={() => setConfirmRevoke(null)} />} />)}</DividedList>
+          panel={confirmRevoke === invitation.id && <ConfirmInline label={`Revoke invitation for ${person}`} message={`Revoke the invitation for ${person}? You cannot undo this.`} confirmLabel="Revoke" busy={busy}
+            onConfirm={() => void act(async () => { await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' }); if (alive.current) setConfirmRevoke(null); }, { toastId: 'identity:revoke-invitation' })} onCancel={() => setConfirmRevoke(null)} />} />; })}</DividedList>
       </section>
       </>}
       {tab === 'accounts' && data && manageIdentity && <FormSection label={data.mode === 'hosted' ? 'Create a recovery account' : 'Create an account'} onSubmit={createAccount} aria-label="Create identity account">
@@ -158,7 +215,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
             {passwordPolicy ? passwordRequirements(passwordPolicy)
               : policyError || 'Loading password requirements…'}
           </p>
-          {data.mode === 'hosted' ? <><input type="hidden" name="recovery" value="on" /><p className="text-sm text-muted-foreground">{canInviteNewIdentity ? 'Invite regular members with a private invitation link from Invitations. This account provides recovery access.' : 'Regular members sign in with single sign-on. This account provides recovery access.'}</p></> : <SettingsRow label="Designated recovery account" htmlFor={recoveryId} control={<input id={recoveryId} type="checkbox" name="recovery" />} />}
+          {data.mode === 'hosted' ? <><input type="hidden" name="recovery" value="on" /><p className="text-sm text-muted-foreground">{regularMembersLine(canInviteNewIdentity, emailInvitations)}</p></> : <SettingsRow label="Designated recovery account" htmlFor={recoveryId} control={<input id={recoveryId} type="checkbox" name="recovery" />} />}
           <Button type="submit" className="justify-self-start">Create</Button>
         </fieldset>
       </FormSection>}

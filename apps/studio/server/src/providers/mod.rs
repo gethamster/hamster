@@ -85,13 +85,6 @@ async fn instance_admin(state: &AppState, user: &CurrentUser) -> AppResult<bool>
     };
     crate::auth::identity::installation_admin(&state.pool, user, &config.issuer).await
 }
-async fn current_instance_admin(pool: &sqlx::PgPool, actor: Uuid) -> AppResult<bool> {
-    let Some(config) = crate::auth::identity::IdentityConfig::from_env()? else {
-        return Ok(false);
-    };
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id JOIN users u ON u.id=e.user_id WHERE e.user_id=$1 AND e.issuer=$2 AND u.active)")
-        .bind(actor).bind(config.issuer).fetch_one(pool).await?)
-}
 async fn context_org(pool: &sqlx::PgPool, actor: Uuid) -> AppResult<Uuid> {
     sqlx::query_scalar(
         "SELECT org_id FROM memberships WHERE user_id=$1 AND active ORDER BY org_id LIMIT 1",
