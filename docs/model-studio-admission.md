@@ -122,12 +122,21 @@ allowance. Below that, long OpenRouter answers are cut at the call's reservation
 `STUDIO_VERTEX_POLICY_JSON` when Vertex uses the broker transport, and under
 `STUDIO_MODEL_INTERACTIVE_POLICY_JSON` otherwise. With the example policy in
 [Native Vertex models](native-vertex-models.md)
-(1 MiB, `max_output_tokens` 32,768), a 4,096-token call (the native agent's default
-request) reserves 349,525 bytes and exactly three fit; a 100-token call reserves its
+(1 MiB, `max_output_tokens` 32,768), a 4,096-token call reserves 349,525 bytes and
+exactly three fit; a 100-token call reserves its
 framed need, 118,784 bytes, and eight fit; a call above 5,205 tokens reserves the Vertex
 rule, so fewer than three fit; and a call of 16,128 tokens or more, including one near
 the 32,768 maximum or one that requests 0 tokens, reserves the whole 1 MiB and holds it
 until it completes or its 30-minute deadline passes, for OpenRouter and Vertex alike.
+
+The agent asks for 16,384 output tokens when a model request names no limit
+(`DEFAULT_OUTPUT_TOKENS` in `apps/agent/src/model_broker.rs`), and Studio grants at most
+the policy's `max_output_tokens`. A reasoning model spends the allowance on its reasoning
+first: with a 4,096-token allowance, a call that reasoned at length ended with finish
+reason `length` before its answer or tool call, and the turn failed on an empty reply.
+Three default calls fit at once when `max_output_bytes` is at least 3,194,880
+(3 × (16,384 + 16,384 × 64)); in the 1 MiB example above, one default call holds the
+whole window. A policy whose `max_output_tokens` is 4,096 still ends such calls early.
 
 ### Coding budget class
 

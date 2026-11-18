@@ -100,7 +100,7 @@ The native wrapper validates text-only bounded inputs and calls existing authent
   "modelId": "<model>",
   "inputBytes": 123,
   "inputTokens": null,
-  "requestedOutputTokens": 4096
+  "requestedOutputTokens": 16384
 }
 ```
 
