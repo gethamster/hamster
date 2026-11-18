@@ -13,8 +13,8 @@ export type IdentityData = {
   invitationPolicyError: string | null;
 };
 
-/** Existing identity API shared by People account actions and organization sign-in configuration.
- * A form's rejection shows in `error`, as does a failed first load or Try again; a button passes its own `toastId`, as `Mutate` does. */
+/** Unhandled form refusals and failed reads use `error`; `onError` can consume field refusals.
+ * Button actions supply `toastId`, as `Mutate` does. */
 export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boolean>) {
   const [data, setData] = useState<IdentityData | null>(null);
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false);
@@ -38,12 +38,16 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boo
     return () => { alive.current = false; };
   }, [refresh, readFailed]);
   /** `work` may return its success sentence; it is toasted only once every reload after the change has loaded. */
-  async function act(work: () => Promise<string | void>, { toastId }: { toastId?: string } = {}) {
+  async function act(work: () => Promise<string | void>, { toastId, onError }: {
+    toastId?: string;
+    onError?: (error: unknown) => boolean;
+  } = {}) {
     if (operating.current) return;
     operating.current = true; setBusy(true); setError(''); setNotice('');
     try {
       let saved: string | void = '';
       if (await runAction(async () => { saved = await work(); }, { toastId, onFormError: message => { if (alive.current) setError(message); }, describe: e => {
+        if (onError?.(e)) return null;
         if (e instanceof ApiError && e.code === 'reauthentication_required') { if (alive.current) setReauthenticate(true); return null; }
         return userMessage(e, 'The change could not be completed. Refresh the page.');
       } }) !== 'ok') return;

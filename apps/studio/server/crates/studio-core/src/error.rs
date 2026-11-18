@@ -59,6 +59,8 @@ pub enum AppError {
     NotFound,
     #[error("{0}")]
     Invalid(String),
+    #[error("{0}")]
+    PasswordPolicy(String),
     /// Source cannot select a repository until the member refreshes GitHub reach.
     #[error("{0}")]
     SourceGitHubReach(String),
@@ -265,9 +267,9 @@ impl AppError {
                 (StatusCode::FORBIDDEN, self.to_string())
             }
             Self::NotFound => (StatusCode::NOT_FOUND, self.to_string()),
-            Self::Invalid(message) | Self::SourceGitHubReach(message) => {
-                (StatusCode::BAD_REQUEST, message.clone())
-            }
+            Self::Invalid(message)
+            | Self::PasswordPolicy(message)
+            | Self::SourceGitHubReach(message) => (StatusCode::BAD_REQUEST, message.clone()),
             Self::Conflict(message) | Self::ConflictWithRecovery { message, .. } => {
                 (StatusCode::CONFLICT, message.clone())
             }
@@ -300,6 +302,9 @@ impl AppError {
         }
         if let Self::ConflictWithRecovery { recovery, .. } = self {
             body["recovery"] = json!(recovery);
+        }
+        if matches!(self, Self::PasswordPolicy(_)) {
+            body["code"] = json!("password_policy");
         }
         if matches!(self, Self::ReauthenticationRequired) {
             body["code"] = json!("reauthentication_required");

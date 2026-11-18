@@ -30,7 +30,10 @@ async function open(path, routes = {}) {
   await page.route('**/auth/session/end', route => routes.signOut ? routes.signOut(route) : reply(route, {}));
   await page.route('**/api/v1/identity/me/providers', route => reply(route, { providers: [{ id: 'github', name: 'GitHub', connected: true }] }));
   await page.route('**/api/v1/identity/me/password-policy', route => reply(route, { minLength: 8, hasUppercase: false, hasLowercase: false, hasNumber: false, hasSymbol: false }));
-  await page.route('**/api/v1/identity/me/password', route => route.request().method() === 'POST' && routes.password ? routes.password(route) : reply(route, { configured: true }));
+  await page.route('**/api/v1/identity/me/password', route => {
+    if (route.request().method() === 'POST' && routes.password) return routes.password(route);
+    return reply(route, { configured: routes.passwordConfigured ?? true });
+  });
   await page.route('**/api/v1/identity/me/passkeys', route => routes.passkeys ? routes.passkeys(route) : reply(route, { passkeys: [] }));
   await page.route('**/api/v1/identity/me/totp', route => route.request().method() === 'POST' && routes.totp ? routes.totp(route) : reply(route, { configured: false }));
   await page.route('**/api/v1/identity/me/totp/verify', route => routes.verify ? routes.verify(route) : reply(route, {}));
@@ -39,6 +42,50 @@ async function open(path, routes = {}) {
 }
 
 try {
+  for (const configured of [true, false]) {
+    let attempts = 0;
+    const sentence = 'The new password is too short. Follow the password requirements below.';
+    const page = await open('#settings/security', {
+      passwordConfigured: configured,
+      password: route => ++attempts === 1
+        ? reply(route, { error: sentence, code: 'password_policy' }, 400) : reply(route, {}),
+    });
+
+    const current = page.getByLabel('Current password', { exact: true });
+    const form = page.getByRole('form', { name: configured ? 'Change password' : 'Add password' });
+    const password = form.getByLabel(configured ? 'New password' : 'Password', { exact: true });
+    const submit = page.getByRole('button', { name: configured ? 'Update' : 'Add', exact: true });
+    if (configured) await current.fill('old-password');
+    await password.fill('short');
+    await submit.click();
+
+    const refusal = inlineAlert(page, sentence);
+    await refusal.waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-invalid') === 'true');
+
+    assert.equal(await password.getAttribute('aria-invalid'), 'true');
+    if (configured) assert.notEqual(await current.getAttribute('aria-invalid'), 'true');
+    assert.equal(await password.getAttribute('aria-describedby'), await refusal.getAttribute('id'));
+    assert.equal(await page.getByRole('alert').count(), 1);
+    assert.equal(await toastWith(page, sentence).count(), 0);
+    const requirements = refusal.getByText('At least 8 characters.', { exact: true });
+    assert.equal(await requirements.isVisible(), true);
+    assert.equal(await requirements.evaluate(element =>
+      element.classList.contains('text-muted-foreground')), true);
+
+    assert.equal(await password.evaluate(element => element === document.activeElement
+      && element.selectionStart === 0 && element.selectionEnd === element.value.length
+      && element.value.length === 5), true);
+
+    await password.fill('Valid-retry');
+    assert.equal(await refusal.count(), 0);
+    if (configured) assert.equal(await current.evaluate(element => element.value.length > 0), true);
+
+    await submit.click();
+    await toastWith(page, 'Password saved.').waitFor();
+    assert.equal(attempts, 2);
+    await page.close();
+  }
   {
     // A failed provider return stays as an alert on Security without a toast, and the cleaned address keeps it from showing again.
     const page = await open('?identityConnectionError=conflict#settings/security');

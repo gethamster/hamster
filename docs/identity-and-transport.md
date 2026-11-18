@@ -24,6 +24,20 @@ See the [agent contract](../apps/agent/docs/contracts.md),
 [OpenShell network contract](deployment-profiles.md#explicit-public-tcp-sandbox-networking).
 A shared executable never merges these authorities.
 
+## Password refusals
+
+The identity service checks new passwords against the identity organization's
+complexity policy. Studio maps its five complexity rules' creation (`COMMA-`) and
+password-setting (`DOMAIN-`) error identifiers to HTTP 400 with
+`code: "password_policy"` and the existing rule sentence. Password forms show
+that sentence at the password field and retain the value for correction. Other
+identity refusals keep their existing response.
+
+Studio reads the policy for the page's requirements hint, not before password
+writes. The identity service checks emailed reset codes without consuming them,
+then checks complexity before recording the password change. Recovery and private
+invitation links therefore remain usable after a complexity refusal.
+
 ## Durable operations
 
 Derive callers from verified credentials. Tenant and project fields select a
@@ -93,7 +107,9 @@ Sandbox access verifies each tenant's tokens against that tenant's issuer. Its
 configuration may set `tenant_issuer_transport_origin_template` to an HTTPS origin
 with one `{team_namespace}` placeholder, such as
 `https://studio-internal.{team_namespace}.svc.cluster.local`. TLS to it trusts
-`private_ca_file`. Sandbox access refuses a configuration key it does not know, so
+the tenant's enrolled Studio CA (not `private_ca_file`), and a failed in-cluster
+route falls back to the public issuer address. `tenant_issuer_transport_namespaces`
+limits the route to listed team namespaces. Sandbox access refuses a configuration key it does not know, so
 deploy the release that reads this key before the configuration that sets it.
 
 ## Retained integrations

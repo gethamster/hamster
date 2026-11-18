@@ -1,6 +1,8 @@
-import { useId, useState, type FormEvent, type ReactNode } from 'react';
-import { request } from '@/api';
+import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { ApiError, request } from '@/api';
 import { Reauthenticate } from '@/auth/Reauthenticate';
+import { passwordRequirements, type PasswordPolicy } from '@/auth/identity-client';
+import { userMessage } from '@/api-errors.mjs';
 import { useAuth } from '@/auth/AuthBoundary';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -28,15 +30,55 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
   const [invitationKind, setInvitationKind] = useState<'existing' | 'new'>('existing');
   const recoveryId = useId();
+
+  const [passwordError, setPasswordError] = useState('');
+  const passwordInput = useRef<HTMLInputElement>(null);
+  const passwordErrorId = `${recoveryId}-password-error`;
+
+  const [passwordPolicy, setPasswordPolicy] = useState<PasswordPolicy | null>(null);
+  const [policyError, setPolicyError] = useState('');
+  const passwordPolicyId = `${recoveryId}-password-policy`;
+
   const manageIdentity = data?.capabilities?.manageIdentity === true;
   const canInviteNewIdentity = manageIdentity && data?.capabilities?.inviteNewIdentity === true;
   const createNewIdentity = canInviteNewIdentity && invitationKind === 'new';
+
+  async function changeTab(value: typeof tab) {
+    setTab(value); setPrivateLink(null);
+    if (value !== 'accounts' || passwordPolicy) return;
+
+    setPolicyError('');
+    try {
+      const policy = await request<PasswordPolicy>('/api/v1/identity/me/password-policy');
+      if (alive.current) setPasswordPolicy(policy);
+    } catch (error) {
+      if (alive.current) {
+        setPolicyError(userMessage(error, 'Password requirements are currently unavailable.'));
+      }
+    }
+  }
+
   function createAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
+
+    setPasswordError('');
     setPrivateLink(null); void act(async () => {
       await request(`${base}/users`, { method: 'POST', body: JSON.stringify({ name: values.get('name'), email: values.get('email'), password: values.get('password'), recovery: values.get('recovery') === 'on' }) });
+
       form.reset(); return 'Account created. The user can sign in with their initial password.';
-    });
+    }, { onError: error => {
+      if (!(error instanceof ApiError) || error.code !== 'password_policy') return false;
+
+      if (!alive.current) return true;
+      setPasswordError(error.message);
+
+      requestAnimationFrame(() => {
+        if (!alive.current) return;
+        passwordInput.current?.focus();
+        passwordInput.current?.select();
+      });
+      return true;
+    } });
   }
   function invite(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
@@ -52,7 +94,8 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {reauthenticate && <Reauthenticate />}
     {linkPanel}
-    <PageTabs variant="tabs" ariaLabel="People sections" value={tab} onChange={value => { setTab(value); setPrivateLink(null); }} items={[
+    <PageTabs variant="tabs" ariaLabel="People sections" value={tab}
+      onChange={value => void changeTab(value)} items={[
       { value: 'members', label: 'Members' }, { value: 'invitations', label: 'Invitations' },
       ...(manageIdentity ? [{ value: 'accounts' as const, label: 'Accounts' }] : []),
     ]}>
@@ -101,7 +144,20 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
         <fieldset disabled={busy} className="grid min-w-0 gap-3">
           <Field label="Name"><Input name="name" maxLength={200} autoComplete="off" required /></Field>
           <Field label="Email"><Input name="email" type="email" autoComplete="off" required /></Field>
-          <Field label="Initial password"><Input name="password" type="password" autoComplete="new-password" maxLength={1024} required /></Field>
+          <Field label="Initial password">
+            <Input ref={passwordInput} name="password" type="password" autoComplete="new-password"
+              maxLength={1024} aria-invalid={!!passwordError || undefined}
+              aria-describedby={`${passwordPolicyId}${passwordError ? ` ${passwordErrorId}` : ''}`}
+              onChange={() => setPasswordError('')} required />
+          </Field>
+          {passwordError && <p id={passwordErrorId} role="alert" className="text-sm text-destructive">
+            {passwordError}
+          </p>}
+          <p id={passwordPolicyId} role={policyError ? 'alert' : undefined}
+            className={policyError ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>
+            {passwordPolicy ? passwordRequirements(passwordPolicy)
+              : policyError || 'Loading password requirements…'}
+          </p>
           {data.mode === 'hosted' ? <><input type="hidden" name="recovery" value="on" /><p className="text-sm text-muted-foreground">{canInviteNewIdentity ? 'Invite regular members with a private invitation link from Invitations. This account provides recovery access.' : 'Regular members sign in with single sign-on. This account provides recovery access.'}</p></> : <SettingsRow label="Designated recovery account" htmlFor={recoveryId} control={<input id={recoveryId} type="checkbox" name="recovery" />} />}
           <Button type="submit" className="justify-self-start">Create</Button>
         </fieldset>

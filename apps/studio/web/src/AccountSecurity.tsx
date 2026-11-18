@@ -47,6 +47,10 @@ export function AccountSecurity() {
   const [providers, setProviders] = useState<{id: string; name: string; connected: boolean}[] | null>(null), [providersError, setProvidersError] = useState('');
   const [current, setCurrent] = useState(''), [next, setNext] = useState(''), [passwordError, setPasswordError] = useState('');
   const [policy, setPolicy] = useState<PasswordPolicy | null>(null), [policyError, setPolicyError] = useState('');
+
+  const [passwordRuleError, setPasswordRuleError] = useState('');
+  const passwordInput = useRef<HTMLInputElement>(null);
+
   const [passwordConfigured, setPasswordConfigured] = useState<boolean | null>(null);
   const [totp, setTotp] = useState<Enrollment | null>(null), [code, setCode] = useState(''), [passkeyPending, setPasskeyPending] = useState(false);
   const [passkeyName, setPasskeyName] = useState('');
@@ -152,10 +156,27 @@ export function AccountSecurity() {
   }
   function changePassword(event: FormEvent) {
     event.preventDefault(); if (operating.current) return;
-    operating.current = true; setBusy(true); setPasswordError('');
+    operating.current = true; setBusy(true);
+    setPasswordError(''); setPasswordRuleError('');
+
     void request('/api/v1/identity/me/password', { method: 'POST', body: JSON.stringify({ ...(passwordConfigured ? { currentPassword: current } : {}), newPassword: next }) })
       .then(() => { if (alive.current) { setCurrent(''); setNext(''); setPasswordConfigured(true); } toast.success('Password saved.', { id: 'security:password' }); })
-      .catch(e => { if (alive.current) { setPasswordError(userMessage(e, 'Your password could not be updated. Try again.')); if (e instanceof ApiError && e.code === 'reauthentication_required') setReauthenticate(true); } })
+      .catch(e => {
+        if (!alive.current) return;
+
+        if (e instanceof ApiError && e.code === 'password_policy') {
+          setPasswordRuleError(e.message);
+
+          requestAnimationFrame(() => {
+            if (!alive.current) return;
+            passwordInput.current?.focus();
+            passwordInput.current?.select();
+          });
+          return;
+        }
+        setPasswordError(userMessage(e, 'Your password could not be updated. Try again.'));
+        if (e instanceof ApiError && e.code === 'reauthentication_required') setReauthenticate(true);
+      })
       .finally(() => { operating.current = false; if (alive.current) setBusy(false); });
   }
   const policyText = policy ? passwordRequirements(policy) : policyError || 'Loading password requirements…';
@@ -212,8 +233,22 @@ export function AccountSecurity() {
         {/* Password managers tie the new password to the account through this username field. */}
         {session.user.email && <input type="text" name="username" autoComplete="username" value={session.user.email} readOnly hidden />}
         {passwordConfigured && <Field label="Current password"><Input type="password" autoComplete="current-password" value={current} onChange={e => setCurrent(e.target.value)} maxLength={1024} aria-invalid={Boolean(passwordError)} aria-describedby={passwordError ? `${id}-password-error` : undefined} required /></Field>}
-        <Field label={passwordConfigured ? 'New password' : 'Password'}><Input type="password" autoComplete="new-password" value={next} onChange={e => setNext(e.target.value)} minLength={policy?.minLength} maxLength={1024} aria-invalid={Boolean(passwordError)} aria-describedby={`${id}-password-policy${passwordError ? ` ${id}-password-error` : ''}`} required /></Field>
-        <p id={`${id}-password-policy`} className="text-sm text-muted-foreground">{policyText}</p>
+        <Field label={passwordConfigured ? 'New password' : 'Password'}>
+          <Input type="password" autoComplete="new-password" value={next} ref={passwordInput}
+            maxLength={1024}
+            onChange={event => {
+              setNext(event.target.value);
+              setPasswordRuleError('');
+            }}
+            aria-invalid={Boolean(passwordError || passwordRuleError)}
+            aria-describedby={`${id}-password-policy${passwordError ? ` ${id}-password-error` : ''}`}
+            required />
+        </Field>
+        <p id={`${id}-password-policy`} role={passwordRuleError ? 'alert' : undefined}
+          className={`text-sm ${passwordRuleError ? 'text-destructive' : 'text-muted-foreground'}`}>
+          {passwordRuleError || policyText}
+          {passwordRuleError && <span className="mt-2 block text-muted-foreground">{policyText}</span>}
+        </p>
         {passwordError && <p id={`${id}-password-error`} role="alert" className="text-sm text-destructive">{passwordError}</p>}
         <Button type="submit" className="justify-self-start">{busy ? 'Working…' : passwordConfigured ? 'Update' : 'Add'}</Button>
       </fieldset>
