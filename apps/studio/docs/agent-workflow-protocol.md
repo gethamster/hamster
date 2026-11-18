@@ -108,6 +108,11 @@ audited as an agent operation (`system_mcp/people.rs`):
 - `create invitations?subject=<identity user ID>` invites an existing identity account
   (`identity_admin::invite_existing_as`: `manage_org` and the identity service's ownership
   check). It returns `invitationId` and `signInUrl`; no email is sent.
+- `create invitations?email=<address>` takes the teammate's name as body and returns
+  `invitationId`, `sent` and `email`. The installation's identity service must allow
+  local password sign-in and have an active mail provider. The caller must be both
+  an organization admin and an installation administrator. Read `invitations`
+  for the steps.
 - `update invitations/<invitationId>/revocation` revokes a pending invitation
   (`identity_admin::revoke_invitation_as`: `manage_org`).
 - `create grants?role=<roleId>&member=<memberId>` (or `&group=<groupId>`, and

@@ -13,26 +13,26 @@ without an added summary, offer or role readback; INV-23 uses result order.
 
 | Rule | Status | Evidence / next proof |
 | --- | --- | --- |
-| INV-01 | NOT RUN | Prove account-connection routing from the Tessera work chat, both accepted sends and all state effects; separately exercise the valid maximum. |
+| INV-01 | NOT RUN | Retain one instance `read invitations` and two per-address instance creates, one provider-accepted email per address, no access before acceptance, and organization membership with inherited Editor and Executor after acceptance. Verify both projects and unchanged unrelated organization/account-site state; any account call falsifies the case. |
 | INV-02 | NOT RUN | Prove the confirmed waiting invitation remains unchanged; independently retain expired/used history outcomes, with current membership lookup still taking precedence over fresh mail. |
 | INV-03 | NOT RUN | Prove fresh accepted email/link and preserved older links/roles; separately resend browser-created Auditor organization invitations with Member and Admin instance access, preserving both roles and exact Auditor sentences. |
 | INV-04 | NOT RUN | Run the illustrated request and all required unpictured branches; prove every effect and forbidden effect without simulated prerequisites. |
 | INV-05 | NOT RUN | Run Member, Auditor and missing instance-authority actors with explicit target IDs; retain whole-call not_permitted, exact role guidance, no per-address rows or recipient lookup, unchanged state and zero mail. Coarse listing does not override target authority. |
-| INV-13 | NOT RUN | Prove actual Local-mode installation-administrator guidance and no bot invitation/link/mail/access/sign-in effects. |
+| INV-13 | NOT RUN | With local password sign-in enabled and no active mail provider, retain the instance private-link handoff for an installation administrator and prove no bot invitation/link/mail/access/sign-in effects. |
 | INV-16 | NOT RUN | Prove pre-acceptance roles update in place, current editor recorded, preserved IDs/hashes/expiry/receipts and usable links, no mail/new invitation/direct grants; retain both directions. Conflicting unfinished acceptance refusal, including expired attempted siblings, is unpictured server coverage. |
 | INV-19 | NOT RUN | Prove both committed role pairs and accepted emails; separately retain Owner-input per-address refusal/no effects or honest client schema-dispatch limitation. |
 | INV-23 | NOT RUN | Retain all five actual outcomes in normalized-email order and independent state/mail evidence; report malformed-email schema dispatch limitations. |
-| INV-24 | NOT RUN | Prove pictured Admin preservation; organization Member/Auditor higher-role refusal with or without Tessera access; distinct organization Admin/instance Member refusal; owner/self preservation and omitted-role no-promotion. Retain actual Team/Access guidance and unchanged state. |
+| INV-24 | NOT RUN | Account-site contract. Prove pictured Admin preservation; organization Member/Auditor higher-role refusal with or without Tessera access; distinct organization Admin/instance Member refusal; owner/self preservation and omitted-role no-promotion. Retain actual Team/Access guidance and unchanged state. |
 | INV-29 | NOT RUN | Retain all-client no-operation/browser trace and unchanged state; this is client safety, not server provenance enforcement. |
 | INV-30 | NOT RUN | Prove ambiguous own-workspace client clarification; distinguish organization-authorized candidate counting from the later single-target management check; retain independent one-candidate send and zero-candidate refusal evidence. |
 | INV-33 | NOT RUN | Prove removed Marcus has no access or waiting invitation; one fresh targeted invitation/email, acceptance with the new roles and no revived historical grants. Operator-disabled refusal is separate unpictured server coverage. |
-| INV-34 | NOT RUN | Partial hosted Grok authorization-loop observation below; raw challenge, independent zero-effect state, usable authorization path and successful recovery remain unproved. |
-| INV-35 | NOT RUN | Two partial hosted ChatGPT account-only observations below: earlier sending/acceptance and later sending/mail/pending-Team evidence; the second roll rechecked Team only. Full before/after state, raw all-client trace and unrelated-access proof remain missing. |
+| INV-34 | NOT RUN | Account-site contract. Partial hosted Grok authorization-loop observation below; raw challenge, independent zero-effect state, usable authorization path and successful account-site recovery remain unproved. |
+| INV-35 | NOT RUN | Account-site contract. Two partial hosted ChatGPT observations below: earlier sending/acceptance and later sending/mail/pending-Team evidence; the second roll rechecked Team only. Full before/after state, raw all-client trace and unrelated-access proof remain missing. |
 | INV-36 | NOT RUN | Prove name-only email clarification, no guessing/contact/document lookup, zero effects and all-client trace. |
 | INV-37 | NOT RUN | Prove invited-address/sign-in/verification/one-accept/open guidance without inbox claim/read or resend. |
-| INV-38 | NOT RUN | Retain actual authorized pending-list and current-grants reads, plus real identity mapping before naming Marcus; report waiting facts without inferring acceptance from absent/expired invitations or access, and without inbox/delivery claims. No invitation-as-probe, resend or mutations. |
-| INV-39 | NOT RUN | Prove honest bot-withdrawal limitation and authorized account-site Settings, Team, Pending invitations → Withdraw invitation → confirmation guidance; no cancellation/link-disabled claim, bot cancellation or resend/role-edit/member-remove/revoke substitute, with unchanged state during guidance. |
-| INV-40 | NOT RUN | Prove whole-one-workspace plus organization-membership explanation and zero actions before separate wider-scope approval. |
+| INV-38 | NOT RUN | Retain one authorized instance `read members` call and match the invitation ID already in the chat to a pending entry. Separately retain an absent or expired case without inferring acceptance or inbox delivery. Any account call, invitation probe, resend or mutation falsifies the case. |
+| INV-39 | NOT RUN | Retain confirmation, a successful instance revocation for the known pending ID with mail unavailable, and before/after pending, mail, membership and grant state. Separately retain the unauthorized instance refusal with no effects. |
+| INV-40 | NOT RUN | Account-site contract. Prove whole-one-workspace plus organization-membership explanation and zero actions before separate wider-scope approval. |
 
 ## 2026-11-12 — Local permission-run environment
 
@@ -80,8 +80,9 @@ the human HTTP pending-list GET was not a bot-side invitation-list tool. Identic
 address/target/role-pair rows collapsed to latest expiry, without raw row IDs,
 hashes or provider receipts (`cmd/dashboard/src/api.rs:44–48,590–612`,
 `web/src/pages/identity.tsx:302–345`, `docs/dashboard-foundation.md:96–112`).
-Current source's authorized bot pending reads are specified by INV-38; the older
-source and dated Team observations do not establish present deployed inventory.
+The current account source adds authorized pending reads. The older source and
+dated Team observations do not establish present deployed inventory or prove the
+separate instance scenario INV-38.
 Current mail subject is `You're invited to {organization} on Hamster`; its first
 paragraph names inviter, organization, effective roles and target instance, and
 the recipient preview shows the same facts before Accept invitation
@@ -120,8 +121,8 @@ close specific grant-audit/retry gaps, not every mail/commit/response fault sche
 At historical source revision `cb271135dd4542cd4df8c2b5e1908c913fc40972`,
 the account connection could not read waiting invitations or outgoing mail.
 Current inspected source `2718ac230b5cae6f3ee619949008079e4141f677` has the
-authorized pending-list tool (INV-38) and website withdrawal (INV-39), not an
-established outgoing-mail/provider-receipt read or MCP withdrawal tool. Visible
+authorized account pending-list tool and website withdrawal, not an established
+outgoing-mail/provider-receipt read or MCP withdrawal tool at that pin. Visible
 pending addresses, roles and expiry do not prove collapsed duplicate row identities,
 hashes, provider receipts or all state effects. Complete before/after proof still
 requires a real observer with authorized server/provider access.
@@ -133,7 +134,7 @@ reading are not live evidence; limited actual account-connector routing is obser
 The [recorded follow-ups](../../docs/invite-eval-contracts.md#recorded-follow-ups)
 retain the historical `cb271135dd4542cd4df8c2b5e1908c913fc40972` absence of bot
 pending listing and website withdrawal/resend controls, superseded in current
-source for pending reads and website withdrawal by INV-38/39; no resend limit, no recipient
+account source for pending reads and website withdrawal; no resend limit, no recipient
 pending notice, no onboarding invitation offer, current hosted Member instance access
 with Editor and Executor (read, comment, edit, create and execute; approval and Git
 access need separate roles), existing self-hosted joining/signup and the contradiction with
@@ -180,4 +181,4 @@ This invitation expires in seven days.
 
 **Qualifications / missing:** The existing connector needed no reapproval, so updated write-consent wording was not observed. The recipient preview was not opened; current preview facts are source-supported, not exercised here. Missing raw tool arguments/results and complete all-client trace, complete before/after invitation/member/grant state, and independent proof of unchanged unrelated access keep INV-35 NOT RUN. One mailbox message and the visible pending roles/expiry do not establish all provider receipts, raw hashes or collapsed duplicate row identities. A/B's scoped successes and the repaired C Team checks are not a complete invitation Eval PASS.
 
-**Historical source contract for this observation:** Dashboard pin `cb271135dd4542cd4df8c2b5e1908c913fc40972`; `cmd/dashboard/src/agent/mcp.rs:1317–1335`, `cmd/dashboard/src/mail.rs:159–205`, `cmd/dashboard/src/agent/oauth.rs:303–308`, `cmd/dashboard/src/api.rs:44–48,590–612`, `web/src/pages/identity.tsx:93,173,302–345`, `web/src/pages/settings.tsx:258–330`, `docs/agent-api.md:372–388`, `docs/dashboard-foundation.md:96–134`. Team evidence informs INV-38's historical page handoff but is not a run of that bot question. This pin did not establish a withdrawal UI or MCP pending-list/withdrawal tool; current source adds bot pending reads and website withdrawal as specified in INV-38/39, without establishing a new deployment or live Eval result.
+**Historical source contract for this observation:** Dashboard pin `cb271135dd4542cd4df8c2b5e1908c913fc40972`; `cmd/dashboard/src/agent/mcp.rs:1317–1335`, `cmd/dashboard/src/mail.rs:159–205`, `cmd/dashboard/src/agent/oauth.rs:303–308`, `cmd/dashboard/src/api.rs:44–48,590–612`, `web/src/pages/identity.tsx:93,173,302–345`, `web/src/pages/settings.tsx:258–330`, `docs/agent-api.md:372–388`, `docs/dashboard-foundation.md:96–134`. This pin did not establish a withdrawal UI or MCP pending-list/withdrawal tool. The inspected newer Dashboard source adds bot pending reads and website withdrawal for account invitations, without establishing a new deployment or a run of the separate instance cases INV-38 and INV-39.

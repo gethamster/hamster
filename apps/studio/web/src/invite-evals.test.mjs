@@ -46,7 +46,10 @@ test("invite illustrations contain only real bot interactions in customer words"
       assert.equal(conversation.who, "Lena", step.id);
       assert.equal(conversation.bot, "ChatGPT", step.id);
       assert.equal(conversation.screens.length, 1, step.id);
-      assert.deepEqual(conversation.screens[0].chat.map(turn => turn.from), ["person", "bot"], step.id);
+      const expectedTurns = step.evals.includes("INV-39")
+        ? ["person", "bot", "person", "bot"]
+        : ["person", "bot"];
+      assert.deepEqual(conversation.screens[0].chat.map(turn => turn.from), expectedTurns, step.id);
     }
     for (const screen of step.screens) {
       assert.ok(screen.conversation, step.id);
