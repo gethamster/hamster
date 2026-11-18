@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Field } from './admin/AdminControls';
 import { PageContent } from './components/PageContent';
 import { PageHeader } from './components/PageHeader';
@@ -24,6 +24,27 @@ export type ConsentView = {
   request: Record<string, string | null>;
   csrfToken: string;
 };
+const loadFailure = 'Studio couldn’t load this connection request. Reload the page.';
+const signInAttemptKey = 'studio.agentConsent.signInRequest';
+const signInLoopWindowMs = 10_000;
+
+// Browser policy may deny this optional rapid-repeat marker.
+function readSignInAttempt(): string | null {
+  try {
+    return sessionStorage.getItem(signInAttemptKey);
+  } catch {
+    return null;
+  }
+}
+function writeSignInAttempt(value: string | null): boolean {
+  try {
+    if (value === null) sessionStorage.removeItem(signInAttemptKey);
+    else sessionStorage.setItem(signInAttemptKey, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** OAuth consent shares product controls but does not mount the workspace. */
 export function AgentConsent() {
@@ -31,9 +52,48 @@ export function AgentConsent() {
   const authorizationUrl = `/oauth/authorize?${query}`;
   const [view, setView] = useState<ConsentView>();
   const [loading, setLoading] = useState(true);
-  const [signedOut, setSignedOut] = useState(false);
+  const signInStarted = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  function signIn() {
+    if (signInStarted.current) return;
+    setView(undefined);
+    setError('');
+    setLoading(true);
+    setBusy(false);
+
+    const reason = new URLSearchParams(window.location.search).get('identityError')
+      ?? new URLSearchParams(query).get('identityError');
+    if (reason !== null) {
+      const original = query.split('&')
+        .filter(part => !new URLSearchParams(part).has('identityError')).join('&');
+      const recovery = new URLSearchParams({
+        identityError: reason, next: `/oauth/authorize?${original}`,
+      });
+      signInStarted.current = true;
+      window.location.replace(`/?${recovery}`);
+      return;
+    }
+    const saved = readSignInAttempt();
+    const attempt = new URLSearchParams(saved ?? '');
+    const now = Date.now();
+    const elapsed = now - Number(attempt.get('startedAt'));
+    const sameRequest = attempt.get('request') === authorizationUrl;
+    const repeat = sameRequest && elapsed >= 0 && elapsed <= signInLoopWindowMs;
+    const marker = repeat ? saved : new URLSearchParams({
+      request: authorizationUrl, startedAt: String(now),
+    }).toString();
+    // A blocked write disables suppression too; repeats keep their original timestamp.
+    const stored = writeSignInAttempt(marker);
+    if (repeat && stored) {
+      setError(loadFailure);
+      setLoading(false);
+      return;
+    }
+    signInStarted.current = true;
+    window.location.replace(authorizationUrl);
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -43,13 +103,23 @@ export function AgentConsent() {
           headers: { Accept: 'application/json' }, credentials: 'same-origin',
           cache: 'no-store', signal: controller.signal,
         });
-        if (response.status === 401) { setSignedOut(true); return; }
+        if (controller.signal.aborted || signInStarted.current) return;
+        if (response.status === 401) {
+          signIn();
+          return;
+        }
         const data = await response.json();
-        if (!response.ok) throw new Error(data.error || 'Studio couldn’t load this connection request. Reload the page.');
+        if (!response.ok) throw new Error(data.error || loadFailure);
+        const attempt = new URLSearchParams(readSignInAttempt() ?? '');
+        if (attempt.get('request') === authorizationUrl) {
+          writeSignInAttempt(null);
+        }
         setView(data);
       } catch (failure) {
-        if (!controller.signal.aborted) setError(userMessage(failure, 'Studio couldn’t load this connection request. Reload the page.'));
-      } finally { if (!controller.signal.aborted) setLoading(false); }
+        if (!controller.signal.aborted) setError(userMessage(failure, loadFailure));
+      } finally {
+        if (!controller.signal.aborted && !signInStarted.current) setLoading(false);
+      }
     })();
     return () => controller.abort();
   }, [authorizationUrl]);
@@ -79,6 +149,10 @@ export function AgentConsent() {
         headers: { 'Content-Type': 'application/json', 'X-Studio-CSRF': view.csrfToken },
         body: JSON.stringify({ request: view.request, projectId: projectId || null, alsoProjectIds: approve ? alsoProjectIds : [], approve }),
       });
+      if (response.status === 401) {
+        signIn();
+        return;
+      }
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Studio couldn’t connect the agent. Try again.');
       window.location.assign(result.redirectUrl);
@@ -97,6 +171,10 @@ export function AgentConsent() {
         headers: { 'Content-Type': 'application/json', 'X-Studio-CSRF': view.csrfToken },
         body: JSON.stringify({ name }),
       });
+      if (response.status === 401) {
+        signIn();
+        return '';
+      }
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Studio couldn’t create the project. Try again.');
       setView({ ...view, projects: [{ id: result.id, name }] });
@@ -113,10 +191,6 @@ export function AgentConsent() {
         {!loading && <PageHeader title="Connect your agent" />}
         {loading && <LoadingPulse label="Loading connection request…" />}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        {signedOut && <>
-          <p>Sign in to continue.</p>
-          <Button nativeButton={false} className="justify-self-start" render={<a href={authorizationUrl} />}>Sign in</Button>
-        </>}
       </>}
     </div>
   </PageContent></PageShell>;

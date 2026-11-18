@@ -61,7 +61,7 @@ A client may instead use a Client ID Metadata Document (draft-ietf-oauth-client-
 - Only the URL's owner can publish the document, so the consent page shows its `client_name` without the unverified warning, together with the publishing host and the host it returns the member to. The account server applies the same rule.
 - A valid document is kept with registrations, under the same lapse rules and cap, and read again when its copy is over an hour old. Classifying an existing connection uses the stored copy and never fetches.
 
-A member who is not signed in sees a sign-in link on the consent page. With the dedicated identity service, sign-in returns straight to that consent page; Studio accepts its own `/oauth/authorize?…` path as a return destination, checked when the sign-in starts and again when it completes. Other sign-in modes open sign-in beside the page and the member continues there.
+With the dedicated identity service, a member who is not signed in goes straight to sign-in, which returns straight to that consent page; Studio accepts its own `/oauth/authorize?…` path as a return destination, checked when the sign-in starts and again when it completes. Other sign-in modes open sign-in beside the page and the member continues there.
 
 For a signed-in member, `GET /oauth/authorize` validates the request and opens
 `/agent-consent`, which uses the shared product picker and buttons. The original

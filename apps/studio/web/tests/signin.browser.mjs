@@ -62,6 +62,8 @@ async function fixture(conditional = false, hosted = false, options = {}) {
       ? { instance: { name: 'Example workspace', origin }, methods: options.methods || { password: true, passkey: true }, configured: true, mode: 'off', identityMode: hosted ? 'hosted' : 'local', loginToken: 'binding', setupAvailable: !hosted, signupAvailable: !hosted, providers: hosted ? [{ id: 'upstream', name: 'Hamster', kind: 'identity' }] : [], autoProvider: options.autoProvider ?? null, useAnotherAccount: options.useAnotherAccount === true }
       : path === '/auth/passkeys/begin' ? { flowId: 'passkey-flow', expiresIn: 300, publicKey: { challenge: 'AQID', rpId: '127.0.0.1', userVerification: 'required', allowCredentials: [] } }
       : path === '/auth/passkeys/finish' ? { redirectUrl: origin + '/passkey-complete' }
+      : path === '/auth/password' && options.passwordReturn
+        ? { redirectUrl: origin + options.passwordReturn }
       : path === '/auth/password' && hosted ? { error: 'The email or password is incorrect.' }
       : path === '/auth/password' ? {
         mfaRequired: true, mfaEnrollmentRequired: options.enrollment,
@@ -71,9 +73,21 @@ async function fixture(conditional = false, hosted = false, options = {}) {
       : path === '/auth/providers/upstream' ? { redirectUrl: origin + '/provider-complete' }
       : path === '/auth/recovery/start' ? options.recoveryResponse
       : {};
-    await route.fulfill({ status: path === '/auth/session' ? 401 : path === '/auth/password' && hosted ? 400 : 200, contentType: 'application/json', body: JSON.stringify(response) });
+    const passwordRejected = path === '/auth/password' && hosted && !options.passwordReturn;
+    let status = 200;
+    if (path === '/auth/session') status = 401;
+    else if (passwordRejected) status = 400;
+    await route.fulfill({
+      status,
+      contentType: 'application/json', body: JSON.stringify(response),
+    });
   });
   await page.route('**/*-complete', route => route.fulfill({ contentType: 'text/html', body: '<main>Complete</main>' }));
+  if (options.passwordReturn) {
+    await page.route('**/oauth/authorize?**', route => route.fulfill({
+      contentType: 'text/html', body: '<main>Complete</main>',
+    }));
+  }
   await page.goto(origin + (options.path || '/'));
   if (options.ready !== false) await page.getByRole('heading', { name: /^Sign in to / }).waitFor();
   return { context, page, requests };
@@ -387,10 +401,14 @@ try {
     await context.close();
   }
   {
-    // A sign-in started from an agent's consent opens Hamster once, for the identity service's request.
-    const { context, page, requests } = await fixture(false, true, { path: '/?authRequest=V2_consent', autoProvider: 'upstream', ready: false });
+    const { context, page, requests } = await fixture(false, true, {
+      path: '/?authRequest=V2_consent', autoProvider: 'upstream',
+    });
+    await page.getByLabel('Email', { exact: true }).waitFor();
+    await page.getByLabel('Password', { exact: true }).waitFor();
+    assert.equal(requests.filter(request => request.path === '/auth/providers/upstream').length, 0);
+    await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).click();
     await page.getByText('Complete', { exact: true }).waitFor();
-    assert.equal(requests.filter(request => request.path === '/auth/providers/upstream').length, 1);
     assert.deepEqual(requests.find(request => request.path === '/auth/providers/upstream').body,
       { loginToken: 'binding', authRequest: 'V2_consent', returnPath: '/?authRequest=V2_consent' });
     await context.close();
@@ -412,6 +430,65 @@ try {
     await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).click();
     await page.getByText('Complete', { exact: true }).waitFor();
     assert.equal(requests.find(request => request.path === '/auth/providers/upstream').body.useAnotherAccount, true);
+    await context.close();
+  }
+  const consentReturn = '/oauth/authorize?client_id=example&state=a%20b&resource=%2Fmcp';
+  for (const reason of ['accessDenied', 'cancelled']) {
+    const path = `/?${new URLSearchParams({ identityError: reason, next: consentReturn })}`;
+    const message = reason === 'accessDenied'
+      ? 'This account doesn’t have access to this instance.'
+      : 'Sign-in was cancelled. Choose a sign-in method to continue.';
+    {
+      const { context, page, requests } = await fixture(false, true, { path });
+      await page.getByRole('alert').filter({ hasText: message }).waitFor();
+      const name = reason === 'accessDenied' ? 'Use another Hamster account' : 'Continue with Hamster';
+      await page.getByRole('button', { name, exact: true }).click();
+      await page.getByText('Complete', { exact: true }).waitFor();
+      assert.equal(requests.find(request => request.path === '/auth/providers/upstream').body.returnPath,
+        consentReturn);
+      await context.close();
+    }
+    {
+      const { context, page, requests } = await fixture(false, true, {
+        path, passwordReturn: consentReturn,
+      });
+      await page.getByRole('alert').filter({ hasText: message }).waitFor();
+      if (reason === 'accessDenied') {
+        await page.getByRole('button', { name: 'Back to sign in', exact: true }).click();
+      }
+      await page.getByLabel('Email', { exact: true }).fill('person@example.test');
+      await page.getByLabel('Password', { exact: true }).fill('fixture-password');
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await page.getByText('Complete', { exact: true }).waitFor();
+      assert.equal(page.url(), origin + consentReturn);
+      assert.equal(requests.find(request => request.path === '/auth/password').body.returnPath,
+        consentReturn);
+      await context.close();
+    }
+    {
+      const { context, page, requests } = await fixture(false, true, { path });
+      if (reason === 'accessDenied') {
+        await page.getByRole('button', { name: 'Back to sign in', exact: true }).click();
+      }
+      await page.getByRole('button', { name: 'Sign in with a passkey', exact: true }).click();
+      await page.waitForFunction(() => typeof window.selectPasskey === 'function');
+      assert.equal(requests.find(request => request.path === '/auth/passkeys/begin').body.returnPath,
+        consentReturn);
+      await page.evaluate(() => window.selectPasskey());
+      await page.getByText('Complete', { exact: true }).waitFor();
+      await context.close();
+    }
+  }
+  for (const next of ['https://evil.example/', '//evil.example', '/\\evil', 'javascript:alert(1)',
+    '/%2Fevil.example', '/path\u0000']) {
+    const path = `/?${new URLSearchParams({ identityError: 'cancelled', next })}#settings/security`;
+    const { context, page, requests } = await fixture(false, true, { path });
+    const fallback = new URL(page.url());
+    fallback.searchParams.delete('identityError');
+    await page.getByRole('button', { name: 'Continue with Hamster', exact: true }).click();
+    await page.getByText('Complete', { exact: true }).waitFor();
+    assert.equal(requests.find(request => request.path === '/auth/providers/upstream').body.returnPath,
+      fallback.pathname + fallback.search + fallback.hash);
     await context.close();
   }
   for (const credential of ['invite', 'reset', 'setup']) {

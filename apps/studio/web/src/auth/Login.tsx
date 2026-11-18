@@ -20,6 +20,10 @@ function providerFailureMessage(code: string): string {
 }
 function signInReturnPath(): string {
   const url = new URL(window.location.href);
+  const next = url.searchParams.get('next');
+  if (next?.startsWith('/') && !next.startsWith('//') && !next.includes('\\')
+    && !/^\/(?:%2f|%5c)/i.test(next) && !/[\u0000-\u001f\u007f-\u009f]/.test(next)
+    && new URL(next, url.origin).origin === url.origin) return next;
   for (const key of ['identityError', 'mfa', 'enroll']) url.searchParams.delete(key);
   const fragment = /(?:^#|&)(?:invite|reset|setup)=/.test(url.hash) ? '' : url.hash;
   return url.pathname + url.search + fragment;
@@ -238,19 +242,6 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     if (provider.kind === 'federation') { window.location.assign(`/auth/login?provider=${encodeURIComponent(provider.id)}&next=${encodeURIComponent(signInReturnPath())}`); return; }
     void act(async () => { const binding = await freshBinding(); await finish(await send(`/auth/providers/${encodeURIComponent(provider.id)}`, { loginToken: binding.loginToken, authRequest, returnPath: signInReturnPath(), ...(useAnotherAccount ? { useAnotherAccount: true } : {}) }), binding); });
   };
-  // A sign-in started from an agent's consent opens Hamster once. Hamster decides whether its signed-in
-  // account may continue; a refusal or a cancel comes back here with every sign-in method shown.
-  const autoStarted = useRef(false);
-  const [opening, setOpening] = useState(false);
-  const autoProvider = normalLogin && authRequest && !providerFailure && !error && typeof config?.autoProvider === 'string'
-    ? config.providers.find(provider => provider.id === config.autoProvider) : undefined;
-  useEffect(() => {
-    if (!autoProvider || autoStarted.current) return;
-    autoStarted.current = true;
-    setOpening(true);
-    continueWithProvider(autoProvider);
-  }, [autoProvider]);
-  const openingProvider = opening && busy;
   const showForm = config?.configured && !accessDenied && (!normalLogin || passwordEnabled);
   const alternatives = normalLogin && config && (passkeyEnabled || config.providers.length > 0 || authority);
   // Text links sit on a 20px text line (no border, which would make them 22px and push the row);
@@ -272,9 +263,8 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     {notice && <AuthMessage tone="notice" icon={CircleCheck}>{notice}</AuthMessage>}
     {invalidRecovery && <AuthMessage tone="error" icon={CircleAlert}>This recovery link is invalid. Request a new link to reset your password.</AuthMessage>}
     {loading && <LoadingPulse label="Loading sign-in options…" />}
-    {openingProvider && <LoadingPulse label="Opening Hamster sign-in…" />}
     {!loading && !config && <Button variant="outline" size="lg" onClick={() => void reload()}>Try again</Button>}
-    {config && !loading && !openingProvider && <>
+    {config && !loading && <>
       {!config.configured && <p role="status" className="text-sm text-muted-foreground">{config.local?.migrationRequired ? 'An administrator needs to migrate this installation’s accounts to its dedicated identity service.' : 'An administrator needs to configure this installation’s identity service.'}</p>}
       {normalLogin && config.configured && !passwordEnabled && !alternatives && <p role="status" className="text-sm text-muted-foreground">No sign-in methods are enabled. Ask an administrator to enable sign-in.</p>}
       {accessDenied && <div className="grid gap-3">

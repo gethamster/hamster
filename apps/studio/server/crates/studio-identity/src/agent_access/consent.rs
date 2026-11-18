@@ -46,22 +46,7 @@ pub(super) async fn page(
         Err(AppError::Unauthorized) => {
             let here = uri.path_and_query().map(|p| p.as_str()).unwrap_or_default();
             let identity = crate::auth::identity::IdentityConfig::from_env()?.is_some();
-            let hamster = crate::auth::hamster_provider().is_some();
-            let body = match signed_out(here, identity, hamster) {
-                SignedOut::OpenHamster(location) => {
-                    return Ok(Redirect::to(&location).into_response());
-                }
-                SignedOut::SignInHere(location) => format!(
-                    r#"<h1>Connect {}</h1><p>Sign in to continue.</p><p><a class="button" href="{}">Sign in</a></p>"#,
-                    escape(&client.name),
-                    escape(&location)
-                ),
-                SignedOut::SignInBeside => format!(
-                    r#"<h1>Connect {}</h1><p>Sign in, then continue here.</p><p><a class="button" href="/auth/login" target="_blank" rel="noopener noreferrer">Sign in</a></p><button id="continue">Continue</button><script nonce="{nonce}">document.getElementById('continue').onclick=()=>location.reload();</script>"#,
-                    escape(&client.name)
-                ),
-            };
-            return html(StatusCode::UNAUTHORIZED, body, &nonce);
+            return signed_out_response(here, identity, &client.name, &nonce);
         }
         Err(error) => return Err(error),
     };
@@ -113,33 +98,45 @@ pub(super) async fn page(
     Ok(response)
 }
 
-/// Where a signed-out browser goes from an agent's consent page.
-#[derive(Debug, PartialEq, Eq)]
-enum SignedOut {
-    /// Open the instance's Hamster sign-in at once. The Hamster account site decides whether
-    /// its signed-in account may continue; Studio still shows who signed in before Connect.
-    OpenHamster(String),
-    /// Sign in through the dedicated identity service, which returns to this consent.
-    SignInHere(String),
-    /// Other sign-in modes land on Studio's home page, so the person signs in beside this page.
-    SignInBeside,
-}
-
-/// Choose how a signed-out browser signs in for the consent at `here`. Only a path that
-/// [`crate::auth::consent_return`] accepts is sent on as `next`; `/auth/login` checks it again.
-fn signed_out(here: &str, identity: bool, hamster: bool) -> SignedOut {
-    let Some(path) = crate::auth::consent_return(here).filter(|_| identity) else {
-        return SignedOut::SignInBeside;
-    };
-    let next: String = url::form_urlencoded::byte_serialize(path.as_bytes()).collect();
-    if hamster {
-        SignedOut::OpenHamster(format!(
-            "/auth/login?provider={}&next={next}",
-            crate::auth::HAMSTER_PROVIDER
-        ))
-    } else {
-        SignedOut::SignInHere(format!("/auth/login?next={next}"))
+fn signed_out_response(
+    here: &str,
+    identity: bool,
+    client_name: &str,
+    nonce: &str,
+) -> AppResult<Response> {
+    if let Some(path) = crate::auth::consent_return(here).filter(|_| identity) {
+        let (base, query) = path.split_once('?').expect("validated consent path");
+        if let Some((_, reason)) =
+            url::form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == "identityError")
+        {
+            let mut parameters = query.split('&').filter(|part| {
+                !url::form_urlencoded::parse(part.as_bytes())
+                    .any(|(name, _)| name == "identityError")
+            });
+            let mut original = String::with_capacity(path.len());
+            original.push_str(base);
+            original.push('?');
+            if let Some(first) = parameters.next() {
+                original.push_str(first);
+            }
+            for parameter in parameters {
+                original.push('&');
+                original.push_str(parameter);
+            }
+            let location = url::form_urlencoded::Serializer::for_suffix(String::from("/?"), 2)
+                .append_pair("identityError", &reason)
+                .append_pair("next", &original)
+                .finish();
+            return Ok(Redirect::to(&location).into_response());
+        }
+        let next: String = url::form_urlencoded::byte_serialize(path.as_bytes()).collect();
+        return Ok(Redirect::to(&format!("/auth/login?next={next}")).into_response());
     }
+    let body = format!(
+        r#"<h1>Connect {}</h1><p>Sign in, then continue here.</p><p><a class="button" href="/auth/login" target="_blank" rel="noopener noreferrer">Sign in</a></p><button id="continue">Continue</button><script nonce="{nonce}">document.getElementById('continue').onclick=()=>location.reload();</script>"#,
+        escape(client_name)
+    );
+    html(StatusCode::UNAUTHORIZED, body, nonce)
 }
 
 /// Organizations where the member may create a project (`manage_org`), by name.
@@ -163,27 +160,73 @@ async fn admin_organizations(state: &AppState, user: Uuid) -> AppResult<Vec<serd
 
 #[cfg(test)]
 mod tests {
-    use super::{SignedOut, signed_out};
+    use super::signed_out_response;
 
     const CONSENT: &str = "/oauth/authorize?client_id=dcr_x&state=a%20b";
     const NEXT: &str = "%2Foauth%2Fauthorize%3Fclient_id%3Ddcr_x%26state%3Da%2520b";
 
     #[test]
-    fn a_hamster_instance_opens_hamster_sign_in_for_this_consent() {
-        assert_eq!(
-            signed_out(CONSENT, true, true),
-            SignedOut::OpenHamster(format!("/auth/login?provider=hamster&next={NEXT}"))
-        );
+    fn consent_redirects_to_sign_in() {
+        const CHILD: &str = "STUDIO_CONSENT_REDIRECT_TEST";
+        if std::env::var_os(CHILD).is_some() {
+            let config = crate::auth::identity::IdentityConfig::from_env().unwrap();
+            assert!(config.is_some());
+            let response =
+                super::signed_out_response(CONSENT, config.is_some(), "Assistant", "nonce")
+                    .unwrap();
+            assert_eq!(response.status(), axum::http::StatusCode::SEE_OTHER);
+            assert_eq!(
+                response.headers()["location"],
+                format!("/auth/login?next={NEXT}")
+            );
+            for reason in ["accessDenied", "cancelled"] {
+                let failed = format!("{CONSENT}&identityError={reason}");
+                let response = signed_out_response(&failed, true, "Assistant", "nonce").unwrap();
+                assert_eq!(response.status(), axum::http::StatusCode::SEE_OTHER);
+                assert_eq!(
+                    response.headers()["location"],
+                    format!("/?identityError={reason}&next={NEXT}")
+                );
+                assert!(!response.headers().contains_key("set-cookie"));
+            }
+            return;
+        }
+
+        let mut succeeded = true;
+        for (mode, upstream) in [
+            ("hosted", false),
+            ("hosted", true),
+            ("local", false),
+            ("local", true),
+        ] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "agent_access::consent::tests::consent_redirects_to_sign_in",
+                ])
+                .env(CHILD, "1")
+                .env("STUDIO_OIDC_ISSUER", "https://identity.example.test")
+                .env("STUDIO_ZITADEL_API_URL", "http://127.0.0.1:8080")
+                .env("STUDIO_OIDC_CLIENT_ID", "studio-browser")
+                .env("STUDIO_ZITADEL_ORG_ID", "tenant-org")
+                .env("STUDIO_ZITADEL_PROJECT_ID", "tenant-project")
+                .env("STUDIO_IDENTITY_MODE", mode)
+                .env("STUDIO_IDENTITY_BOOTSTRAP_SUBJECT", "owner")
+                .env_remove("STUDIO_ZITADEL_UPSTREAM_IDP_ID");
+            if upstream {
+                child.env("STUDIO_ZITADEL_UPSTREAM_IDP_ID", "platform-hamster");
+            }
+            succeeded &= child.status().unwrap().success();
+        }
+        assert!(succeeded);
     }
 
     #[test]
-    fn other_identity_instances_keep_the_sign_in_page() {
-        assert_eq!(
-            signed_out(CONSENT, true, false),
-            SignedOut::SignInHere(format!("/auth/login?next={NEXT}"))
-        );
-        assert_eq!(signed_out(CONSENT, false, true), SignedOut::SignInBeside);
-        assert_eq!(signed_out(CONSENT, false, false), SignedOut::SignInBeside);
+    fn legacy_consent_keeps_sign_in_beside() {
+        let response = signed_out_response(CONSENT, false, "Assistant", "nonce").unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::UNAUTHORIZED);
+        assert!(!response.headers().contains_key("location"));
     }
 
     #[test]
@@ -196,11 +239,97 @@ mod tests {
             "/oauth/authorize?a b",
             &format!("/oauth/authorize?{}", "a".repeat(5000)),
         ] {
-            assert_eq!(
-                signed_out(here, true, true),
-                SignedOut::SignInBeside,
-                "{here}"
-            );
+            let response = signed_out_response(here, true, "Assistant", "nonce").unwrap();
+            assert_eq!(response.status(), axum::http::StatusCode::UNAUTHORIZED);
+            assert!(!response.headers().contains_key("location"), "{here}");
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema"]
+    async fn postgres_consent_failure_return() -> anyhow::Result<()> {
+        use axum::{body::Body, http::Request};
+        use tower::ServiceExt;
+
+        const CHILD: &str = "STUDIO_CONSENT_FAILURE_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "agent_access::consent::tests::postgres_consent_failure_return",
+                    "--ignored",
+                ])
+                .env(CHILD, "1")
+                .env("STUDIO_OIDC_ISSUER", "http://localhost:9")
+                .env("STUDIO_ZITADEL_API_URL", "http://127.0.0.1:9")
+                .env("STUDIO_OIDC_CLIENT_ID", "studio-browser")
+                .env("STUDIO_ZITADEL_ORG_ID", "tenant-org")
+                .env("STUDIO_IDENTITY_MODE", "hosted")
+                .env("STUDIO_ZITADEL_UPSTREAM_IDP_ID", "platform-hamster")
+                .status()?;
+            anyhow::ensure!(result.success(), "consent failure return regression failed");
+            return Ok(());
+        }
+        assert!(
+            crate::auth::identity::IdentityConfig::from_env()?.is_some_and(|config| config.hosted)
+        );
+        let original = format!(
+            concat!(
+                "/oauth/authorize?response_type=code&client_id=consent-recovery&",
+                "redirect_uri=http%3A%2F%2Flocalhost%3A18411%2Fcallback&",
+                "code_challenge={}&code_challenge_method=S256&state=a%20b&",
+                "resource=http%3A%2F%2Flocalhost%3A18410%2Fmcp"
+            ),
+            "A".repeat(43)
+        );
+        studio_db::test_util::isolated("consent_failure", |pool| async move {
+            let mut state = crate::auth::identity_tests::state(pool.clone()).await?;
+            std::sync::Arc::make_mut(&mut state.config)
+                .agent_oauth_clients
+                .push(crate::agent_access::OAuthClient {
+                    client_id: "consent-recovery".into(),
+                    name: "Assistant".into(),
+                    provider: "other".into(),
+                    redirect_uris: vec!["http://localhost:18411/callback".into()],
+                });
+            let pending = "SELECT (SELECT count(*) FROM browser_logins) \
+                + (SELECT count(*) FROM identity_login_flows) \
+                + (SELECT count(*) FROM federation_logins)";
+            let before: i64 = sqlx::query_scalar(pending).fetch_one(&pool).await?;
+            assert_eq!(before, 0);
+
+            for reason in ["accessDenied", "cancelled"] {
+                let request = Request::builder()
+                    .uri(format!("{original}&identityError={reason}"))
+                    .body(Body::empty())?;
+
+                let app = crate::agent_access::router().with_state(state.clone());
+                let response = app.oneshot(request).await?;
+
+                assert_eq!(response.status(), axum::http::StatusCode::SEE_OTHER);
+                let location = response.headers()["location"].to_str()?;
+                let destination = url::Url::parse(&format!("http://localhost:18410{location}"))?;
+                assert_eq!(destination.path(), "/");
+
+                let mut parameters = destination.query_pairs();
+                let (name, value) = parameters.next().unwrap();
+                assert_eq!(name, "identityError");
+                assert_eq!(value, reason);
+
+                let (name, value) = parameters.next().unwrap();
+                assert_eq!(name, "next");
+                assert_eq!(value, original);
+                assert!(parameters.next().is_none());
+
+                assert!(!response.headers().contains_key("set-cookie"));
+                let after: i64 = sqlx::query_scalar(pending).fetch_one(&pool).await?;
+                assert_eq!(
+                    after, before,
+                    "recovery must not create a sign-in transaction"
+                );
+            }
+            Ok(())
+        })
+        .await
     }
 }
