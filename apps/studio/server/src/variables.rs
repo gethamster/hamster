@@ -18,6 +18,7 @@ use sqlx::{Row, postgres::PgRow};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 mod environment;
+mod preview_links;
 mod resolution;
 pub(crate) mod secret_store;
 mod secrets;
@@ -44,6 +45,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/variables/delivery-environment",
             put(environment::select),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/preview-links",
+            put(preview_links::set),
         )
         .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/variables/{id}",
@@ -154,11 +159,12 @@ async fn list(
     authorize(&state, &user, org, project).await?;
     let rows = sqlx::query("SELECT id,name,environment,kind,value,consumers,revision FROM project_variables WHERE project_id=$1 ORDER BY environment,name")
         .bind(project).fetch_all(&state.pool).await?;
-    let selection = sqlx::query("SELECT delivery_variable_environment,delivery_variable_revision FROM projects WHERE id=$1 AND org_id=$2")
+    let selection = sqlx::query("SELECT delivery_variable_environment,delivery_variable_revision,preview_links FROM projects WHERE id=$1 AND org_id=$2")
         .bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     Ok(Json(
         json!({"projectId":project,"buildSecretsAvailable":secret_store::available(),"variables":rows.iter().map(projection).collect::<Vec<_>>(),
-        "deliveryEnvironment":{"name":selection.get::<String,_>("delivery_variable_environment"),"revision":selection.get::<i64,_>("delivery_variable_revision")}}),
+        "deliveryEnvironment":{"name":selection.get::<String,_>("delivery_variable_environment"),"revision":selection.get::<i64,_>("delivery_variable_revision")},
+        "previewLinks":{"enabled":selection.get::<bool,_>("preview_links"),"offered":crate::team_work::preview::offered()}}),
     ))
 }
 

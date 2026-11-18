@@ -169,8 +169,12 @@ impl Identity {
         *self.google.write().await = Some((Instant::now(), keys));
     }
     pub fn load(config: &Config) -> anyhow::Result<Self> {
-        let service = system_identity::ServiceClient::load(&config.service_identity_file)?;
-        let policy = system_identity::ServiceClient::load(&config.policy_identity_file)?;
+        // A Standalone names its identity service's loopback listener in the environment
+        // (`SYSTEM_ISSUER_TRANSPORT_ORIGIN`) or in the identity file.
+        let service =
+            system_identity::ServiceClient::load_for_deployment(&config.service_identity_file)?;
+        let policy =
+            system_identity::ServiceClient::load_for_deployment(&config.policy_identity_file)?;
         anyhow::ensure!(
             service.principal().issuer() == config.issuer
                 && policy.principal().issuer() == config.issuer,
@@ -220,7 +224,9 @@ impl Identity {
     }
     /// The tenant issuer's authority. It goes through the configured in-cluster origin
     /// when the tenant is in scope and has an enrolled Studio CA: that CA signs the
-    /// tenant's private listener, as the Studio authorization call trusts it.
+    /// tenant's private listener, as the Studio authorization call trusts it. Otherwise
+    /// it goes through this installation's loopback listener when the issuer is this
+    /// service's own ([`Self::local_issuer_transport`]), and else to the public address.
     fn authority(
         &self,
         principal: &system_identity::Principal,
@@ -246,9 +252,25 @@ impl Identity {
                 in_cluster: true,
             },
             _ => TenantAuthority {
-                authority,
+                authority: match self.local_issuer_transport(principal) {
+                    Some(origin) => authority.with_transport_origin(origin, None)?,
+                    None => authority,
+                },
                 in_cluster: false,
             },
+        })
+    }
+
+    /// The loopback listener of this installation's own identity service, for a token
+    /// of the issuer that this service's own identity uses. The operator names it in
+    /// the environment (`SYSTEM_ISSUER_TRANSPORT_ORIGIN`), as a Standalone's installer
+    /// does, or in the policy identity file (`issuer_transport_origin`), as its identity
+    /// launcher does. The token is still verified against the public issuer; only the
+    /// discovery and key requests stay on this host. That listener is the issuer, so
+    /// there is no other route to try when it does not answer.
+    fn local_issuer_transport(&self, principal: &system_identity::Principal) -> Option<&str> {
+        self.policy.issuer_transport_origin().filter(|origin| {
+            origin.starts_with("http://") && principal.issuer() == self.policy.principal().issuer()
         })
     }
 
@@ -920,6 +942,106 @@ mod issuer_transport_tests {
             .err()
             .expect("token must be refused");
         assert_eq!(refused.reason, "invalid_token");
+    }
+
+    /// The fixture's identity with a policy identity file that names `origin` as its
+    /// `issuer_transport_origin`.
+    fn with_policy_origin(f: &crate::test_fixture::Fixture, origin: &str) -> Identity {
+        use std::os::unix::fs::PermissionsExt;
+        let mut value: Value = serde_json::from_slice(
+            &std::fs::read(&f.app.config.policy_identity_file).expect("policy identity"),
+        )
+        .expect("policy identity JSON");
+        value["issuer_transport_origin"] = json!(origin);
+        let path = f._dir.path().join("policy-with-origin.json");
+        std::fs::write(&path, value.to_string()).expect("policy identity with origin");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("private policy identity");
+        Identity {
+            policy: system_identity::ServiceClient::load(&path).expect("policy identity loads"),
+            authorities: Default::default(),
+            ..f.app.identity.clone()
+        }
+    }
+
+    /// On a Standalone the policy identity file names the identity service's loopback
+    /// listener. A registered token of that issuer is verified with keys read there,
+    /// under the public issuer's host, and not at the public issuer address.
+    #[tokio::test]
+    async fn a_registered_token_of_the_own_issuer_is_verified_on_the_loopback_listener() {
+        use axum::{Json, Router, extract::State, routing::get};
+        let f = fixture().await;
+        let issuer = f.app.config.issuer.clone();
+        type Hosts = Arc<std::sync::Mutex<Vec<String>>>;
+        let hosts = Hosts::default();
+        // Answers `body`, and records the host the request named.
+        let answer = |body: Value| {
+            get(
+                move |State(hosts): State<Hosts>, headers: HeaderMap| async move {
+                    let host = headers["host"].to_str().unwrap_or_default().to_owned();
+                    hosts.lock().expect("hosts").push(host);
+                    Json(body)
+                },
+            )
+        };
+        let local = Router::new()
+            .route(
+                "/.well-known/openid-configuration",
+                answer(json!({
+                    "issuer": issuer, "jwks_uri": format!("{issuer}/keys"),
+                    "token_endpoint": format!("{issuer}/token"),
+                    "introspection_endpoint": format!("{issuer}/introspect"),
+                })),
+            )
+            .route("/keys", answer(json!({"keys": [f.state.jwk]})))
+            .with_state(hosts.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener");
+        let origin = format!("http://{}", listener.local_addr().expect("address"));
+        let server = tokio::spawn(async move { axum::serve(listener, local).await });
+
+        let identity = with_policy_origin(&f, &origin);
+        let presented = identity
+            .authenticate_token(&f.app.store, &mint(&f.state, "tenant:tenant-a"))
+            .await
+            .unwrap_or_else(|refusal| panic!("refused: {}", refusal.reason));
+        assert_eq!(presented.principal.subject(), "tenant:tenant-a");
+        // Discovery and keys were read on the loopback listener, as the public issuer.
+        let public_host = issuer.strip_prefix("https://").expect("HTTPS issuer");
+        assert_eq!(*hosts.lock().expect("hosts"), [public_host, public_host]);
+        // The token is still checked against those keys: a changed one is refused.
+        let refused = identity
+            .authenticate_token(
+                &f.app.store,
+                &format!("{}.invalid", mint(&f.state, "tenant:tenant-a")),
+            )
+            .await
+            .err()
+            .expect("token must be refused");
+        assert_eq!(refused.reason, "invalid_token");
+        server.abort();
+    }
+
+    /// Only a loopback origin, and only for the issuer the policy identity itself
+    /// uses, moves a registered token's check off the public issuer address.
+    #[tokio::test]
+    async fn the_loopback_route_serves_only_the_own_issuer_and_a_loopback_origin() {
+        let f = fixture().await;
+        let own = system_identity::Principal::new(&f.app.config.issuer, "tenant:tenant-a")
+            .expect("principal");
+        let other = system_identity::Principal::new("https://other.example", "tenant:tenant-a")
+            .expect("principal");
+        assert_eq!(f.app.identity.local_issuer_transport(&own), None);
+        let local = with_policy_origin(&f, "http://127.0.0.1:17314");
+        assert_eq!(
+            local.local_issuer_transport(&own),
+            Some("http://127.0.0.1:17314/")
+        );
+        assert_eq!(local.local_issuer_transport(&other), None);
+        // An in-cluster origin needs the tenant's CA, which the template route supplies.
+        let cluster = with_policy_origin(&f, "https://studio-internal.team-a.svc.cluster.local");
+        assert_eq!(cluster.local_issuer_transport(&own), None);
     }
 }
 

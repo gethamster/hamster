@@ -25,13 +25,19 @@ impl Selection {
 }
 /// Whether this conversation is a thread's work (it has a `team_work` row), and whether that
 /// work runs in its thread's serving environment, which makes it a delivery.
-async fn thread_work(state: &AppState, context: &ExecutionContext) -> AppResult<(bool, bool)> {
+async fn thread_work(
+    conn: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
+) -> AppResult<(bool, bool)> {
     Ok(sqlx::query_as("SELECT EXISTS(SELECT 1 FROM team_work w WHERE w.conversation_id=$1),EXISTS(SELECT 1 FROM team_work w JOIN team_delivery_environments e ON e.thread_id=w.thread_id WHERE w.conversation_id=$1 AND w.org_id=$2 AND w.actor_id=$3 AND w.grant_id=$4 AND e.phase IN ('starting','active','suspend_requested','quiesced'))")
-        .bind(context.conversation_id).bind(context.organization_id).bind(context.actor_id).bind(context.external_grant_id).fetch_one(&state.pool).await?)
+        .bind(context.conversation_id).bind(context.organization_id).bind(context.actor_id).bind(context.external_grant_id).fetch_one(&mut *conn).await?)
 }
-async fn personal_chief(state: &AppState, context: &ExecutionContext) -> AppResult<bool> {
+async fn personal_chief(
+    conn: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
+) -> AppResult<bool> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.creator_id=$3 AND c.application_id='system-agent' AND c.thread_id IS NULL AND NOT c.isolated AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions n WHERE n.conversation_id=c.id))")
-        .bind(context.conversation_id).bind(context.organization_id).bind(context.actor_id).fetch_one(&state.pool).await?)
+        .bind(context.conversation_id).bind(context.organization_id).bind(context.actor_id).fetch_one(&mut *conn).await?)
 }
 
 /// Whether model calls go through the hosted transport (the broker) instead of credentials
@@ -131,12 +137,24 @@ pub(crate) async fn selected(
     context: &ExecutionContext,
     specialist: Option<&str>,
 ) -> AppResult<Option<Selection>> {
-    let (thread, delivery) = thread_work(state, context).await?;
+    let mut conn = state.pool.acquire().await?;
+    selected_on(&mut conn, context, specialist).await
+}
+
+/// [`selected`], read through `conn` alone. A caller that holds a transaction passes its
+/// connection: it then waits for no second connection of the pool while it holds rows that
+/// other model calls wait for.
+pub(crate) async fn selected_on(
+    conn: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
+    specialist: Option<&str>,
+) -> AppResult<Option<Selection>> {
+    let (thread, delivery) = thread_work(conn, context).await?;
     // A personal provider reaches the owner's Chief only through the hosted transport,
     // which resolves its credential per call. Without it, Chief runs in the project's
     // shared workspace, which never carries personal credentials, so the choice could
     // never run there: use the instance default instead.
-    let private = delivery || (hosted_transport()? && personal_chief(state, context).await?);
+    let private = delivery || (hosted_transport()? && personal_chief(conn, context).await?);
     let role = if let Some(specialist) = specialist {
         match specialist {
             "researcher" | "product-author" | "architect" | "planner" | "knowledge-curator" => {
@@ -154,10 +172,10 @@ pub(crate) async fn selected(
     } else {
         "discovery"
     };
-    for_scope(state, context, private, role).await
+    for_scope(conn, context, private, role).await
 }
 pub(super) async fn for_scope(
-    state: &AppState,
+    conn: &mut sqlx::PgConnection,
     context: &ExecutionContext,
     private: bool,
     role: &str,
@@ -165,7 +183,7 @@ pub(super) async fn for_scope(
     if studio_core::env::var_os("STUDIO_SANDBOX_ACCESS_TENANT").is_none() {
         let configured: bool =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_model_defaults)")
-                .fetch_one(&state.pool)
+                .fetch_one(&mut *conn)
                 .await?;
         return if configured {
             Err(AppError::Unavailable(
@@ -176,10 +194,10 @@ pub(super) async fn for_scope(
         };
     }
     let row=sqlx::query("SELECT d.role,d.connection_id,d.model_id,p.tenant_id,p.library_id,p.slot,p.provider_name,p.state,p.selected,p.revision,p.scope,p.owner_user_id FROM provider_model_defaults d JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.role IN ($2,'system') AND (d.scope='instance' OR (d.scope='personal' AND d.owner_user_id=$3 AND $4)) ORDER BY CASE d.scope WHEN 'personal' THEN 0 ELSE 1 END,CASE WHEN d.role=$2 THEN 0 ELSE 1 END LIMIT 1")
-        .bind(tenant()?).bind(role).bind(context.actor_id).bind(private).fetch_optional(&state.pool).await?;
+        .bind(tenant()?).bind(role).bind(context.actor_id).bind(private).fetch_optional(&mut *conn).await?;
     let Some(row) = row else { return Ok(None) };
-    let allowed = crate::providers::selected(
-        &state.pool,
+    let allowed = crate::providers::selected_on(
+        &mut *conn,
         context.organization_id,
         private.then_some(context.actor_id),
     )
@@ -198,7 +216,7 @@ pub(super) async fn for_scope(
         // it. Default's own row still refuses.
         if role == "discovery" && row.get::<String, _>("role") == "discovery" {
             tracing::debug!(connection_id = %row.get::<Uuid, _>("connection_id"), "Discovery model row unavailable; using Default");
-            return Box::pin(for_scope(state, context, private, "system")).await;
+            return Box::pin(for_scope(conn, context, private, "system")).await;
         }
         return Err(AppError::Unavailable(
             "The selected model provider is unavailable. Update Models in Settings.".into(),
@@ -266,15 +284,15 @@ pub(super) fn model_for_library(library: &str, model: &str) -> bool {
         }
 }
 
-/// Recheck the same selection and lock its credential record through admission.
+/// Recheck the same selection and lock its credential record through admission. Every read
+/// is on `conn`, the admission's own transaction.
 pub(crate) async fn authorize_selected(
-    state: &AppState,
-    context: &ExecutionContext,
     conn: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
     expected: &Selection,
     specialist: Option<&str>,
 ) -> AppResult<()> {
-    let current = selected(state, context, specialist)
+    let current = selected_on(&mut *conn, context, specialist)
         .await
         .map_err(authorization_error)?;
     if current.as_ref().is_none_or(|c| {
@@ -297,14 +315,15 @@ pub(crate) async fn authorize_selected(
     Ok(())
 }
 
+/// The call's stored selection is still the current one and its connection is live. Every
+/// read is on `conn`.
 pub(crate) async fn authorize_call(
-    state: &AppState,
-    context: &ExecutionContext,
     conn: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
     row: &PgRow,
 ) -> AppResult<()> {
     let scope: Value = row.get("scope");
-    let current = selected(state, context, scope["specialist"].as_str())
+    let current = selected_on(&mut *conn, context, scope["specialist"].as_str())
         .await
         .map_err(authorization_error)?
         .ok_or(AppError::Forbidden)?;

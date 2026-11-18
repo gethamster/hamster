@@ -367,6 +367,21 @@ fn now_ms() -> u64 {
         .try_into()
         .unwrap_or(u64::MAX)
 }
+/// The output a model call asks Studio for when its request names no limit. Studio grants
+/// at most its policy's `max_output_tokens`. A reasoning model spends this allowance on its
+/// reasoning first: with 4,096, a call that reasoned at length ended (`length`) before its
+/// answer or tool call, and the turn failed on an empty reply.
+const DEFAULT_OUTPUT_TOKENS: u64 = 16_384;
+/// The most output tokens Studio's reservation accepts for one call.
+const MAX_REQUESTED_OUTPUT_TOKENS: u64 = 64_000;
+
+fn requested_output_tokens(request: &ModelRequest) -> u64 {
+    request
+        .max_output_tokens
+        .unwrap_or(DEFAULT_OUTPUT_TOKENS)
+        .min(MAX_REQUESTED_OUTPUT_TOKENS)
+}
+
 /// Studio bounds a call at 30 minutes from its own clock (`permits::call_deadline`).
 const MAX_CALL_MS: u64 = 30 * 60 * 1000;
 /// Studio stamps the deadline on the host; a sandbox guest that has just booted can
@@ -713,7 +728,7 @@ async fn reserve_and_send_with(
     let mut observation =
         crate::telemetry::inference::Observation::new(model.provider(), model.model_id(), scope);
     let call = uuid::Uuid::new_v4().to_string();
-    let mut args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(bytes)),"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":request.max_output_tokens.unwrap_or(4096).min(64_000)});
+    let mut args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(bytes)),"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":requested_output_tokens(request)});
     // Built before reserving, so a client that cannot be built spends no permit.
     let connected = Arc::new(AtomicBool::new(false));
     let client = call_client(&config.roots, connected.clone())
@@ -891,6 +906,19 @@ mod tests {
     use super::*;
     use crate::budgets::RESERVATION_FAILED;
     use wiremock::{Mock, MockServer, Respond, ResponseTemplate, matchers::path};
+
+    #[test]
+    fn a_call_without_a_limit_asks_for_room_to_reason_and_answer() {
+        let unlimited = ModelRequest::default();
+        assert_eq!(requested_output_tokens(&unlimited), 16_384);
+        let named = |tokens| {
+            let mut request = ModelRequest::default();
+            request.max_output_tokens = Some(tokens);
+            request
+        };
+        assert_eq!(requested_output_tokens(&named(1_800)), 1_800);
+        assert_eq!(requested_output_tokens(&named(1_000_000)), 64_000);
+    }
 
     /// The two ways an agent reaches Studio for a model call's admission: the host
     /// runtime's broker route, and a sandboxed runtime's conversation operations route.

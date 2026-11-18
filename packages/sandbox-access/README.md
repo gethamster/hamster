@@ -100,6 +100,15 @@ configured issuer and audience; each tenant runtime retains its separately enrol
 Secrets must be materialized privately by the installation. The policy principal
 is distinct from the tenant runtime principal. Access holds no JWT signing key.
 
+On a Standalone installation the policy identity names the identity service's
+loopback listener: the installer sets `SYSTEM_ISSUER_TRANSPORT_ORIGIN` in the service's
+environment, or the identity launcher writes `issuer_transport_origin` in the file (the
+file wins). `SYSTEM_ISSUER_TRANSPORT_CA_FILE` names the CA for an HTTPS origin.
+Sandbox access then reads the discovery document and the keys for a registered token
+on that listener when the token's issuer is the policy identity's own issuer. The
+token is still verified against the public issuer. An HTTPS origin in the file does
+not change registered-token checks; the template above serves that case.
+
 The outer private TLS proxy must preserve HTTP/2 gRPC on
 `/openshell.v1.OpenShell/` using `grpc_pass`, while ordinary JSON/discovery routes
 use HTTP proxying. Do not expose port 8080 directly outside its pod. The gateway must configure `federation_registry_url` to this service’s private

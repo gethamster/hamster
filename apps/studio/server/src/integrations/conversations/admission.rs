@@ -435,6 +435,10 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
             if matches!(error, AppError::WorkspaceStartFailed(_)) {
                 result["code"] = json!("workspace_start_failed");
             }
+            // The pane shows this wait under the saved message.
+            if crate::team_work::workspace::waits_for_room(&error) {
+                result["code"] = json!("workspace_waiting");
+            }
             if grant.is_some() && status == "rejected" {
                 if matches!(error, AppError::WorkspaceStartFailed(_)) {
                     result["reason"] = json!("workspace_start_failed");

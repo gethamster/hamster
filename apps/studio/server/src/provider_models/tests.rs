@@ -50,24 +50,39 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         std::env::remove_var("STUDIO_SANDBOX_ACCESS_TENANT");
     }
     assert!(
-        selection::for_scope(&state, &default_context, true, "system")
-            .await
-            .is_err(),
+        selection::for_scope(
+            &mut *state.pool.acquire().await?,
+            &default_context,
+            true,
+            "system"
+        )
+        .await
+        .is_err(),
         "an existing model choice must fail closed when installation placement is missing"
     );
     unsafe {
         std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "model-settings-test");
     }
     assert!(
-        selection::for_scope(&state, &default_context, false, "system")
-            .await?
-            .is_none()
+        selection::for_scope(
+            &mut *state.pool.acquire().await?,
+            &default_context,
+            false,
+            "system"
+        )
+        .await?
+        .is_none()
     );
     assert_eq!(
-        selection::for_scope(&state, &default_context, true, "discovery")
-            .await?
-            .unwrap()
-            .connection_id,
+        selection::for_scope(
+            &mut *state.pool.acquire().await?,
+            &default_context,
+            true,
+            "discovery"
+        )
+        .await?
+        .unwrap()
+        .connection_id,
         personal
     );
     // Without the hosted transport, the owner's own Chief conversation runs in the shared
@@ -143,14 +158,24 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         capabilities: vec![],
     };
     assert!(
-        selection::for_scope(&state, &context, false, "delivery")
-            .await?
-            .is_none(),
+        selection::for_scope(
+            &mut *state.pool.acquire().await?,
+            &context,
+            false,
+            "delivery"
+        )
+        .await?
+        .is_none(),
         "personal provider must not enter shared workspace"
     );
-    let selected = selection::for_scope(&state, &context, true, "delivery")
-        .await?
-        .unwrap();
+    let selected = selection::for_scope(
+        &mut *state.pool.acquire().await?,
+        &context,
+        true,
+        "delivery",
+    )
+    .await?
+    .unwrap();
     assert_eq!(selected.connection_id, personal);
     assert_eq!(selected.model_id, "openai/test-model:free");
     let other = Uuid::new_v4();
@@ -168,18 +193,28 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         ..context.clone()
     };
     assert!(
-        selection::for_scope(&state, &other_context, true, "delivery")
-            .await?
-            .is_none()
+        selection::for_scope(
+            &mut *state.pool.acquire().await?,
+            &other_context,
+            true,
+            "delivery"
+        )
+        .await?
+        .is_none()
     );
     sqlx::query("UPDATE provider_connections SET state='revoked',selected=false WHERE id=$1")
         .bind(personal)
         .execute(&pool)
         .await?;
     assert!(
-        selection::for_scope(&state, &context, true, "delivery")
-            .await
-            .is_err(),
+        selection::for_scope(
+            &mut *state.pool.acquire().await?,
+            &context,
+            true,
+            "delivery"
+        )
+        .await
+        .is_err(),
         "explicit disconnected choice must not silently fall back"
     );
     let cleared = json!({"scope":"personal","role":"delivery","connectionId":null,"modelId":null});
@@ -197,15 +232,20 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         StatusCode::OK
     );
     assert!(
-        selection::for_scope(&state, &context, true, "delivery")
-            .await?
-            .is_none()
+        selection::for_scope(
+            &mut *state.pool.acquire().await?,
+            &context,
+            true,
+            "delivery"
+        )
+        .await?
+        .is_none()
     );
     unsafe {
         std::env::remove_var("STUDIO_SANDBOX_ACCESS_TENANT");
     }
     assert!(
-        selection::for_scope(&state, &context, true, "system")
+        selection::for_scope(&mut *state.pool.acquire().await?, &context, true, "system")
             .await?
             .is_none(),
         "installations without provider choices retain their existing model transport"
@@ -621,7 +661,7 @@ async fn hosted_runtime_conflict(library: &str, model: &str, code: &str) -> anyh
             sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,owner_user_id,role,connection_id,model_id,updated_by) VALUES('hosted-eligibility-test',$1,$2,'system',$3,$4,$5)")
                 .bind(scope).bind((scope == "personal").then_some(actor))
                 .bind(connection).bind(model).bind(actor).execute(&pool).await?;
-            let error = match selection::for_scope(&state, &context, scope == "personal", "system").await {
+            let error = match selection::for_scope(&mut *state.pool.acquire().await?, &context, scope == "personal", "system").await {
                 Err(error) => error,
                 Ok(_) => panic!("hosted selection must reject unusable {scope} provider"),
             };

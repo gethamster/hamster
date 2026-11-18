@@ -189,11 +189,14 @@ fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> R
 /// hold. Keep finite 64 MiB input and 8 MiB output windows: the former 1 MiB
 /// output window exhausted during a reviewed, multi-step delivery. Per-call token
 /// and aggregate limits remain, and existing windows retain their recorded limits.
+/// A call may ask for 16,384 output tokens, the agent's default request: a reasoning
+/// model spends its allowance on reasoning first, and 4,096 ended calls before their
+/// answer. Three such calls fit in the output window at once.
 // ponytail: fixed dev numbers; read them from .env if someone needs to tune them.
 fn local_model_policy() -> String {
     serde_json::json!({
         "max_calls": 100, "max_input_bytes": 67_108_864,
-        "max_output_bytes": 8_388_608, "max_output_tokens": 4096,
+        "max_output_bytes": 8_388_608, "max_output_tokens": 16_384,
         "duration_seconds": 3600,
         "aggregate": { "max_calls": 1000, "max_input_bytes": 536_870_912,
             "max_output_bytes": 134_217_728, "window_seconds": 3600 }

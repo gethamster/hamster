@@ -190,6 +190,13 @@ above. A new thread that waits only for a kept slot first retires the suspended
 completed thread whose retention runs from longest ago (`retire_reason`
 `capacity`), ending its retention early; unfinished, failed, running or waking
 threads are never retired for room.
+The quota has room for one project workspace beside those threads. Each project has
+its own workspace, the size of a thread sandbox, so every workspace after the first
+takes one running slot, and one kept slot while it keeps a sandbox, from the threads.
+Under a budget a workspace with no Chief traffic for 30 minutes sleeps and gives its
+running slot back, except the one used most recently
+(`STUDIO_WORKSPACE_IDLE_SECONDS` sets the period for every workspace; `0` keeps
+workspaces always on).
 Studio also asks the lifecycle owner to stop, keeping its disk, any thread that is
 not stopped and that its runtime left running (`idle_one`): once 70 minutes have
 passed since its last completion, preview use, delivery and activation, or once a

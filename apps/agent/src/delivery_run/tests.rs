@@ -47,6 +47,10 @@ struct Fake {
     other_delivery_model: bool,
     /// The newest message sequence status shows before and after the session starts.
     messages: Option<(i64, i64)>,
+    /// The project asks for a preview link (status `previewLink`).
+    preview_link: bool,
+    /// Why the app of a preview did not answer, instead of declaring it.
+    preview_refusal: Option<&'static str>,
     progress: Mutex<Progress>,
     calls: Mutex<Vec<String>>,
 }
@@ -112,6 +116,7 @@ impl Effects for Fake {
         );
         Ok(
             json!({"threadId":"0c69d7a4","state":self.state.unwrap_or("running"),
+            "previewLink":self.preview_link,
             "questions":questions,"deliveries":deliveries,
             "scopeBinding":{"revision":"5b2de2a1",
                 "scope":{"title":"Fix the Release tabs","path":"scopes/fix-release-tabs.md"},
@@ -243,6 +248,17 @@ impl Effects for Fake {
             Some(problem) => anyhow::bail!(problem),
             None => Ok(()),
         }
+    }
+
+    async fn preview(&self, open: crate::preview::Open) -> anyhow::Result<Value> {
+        self.log(format!(
+            "preview:{}:{}:{}:{}",
+            open.operation_id, open.port, open.name, open.start
+        ));
+        if let Some(refusal) = self.preview_refusal {
+            anyhow::bail!(refusal);
+        }
+        Ok(json!({"preview":{"port":open.port,"name":open.name,"active":true}}))
     }
 
     async fn attach(&self, arguments: Value) -> anyhow::Result<Value> {
@@ -2500,4 +2516,103 @@ fn the_check_progress_names_the_open_pull_request() {
         checking(&with(Value::Null)),
         "The coding session finished. Running its checks."
     );
+}
+
+fn with_preview(preview: Value) -> Result<Report, String> {
+    let mut report: Value = serde_json::from_str(
+        r#"{"status":"delivered","summary":"Tab clicks now stay on the tab.",
+            "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4","commit":"149fbd3f1d61d3a722f6","pullRequest":null}],
+            "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}]}"#,
+    )
+    .unwrap();
+    report["preview"] = preview;
+    Report::parse(&report.to_string())
+}
+
+#[tokio::test]
+async fn a_preview_link_opens_only_when_asked_and_never_holds_up_completion() {
+    // Foundry, 12 November 2026: a model-driven walkthrough and preview step spent 150 model
+    // calls and the thread never completed. The preview is now one step in code, after the
+    // checks, that a project opts into; it costs no turn and its failure is only named.
+    let web = json!({"port":3000,"name":"web","start":"cd /sandbox/app && npm run dev"});
+    for (asked, entry, refusal, expected) in [
+        (
+            true,
+            web.clone(),
+            None,
+            Some("preview:round-1:preview:1:3000:web:cd /sandbox/app && npm run dev"),
+        ),
+        (
+            true,
+            web.clone(),
+            Some("Nothing answered on port 3000 within 60s"),
+            Some("preview:"),
+        ),
+        (true, Value::Null, None, None),
+        (
+            true,
+            json!({"port":80,"name":"web","start":"x"}),
+            None,
+            None,
+        ),
+        (false, web.clone(), None, None),
+    ] {
+        let fake = Fake {
+            offered: one_repository(),
+            preview_link: asked,
+            preview_refusal: refusal,
+            ..Fake::default()
+        }
+        .with_sessions(&["idle"])
+        .with_reports(vec![with_preview(entry.clone())])
+        .with_checks(&[true]);
+        let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+            .await
+            .unwrap();
+        let case = format!("asked {asked}, {entry}, {refusal:?}: {result}");
+        assert_eq!(result["state"], "completed", "{case}");
+        assert_eq!(fake.count("start"), 1, "no extra session turn: {case}");
+        let previews: Vec<String> = fake
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("preview:"))
+            .collect();
+        match expected {
+            Some(call) => {
+                assert_eq!(previews.len(), 1, "{case}");
+                assert!(previews[0].starts_with(call), "{case}");
+            }
+            None => assert!(previews.is_empty(), "{case}"),
+        }
+        let next = result["next"].as_str().unwrap();
+        match (asked, refusal, expected) {
+            (false, ..) => {
+                assert!(result.get("previewProblem").is_none(), "{case}");
+                assert!(!next.contains("Preview"), "{case}");
+            }
+            (true, None, Some(_)) => {
+                assert_eq!(result["preview"]["port"], 3000, "{case}");
+                assert!(next.contains("Preview link"), "{case}");
+            }
+            _ => {
+                assert!(result["previewProblem"].is_string(), "{case}");
+                assert!(next.contains("none was opened"), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_task_names_the_preview_only_when_the_project_asks() {
+    let status = |asked: Option<bool>| {
+        let mut status = json!({"threadId":"t","scopeBinding":{}});
+        if let Some(asked) = asked {
+            status["previewLink"] = json!(asked);
+        }
+        status
+    };
+    assert!(task(&status(Some(true)), &[], None).contains("preview link"));
+    for absent in [Some(false), None] {
+        assert!(!task(&status(absent), &[], None).contains("preview"));
+    }
 }

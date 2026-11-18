@@ -83,6 +83,22 @@ revocation checks retain their existing validation. Without this setting,
 requests use the public issuer's origin. For the origin in the file, TLS trusts the
 file's `issuer_ca_file` and the built-in public roots.
 
+On a Standalone installation the identity launcher
+([`run.py`](../apps/studio/deploy/identity/run.py)) writes this setting. When it runs
+the native identity service for a public HTTPS issuer, each service identity file it
+writes names the identity service's loopback listener, such as
+`http://127.0.0.1:17314`. Studio, the agent and thread owner, sandbox access and
+sandbox preview load those files, so their token, key and introspection requests stay
+on the host. They do not depend on the public route (DNS, the edge proxy, and back to
+the host) to reach their own identity service. The files change when the identity
+service starts, and a service reads its file when it starts. A loopback issuer and a
+container installation keep the issuer address. Sandbox access also verifies a
+registered token on that listener when the token's issuer is the issuer of its own
+policy identity and that identity has a loopback origin, from its file or from
+`SYSTEM_ISSUER_TRANSPORT_ORIGIN`. The OpenShell gateway does
+not use the files: it reads the issuer from its own configuration and reaches it at
+the public address.
+
 On hosted Kubernetes, each tenant's `studio-internal` Service sends port 443 to the
 `studio-proxy` TLS listener (8443). That listener sends the identity routes to the
 tenant's identity service when the `Host` header is the public tenant host. Its
@@ -127,6 +143,13 @@ tenant's thread owner, set:
 SYSTEM_ISSUER_TRANSPORT_ORIGIN=https://studio-internal.<team namespace>.svc.cluster.local
 SYSTEM_ISSUER_TRANSPORT_CA_FILE=/etc/platform/ca.crt
 ```
+
+Sandbox access reads `SYSTEM_ISSUER_TRANSPORT_ORIGIN` and
+`SYSTEM_ISSUER_TRANSPORT_CA_FILE` for its own service identities, under the same rules.
+A Standalone installer sets the origin to the identity service's loopback listener for
+the agent, the thread owner and sandbox access (and `STUDIO_ISSUER_TRANSPORT_ORIGIN` for
+Studio), so the setting does not wait for a new identity launcher. An earlier sandbox
+access release ignores both variables.
 
 Sandbox access verifies each tenant's tokens against that tenant's issuer. Its
 configuration may set `tenant_issuer_transport_origin_template` to an HTTPS origin

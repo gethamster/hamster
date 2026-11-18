@@ -2398,6 +2398,7 @@ CREATE TABLE public.projects (
     delivery_variable_environment text DEFAULT ''::text NOT NULL,
     delivery_variable_revision bigint DEFAULT 1 NOT NULL,
     archived_at timestamp with time zone,
+    preview_links boolean DEFAULT false NOT NULL,
     CONSTRAINT projects_connection_pair CHECK ((((backend_tenant_id IS NULL) AND (backend_project_id IS NULL)) OR ((backend_tenant_id IS NOT NULL) AND (length(TRIM(BOTH FROM backend_tenant_id)) > 0) AND (backend_project_id IS NOT NULL) AND (length(TRIM(BOTH FROM backend_project_id)) > 0))))
 );
 

@@ -141,6 +141,15 @@ Before you end a turn, write `/sandbox/.coding/report.json`:
   the thread, and System names it and why in the summary. Never leave a screenshot you
   captured out of the report because there is no pull request, and do not attach
   them to anything yourself.
+- `preview` only when your task says the project asks for a preview link and
+  the change has a web app a browser renders: one object
+  `{"port": 3000, "name": "web", "start": "cd /sandbox/app && npm run dev -- --host 0.0.0.0 --port 3000"}`.
+  `start` is one line that starts the app from a fresh boot of this sandbox and
+  keeps it serving; `port` (1024 to 65535) is where it then answers `GET /`;
+  `name` is 1 to 32 lowercase letters, digits or hyphens. Do not start the app
+  for this: System starts it after your report and adds a Preview link to the
+  thread. Leave `preview` out when
+  the change has no web app; a missing preview never blocks the delivery.
 - When you cannot deliver (the scope is unclear or contradicts itself, access is
   missing, a host is unreachable, a decision is the member's to make), write
   `{"status":"blocked","blocked":"<what is missing and the question to ask, in one or two sentences>"}`
