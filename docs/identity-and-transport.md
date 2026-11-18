@@ -94,7 +94,8 @@ the host) to reach their own identity service. The files change when the identit
 service starts, and a service reads its file when it starts. A loopback issuer and a
 container installation keep the issuer address. Sandbox access also verifies a
 registered token on that listener when the token's issuer is the issuer of its own
-policy identity file and the file names a loopback origin. The OpenShell gateway does
+policy identity and that identity has a loopback origin, from its file or from
+`SYSTEM_ISSUER_TRANSPORT_ORIGIN`. The OpenShell gateway does
 not use the files: it reads the issuer from its own configuration and reaches it at
 the public address.
 
@@ -142,6 +143,13 @@ tenant's thread owner, set:
 SYSTEM_ISSUER_TRANSPORT_ORIGIN=https://studio-internal.<team namespace>.svc.cluster.local
 SYSTEM_ISSUER_TRANSPORT_CA_FILE=/etc/platform/ca.crt
 ```
+
+Sandbox access reads `SYSTEM_ISSUER_TRANSPORT_ORIGIN` and
+`SYSTEM_ISSUER_TRANSPORT_CA_FILE` for its own service identities, under the same rules.
+A Standalone installer sets the origin to the identity service's loopback listener for
+the agent, the thread owner and sandbox access (and `STUDIO_ISSUER_TRANSPORT_ORIGIN` for
+Studio), so the setting does not wait for a new identity launcher. An earlier sandbox
+access release ignores both variables.
 
 Sandbox access verifies each tenant's tokens against that tenant's issuer. Its
 configuration may set `tenant_issuer_transport_origin_template` to an HTTPS origin

@@ -169,8 +169,12 @@ impl Identity {
         *self.google.write().await = Some((Instant::now(), keys));
     }
     pub fn load(config: &Config) -> anyhow::Result<Self> {
-        let service = system_identity::ServiceClient::load(&config.service_identity_file)?;
-        let policy = system_identity::ServiceClient::load(&config.policy_identity_file)?;
+        // A Standalone names its identity service's loopback listener in the environment
+        // (`SYSTEM_ISSUER_TRANSPORT_ORIGIN`) or in the identity file.
+        let service =
+            system_identity::ServiceClient::load_for_deployment(&config.service_identity_file)?;
+        let policy =
+            system_identity::ServiceClient::load_for_deployment(&config.policy_identity_file)?;
         anyhow::ensure!(
             service.principal().issuer() == config.issuer
                 && policy.principal().issuer() == config.issuer,
@@ -259,7 +263,8 @@ impl Identity {
 
     /// The loopback listener of this installation's own identity service, for a token
     /// of the issuer that this service's own identity uses. The operator names it in
-    /// the policy identity file (`issuer_transport_origin`), as a Standalone's identity
+    /// the environment (`SYSTEM_ISSUER_TRANSPORT_ORIGIN`), as a Standalone's installer
+    /// does, or in the policy identity file (`issuer_transport_origin`), as its identity
     /// launcher does. The token is still verified against the public issuer; only the
     /// discovery and key requests stay on this host. That listener is the issuer, so
     /// there is no other route to try when it does not answer.

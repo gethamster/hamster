@@ -100,8 +100,10 @@ configured issuer and audience; each tenant runtime retains its separately enrol
 Secrets must be materialized privately by the installation. The policy principal
 is distinct from the tenant runtime principal. Access holds no JWT signing key.
 
-On a Standalone installation the policy identity file names the identity service's
-loopback listener as `issuer_transport_origin` (the identity launcher writes it).
+On a Standalone installation the policy identity names the identity service's
+loopback listener: the installer sets `SYSTEM_ISSUER_TRANSPORT_ORIGIN` in the service's
+environment, or the identity launcher writes `issuer_transport_origin` in the file (the
+file wins). `SYSTEM_ISSUER_TRANSPORT_CA_FILE` names the CA for an HTTPS origin.
 Sandbox access then reads the discovery document and the keys for a registered token
 on that listener when the token's issuer is the policy identity's own issuer. The
 token is still verified against the public issuer. An HTTPS origin in the file does

@@ -31,6 +31,17 @@ fn default_lifetime() -> u64 {
     300
 }
 
+/// The environment variable that names where a process reaches its identity service
+/// when that is not the public issuer address: the identity service's loopback listener
+/// on a Standalone host, such as `http://127.0.0.1:17314`, or a tenant's in-cluster
+/// HTTPS listener, such as `https://studio-internal.<namespace>.svc.cluster.local`.
+/// Requests still name the public issuer host, and tokens are verified against the
+/// public issuer.
+pub const ISSUER_TRANSPORT_ORIGIN: &str = "SYSTEM_ISSUER_TRANSPORT_ORIGIN";
+/// The environment variable that names the PEM CA certificate that signs the TLS
+/// certificate of an HTTPS [`ISSUER_TRANSPORT_ORIGIN`].
+pub const ISSUER_TRANSPORT_CA_FILE: &str = "SYSTEM_ISSUER_TRANSPORT_CA_FILE";
+
 /// A service's renewable identity, using the same OAuth flow in every runtime.
 #[derive(Clone)]
 pub struct ServiceClient {
@@ -112,6 +123,30 @@ impl ServiceClient {
             config: Arc::new(config),
             cached: Arc::new(Mutex::new(None)),
         })
+    }
+
+    /// Load as [`Self::load_with_transport`] does, with the origin and the CA file that
+    /// the deployment names in [`ISSUER_TRANSPORT_ORIGIN`] and
+    /// [`ISSUER_TRANSPORT_CA_FILE`]. The settings are environment variables, not keys
+    /// of the identity file, because an earlier release refuses a file with a key it
+    /// does not know, and ignores an environment variable it does not know.
+    ///
+    /// # Errors
+    /// As [`Self::load_with_transport`].
+    pub fn load_for_deployment(path: &Path) -> Result<Self, Error> {
+        Self::load_with_settings(path, |name| std::env::var_os(name))
+    }
+
+    /// As [`Self::load_for_deployment`], reading the settings through `setting`. An
+    /// empty setting is an absent one, and the CA file counts only with an origin.
+    pub(crate) fn load_with_settings(
+        path: &Path,
+        setting: impl Fn(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self, Error> {
+        let set = |name| setting(name).filter(|value| !value.is_empty());
+        let origin = set(ISSUER_TRANSPORT_ORIGIN).map(|value| value.to_string_lossy().into_owned());
+        let ca = set(ISSUER_TRANSPORT_CA_FILE).map(PathBuf::from);
+        Self::load_with_transport(path, origin.as_deref(), origin.as_ref().and(ca.as_deref()))
     }
 
     /// The expected principal; token acquisition independently verifies it.
