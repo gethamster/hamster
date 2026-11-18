@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { KeyRound, Shield, ShieldCheck } from 'lucide-react';
+import { Copy, KeyRound, Shield, ShieldCheck } from 'lucide-react';
 import { ApiError, request } from './api';
 import { Reauthenticate } from './auth/Reauthenticate';
 import { useAuth } from './auth/AuthBoundary';
@@ -58,6 +58,7 @@ export function AccountSecurity() {
   const [totpConfigured, setTotpConfigured] = useState<boolean | null>(null), [totpError, setTotpError] = useState('');
   const alive = useRef(true), operating = useRef(false), passkeyAbort = useRef<AbortController | null>(null);
   const id = useId();
+  const [accountId, setAccountId] = useState<string | null>(null), [accountIdError, setAccountIdError] = useState('');
   useEffect(() => {
     alive.current = true;
     const url = new URL(window.location.href), connected = url.searchParams.has('identityConnected');
@@ -79,6 +80,7 @@ export function AccountSecurity() {
       if (connected) toast.success('Account connected.', { id: 'security:connect' });
       if (alive.current) setProvidersError(loadFailure(e, 'Connected accounts are unavailable. Try reopening Security.'));
     });
+    void request<{ accountId: string }>('/api/v1/identity/me/account').then(value => { if (typeof value.accountId !== 'string') throw new Error('Account ID missing.'); if (alive.current) setAccountId(value.accountId); }).catch(e => { if (alive.current) setAccountIdError(loadFailure(e, 'Your Account ID is unavailable. Try reopening Security.')); });
     void request<PasswordPolicy>('/api/v1/identity/me/password-policy').then(value => { if (alive.current) setPolicy(value); }).catch(e => { if (alive.current) setPolicyError(loadFailure(e, 'Password requirements are currently unavailable.')); });
     void loadConfigured('/api/v1/identity/me/password').then(value => { if (alive.current) setPasswordConfigured(value); }).catch(e => { if (alive.current) setPasswordError(loadFailure(e, 'Password settings are unavailable. Try reopening Security.')); });
     void refreshPasskeys();
@@ -184,6 +186,14 @@ export function AccountSecurity() {
     <PanelContentHeader title="Security" />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {reauthenticate && <Reauthenticate message={reauthenticateMessage} />}
+    {accountId === null ? accountIdError && <p role="alert" className="text-sm">{accountIdError}</p>
+      : <DividedList as="div" card aria-label="Account ID"><SettingsRow label="Account ID" control={<div className="flex min-w-0 items-center gap-2">
+        <code className="truncate text-sm">{accountId}</code>
+        <Button type="button" size="sm" variant="ghost" onClick={() => void navigator.clipboard.writeText(accountId).then(
+          () => toast.success('Account ID copied.', { id: 'security:copy-account-id' }),
+          () => toast.error('Copy failed. Select the Account ID and copy it.', { id: 'security:copy-account-id' }))}><Copy size={14} aria-hidden="true" />Copy</Button>
+      </div>} /></DividedList>}
+    {accountId !== null && <p className="text-sm text-muted-foreground">An administrator uses your Account ID to invite you to another organization.</p>}
     <PageTabs variant="tabs" ariaLabel="Security sections" value={tab} onChange={setTab} items={[
       { value: 'password', label: 'Password' }, { value: 'passkeys', label: 'Passkeys' },
       { value: 'authenticator', label: 'Authenticator' }, { value: 'accounts', label: 'Connected accounts' },

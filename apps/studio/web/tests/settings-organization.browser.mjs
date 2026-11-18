@@ -110,12 +110,12 @@ try {
   assert.equal(await invite.getByLabel('Email', { exact: true }).count(), 0);
 
   await invite.getByLabel('Name', { exact: true }).fill('Invited person');
-  await invite.getByLabel('Identity user ID', { exact: true }).fill('existing-subject');
+  await invite.getByLabel('Account ID', { exact: true }).fill('existing-subject');
   await invite.getByRole('button', { name: 'Create', exact: true }).click();
   await page.getByLabel('Invitation link', { exact: true }).waitFor();
   identityActionFailure = { error: 'An invitation for this identity is already pending.' };
   await invite.getByLabel('Name', { exact: true }).fill('Invited again');
-  await invite.getByLabel('Identity user ID', { exact: true }).fill('existing-subject');
+  await invite.getByLabel('Account ID', { exact: true }).fill('existing-subject');
   await invite.getByRole('button', { name: 'Create', exact: true }).click();
   await page.getByRole('alert').getByText(identityActionFailure.error, { exact: true }).waitFor();
   assert.equal(await toastWith(page, identityActionFailure.error).count(), 0, 'A rejected invitation shows at the form, not in a toast');
@@ -217,7 +217,7 @@ try {
     await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
     await invite.getByLabel('Identity', { exact: true }).click();
     await page.getByRole('option', { name: 'Create a new identity account', exact: true }).click();
-    assert.equal(await invite.getByLabel('Identity user ID', { exact: true }).count(), 0);
+    assert.equal(await invite.getByLabel('Account ID', { exact: true }).count(), 0);
     await invite.getByLabel('Name', { exact: true }).fill(`${mode} invitee`);
     await invite.getByLabel('Email', { exact: true }).fill(`${mode}@example.test`);
     await invite.getByRole('button', { name: 'Create', exact: true }).click();
@@ -234,10 +234,10 @@ try {
     await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
     // With invitation mail, the form opens on a new person by email.
     await invite.getByLabel('Email', { exact: true }).waitFor();
-    assert.equal(await invite.getByLabel('Identity user ID', { exact: true }).count(), 0);
+    assert.equal(await invite.getByLabel('Account ID', { exact: true }).count(), 0);
     await invite.getByLabel('Identity', { exact: true }).click();
     await page.getByRole('option', { name: 'Existing identity account', exact: true }).click();
-    await invite.getByLabel('Identity user ID', { exact: true }).waitFor();
+    await invite.getByLabel('Account ID', { exact: true }).waitFor();
     await invite.getByLabel('Identity', { exact: true }).click();
     await page.getByRole('option', { name: 'Create a new identity account', exact: true }).click();
     await invite.getByLabel('Name', { exact: true }).fill('Emailed invitee');
@@ -268,7 +268,7 @@ try {
     await email.and(page.locator('[aria-invalid="true"]')).waitFor();
     const described = await email.getAttribute('aria-describedby');
     const fieldError = page.locator(`[id="${described}"]`);
-    assert.equal(await fieldError.textContent(), 'An account with this email already exists.');
+    assert.equal(await fieldError.textContent(), 'An account with this email already exists. Ask the teammate to sign in, open Settings → Security and send you the Account ID shown there. Then invite it as an existing identity account.');
     assert.equal(await page.getByRole('alert').filter({ hasText: 'already exists' }).count(), 1);
     assert.equal(await email.inputValue(), 'registered@example.test', 'the typed address stays to correct');
     invitationRefusal = null;
@@ -330,11 +330,11 @@ try {
   canInviteNewIdentity = false;
   await open('people');
   await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
-  await invite.getByLabel('Identity user ID', { exact: true }).waitFor();
+  await invite.getByLabel('Account ID', { exact: true }).waitFor();
   assert.equal(await invite.getByLabel('Identity', { exact: true }).count(), 0);
   assert.equal(await invite.getByLabel('Email', { exact: true }).count(), 0);
   await invite.getByLabel('Name', { exact: true }).fill('Provisioned invitee');
-  await invite.getByLabel('Identity user ID', { exact: true }).fill('provisioned-subject');
+  await invite.getByLabel('Account ID', { exact: true }).fill('provisioned-subject');
   await invite.getByRole('button', { name: 'Create', exact: true }).click();
   await page.getByLabel('Invitation link', { exact: true }).waitFor();
   assert.deepEqual(writes.filter(write => write.path.endsWith('/invitations') && write.method === 'POST').at(-1).body, { name: 'Provisioned invitee', subject: 'provisioned-subject' });
@@ -346,8 +346,8 @@ try {
   await page.getByRole('alert').getByText(invitationPolicyError, { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Issue recovery link', exact: true }).first().waitFor();
   await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
-  await invite.getByLabel('Identity user ID', { exact: true }).waitFor();
-  assert.equal(await invite.getByLabel('Identity user ID', { exact: true }).isEnabled(), true);
+  await invite.getByLabel('Account ID', { exact: true }).waitFor();
+  assert.equal(await invite.getByLabel('Account ID', { exact: true }).isEnabled(), true);
   assert.equal(await invite.getByRole('button', { name: 'Create', exact: true }).isEnabled(), true);
   assert.equal(await invite.getByLabel('Identity', { exact: true }).count(), 0);
   assert.equal(await invite.getByLabel('Email', { exact: true }).count(), 0);
@@ -362,7 +362,7 @@ try {
   await open('people');
   await page.getByRole('button', { name: 'Suspend Morgan Member', exact: true }).waitFor();
   await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
-  await invite.getByLabel('Identity user ID', { exact: true }).waitFor();
+  await invite.getByLabel('Account ID', { exact: true }).waitFor();
   assert.equal(await invite.getByLabel('Identity', { exact: true }).count(), 0);
   assert.equal(await invite.getByLabel('Email', { exact: true }).count(), 0);
   assert.equal(await page.getByRole('tab', { name: 'Accounts', exact: true }).count(), 0);
@@ -385,7 +385,7 @@ try {
   assert.equal(await page.getByRole('alert').filter({ hasText: 'Identity service unavailable.' }).count(), 0, 'A running retry hides the earlier failure');
   assert.equal(await page.getByRole('button', { name: 'Try again', exact: true }).count(), 0, 'A running retry cannot be started twice');
   release(); identityHold = null;
-  await invite.getByLabel('Identity user ID', { exact: true }).waitFor();
+  await invite.getByLabel('Account ID', { exact: true }).waitFor();
   assert.equal(await page.getByRole('alert').filter({ hasText: 'Identity service unavailable.' }).count(), 0, 'A good retry clears the load failure');
   // A once-shown link stays, beside the refusal, when the organization reload after issuing it is refused.
   canManageIdentity = true;
@@ -394,7 +394,7 @@ try {
     [async () => {
       await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
       await invite.getByLabel('Name', { exact: true }).fill('Invited before refusal');
-      await invite.getByLabel('Identity user ID', { exact: true }).fill('refusal-subject');
+      await invite.getByLabel('Account ID', { exact: true }).fill('refusal-subject');
       await invite.getByRole('button', { name: 'Create', exact: true }).click();
     }, 'Invitation link', 'https://identity.example.test/invitation/fixture-only'],
   ]) {

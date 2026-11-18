@@ -29,6 +29,7 @@ async function open(path, routes = {}) {
   }));
   await page.route('**/auth/session/end', route => routes.signOut ? routes.signOut(route) : reply(route, {}));
   await page.route('**/api/v1/identity/me/providers', route => reply(route, { providers: [{ id: 'github', name: 'GitHub', connected: true }] }));
+  await page.route('**/api/v1/identity/me/account', route => reply(route, { accountId: 'fixture-account-id' }));
   await page.route('**/api/v1/identity/me/password-policy', route => reply(route, { minLength: 8, hasUppercase: false, hasLowercase: false, hasNumber: false, hasSymbol: false }));
   await page.route('**/api/v1/identity/me/password', route => {
     if (route.request().method() === 'POST' && routes.password) return routes.password(route);
@@ -51,6 +52,13 @@ try {
         ? reply(route, { error: sentence, code: 'password_policy' }, 400) : reply(route, {}),
     });
 
+    if (configured) {
+      const account = page.getByLabel('Account ID', { exact: true });
+      await account.getByText('fixture-account-id', { exact: true }).waitFor();
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+      await account.getByRole('button', { name: 'Copy', exact: true }).click();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'fixture-account-id');
+    }
     const current = page.getByLabel('Current password', { exact: true });
     const form = page.getByRole('form', { name: configured ? 'Change password' : 'Add password' });
     const password = form.getByLabel(configured ? 'New password' : 'Password', { exact: true });

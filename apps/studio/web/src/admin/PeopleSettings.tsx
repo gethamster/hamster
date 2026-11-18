@@ -26,6 +26,10 @@ function regularMembersLine(canInviteNewIdentity: boolean, emailInvitations: boo
   return 'Invite regular members with a private invitation link from Invitations. This account provides recovery access.';
 }
 
+/** Where an administrator gets the ID of an account that already exists: only its holder can
+ * read it, so an address alone never admits an account someone else may have registered. */
+const ACCOUNT_ID_SOURCE = 'Ask the teammate to sign in, open Settings → Security and send you the Account ID shown there.';
+
 const invitationKinds = [
   { id: 'existing', name: 'Existing identity account' },
   { id: 'new', name: 'Create a new identity account' },
@@ -122,7 +126,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
       if (!(error instanceof ApiError) || error.code !== 'existingAccount') return false;
 
       if (!alive.current) return true;
-      setEmailError(error.message);
+      setEmailError(`${error.message} ${ACCOUNT_ID_SOURCE} Then invite it as an existing identity account.`);
       requestAnimationFrame(() => {
         if (!alive.current) return;
         emailInput.current?.focus();
@@ -174,9 +178,12 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
             onValueChange={value => setChosenKind(value as 'existing' | 'new')}
             items={invitationKinds} />}
           <Field label="Name"><Input name="name" autoComplete="off" maxLength={200} required /></Field>
-          {!createNewIdentity && <Field label="Identity user ID">
-            <Input name="subject" autoComplete="off" required />
-          </Field>}
+          {!createNewIdentity && <>
+            <Field label="Account ID">
+              <Input name="subject" autoComplete="off" spellCheck={false} required />
+            </Field>
+            <p className="text-sm text-muted-foreground">{ACCOUNT_ID_SOURCE}</p>
+          </>}
           {createNewIdentity && <Field label="Email">
             <Input ref={emailInput} name="email" type="email" autoComplete="off"
               aria-invalid={!!emailError || undefined}

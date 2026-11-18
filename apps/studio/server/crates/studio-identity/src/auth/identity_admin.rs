@@ -33,6 +33,7 @@ pub fn router() -> Router<AppState> {
             get(password_status).post(change_password),
         )
         .route("/api/v1/identity/me/password-policy", get(password_policy))
+        .route("/api/v1/identity/me/account", get(own_account))
         .route(
             "/api/v1/identity/me/totp",
             get(totp_status).post(register_totp),
@@ -768,6 +769,12 @@ async fn list_passkeys(State(s): State<AppState>, u: CurrentUser) -> AppResult<J
 async fn totp_status(State(s): State<AppState>, u: CurrentUser) -> AppResult<Json<Value>> {
     let (z, sub) = own_subject_read(&s, &u).await?;
     Ok(Json(json!({"configured":z.totp_configured(&sub).await?})))
+}
+/// The signed-in person's own identity account ID, which an administrator needs to invite an
+/// account that already exists (an address alone is no proof of its mailbox).
+async fn own_account(State(s): State<AppState>, u: CurrentUser) -> AppResult<Json<Value>> {
+    let (_, sub) = own_subject_read(&s, &u).await?;
+    Ok(Json(json!({ "accountId": sub })))
 }
 async fn password_policy(State(s): State<AppState>, u: CurrentUser) -> AppResult<Json<Value>> {
     let (z, _) = own_subject_read(&s, &u).await?;

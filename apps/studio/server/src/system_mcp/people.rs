@@ -74,6 +74,10 @@ macro_rules! visible_grants {
     };
 }
 
+/// An address that already has an account is invited by that account's ID, which only its
+/// holder can read: an address alone does not prove who holds the account.
+const EXISTING_ACCOUNT_RECOVERY: &str = "Do not retry with this email. Ask the teammate to sign in to Supabuild, open Settings > Security and send the person the Account ID shown there. Then call create invitations?subject=<that Account ID> with the teammate's name as body.";
+
 pub(super) async fn execute(
     state: &AppState,
     grant: &Grant,
@@ -103,7 +107,14 @@ pub(super) async fn execute(
                 return crate::auth::identity_admin::invite_by_email_as(
                     state, actor, org, email, name,
                 )
-                .await;
+                .await
+                .map_err(|error| match error {
+                    AppError::ExistingAccount => AppError::ConflictWithRecovery {
+                        message: error.to_string(),
+                        recovery: EXISTING_ACCOUNT_RECOVERY.into(),
+                    },
+                    error => error,
+                });
             }
             let subject = subject.unwrap_or_default();
             let mut invited =
