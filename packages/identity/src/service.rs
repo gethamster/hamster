@@ -129,6 +129,12 @@ impl ServiceClient {
         &self.config.audience
     }
 
+    /// The private listener through which this service reaches its issuer, when its
+    /// configuration or its loader names one ([`Authority::with_transport_origin`]).
+    pub fn issuer_transport_origin(&self) -> Option<&str> {
+        self.authority.transport_origin()
+    }
+
     /// Verify a peer's token against the issuer's current authorization state.
     ///
     /// # Errors

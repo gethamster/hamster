@@ -171,6 +171,14 @@ impl Authority {
         })
     }
 
+    /// The private listener that this issuer's requests go to, when one is configured
+    /// ([`Self::with_transport_origin`]). Absent, they go to the issuer's own address.
+    pub fn transport_origin(&self) -> Option<&str> {
+        self.issuer_transport_origin
+            .as_deref()
+            .map(|origin| origin.as_str())
+    }
+
     fn request(&self, method: reqwest::Method, endpoint: Url) -> reqwest::RequestBuilder {
         let Some(origin) = &self.issuer_transport_origin else {
             return self.client.request(method, endpoint);

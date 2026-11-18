@@ -92,9 +92,11 @@ sandbox preview load those files, so their token, key and introspection requests
 on the host. They do not depend on the public route (DNS, the edge proxy, and back to
 the host) to reach their own identity service. The files change when the identity
 service starts, and a service reads its file when it starts. A loopback issuer and a
-container installation keep the issuer address. Two callers do not use the files:
-sandbox access verifies registered tokens at the public issuer address, and the
-OpenShell gateway reads the issuer from its own configuration.
+container installation keep the issuer address. Sandbox access also verifies a
+registered token on that listener when the token's issuer is the issuer of its own
+policy identity file and the file names a loopback origin. The OpenShell gateway does
+not use the files: it reads the issuer from its own configuration and reaches it at
+the public address.
 
 On hosted Kubernetes, each tenant's `studio-internal` Service sends port 443 to the
 `studio-proxy` TLS listener (8443). That listener sends the identity routes to the
