@@ -425,6 +425,49 @@ async fn owned_target_retry_copy_failure_is_judged_without_the_recovery_error() 
     }
 }
 
+#[tokio::test]
+async fn copy_failure_reaches_studio() {
+    let (mut harness, key, mut work) = pending(true).await;
+    work["want"] = json!("run");
+    work["phase"] = json!("lost");
+    *harness.placement.transfer_refused.lock().unwrap() =
+        Some(tonic::Status::internal("HTTP 502 Bad Gateway: "));
+    *harness.placement.thaw_refused.lock().unwrap() = Some(tonic::Status::internal(
+        r#"HTTP 429 Too Many Requests: {"error":{"code":"rate_limited"}}"#,
+    ));
+    harness.owner.promote(&work).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !harness.owner.promotions[&key].task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("copy and thaw must settle");
+    lifecycle("workspace_start_status", 200)
+        .mount(&harness.system)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(json!({"action":"desired"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"environments":[work]})))
+        .mount(&harness.system)
+        .await;
+
+    let earliest_retry = chrono::Utc::now() + chrono::Duration::seconds(10);
+    let settled =
+        tokio::time::timeout(Duration::from_millis(500), harness.owner.converge_forever()).await;
+    assert!(settled.is_err(), "{settled:?}");
+    let statuses = start_statuses(&harness.system).await;
+    let failed = statuses.last().expect("copy failure must reach Studio");
+    assert_eq!(failed["status"], "failed", "{statuses:?}");
+    assert_eq!(failed["phase"], "lost");
+    assert_eq!(failed["generation"], 3);
+    assert_eq!(failed["failureClass"], "unavailable");
+    let retry =
+        chrono::DateTime::parse_from_rfc3339(failed["nextAttemptAt"].as_str().unwrap()).unwrap();
+    assert!(retry >= earliest_retry && retry <= chrono::Utc::now() + chrono::Duration::seconds(20));
+}
+
 /// A `cargo dev` stack, 11 November 2026: a source the gateway would not start made
 /// the owner create and delete one target every 13 seconds.
 #[tokio::test]

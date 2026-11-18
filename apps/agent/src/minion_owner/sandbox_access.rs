@@ -248,9 +248,8 @@ impl SandboxAccess {
         };
         ensure!(sandbox.id == id, "OpenShell sandbox identity changed");
         if sandbox.unschedulable {
-            return Err(crate::openshell::rpc::status_error(
+            return Err(super::backoff::no_capacity(
                 "OpenShell readiness wait returned",
-                &tonic::Status::resource_exhausted(super::backoff::NO_CAPACITY),
             ));
         }
         ensure!(

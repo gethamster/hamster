@@ -412,10 +412,7 @@ impl Placement for Scripted {
         );
         // Access's readiness wait settles on a sandbox no node takes yet.
         if sandbox.unschedulable {
-            return Err(crate::openshell::rpc::status_error(
-                "OpenShell readiness wait returned",
-                &tonic::Status::resource_exhausted(backoff::NO_CAPACITY),
-            ));
+            return Err(backoff::no_capacity("OpenShell readiness wait returned"));
         }
         ensure!(
             sandbox.phase == Phase::Ready,
@@ -887,6 +884,134 @@ async fn workspace_refused_create_reports_generation_zero_and_actual_backoff() {
         1
     );
     assert!(!failed.to_string().contains("replayable"));
+}
+
+#[tokio::test]
+async fn capacity_wait_stays_starting() {
+    let mut harness = Harness::holding(
+        Held::Nothing,
+        None,
+        vec![
+            lifecycle("workspace_start_status", 200),
+            lifecycle("workspace_ready", 200),
+        ],
+    )
+    .await;
+    *harness.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
+    *harness.placement.unschedulable.lock().unwrap() = true;
+    std::fs::write(harness.owner.config.root.join("execution.json"), b"{}").unwrap();
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(json!({"action":"workspace_activate"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "bindingId":BINDING_4,"key":"test-generation-key-with-at-least-32-bytes",
+            "systemPrincipal":{"issuer":"https://issuer.example","subject":"system"},
+            "agentPrincipal":{"issuer":"https://issuer.example","subject":"agent"}
+        })))
+        .mount(&harness.system)
+        .await;
+    let desired_reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let reads = desired_reads.clone();
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(json!({"action":"desired"})))
+        .respond_with(move |_: &wiremock::Request| {
+            let poll = reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let environments = if poll % 2 == 0 {
+                json!([{
+                    "kind":"workspace","projectId":"project-1","organizationId":"org-1",
+                    "want":"run","phase":"requested","generation":0
+                }])
+            } else {
+                json!([])
+            };
+            ResponseTemplate::new(200).set_body_json(json!({"environments":environments}))
+        })
+        .mount(&harness.system)
+        .await;
+    drive_owner_to_poll(&mut harness.owner, &desired_reads, 2).await;
+    assert!(!harness.owner.backoff.ready("project-1", Instant::now()));
+    let sandbox = {
+        let mut sandboxes = harness.placement.sandboxes.lock().unwrap();
+        let (id, phase) = sandboxes.get_mut("tw-project1").unwrap();
+        assert_eq!(*phase, Phase::Provisioning);
+        *phase = Phase::Ready;
+        id.clone()
+    };
+    let sandbox_lookups = &harness.placement.sandbox_authorities;
+    sandbox_lookups.lock().unwrap().clear();
+    *harness.placement.unschedulable.lock().unwrap() = false;
+    harness.owner.backoff.elapse("project-1");
+    drive_owner_to_poll(&mut harness.owner, &desired_reads, 4).await;
+
+    let key = workspace_key("project-1");
+    let activated = harness.sent("workspace_activate").await;
+    assert_eq!(activated.len(), 1);
+    assert_eq!(activated[0]["sandboxId"], sandbox);
+    let calls = harness.placement.calls();
+    let mut creates = calls.iter().filter(|call| call.starts_with("create "));
+    assert_eq!(
+        creates.next().map(String::as_str),
+        Some("create tw-project1")
+    );
+    assert!(creates.next().is_none());
+    let looked_up = sandbox_lookups
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(name, _)| name == "tw-project1");
+    assert!(looked_up);
+
+    let agent = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/eve/v1/health"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&agent)
+        .await;
+    let mut binding = served(BINDING_4, 1);
+    binding["sandboxId"] = json!(sandbox);
+    binding["sandboxName"] = json!("tw-project1");
+    *harness.placement.serving.lock().unwrap() = Some(binding);
+    let ready = harness.owner.booting[&key].ready.clone();
+    harness
+        .owner
+        .await_ready(&key, agent.address().port(), ready, None);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !harness.owner.booting[&key].probe.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the same sandbox must become ready");
+    harness.owner.settle_boots().await;
+    let ready = harness.sent("workspace_ready").await;
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0]["generation"], 1);
+    let expected = json!({"action":"workspace_start_status","projectId":"project-1",
+        "generation":0,"phase":"requested","status":"starting"});
+    assert_eq!(
+        start_statuses(&harness.system).await,
+        [expected.clone(), expected]
+    );
+}
+
+async fn drive_owner_to_poll(
+    owner: &mut Owner,
+    reads: &std::sync::atomic::AtomicUsize,
+    target: usize,
+) {
+    let polled = async {
+        while reads.load(std::sync::atomic::Ordering::SeqCst) < target {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        result = tokio::time::timeout(Duration::from_secs(3), polled) => {
+            result.expect("owner must complete a desired-state pass");
+        }
+        result = owner.converge_forever() => panic!("owner stopped: {result:?}"),
+    }
 }
 
 #[tokio::test]

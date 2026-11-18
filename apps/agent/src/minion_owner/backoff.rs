@@ -109,16 +109,21 @@ pub(super) fn waiting(error: &anyhow::Error) -> Option<Duration> {
     waiting_with(error, jitter())
 }
 
-/// What the owner reports for a sandbox that exists and waits for a node.
-pub(super) const NO_CAPACITY: &str = "sandbox has no schedulable capacity";
+const NO_CAPACITY: &str = "sandbox has no schedulable capacity";
 
-/// The owner's answer for an attempt whose sandbox exists and waits for a node: the
-/// next attempt follows at the steady CAPACITY_POLL and adds no failure.
-pub(super) fn no_capacity() -> anyhow::Error {
-    crate::openshell::rpc::status_error(
-        "OpenShell placement returned",
-        &tonic::Status::resource_exhausted(NO_CAPACITY),
-    )
+/// An existing sandbox is waiting for a scheduler node, not reporting a failed start.
+#[derive(Debug)]
+pub(super) struct CapacityWait;
+
+impl std::fmt::Display for CapacityWait {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(NO_CAPACITY)
+    }
+}
+
+pub(super) fn no_capacity(context: &str) -> anyhow::Error {
+    crate::openshell::rpc::status_error(context, &tonic::Status::resource_exhausted(NO_CAPACITY))
+        .context(CapacityWait)
 }
 
 /// How soon a sandbox that waits for a node is looked at again. The provider is
@@ -533,14 +538,15 @@ mod tests {
 
     #[test]
     fn a_wait_for_a_node_is_journaled_as_a_wait_not_a_refusal() {
-        let (event, reason) = journal_outcome(&no_capacity());
+        let error = no_capacity("OpenShell placement returned");
+        let (event, reason) = journal_outcome(&error);
         assert_eq!(
             (event, reason.as_str()),
             ("waiting_for_capacity", NO_CAPACITY)
         );
         // Classification still sees the refusal marker and the capacity class.
-        assert!(refused_by_caller(&no_capacity()));
-        assert_eq!(failure_class(&no_capacity()), "capacity");
+        assert!(refused_by_caller(&error));
+        assert_eq!(failure_class(&error), "capacity");
         let (event, reason) = journal_outcome(&anyhow::anyhow!("sandbox command exited 74"));
         assert_eq!(
             (event, reason.as_str()),

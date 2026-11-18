@@ -793,8 +793,8 @@ impl Owner {
         }
     }
 
-    /// Records one convergence outcome for the subject's retry pacing. A permanent
-    /// failure parks the subject until its phase or generation changes.
+    /// Records one convergence outcome and returns only failures to report to Studio.
+    /// A permanent failure parks the subject until its phase or generation changes.
     fn settled(
         &mut self,
         subject: &str,
@@ -803,44 +803,47 @@ impl Owner {
         generation: &Value,
         result: Result<()>,
     ) -> Option<(&'static str, Option<String>)> {
-        match result {
-            Ok(()) => {
-                self.backoff.succeeded(subject);
-                None
+        let Err(error) = result else {
+            self.backoff.succeeded(subject);
+            return None;
+        };
+
+        let mut permanent = backoff::permanent(&error);
+        let retry_delay = if permanent {
+            None
+        } else {
+            backoff::waiting(&error)
+        };
+        let retry = if permanent {
+            self.backoff.park(subject, &format!("{phase}:{generation}"));
+            Duration::ZERO
+        } else if let Some(delay) = retry_delay {
+            self.backoff.wait(subject, Instant::now(), delay)
+        } else {
+            let delay = self.backoff.failed(subject, Instant::now());
+            if self.backoff.exhausted(subject) {
+                self.backoff.park(subject, &format!("{phase}:{generation}"));
+                permanent = true;
+                Duration::ZERO
+            } else {
+                delay
             }
-            Err(error) => {
-                let mut permanent = backoff::permanent(&error);
-                let retry = if permanent {
-                    self.backoff.park(subject, &format!("{phase}:{generation}"));
-                    Duration::ZERO
-                } else if let Some(delay) = backoff::waiting(&error) {
-                    self.backoff.wait(subject, Instant::now(), delay)
-                } else {
-                    let delay = self.backoff.failed(subject, Instant::now());
-                    // Too many failures in a row: stop until the desired state changes.
-                    if self.backoff.exhausted(subject) {
-                        self.backoff.park(subject, &format!("{phase}:{generation}"));
-                        permanent = true;
-                        Duration::ZERO
-                    } else {
-                        delay
-                    }
-                };
-                // The desired state is unchanged; the next attempt retries.
-                let (event, reason) = backoff::journal_outcome(&error);
-                self.store.record(json!({"event": event,
-                    "want": want, "phase": phase, "subject": subject,
-                    "retryAfterMs": retry.as_millis() as u64,
-                    "permanent": permanent, "parked": permanent,
-                    "error": reason.chars().take(300).collect::<String>()}));
-                let retry_at = (!permanent).then(|| {
-                    (chrono::Utc::now()
-                        + chrono::Duration::from_std(retry).expect("bounded lifecycle backoff"))
-                    .to_rfc3339()
-                });
-                Some((backoff::failure_class(&error), retry_at))
-            }
+        };
+        let (event, reason) = backoff::journal_outcome(&error);
+        self.store.record(json!({"event": event,
+            "want": want, "phase": phase, "subject": subject,
+            "retryAfterMs": retry.as_millis() as u64,
+            "permanent": permanent, "parked": permanent,
+            "error": reason.chars().take(300).collect::<String>()}));
+        if error.downcast_ref::<backoff::CapacityWait>().is_some() {
+            return None;
         }
+        let retry_at = (!permanent).then(|| {
+            (chrono::Utc::now()
+                + chrono::Duration::from_std(retry).expect("bounded lifecycle backoff"))
+            .to_rfc3339()
+        });
+        Some((backoff::failure_class(&error), retry_at))
     }
 
     fn workspace_start_fence(
@@ -1633,7 +1636,7 @@ impl Owner {
                 sandbox_id: Some(id.to_owned()),
                 ..r
             })?;
-            return Err(backoff::no_capacity());
+            return Err(backoff::no_capacity("OpenShell placement returned"));
         }
         self.placement.start(authority, name, id).await
     }
@@ -2175,7 +2178,9 @@ impl Owner {
             };
             running = matches!(presence, Presence::Ready);
             match presence {
-                Presence::Unschedulable => return Err(backoff::no_capacity()),
+                Presence::Unschedulable => {
+                    return Err(backoff::no_capacity("OpenShell placement returned"));
+                }
                 Presence::Deleting => {
                     let id = record
                         .sandbox_id
