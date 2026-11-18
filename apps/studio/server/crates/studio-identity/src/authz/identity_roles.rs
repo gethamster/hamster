@@ -31,7 +31,15 @@ impl Authorization {
             None => vec![],
             _ => return Err(AppError::Forbidden),
         };
-        if existing == expected && (active || role.is_none()) {
+        // A later release writes the tier role instead. While pods of both releases run, either
+        // set is current, so neither pod rewrites the other's grants.
+        let tier_names: &[&str] = match role {
+            Some("admin") => &["Admin"],
+            Some("member") => &["Member"],
+            _ => &[],
+        };
+        let current = existing == expected || (!tier_names.is_empty() && existing == tier_names);
+        if current && (active || role.is_none()) {
             return Ok(());
         }
         sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2 AND source='tenant_identity'").bind(org).bind(user).execute(&mut *conn).await?;

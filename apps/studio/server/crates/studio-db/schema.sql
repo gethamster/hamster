@@ -175,11 +175,21 @@ CREATE FUNCTION public.authz_scope_grants(org_uuid uuid, actor_uuid uuid, resour
   UNION ALL SELECT g.* FROM (SELECT id FROM a UNION SELECT org_uuid) s CROSS JOIN LATERAL (SELECT g.* FROM authz_group_members gm JOIN authz_grants g ON g.org_id=gm.org_id AND g.subject_type='group' AND g.subject_id=gm.group_id WHERE gm.org_id=org_uuid AND gm.user_id=actor_uuid AND g.resource_id=s.id OFFSET 0) g
   WHERE EXISTS(SELECT 1 FROM memberships m WHERE m.org_id=org_uuid AND m.user_id=actor_uuid AND m.kind<>'guest')
  ), a AS (
-  SELECT id,parent_id,private,FALSE AS blocked,0 AS depth,ARRAY[id] AS seen FROM resources WHERE org_id=org_uuid AND id=resource_uuid
-  UNION ALL SELECT p.id,p.parent_id,p.private,a.blocked OR a.private,a.depth+1,a.seen||p.id FROM a CROSS JOIN LATERAL (SELECT r.id,r.parent_id,r.private FROM resources r WHERE r.org_id=org_uuid AND r.id=a.parent_id OFFSET 0) p WHERE NOT p.id=ANY(a.seen) AND a.depth<128
- ), scopes AS (SELECT id,blocked FROM a UNION SELECT org_uuid,TRUE)
- SELECT g.id,g.effect,g.delegable,r.actions,g.resource_id,g.expires_at,s.blocked,FALSE
- FROM scopes s JOIN actor_grants g ON g.org_id=org_uuid AND g.resource_id=s.id JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id
+  SELECT id,parent_id,private,kind,FALSE AS blocked,0 AS depth,ARRAY[id] AS seen FROM resources WHERE org_id=org_uuid AND id=resource_uuid
+  UNION ALL SELECT p.id,p.parent_id,p.private,p.kind,a.blocked OR a.private,a.depth+1,a.seen||p.id FROM a CROSS JOIN LATERAL (SELECT r.id,r.parent_id,r.private,r.kind FROM resources r WHERE r.org_id=org_uuid AND r.id=a.parent_id OFFSET 0) p WHERE NOT p.id=ANY(a.seen) AND a.depth<128
+ ), scopes AS (SELECT id,blocked FROM a UNION SELECT org_uuid,TRUE),
+ weighed AS MATERIALIZED (
+  SELECT g.id,g.effect,g.delegable,r.actions,g.resource_id,g.expires_at,g.subject_type,g.subject_id,g.source,
+   r.tier IS NOT NULL AND g.effect='allow' AS tiered,
+   r.tier IS NOT NULL AND g.effect='allow' AND (g.expires_at IS NULL OR g.expires_at>now()) AS live_tier,
+   r.tier=3 AND g.effect='allow' AND (g.resource_id=org_uuid OR EXISTS(SELECT 1 FROM a WHERE a.id=g.resource_id AND a.kind='project')) AS admin,
+   CASE WHEN g.resource_id=org_uuid THEN 129 ELSE (SELECT min(a.depth) FROM a WHERE a.id=g.resource_id) END AS depth
+  FROM actor_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id
+ )
+ SELECT w.id,w.effect,w.delegable OR COALESCE(w.admin,FALSE),w.actions,w.resource_id,w.expires_at,s.blocked,FALSE
+ FROM scopes s JOIN weighed w ON w.resource_id=s.id
+ WHERE NOT (w.tiered AND EXISTS(SELECT 1 FROM weighed c WHERE c.live_tier AND c.subject_type=w.subject_type AND c.subject_id=w.subject_id AND c.depth<w.depth))
+ AND NOT (w.resource_id=org_uuid AND w.source IN ('tenant_identity','invitation','bootstrap') AND EXISTS(SELECT 1 FROM weighed c WHERE c.live_tier AND c.resource_id=org_uuid AND c.subject_type=w.subject_type AND c.subject_id=w.subject_id))
  UNION ALL SELECT NULL::uuid,'deny',FALSE,NULL::text[],NULL::uuid,NULL::timestamptz,FALSE,TRUE FROM a WHERE depth=128 AND parent_id IS NOT NULL
 $$;
 
@@ -656,7 +666,9 @@ CREATE TABLE public.authz_roles (
     org_id uuid NOT NULL,
     name text NOT NULL,
     actions text[] NOT NULL,
-    builtin boolean DEFAULT false NOT NULL
+    builtin boolean DEFAULT false NOT NULL,
+    tier smallint,
+    CONSTRAINT authz_roles_tier_check CHECK ((tier = ANY (ARRAY[1, 2, 3])))
 );
 
 --
@@ -5310,6 +5322,12 @@ CREATE INDEX authz_grants_lookup ON public.authz_grants USING btree (org_id, sub
 CREATE INDEX authz_grants_resource ON public.authz_grants USING btree (org_id, resource_id);
 
 --
+-- Name: authz_grants_role_assignment; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX authz_grants_role_assignment ON public.authz_grants USING btree (org_id, resource_id, subject_type, subject_id) WHERE (source = 'role'::text);
+
+--
 -- Name: authz_group_members_user; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5320,6 +5338,12 @@ CREATE INDEX authz_group_members_user ON public.authz_group_members USING btree 
 --
 
 CREATE INDEX authz_lineage_issuer ON public.authz_grant_lineage USING btree (org_id, issuer_id, authority_resource_id);
+
+--
+-- Name: authz_roles_org_tier; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX authz_roles_org_tier ON public.authz_roles USING btree (org_id, tier) WHERE (tier IS NOT NULL);
 
 --
 -- Name: browser_logins_created; Type: INDEX; Schema: public; Owner: -

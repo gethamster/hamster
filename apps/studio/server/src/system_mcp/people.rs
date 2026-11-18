@@ -245,7 +245,7 @@ async fn members(state: &AppState, grant: &Grant) -> AppResult<Value> {
     .fetch_all(&mut *tx)
     .await?;
     let roles: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('roleId',id,'name',name,'actions',actions) FROM authz_roles WHERE org_id=$1 AND name NOT LIKE 'Owner: %' ORDER BY name,id",
+        "SELECT jsonb_build_object('roleId',id,'name',name,'actions',actions) FROM authz_roles WHERE org_id=$1 AND tier IS NULL AND name NOT LIKE 'Owner: %' ORDER BY name,id",
     )
     .bind(org)
     .fetch_all(&mut *tx)

@@ -4,7 +4,7 @@ mod overview;
 mod projects;
 #[path = "admin_structure.rs"]
 mod structure;
-use super::{ACTIONS, Authorization};
+use super::{ACTIONS, Authorization, TIER_SOURCE, tiers::delegated_actions};
 use crate::{
     AppState,
     auth::CurrentUser,
@@ -357,14 +357,18 @@ pub async fn create_grant_as(
     }
     let mut tx = s.pool.begin().await?;
     lock_org(&mut tx, org).await?;
-    let actions = sqlx::query_scalar::<_, Vec<String>>(
-        "SELECT actions FROM authz_roles WHERE org_id=$1 AND id=$2",
+    let (actions, tier) = sqlx::query_as::<_, (Vec<String>, Option<i16>)>(
+        "SELECT actions,tier FROM authz_roles WHERE org_id=$1 AND id=$2",
     )
     .bind(org)
     .bind(input.role_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound)?;
+    if tier.is_some() {
+        ensure_tier_target(&mut tx, org, &input).await?;
+    }
+    let actions = delegated_actions(actions, tier, input.resource_id == org);
     s.authz
         .require_delegation_in_tx(&mut tx, actor, org, input.resource_id, &actions)
         .await?;
@@ -427,8 +431,14 @@ pub async fn create_grant_as(
             expiry = Some(ceiling)
         }
     }
+    let source = if tier.is_some() {
+        replace_tier_assignment(s, &mut tx, actor, org, &input).await?;
+        TIER_SOURCE
+    } else {
+        "explicit"
+    };
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(id).bind(org).bind(input.resource_id).bind(input.subject_type).bind(input.subject_id).bind(input.role_id).bind(input.effect).bind(input.delegable).bind(expiry).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,expires_at,source) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)").bind(id).bind(org).bind(input.resource_id).bind(input.subject_type).bind(input.subject_id).bind(input.role_id).bind(input.effect).bind(input.delegable).bind(expiry).bind(source).execute(&mut *tx).await?;
     let mut authority = actions;
     authority.push("delegate".into());
     sqlx::query("INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions) VALUES($1,$2,$3,$4,$5)").bind(id).bind(org).bind(actor).bind(input.resource_id).bind(authority).execute(&mut *tx).await?;
@@ -444,6 +454,53 @@ pub async fn create_grant_as(
     tx.commit().await?;
     Ok(json!({"id":id}))
 }
+/// A tier is granted, never denied, and only on the organization or a project.
+async fn ensure_tier_target(
+    conn: &mut PgConnection,
+    org: Uuid,
+    input: &GrantInput,
+) -> AppResult<()> {
+    if input.effect != "allow" {
+        return Err(AppError::Invalid("An access tier cannot be denied.".into()));
+    }
+    let kind: Option<String> =
+        sqlx::query_scalar("SELECT kind FROM resources WHERE org_id=$1 AND id=$2")
+            .bind(org)
+            .bind(input.resource_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    match kind.as_deref() {
+        Some("organization" | "project") => Ok(()),
+        Some(_) => Err(AppError::Invalid(
+            "Give an access tier on the organization or a project.".into(),
+        )),
+        None => Err(AppError::NotFound),
+    }
+}
+/// A subject holds one tier on a resource. Replacing it removes the earlier tier, so the
+/// actor must also be able to delegate that tier's actions, as `remove_grant_as` asks.
+async fn replace_tier_assignment(
+    s: &AppState,
+    conn: &mut PgConnection,
+    actor: Uuid,
+    org: Uuid,
+    input: &GrantInput,
+) -> AppResult<()> {
+    let existing = sqlx::query_as::<_, (Uuid, Vec<String>, Option<i16>)>("SELECT g.id,r.actions,r.tier FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.resource_id=$2 AND g.subject_type=$3 AND g.subject_id=$4 AND g.source=$5").bind(org).bind(input.resource_id).bind(&input.subject_type).bind(input.subject_id).bind(TIER_SOURCE).fetch_optional(&mut *conn).await?;
+    let Some((id, actions, tier)) = existing else {
+        return Ok(());
+    };
+    let actions = delegated_actions(actions, tier, input.resource_id == org);
+    s.authz
+        .require_delegation_in_tx(conn, actor, org, input.resource_id, &actions)
+        .await?;
+    sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND id=$2")
+        .bind(org)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
 async fn remove_grant(
     State(s): State<AppState>,
     u: CurrentUser,
@@ -457,16 +514,11 @@ async fn remove_grant(
 pub async fn remove_grant_as(s: &AppState, actor: Uuid, org: Uuid, id: Uuid) -> AppResult<()> {
     let mut tx = s.pool.begin().await?;
     lock_org(&mut tx, org).await?;
-    let row=sqlx::query("SELECT g.resource_id,r.actions FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.id=$2").bind(org).bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    let row=sqlx::query("SELECT g.resource_id,r.actions,r.tier FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.id=$2").bind(org).bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     let resource = row.get("resource_id");
+    let actions = delegated_actions(row.get("actions"), row.get("tier"), resource == org);
     s.authz
-        .require_delegation_in_tx(
-            &mut tx,
-            actor,
-            org,
-            resource,
-            &row.get::<Vec<String>, _>("actions"),
-        )
+        .require_delegation_in_tx(&mut tx, actor, org, resource, &actions)
         .await?;
     sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND id=$2")
         .bind(org)
@@ -698,16 +750,13 @@ pub async fn change_membership_as(
         .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
     if active {
-        let grants=sqlx::query("SELECT g.resource_id,r.actions FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND (g.subject_type='user' AND g.subject_id=$2 OR g.subject_type='group' AND EXISTS(SELECT 1 FROM authz_group_members gm WHERE gm.org_id=$1 AND gm.user_id=$2 AND gm.group_id=g.subject_id))").bind(org).bind(user).fetch_all(&mut *tx).await?;
+        let grants=sqlx::query("SELECT g.resource_id,r.actions,r.tier FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND (g.subject_type='user' AND g.subject_id=$2 OR g.subject_type='group' AND EXISTS(SELECT 1 FROM authz_group_members gm WHERE gm.org_id=$1 AND gm.user_id=$2 AND gm.group_id=g.subject_id))").bind(org).bind(user).fetch_all(&mut *tx).await?;
         for grant in grants {
+            let resource: Uuid = grant.get("resource_id");
+            let actions =
+                delegated_actions(grant.get("actions"), grant.get("tier"), resource == org);
             s.authz
-                .require_delegation_in_tx(
-                    &mut tx,
-                    actor,
-                    org,
-                    grant.get("resource_id"),
-                    &grant.get::<Vec<String>, _>("actions"),
-                )
+                .require_delegation_in_tx(&mut tx, actor, org, resource, &actions)
                 .await?;
         }
     }
