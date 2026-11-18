@@ -374,7 +374,7 @@ async fn a_clean_delivery_is_one_call_from_checkout_to_completion() {
         result["summary"]
             .as_str()
             .unwrap()
-            .contains("branch threads/0c69d7a4 at 149fbd3f1d61")
+            .contains("branch threads/0c69d7a4 at 149fbd3f1d61d3a722f6")
     );
     let calls = fake.calls();
     let kinds: Vec<&str> = calls
@@ -2047,7 +2047,7 @@ fn the_summary_with_unattached_screenshots_always_fits_what_studio_accepts() {
         )
         .unwrap()
     };
-    let place = "\n\n- /sandbox/repos/oss-system: branch threads/0c69d7a4 at 149fbd3f1d61, \
+    let place = "\n\n- /sandbox/repos/oss-system: branch threads/0c69d7a4 at 149fbd3f1d61d3a722f6, \
                  pull request https://github.com/gethamster/oss-system/pull/7";
     let unattached: Vec<String> = (0..8)
         .map(|index| {
@@ -2093,7 +2093,7 @@ fn unattached_screenshots_never_make_a_summary_too_long_that_fits_without_them()
     // 4000)`, team_work/completion.rs).
     const STUDIO: usize = 4000;
     let unattached = ["- /sandbox/.coding/screenshots/after.png: Send a PNG image.".to_owned()];
-    let base = "\n\n- /sandbox/repos/oss-system: branch  at 149fbd3f1d61".len();
+    let base = "\n\n- /sandbox/repos/oss-system: branch  at 149fbd3f1d61d3a722f6".len();
     let report = |places: usize| {
         Report::parse(
             &json!({"status":"delivered","summary":"Done.",
@@ -2128,7 +2128,7 @@ fn unattached_screenshots_never_make_a_summary_too_long_that_fits_without_them()
             }
             let branch = "b".repeat(places - base);
             assert!(
-                with.ends_with(&format!("{branch} at 149fbd3f1d61")),
+                with.ends_with(&format!("{branch} at 149fbd3f1d61d3a722f6")),
                 "{places}"
             );
         }
@@ -2614,5 +2614,27 @@ fn the_task_names_the_preview_only_when_the_project_asks() {
     assert!(task(&status(Some(true)), &[], None).contains("preview link"));
     for absent in [Some(false), None] {
         assert!(!task(&status(absent), &[], None).contains("preview"));
+    }
+}
+
+/// The completion summary names the whole commit, at 40 and 64 characters, so a caller can use
+/// it without a second lookup.
+#[test]
+fn the_summary_carries_the_whole_commit_at_both_lengths() {
+    for length in [40, 64] {
+        let commit = "0123456789abcdef".repeat(4)[..length].to_owned();
+        let report = Report::parse(
+            &json!({"status":"delivered","summary":"Done.",
+                "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4",
+                    "commit":commit,"pullRequest":null}],
+                "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}]})
+            .to_string(),
+        )
+        .unwrap();
+        let text = summary(&report, &[]);
+        assert!(
+            text.contains(&format!("branch threads/0c69d7a4 at {commit}")),
+            "{text}"
+        );
     }
 }

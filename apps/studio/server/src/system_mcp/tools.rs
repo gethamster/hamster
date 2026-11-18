@@ -1210,7 +1210,7 @@ pub fn thread_next_step(status: &Value) -> String {
         )),
         Some("approved") => with_links(format!("Approved; merging now: {review}")),
         Some("merged") => with_links(match link(&change["mergeSha"]) {
-            Some(sha) => format!("Merged as {}: {review}", sha.get(..12).unwrap_or(sha)),
+            Some(sha) => format!("Merged as {sha}: {review}"),
             None => format!("Merged: {review}"),
         }),
         Some("held") => attention(),
