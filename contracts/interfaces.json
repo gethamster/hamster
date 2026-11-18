@@ -22,9 +22,9 @@
       "consumers": {}
     },
     "agent-harness": {
-      "summary": "Studio sends conversation and team delivery requests to the system-agent harness (/eve/v1/session, /eve/v1/info, /eve/v1/connections, with Studio's assertion headers) and relies on the tools and start behaviour of the agent a thread sandbox runs.",
+      "summary": "Studio sends conversation and team delivery requests to the system-agent harness (/eve/v1/session, /eve/v1/info, /eve/v1/connections, with Studio's assertion headers) and relies on the tools and start behaviour of the agent a thread sandbox runs. Level 3: turn.failed carries the failure envelope as data.failure (ADR 0014), and a failed model call never emits session.failed in a conversation.",
       "provider": "agent",
-      "serves": {"min": 1, "max": 2},
+      "serves": {"min": 1, "max": 3},
       "consumers": {
         "studio": {"speaks": 1}
       }
