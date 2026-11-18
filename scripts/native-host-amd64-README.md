@@ -174,6 +174,16 @@ executable.
 commit to `apps/agent/Cargo.lock` before packaging. The private source service
 owns repository access; the packaging worker needs no source credentials.
 
+The `adam` commit is written only in the Cargo files. `.dagger/agent.json`
+declares the `sdk` input as that repository with `apps/agent/Cargo.lock` as the
+file that holds its commit, and Releases resolves the commit there for each
+build (the Releases README, "Source inputs a recipe declares").
+To move the harness, change the `rev` in `apps/agent/Cargo.toml` and
+`apps/agent/extensions/system-shared/Cargo.toml`, update the lock, and merge: no
+Releases project setting names the commit. The commit must be on `main` of the
+enrolled `adam` repository. If it is not, Releases queues no agent build and
+`GET /v1/managed/{tenant}/{project}/hold` says which input and commit it waits for.
+
 The helper runs the existing native package builder and retains its completed
 archive under the worker cache. Source, SDK commit, actual compiler, platform,
 and execution settings identify that result. Later checks and exports verify

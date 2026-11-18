@@ -43,7 +43,12 @@ def prepare(inputs, identity, destination):
         sys.dont_write_bytecode = before
     revision = package.sdk_identity(source / 'apps/agent')['gitRevision']
     subprocess.run(['git', 'clone', '--quiet', '--mirror', str(inputs / 'sdk.bundle'), str(sdk)], check=True)
-    require(git(sdk, 'rev-parse', 'HEAD') == revision, 'SDK bundle differs from the source-owned Cargo lock')
+    supplied = git(sdk, 'rev-parse', 'HEAD')
+    # Releases reads this commit from the lock (.dagger/agent.json, source_inputs), so the
+    # two differ only when the Releases that queued the build does not read that declaration.
+    require(supplied == revision,
+            f'The sdk source input is adam commit {supplied}, and apps/agent/Cargo.lock pins {revision}. '
+            'Update the Releases service that queued this build: it must take the commit from the recipe.')
     return source, sdk
 
 
