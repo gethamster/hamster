@@ -195,3 +195,38 @@ fn studio_hears_the_scheme_the_public_uses() {
             && local.contains("Host localhost:18760;")
     );
 }
+
+#[tokio::test]
+async fn workers_left_by_a_stopped_nginx_are_stopped_before_it_starts_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let workers = directory.path().join("workers");
+    let program = directory.path().join("nginx");
+    // Like an nginx master killed outright: its worker keeps running in its group.
+    std::fs::write(
+        &program,
+        format!("#!/bin/sh\nsleep 300 &\necho $! >> {}\n", workers.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let task = tokio::spawn(supervise(
+        program,
+        directory.path().into(),
+        directory.path().join("nginx.conf"),
+    ));
+    let pids = || std::fs::read_to_string(&workers).unwrap_or_default();
+    for _ in 0..100 {
+        if pids().lines().count() >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    task.abort();
+    let text = pids();
+    let first: libc::pid_t = text.lines().next().expect("first worker").parse().unwrap();
+    assert!(text.lines().count() >= 2, "started again: {text}");
+    #[allow(unsafe_code)]
+    // SAFETY: signal 0 only checks that the process exists.
+    let alive = unsafe { libc::kill(first, 0) } == 0;
+    assert!(!alive, "the first worker was stopped");
+}

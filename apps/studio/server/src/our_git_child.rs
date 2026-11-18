@@ -66,12 +66,14 @@ pub(crate) struct Group {
 }
 impl Group {
     pub(crate) fn stop(&mut self) {
-        if let Some(id) = self.id {
-            // The child leads its own group, so this also stops the Git processes it started.
-            let _ = std::process::Command::new("kill")
-                .args(["-KILL", "--", &format!("-{id}")])
-                .stderr(Stdio::null())
-                .status();
+        if let Some(id) = self.id.and_then(|id| libc::pid_t::try_from(id).ok()) {
+            // The child leads its own group, so this also stops the processes it started.
+            // A direct call: the Studio image has no `kill` program.
+            #[allow(unsafe_code)]
+            // SAFETY: killpg only sends a signal; it reads and writes no memory.
+            unsafe {
+                libc::killpg(id, libc::SIGKILL);
+            }
         }
         let _ = self.child.start_kill();
     }
