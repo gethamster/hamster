@@ -38,12 +38,16 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boo
     return () => { alive.current = false; };
   }, [refresh, readFailed]);
   /** `work` may return its success sentence; it is toasted only once every reload after the change has loaded. */
-  async function act(work: () => Promise<string | void>, { toastId }: { toastId?: string } = {}) {
+  async function act(work: () => Promise<string | void>, { toastId, onError }: {
+    toastId?: string;
+    onError?: (error: unknown) => boolean;
+  } = {}) {
     if (operating.current) return;
     operating.current = true; setBusy(true); setError(''); setNotice('');
     try {
       let saved: string | void = '';
       if (await runAction(async () => { saved = await work(); }, { toastId, onFormError: message => { if (alive.current) setError(message); }, describe: e => {
+        if (onError?.(e)) return null;
         if (e instanceof ApiError && e.code === 'reauthentication_required') { if (alive.current) setReauthenticate(true); return null; }
         return userMessage(e, 'The change could not be completed. Refresh the page.');
       } }) !== 'ok') return;

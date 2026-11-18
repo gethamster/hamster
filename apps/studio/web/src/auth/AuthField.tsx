@@ -23,6 +23,7 @@ export function AuthField({ label, icon: Icon, action, hint, hintError = false, 
     <div className="relative col-span-2 row-start-2">
       {Icon && <Icon aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />}
       <Input id={id} type={password && revealed ? 'text' : type} aria-describedby={hint ? hintId : undefined}
+        aria-invalid={hintError || undefined}
         className={cn('h-(--height-control-lg) rounded-full px-3', Icon && 'pl-9', password && 'pr-10', className)} {...input} />
       {password && <span className="absolute inset-y-0 right-1 flex items-center">
         <Button type="button" variant="ghost" size="icon-sm" className="text-muted-foreground" aria-label={`${revealed ? 'Hide' : 'Show'} ${label.toLowerCase()}`} onClick={() => setRevealed(value => !value)}>

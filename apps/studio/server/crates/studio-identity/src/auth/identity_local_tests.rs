@@ -432,12 +432,25 @@ async fn private_invitation_child(test: &str, case: &str) -> anyhow::Result<bool
     }
     let fixture = signup_fixture_with_policy(true, case != "password_disabled").await?;
     let config = &fixture.client.config;
+    if case == "password_rules" {
+        fixture
+            .client
+            .request(
+                HttpMethod::POST,
+                "/fixture/password-policy",
+                Some(json!({
+                    "minLength":12,"hasLowercase":true,"hasUppercase":true,
+                    "hasNumber":true,"hasSymbol":true
+                })),
+            )
+            .await?;
+    }
     let mut child = tokio::process::Command::new(std::env::current_exe()?);
     child
         .args([
             "--exact",
             test,
-            "--ignored",
+            "--include-ignored",
             "--nocapture",
             "--skip",
             "eval",
@@ -1001,15 +1014,20 @@ async fn signup_fixture_with_policy(
     let users = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
     let fixture = users.clone();
     let policy_status = Arc::new(tokio::sync::Mutex::new(StatusCode::OK));
+    let passwords = Arc::new(PasswordPolicyFixture::default());
     let app = Router::new().fallback(move |request: axum::extract::Request| {
             let fixture = fixture.clone();
             let policy_status = policy_status.clone();
+            let passwords = passwords.clone();
             async move {
                 let path = request.uri().path().to_owned();
                 let method = request.method().clone();
                 let bytes = axum::body::to_bytes(request.into_body(), 16384).await.unwrap();
                 let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
                 let mut users = fixture.lock().await;
+                if let Some(response) = password_fixture_reply(&passwords, &method, &path, &body).await {
+                    return response;
+                }
                 let value = match (method.as_str(), path.as_str()) {
                     ("POST", "/v2/users/human") => {
                         if users.iter().any(|user| user["email"] == body["email"]["email"]) {
@@ -1492,4 +1510,279 @@ async fn real_identity_reset_sign_out_and_email_sign_in_resolve_the_same_subject
     z.request(HttpMethod::DELETE, &format!("/v2/users/{subject}"), None)
         .await?;
     result
+}
+
+fn assert_password_rule<T>(result: AppResult<T>, expected: &str) {
+    let error = match result {
+        Err(error) => error,
+        Ok(_) => panic!("password policy must reject the request"),
+    };
+    assert!(
+        matches!(&error, AppError::PasswordPolicy(message) if message == expected),
+        "password refusal must identify the violated rule"
+    );
+    let (status, body) = error.answer();
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body, json!({"error":expected,"code":"password_policy"}));
+}
+
+#[test]
+fn password_complexity_ids_name_rules() {
+    for (identifier, expected) in [
+        (
+            "HuJf6",
+            "The new password is too short. Follow the password requirements below.",
+        ),
+        ("co3Xw", "The new password must contain a lowercase letter."),
+        (
+            "VoaRj",
+            "The new password must contain an uppercase letter.",
+        ),
+        ("ZBv4H", "The new password must contain a number."),
+        ("ZDLwA", "The new password must contain a symbol."),
+    ] {
+        let error = json!({"code":3,"message":format!("Localized refusal (DOMAIN-{identifier})")});
+        let bytes = serde_json::to_vec(&error).unwrap();
+        assert_eq!(password_complexity_rejection(&bytes), Some(expected));
+    }
+    let unknown = br#"{"code":3,"message":"Localized refusal (DOMAIN-unknown)"}"#;
+    assert_eq!(password_complexity_rejection(unknown), None);
+    assert_eq!(
+        password_rejection(unknown),
+        concat!(
+            "The password could not be changed. Check your current password ",
+            "and the password requirements below."
+        )
+    );
+}
+
+#[tokio::test]
+async fn password_preflight_reset_retry() -> anyhow::Result<()> {
+    const TEST: &str = concat!(
+        "auth::identity::local_account_tests::",
+        "password_preflight_reset_retry"
+    );
+    if private_invitation_child(TEST, "password_rules").await? {
+        return Ok(());
+    }
+    let config =
+        IdentityConfig::from_env()?.ok_or_else(|| anyhow::anyhow!("missing fixture config"))?;
+    let client = ZitadelClient::new(config)?;
+    let valid = format!("{}{}{}{}", "a".repeat(12), 'A', '1', '!');
+    let cases = [
+        (
+            format!("{}{}{}{}", 'a', 'A', '1', '!'),
+            "The new password is too short. Follow the password requirements below.",
+        ),
+        (
+            format!("{}{}{}", "A".repeat(12), '1', '!'),
+            "The new password must contain a lowercase letter.",
+        ),
+        (
+            format!("{}{}{}", "a".repeat(12), '1', '!'),
+            "The new password must contain an uppercase letter.",
+        ),
+        (
+            format!("{}{}{}", "a".repeat(12), 'A', '!'),
+            "The new password must contain a number.",
+        ),
+        (
+            format!("{}{}{}", "a".repeat(12), 'A', '1'),
+            "The new password must contain a symbol.",
+        ),
+    ];
+    for (index, (password, expected)) in cases.iter().enumerate() {
+        let path = format!("/v2/users/reset-{index}/password");
+        let reset = |password: &str| {
+            json!({
+                "newPassword":{"password":password,"changeRequired":false},
+                "verificationCode":concat!("fixture-", "reset-", "code")
+            })
+        };
+        assert_password_rule(
+            client
+                .request(HttpMethod::POST, &path, Some(reset(password)))
+                .await,
+            expected,
+        );
+        let calls = client
+            .request(HttpMethod::GET, "/fixture/password-calls", None)
+            .await?;
+        assert_eq!(calls["paths"].as_array().unwrap().len(), index);
+        client
+            .request(HttpMethod::POST, &path, Some(reset(&valid)))
+            .await?;
+    }
+    let calls = client
+        .request(HttpMethod::GET, "/fixture/password-calls", None)
+        .await?;
+    assert_eq!(calls["paths"].as_array().unwrap().len(), cases.len());
+    Ok(())
+}
+
+#[tokio::test]
+async fn password_preflight_creation_change() -> anyhow::Result<()> {
+    const TEST: &str = concat!(
+        "auth::identity::local_account_tests::",
+        "password_preflight_creation_change"
+    );
+    if private_invitation_child(TEST, "password_rules").await? {
+        return Ok(());
+    }
+    let config =
+        IdentityConfig::from_env()?.ok_or_else(|| anyhow::anyhow!("missing fixture config"))?;
+    let client = ZitadelClient::new(config)?;
+    let weak = "a".repeat(12);
+    let expected = "The new password must contain an uppercase letter.";
+    assert_password_rule(
+        client
+            .create_password_account(json!({"password":{"password":weak}}))
+            .await,
+        expected,
+    );
+    let created = client
+        .create_local_account("policy@example.test", "Policy", &weak)
+        .await;
+    assert_password_rule(created, expected);
+    let valid = format!("{}{}{}{}", "a".repeat(12), 'A', '1', '!');
+    let subject = client
+        .create_local_account("policy@example.test", "Policy", &valid)
+        .await?;
+    assert_password_rule(
+        client.change_password(&subject, Some(&valid), &weak).await,
+        expected,
+    );
+    let calls = client
+        .request(HttpMethod::GET, "/fixture/password-calls", None)
+        .await?;
+    assert_eq!(calls["paths"], json!(["/v2/users/human"]));
+    client
+        .change_password(&subject, Some(&valid), &valid)
+        .await?;
+    let calls = client
+        .request(HttpMethod::GET, "/fixture/password-calls", None)
+        .await?;
+    assert_eq!(calls["paths"].as_array().unwrap().len(), 2);
+    client
+        .request(
+            HttpMethod::POST,
+            "/fixture/password-policy",
+            Some(Value::Null),
+        )
+        .await?;
+    let fallback = client
+        .create_local_account("fallback@example.test", "Fallback", &weak)
+        .await?;
+    assert!(
+        !fallback.is_empty(),
+        "a policy outage must retain provider behavior"
+    );
+    for (identifier, expected) in [
+        (
+            "VoaRj",
+            "The new password must contain an uppercase letter.",
+        ),
+        (
+            "unknown",
+            "Identity request was rejected. Check the supplied information.",
+        ),
+    ] {
+        client
+            .request(
+                HttpMethod::POST,
+                "/fixture/password-error",
+                Some(
+                    json!({"code":3,"message":format!("Localized refusal (DOMAIN-{identifier})")}),
+                ),
+            )
+            .await?;
+        let result = client
+            .request(
+                HttpMethod::POST,
+                "/v2/users/provider-refusal/password",
+                Some(json!({"newPassword":{"password":valid}})),
+            )
+            .await;
+        if identifier != "unknown" {
+            assert_password_rule(result, expected);
+            continue;
+        }
+        let error = result.expect_err("unknown provider refusal must remain rejected");
+        assert!(matches!(&error, AppError::Invalid(message) if message == expected));
+        let (status, body) = error.answer();
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body, json!({"error":expected}));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct PasswordPolicyFixture {
+    policy: tokio::sync::Mutex<Value>,
+    error: tokio::sync::Mutex<Value>,
+    calls: tokio::sync::Mutex<Vec<String>>,
+}
+
+async fn password_fixture_reply(
+    fixture: &PasswordPolicyFixture,
+    method: &axum::http::Method,
+    path: &str,
+    body: &Value,
+) -> Option<(StatusCode, Json<Value>)> {
+    match (method.as_str(), path) {
+        ("POST", "/fixture/password-error") => {
+            *fixture.error.lock().await = body.clone();
+            return Some((StatusCode::OK, Json(json!({}))));
+        }
+        ("POST", "/fixture/password-policy") => {
+            *fixture.policy.lock().await = body.clone();
+            return Some((StatusCode::OK, Json(json!({}))));
+        }
+        ("GET", "/fixture/password-calls") => {
+            return Some((
+                StatusCode::OK,
+                Json(json!({"paths":*fixture.calls.lock().await})),
+            ));
+        }
+        ("GET", "/management/v1/policies/password/complexity") => {
+            let policy = fixture.policy.lock().await;
+            let status = if policy.is_null() {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::OK
+            };
+            return Some((status, Json(json!({"policy":*policy}))));
+        }
+        _ => {}
+    }
+
+    if method != axum::http::Method::POST
+        || (path != "/v2/users/human" && !path.ends_with("/password"))
+    {
+        return None;
+    }
+    let error = fixture.error.lock().await;
+    if !error.is_null() {
+        return Some((StatusCode::BAD_REQUEST, Json(error.clone())));
+    }
+    let mut calls = fixture.calls.lock().await;
+    calls.push(path.to_owned());
+    if path == "/v2/users/human" || fixture.policy.lock().await.is_null() {
+        return None;
+    }
+    if body.get("verificationCode").is_some() {
+        assert!(
+            body["verificationCode"] == concat!("fixture-", "reset-", "code"),
+            "the original reset proof must be retained"
+        );
+        if calls
+            .iter()
+            .filter(|called| called.as_str() == path)
+            .count()
+            > 1
+        {
+            return Some((StatusCode::BAD_REQUEST, Json(json!({}))));
+        }
+    }
+    Some((StatusCode::OK, Json(json!({}))))
 }

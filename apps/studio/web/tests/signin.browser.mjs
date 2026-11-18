@@ -29,6 +29,21 @@ async function fixture(conditional = false, hosted = false, options = {}) {
     const body = request.method() === 'POST' ? request.postDataJSON() : undefined;
     requests.push({ path, body });
     if (path === '/auth/config' && configFailures-- > 0) return route.fulfill({ status: 503, json: {} });
+    if (path === '/auth/password/policy') return route.fulfill({ json: {
+      minLength: 8, hasUppercase: true, hasLowercase: false, hasNumber: false, hasSymbol: false,
+    } });
+    if (options.passwordPolicyRefusal && ['/auth/signup', '/auth/recovery/finish'].includes(path)) {
+      const attempt = requests.filter(request => request.path === path).length;
+      if (attempt > 1 && options.passwordRetryFailure) {
+        return route.fulfill({ status: 503, json: {
+          error: 'Sign-in is unavailable. Try again in a few minutes.',
+        } });
+      }
+      return route.fulfill({ status: attempt === 1 ? 400 : 200, json: attempt === 1
+        ? { error: 'The new password is too short. Follow the password requirements below.',
+          code: 'password_policy' }
+        : { redirectUrl: origin + '/password-complete' } });
+    }
     const response = path === '/auth/session' ? {} : path === '/auth/config'
       ? { instance: { name: 'Example workspace', origin }, methods: options.methods || { password: true, passkey: true }, configured: true, mode: 'off', identityMode: hosted ? 'hosted' : 'local', loginToken: 'binding', setupAvailable: !hosted, signupAvailable: !hosted, providers: hosted ? [{ id: 'upstream', name: 'Hamster', kind: 'identity' }] : [], autoProvider: options.autoProvider ?? null, useAnotherAccount: options.useAnotherAccount === true }
       : path === '/auth/passkeys/begin' ? { flowId: 'passkey-flow', expiresIn: 300, publicKey: { challenge: 'AQID', rpId: '127.0.0.1', userVerification: 'required', allowCredentials: [] } }
@@ -47,6 +62,91 @@ async function fixture(conditional = false, hosted = false, options = {}) {
   return { context, page, requests };
 }
 try {
+  const invitation = emailCode => Buffer.from(JSON.stringify({
+    subject: 'invited-person', code: 'fixture-link', ...(emailCode ? { emailCode: 'fixture-email' } : {}),
+  })).toString('base64url');
+  for (const path of ['/', '/#reset=person:fixture-link',
+    `/#invite=${invitation(false)}`, `/#invite=${invitation(true)}`]) {
+    const signup = path === '/';
+    const { context, page, requests } = await fixture(false, false, {
+      path, ready: signup, passwordPolicyRefusal: true,
+    });
+    if (signup) {
+      await page.getByRole('button', { name: 'Create an account', exact: true }).click();
+      await page.getByLabel('Email', { exact: true }).fill('person@example.test');
+    }
+    const password = page.getByLabel(signup ? 'Password' : 'New password', { exact: true });
+    await password.fill('short');
+    const submit = page.getByRole('button', {
+      name: signup ? 'Create account' : 'Set password and sign in', exact: true,
+    });
+    await submit.click();
+
+    const sentence = 'The new password is too short. Follow the password requirements below.';
+    const refusal = page.getByRole('alert').filter({ hasText: sentence });
+    await refusal.waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-invalid') === 'true');
+
+    assert.equal(await password.getAttribute('aria-invalid'), 'true');
+    assert.equal(await password.getAttribute('aria-describedby'), await refusal.getAttribute('id'));
+    assert.equal(await page.locator('#signin-error').count(), 0);
+    const requirements = refusal.getByText('At least 8 characters, including an uppercase letter.', {
+      exact: true,
+    });
+    assert.equal(await requirements.isVisible(), true);
+    assert.equal(await requirements.evaluate(element =>
+      element.classList.contains('text-muted-foreground')), true);
+
+    assert.equal(await password.evaluate(element => element === document.activeElement
+      && element.selectionStart === 0 && element.selectionEnd === element.value.length
+      && element.value.length === 5), true);
+    assert.equal(await refusal.evaluate(element => element.classList.contains('text-destructive')), true);
+
+    await password.fill('Valid-retry');
+    assert.equal(await refusal.count(), 0);
+    assert.notEqual(await password.getAttribute('aria-invalid'), 'true');
+
+    await submit.click();
+    await page.getByText('Complete', { exact: true }).waitFor();
+    const endpoint = signup ? '/auth/signup' : '/auth/recovery/finish';
+    assert.equal(requests.filter(request => request.path === endpoint).length, 2);
+    await context.close();
+  }
+  for (const path of ['/', '/#reset=person:fixture-link',
+    `/#invite=${invitation(false)}`, `/#invite=${invitation(true)}`]) {
+    const signup = path === '/';
+    const { context, page, requests } = await fixture(false, false, {
+      path, ready: signup, passwordPolicyRefusal: true, passwordRetryFailure: true,
+    });
+    if (signup) {
+      await page.getByRole('button', { name: 'Create an account', exact: true }).click();
+      await page.getByLabel('Email', { exact: true }).fill('person@example.test');
+    }
+    const password = page.getByLabel(signup ? 'Password' : 'New password', { exact: true });
+    await password.fill('short');
+    const submit = page.getByRole('button', {
+      name: signup ? 'Create account' : 'Set password and sign in', exact: true,
+    });
+    await submit.click();
+    const sentence = 'The new password is too short. Follow the password requirements below.';
+    await page.getByRole('alert').filter({ hasText: sentence }).waitFor();
+    await submit.click();
+    await page.locator('#signin-error').getByText(
+      'Sign-in is unavailable. Try again in a few minutes.', { exact: true },
+    ).waitFor();
+    assert.equal(await page.getByRole('alert').filter({ hasText: sentence }).count(), 0);
+    assert.notEqual(await password.getAttribute('aria-invalid'), 'true');
+    assert.equal(await password.evaluate(element => element.value.length), 5);
+    const endpoint = signup ? '/auth/signup' : '/auth/recovery/finish';
+    const attempts = requests.filter(request => request.path === endpoint);
+    assert.equal(attempts.length, 2);
+    assert.ok(attempts[0].body.password === attempts[1].body.password);
+    if (!signup) {
+      assert.ok(attempts[0].body.code === attempts[1].body.code);
+      assert.ok(attempts[0].body.subject === attempts[1].body.subject);
+    }
+    await context.close();
+  }
   for (const conditional of [false, true]) {
     const { context, page, requests } = await fixture(conditional);
     if (process.env.STUDIO_SIGNIN_SCREENSHOT_DIR && !conditional) {

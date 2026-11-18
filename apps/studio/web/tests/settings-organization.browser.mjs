@@ -16,6 +16,9 @@ const reply = (route, body, status = 200) => route.fulfill({ status, contentType
 let canManageOrganization = true, canManageIdentity = true, canInviteNewIdentity = true, identityUnavailable = false, identityMode = 'local';
 let invitationPolicyError = null, identityActionFailure = null, identityReloadFailsAfterWrite = false;
 let failOrganizationAfterIdentityWrite = 0, organizationFailure = 0, identityHold = null;
+
+let passwordPolicyUnavailable = false;
+
 const organizationRefusal = 'You no longer manage this organization.';
 const members = [{ id: 'owner', name: 'Owner', email: 'owner@example.test', active: true, kind: 'person' }, { id: 'member', name: 'Morgan Member', email: 'morgan@example.test', active: true, kind: 'person' }];
 const invitations = [{ id: 'invite', subject: 'invited@example.test', expiresAt: '2026-12-01T00:00:00Z' }];
@@ -26,8 +29,21 @@ await page.route('**/auth/session', route => reply(route, session()));
 await page.route('**/api/**', route => {
   const path = new URL(route.request().url()).pathname;
   const method = route.request().method();
+  if (path === '/api/v1/identity/me/password-policy') {
+    return passwordPolicyUnavailable
+      ? reply(route, { error: 'Password requirements are currently unavailable.' }, 503)
+      : reply(route, {
+        minLength: 8, hasUppercase: true, hasLowercase: false, hasNumber: false, hasSymbol: false,
+      });
+  }
   if (method !== 'GET') writes.push({ path, method, body: route.request().postDataJSON() });
-  if (identityActionFailure && method !== 'GET' && path.startsWith('/api/v1/identity/org-1/')) return reply(route, identityActionFailure, identityActionFailure.code ? 403 : 409);
+
+  if (identityActionFailure && method !== 'GET' && path.startsWith('/api/v1/identity/org-1/')) {
+    const status = identityActionFailure.code ? 403 : 409;
+    const passwordPolicy = identityActionFailure.code === 'password_policy';
+    return reply(route, identityActionFailure, passwordPolicy ? 400 : status);
+  }
+
   if (identityReloadFailsAfterWrite && method !== 'GET' && path.startsWith('/api/v1/identity/org-1/')) identityUnavailable = true;
   if (failOrganizationAfterIdentityWrite && method !== 'GET' && path.startsWith('/api/v1/identity/org-1/')) organizationFailure = failOrganizationAfterIdentityWrite;
   if (path === '/api/v1/admin/organizations/org-1') return organizationFailure ? reply(route, { error: organizationFailure === 403 ? organizationRefusal : 'Organization settings unavailable.' }, organizationFailure) : reply(route, { members, projects: [], units: [], groups: [], roles: [], resources: [], actions: [], audit: [] });
@@ -110,14 +126,24 @@ try {
   await confirmRevoke.getByRole('button', { name: 'Revoke', exact: true }).click();
   await page.getByText('No pending invitations', { exact: true }).waitFor();
   await capture('people-invitations');
+
+  passwordPolicyUnavailable = true;
   await page.getByRole('tab', { name: 'Accounts', exact: true }).click();
   const account = page.getByRole('form', { name: 'Create identity account', exact: true });
+  await account.getByRole('alert').filter({
+    hasText: 'Password requirements are currently unavailable.',
+  }).waitFor();
+  assert.equal(await account.getByRole('button', { name: 'Create', exact: true }).isEnabled(), true);
+
   await account.getByLabel('Name', { exact: true }).fill('Created account');
   await account.getByLabel('Email', { exact: true }).fill('created@example.test');
   await account.getByLabel('Initial password', { exact: true }).fill('Fixture-only-password1!');
   await capture('people-accounts');
   await account.getByRole('button', { name: 'Create', exact: true }).click();
   await toastWith(page, accountCreated).waitFor();
+
+  passwordPolicyUnavailable = false;
+
   assert.equal(await page.getByRole('status').filter({ hasText: accountCreated }).count(), 0, 'Account creation is confirmed in a toast only');
   await page.getByRole('tab', { name: 'Members', exact: true }).click();
   await page.getByText('Created account', { exact: true }).waitFor();
@@ -197,7 +223,39 @@ try {
   assert.equal(await account.getByLabel('Designated recovery account', { exact: true }).count(), 0);
   await account.getByLabel('Name', { exact: true }).fill('Hosted recovery');
   await account.getByLabel('Email', { exact: true }).fill('recovery@example.test');
-  await account.getByLabel('Initial password', { exact: true }).fill('Fixture-only-password1!');
+
+  const password = account.getByLabel('Initial password', { exact: true });
+  await password.fill('short');
+
+  const sentence = 'The new password is too short. Follow the password requirements below.';
+  identityActionFailure = { error: sentence, code: 'password_policy' };
+  await account.getByRole('button', { name: 'Create', exact: true }).click();
+
+  const passwordRefusal = account.getByRole('alert').filter({ hasText: sentence });
+  await passwordRefusal.waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-invalid') === 'true');
+
+  const describedBy = (await password.getAttribute('aria-describedby')).split(' ');
+  assert.ok(describedBy.includes(await passwordRefusal.getAttribute('id')));
+  const requirements = account.getByText('At least 8 characters, including an uppercase letter.', {
+    exact: true,
+  });
+  assert.equal(await requirements.isVisible(), true);
+  assert.ok(describedBy.includes(await requirements.getAttribute('id')));
+  assert.equal(await page.getByRole('alert').filter({ hasText: sentence }).count(), 1);
+  assert.equal(await toastWith(page, sentence).count(), 0);
+
+  assert.equal(await password.evaluate(element => element === document.activeElement
+    && element.selectionStart === 0 && element.selectionEnd === element.value.length
+    && element.value.length === 5), true);
+  assert.equal(await account.getByLabel('Name', { exact: true }).inputValue(), 'Hosted recovery');
+
+  identityActionFailure = null;
+  await password.fill('Fixture-only-password1!');
+
+  assert.equal(await passwordRefusal.count(), 0);
+  assert.notEqual(await password.getAttribute('aria-invalid'), 'true');
+
   await account.getByRole('button', { name: 'Create', exact: true }).click();
   await toastWith(page, accountCreated).waitFor();
   assert.equal(writes.filter(write => write.path.endsWith('/users')).at(-1).body.recovery, true);

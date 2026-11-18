@@ -24,6 +24,19 @@ See the [agent contract](../apps/agent/docs/contracts.md),
 [OpenShell network contract](deployment-profiles.md#explicit-public-tcp-sandbox-networking).
 A shared executable never merges these authorities.
 
+## Password refusals
+
+Studio checks new passwords against the identity organization's complexity policy
+before sending password-setting requests. A missed rule answers HTTP 400 with
+`code: "password_policy"` and the existing rule sentence. Password forms show that
+sentence at the password field and retain the value for correction; recovery and
+invitation proofs are not sent to the identity service on this refusal.
+
+If the policy cannot be read, the identity service remains authoritative. Its
+complexity error identifiers receive the same field-specific response, including
+when the policy changes between the read and the write. Other identity refusals
+keep their existing response.
+
 ## Durable operations
 
 Derive callers from verified credentials. Tenant and project fields select a

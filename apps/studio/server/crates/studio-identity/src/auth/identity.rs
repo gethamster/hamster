@@ -163,6 +163,13 @@ enum IdentityRequestKind {
     ExternalCreation,
 }
 
+const PASSWORD_TOO_SHORT: &str =
+    "The new password is too short. Follow the password requirements below.";
+const PASSWORD_NEEDS_LOWERCASE: &str = "The new password must contain a lowercase letter.";
+const PASSWORD_NEEDS_UPPERCASE: &str = "The new password must contain an uppercase letter.";
+const PASSWORD_NEEDS_NUMBER: &str = "The new password must contain a number.";
+const PASSWORD_NEEDS_SYMBOL: &str = "The new password must contain a symbol.";
+
 fn password_rejection(bytes: &[u8]) -> String {
     let error: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
     let details = error["details"].as_array();
@@ -175,31 +182,69 @@ fn password_rejection(bytes: &[u8]) -> String {
     }
     let message = error["message"].as_str().unwrap_or("");
     let safe = [
-        (
-            "Password is too short",
-            "The new password is too short. Follow the password requirements below.",
-        ),
-        (
-            "Password must contain upper case",
-            "The new password must contain an uppercase letter.",
-        ),
-        (
-            "Password must contain lower case",
-            "The new password must contain a lowercase letter.",
-        ),
-        (
-            "Password must contain number",
-            "The new password must contain a number.",
-        ),
-        (
-            "Password must contain symbol",
-            "The new password must contain a symbol.",
-        ),
+        ("Password is too short", PASSWORD_TOO_SHORT),
+        ("Password must contain upper case", PASSWORD_NEEDS_UPPERCASE),
+        ("Password must contain lower case", PASSWORD_NEEDS_LOWERCASE),
+        ("Password must contain number", PASSWORD_NEEDS_NUMBER),
+        ("Password must contain symbol", PASSWORD_NEEDS_SYMBOL),
     ];
     safe.iter().find(|(prefix, _)| message.starts_with(prefix))
         .map(|(_, display)| (*display).to_owned())
         .unwrap_or_else(|| "The password could not be changed. Check your current password and the password requirements below.".into())
 }
+fn is_password_symbol(byte: &u8) -> bool {
+    !byte.is_ascii_alphanumeric()
+}
+
+/// A complexity policy field, the bytes that satisfy it, and the refusal when none do.
+type PasswordClass = (&'static str, fn(&u8) -> bool, &'static str);
+
+/// The identity service's own complexity check (byte length, then ASCII character classes in
+/// this order), refused in the words `password_rejection` gives the service's refusal.
+fn check_password_policy(policy: &Value, password: &str) -> AppResult<()> {
+    let min_length = policy["minLength"]
+        .as_u64()
+        .ok_or_else(|| AppError::Unavailable("Password requirements are unavailable.".into()))?;
+    if (password.len() as u64) < min_length {
+        return Err(AppError::PasswordPolicy(PASSWORD_TOO_SHORT.into()));
+    }
+    let classes: [PasswordClass; 4] = [
+        (
+            "hasLowercase",
+            u8::is_ascii_lowercase,
+            PASSWORD_NEEDS_LOWERCASE,
+        ),
+        (
+            "hasUppercase",
+            u8::is_ascii_uppercase,
+            PASSWORD_NEEDS_UPPERCASE,
+        ),
+        ("hasNumber", u8::is_ascii_digit, PASSWORD_NEEDS_NUMBER),
+        ("hasSymbol", is_password_symbol, PASSWORD_NEEDS_SYMBOL),
+    ];
+    let missing = classes.into_iter().find(|(field, satisfies, _)| {
+        policy[*field] == true && !password.bytes().any(|byte| satisfies(&byte))
+    });
+    match missing {
+        Some((_, _, message)) => Err(AppError::PasswordPolicy(message.into())),
+        None => Ok(()),
+    }
+}
+
+fn password_complexity_rejection(bytes: &[u8]) -> Option<&'static str> {
+    let error: Value = serde_json::from_slice(bytes).ok()?;
+    let message = error["message"].as_str()?;
+    let (_, id) = message.rsplit_once('(')?;
+    match id.strip_suffix(')')? {
+        "DOMAIN-HuJf6" => Some(PASSWORD_TOO_SHORT),
+        "DOMAIN-co3Xw" => Some(PASSWORD_NEEDS_LOWERCASE),
+        "DOMAIN-VoaRj" => Some(PASSWORD_NEEDS_UPPERCASE),
+        "DOMAIN-ZBv4H" => Some(PASSWORD_NEEDS_NUMBER),
+        "DOMAIN-ZDLwA" => Some(PASSWORD_NEEDS_SYMBOL),
+        _ => None,
+    }
+}
+
 impl ZitadelClient {
     pub fn for_state(_state: &AppState) -> AppResult<Self> {
         Self::new(
@@ -515,10 +560,12 @@ impl ZitadelClient {
     }
     pub async fn password_policy(&self) -> AppResult<Value> {
         let value = self
-            .request(
+            .send_unchecked(
                 HttpMethod::GET,
                 "/management/v1/policies/password/complexity",
                 None,
+                true,
+                IdentityRequestKind::General,
             )
             .await?;
         let policy = &value["policy"];
@@ -600,6 +647,27 @@ impl ZitadelClient {
         authorized: bool,
         kind: IdentityRequestKind,
     ) -> AppResult<Value> {
+        let password = body.as_ref().and_then(|body| {
+            body.pointer("/newPassword/password")
+                .or_else(|| body.pointer("/password/password"))
+                .and_then(Value::as_str)
+        });
+        if let Some(password) = password
+            && let Ok(policy) = self.password_policy().await
+        {
+            check_password_policy(&policy, password)?;
+        }
+        self.send_unchecked(method, path, body, authorized, kind)
+            .await
+    }
+    async fn send_unchecked(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: Option<Value>,
+        authorized: bool,
+        kind: IdentityRequestKind,
+    ) -> AppResult<Value> {
         if !path.starts_with('/') || path.starts_with("//") || path.contains("..") {
             return Err(AppError::Invalid(
                 "Studio cannot read this sign-in request. Start sign-in again.".into(),
@@ -637,6 +705,12 @@ impl ZitadelClient {
             bytes.extend_from_slice(&chunk);
         }
         if !status.is_success() {
+            if matches!(status.as_u16(), 400 | 409)
+                && !matches!(kind, IdentityRequestKind::PasswordLogin)
+                && let Some(message) = password_complexity_rejection(&bytes)
+            {
+                return Err(AppError::PasswordPolicy(message.into()));
+            }
             if matches!(kind, IdentityRequestKind::ExternalCreation)
                 && matches!(status.as_u16(), 400 | 409)
                 && serde_json::from_slice::<Value>(&bytes)
