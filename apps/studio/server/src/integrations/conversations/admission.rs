@@ -11,6 +11,21 @@ const BROWSER: &str = "browserAdmission";
 /// The connection of a bot's queued ask, whose authority is checked again at dispatch.
 const GRANT: &str = "grantId";
 const OBSERVE_SECONDS: u64 = 25;
+/// When Studio found that no session received this delivered message. Set once, so the
+/// message is recovered once.
+const UNRECEIVED: &str = "unreceivedAt";
+/// How long a session has to receive a message it accepted. It receives one within
+/// seconds; after this, an accepted message without `message.received` did not arrive.
+const UNRECEIVED_AFTER_SECONDS: f64 = 60.0;
+const NOT_RECEIVED: &str = "Chief did not receive this message. Send it again.";
+
+/// SQL for "the conversation's stored events show that a session received the browser
+/// message of operation row `alias`".
+fn received(alias: &str) -> String {
+    format!(
+        "EXISTS(SELECT 1 FROM conversation_events e WHERE e.conversation_id={alias}.resource_id AND e.event->>'type'='message.received' AND e.event->'data'->>'kind' IS NULL AND e.event->'meta'->'deliveryIds' @> jsonb_build_array({alias}.request->>'eventDeliveryId'))"
+    )
+}
 
 pub(super) fn requested(headers: &HeaderMap) -> bool {
     headers
@@ -162,12 +177,53 @@ pub(super) async fn pending(
     conversation: &Conversation,
     actor: Uuid,
 ) -> AppResult<Vec<Value>> {
-    let rows = sqlx::query("SELECT o.operation_id,o.request->>'text' AS text,o.request->>'eventDeliveryId' AS event_delivery,o.state,o.result FROM backend_operations o WHERE o.org_id=$1 AND o.resource_id=$2 AND o.actor_id=$3 AND o.action='agent_message' AND o.request->>'browserAdmission'='true' AND NOT EXISTS(SELECT 1 FROM conversation_events e WHERE e.conversation_id=o.resource_id AND e.event->>'type'='message.received' AND e.event->'data'->>'kind' IS NULL AND e.event->'meta'->'deliveryIds' @> jsonb_build_array(o.request->>'eventDeliveryId')) ORDER BY (o.request->>'queuedAt')::timestamptz,o.operation_id LIMIT 50")
+    let rows = sqlx::query(&format!("SELECT o.operation_id,o.request->>'text' AS text,o.request->>'eventDeliveryId' AS event_delivery,o.state,o.result FROM backend_operations o WHERE o.org_id=$1 AND o.resource_id=$2 AND o.actor_id=$3 AND o.action='agent_message' AND o.request->>'browserAdmission'='true' AND NOT {} ORDER BY (o.request->>'queuedAt')::timestamptz,o.operation_id LIMIT 50", received("o")))
         .bind(conversation.org).bind(conversation.id).bind(actor).fetch_all(&state.pool).await?;
     Ok(rows.into_iter().map(|row| {
         let operation: String = row.get("operation_id");
         json!({"operationId":operation,"deliveryId":row.get::<Option<String>,_>("event_delivery").unwrap_or_else(||format!("{actor}:{operation}")),"text":row.get::<String,_>("text"),"state":row.get::<String,_>("state"),"result":row.get::<Option<Value>,_>("result")})
     }).collect())
+}
+
+/// Recovers this person's messages that a session accepted and never received: its run
+/// belongs to a build no worker claims, or its sandbox went away before the message ran.
+/// The caller has just copied the session's events, so a message they lack did not arrive.
+///
+/// The message goes back to the queue under its own delivery identity. A session that did
+/// receive it ignores the repeat, and one that cannot run it refuses it, which starts the
+/// conversation's next session. When a later message of the person has already arrived, the
+/// lost one is not answered out of order: it is reported as not received.
+pub(super) async fn recover_unreceived(
+    state: &AppState,
+    conversation: &Conversation,
+    actor: Uuid,
+) -> AppResult<()> {
+    let later = "((l.request->>'queuedAt')::timestamptz,l.operation_id)>((u.request->>'queuedAt')::timestamptz,u.operation_id)";
+    let recovered: Vec<String> = sqlx::query_scalar(&format!(
+        "UPDATE backend_operations o SET state=CASE WHEN x.overtaken THEN 'rejected' ELSE 'pending' END,result=CASE WHEN x.overtaken THEN $5::jsonb END,lease_until=NULL,updated_at=now(),request=o.request||jsonb_build_object('{UNRECEIVED}',clock_timestamp()) \
+         FROM (SELECT u.operation_id,EXISTS(SELECT 1 FROM backend_operations l WHERE l.org_id=u.org_id AND l.resource_id=u.resource_id AND l.actor_id=u.actor_id AND l.action='agent_message' AND l.request->>'browserAdmission'='true' AND {later} AND {}) AS overtaken \
+         FROM backend_operations u WHERE u.org_id=$1 AND u.resource_id=$2 AND u.actor_id=$3 AND u.action='agent_message' AND u.request->>'browserAdmission'='true' AND u.state='complete' AND u.request ? 'eventDeliveryId' AND NOT u.request ? '{GRANT}' AND NOT u.request ? '{UNRECEIVED}' AND u.updated_at<=now()-make_interval(secs=>$4) AND NOT {}) x \
+         WHERE o.org_id=$1 AND o.actor_id=$3 AND o.operation_id=x.operation_id AND o.state='complete' AND NOT o.request ? '{UNRECEIVED}' RETURNING o.state",
+        received("l"),
+        received("u"),
+    ))
+    .bind(conversation.org)
+    .bind(conversation.id)
+    .bind(actor)
+    .bind(UNRECEIVED_AFTER_SECONDS)
+    .bind(json!({"error":NOT_RECEIVED,"code":"not_received"}))
+    .fetch_all(&state.pool)
+    .await?;
+    if !recovered.is_empty() {
+        let resent = recovered.iter().filter(|state| *state == "pending").count();
+        tracing::info!(
+            conversation = %conversation.id,
+            resent,
+            reported = recovered.len() - resent,
+            "No session received a delivered Chief message; recovering it"
+        );
+    }
+    Ok(())
 }
 
 /// Whether this message operation waits in, or went through, the Chief message queue.
@@ -234,6 +290,10 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
         .as_object_mut()
         .expect("validated message object")
         .remove("eventDeliveryId");
+    payload
+        .as_object_mut()
+        .expect("validated message object")
+        .remove(UNRECEIVED);
     // A bot's queued ask: sent as the bot's words, under its connection's current
     // authority, and refused once it has waited `LOST_AFTER`.
     let grant = payload

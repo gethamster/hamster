@@ -1426,8 +1426,12 @@ async fn history_from(
 ) -> AppResult<Value> {
     let id = conversation.id;
     let mut projection = conversation.projection();
-    if freshness == Freshness::Required && conversation.session.is_some() && before.is_none() {
-        transcripts::sync(state, conversation, actor).await?;
+    if freshness == Freshness::Required && before.is_none() {
+        if conversation.session.is_some() {
+            transcripts::sync(state, conversation, actor).await?;
+        }
+        // The stored events are now current, also for a session that has ended.
+        admission::recover_unreceived(state, conversation, actor).await?;
     }
     // Read the cursor before history, so concurrent syncing can only cause harmless replay.
     if let Some(generation) = transcripts::active(&state.pool, id).await? {
