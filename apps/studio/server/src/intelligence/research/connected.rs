@@ -19,6 +19,9 @@ use uuid::Uuid;
 
 const TREE_REF: &str = "refs/heads/research";
 const MAX_OUTPUT: usize = 128 * 1024;
+/// Stderr bytes kept from a failed git command, and characters of it that reach the log.
+const MAX_STDERR_READ: usize = 16 * 1024;
+const MAX_STDERR_LOG: usize = 600;
 const DEADLINE: Duration = Duration::from_secs(30);
 /// How long a fetched branch answers reads before it is fetched again. An agent reads a
 /// repository in bursts of many calls; they share one fetch and see one commit.
@@ -583,6 +586,48 @@ fn split_byte(input: &[u8], separator: u8) -> Option<(&[u8], &[u8])> {
     Some((&input[..index], &input[index + 1..]))
 }
 
+/// The log line for a failed git subcommand: its name, exit status and redacted stderr.
+/// Callers never see it; the answer stays "Studio could not read the connected repository."
+fn failure_note(
+    subcommand: Option<&str>,
+    status: &std::process::ExitStatus,
+    stderr: &[u8],
+    authorization: Option<&str>,
+) -> String {
+    format!(
+        "git {} failed ({status}): {}",
+        subcommand.unwrap_or("?"),
+        redact_stderr(&String::from_utf8_lossy(stderr), authorization)
+    )
+}
+
+/// Remove anything in git's stderr that could hold a credential, then cap its length.
+fn redact_stderr(stderr: &str, authorization: Option<&str>) -> String {
+    static USERINFO: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)([a-z][a-z0-9+.-]*://)[^\s/@]*@").expect("valid regex")
+    });
+    static SECRET_LINE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(authorization|bearer|basic|token|password|secret)[^\n]*")
+            .expect("valid regex")
+    });
+    let mut text = stderr.to_owned();
+    for secret in authorization.into_iter().flat_map(|value| {
+        let token = value.rsplit(' ').next().unwrap_or(value);
+        [value, token]
+    }) {
+        if secret.len() >= 4 {
+            text = text.replace(secret, "[redacted]");
+        }
+    }
+    let text = USERINFO.replace_all(&text, "${1}[redacted]@");
+    let text = SECRET_LINE.replace_all(&text, "${1} [redacted]");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match text.char_indices().nth(MAX_STDERR_LOG) {
+        Some((end, _)) => format!("{}...", &text[..end]),
+        None => text,
+    }
+}
+
 async fn git(
     repo: &Path,
     authorization: Option<&str>,
@@ -594,9 +639,21 @@ async fn git(
         .kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| AppError::Internal(err.into()))?;
+    let stderr = child.stderr.take().map(|mut pipe| {
+        tokio::spawn(async move {
+            let mut bytes = Vec::new();
+            let _ = (&mut pipe)
+                .take(MAX_STDERR_READ as u64)
+                .read_to_end(&mut bytes)
+                .await;
+            // Keep draining so git never blocks on a full pipe.
+            let _ = tokio::io::copy(&mut pipe, &mut tokio::io::sink()).await;
+            bytes
+        })
+    });
     tokio::time::timeout(DEADLINE, async {
         let mut bytes = Vec::new();
         child
@@ -620,6 +677,18 @@ async fn git(
         } else if args.first() == Some(&"cat-file") {
             Err(AppError::NotFound)
         } else {
+            let stderr = match stderr {
+                Some(task) => tokio::time::timeout(Duration::from_secs(1), task)
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            };
+            tracing::warn!(
+                "{}",
+                failure_note(args.first().copied(), &status, &stderr, authorization)
+            );
             Err(AppError::Unavailable(
                 "Studio could not read the connected repository.".into(),
             ))
@@ -756,6 +825,45 @@ mod tests {
         ] {
             assert!(Search::parse(&refused).is_err(), "{refused}");
         }
+        Ok(())
+    }
+
+    /// Issue #5: a failing git command hid its cause because stderr went to null.
+    #[test]
+    fn failed_git_note_names_the_subcommand_and_redacts_credentials() {
+        use std::os::unix::process::ExitStatusExt;
+        let status = std::process::ExitStatus::from_raw(128 << 8);
+        let stderr = b"fatal: unable to access 'https://x-access-token:ghs_SECRET123@example.com/o/r.git/': \
+            The requested URL returned error: 403\nAuthorization: Basic QUJDREVGRw==\n";
+        let note = failure_note(Some("fetch"), &status, stderr, Some("Bearer tok_abcdef"));
+        assert!(note.starts_with("git fetch failed"), "{note}");
+        assert!(note.contains("exit status: 128"), "{note}");
+        assert!(note.contains("returned error: 403"), "{note}");
+        for leaked in [
+            "ghs_SECRET123",
+            "x-access-token",
+            "QUJDREVGRw",
+            "tok_abcdef",
+        ] {
+            assert!(!note.contains(leaked), "{leaked} leaked: {note}");
+        }
+        let long = redact_stderr(&"e".repeat(5000), None);
+        assert!(long.len() <= MAX_STDERR_LOG + 3);
+    }
+
+    #[tokio::test]
+    async fn a_failing_git_command_still_answers_without_stderr() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let error = git(
+            directory.path(),
+            None,
+            &["rev-parse", "--verify", "nope"],
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, AppError::Unavailable(message)
+            if message == "Studio could not read the connected repository."));
         Ok(())
     }
 
