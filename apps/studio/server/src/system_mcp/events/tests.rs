@@ -2654,7 +2654,6 @@ async fn teammate_grantors(pool: PgPool) -> anyhow::Result<()> {
             "roleId":selected["grant"]["role"]["id"],
             "resourceId":selected["grant"]["resource"]["id"]
         }),
-        false,
     )
     .await?;
     assert_eq!(granted["created"], true);
@@ -2849,7 +2848,6 @@ async fn grantors_own(pool: PgPool) -> anyhow::Result<()> {
             "roleId":trusted["you"]["grant"]["role"]["id"],
             "resourceId":trusted["you"]["grant"]["resource"]["id"],
         }),
-        false,
     )
     .await?;
     let actual: (Uuid, Uuid, Uuid) =

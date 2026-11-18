@@ -588,8 +588,23 @@ try {
       if (id === 'B8') assert.ok(STEP_PANELS[id].calls.tools.every(operation =>
         !['read source/repositories', 'update source/repositories'].includes(operation.name)),
       'GitHub connection does not inherit later repository-selection calls');
-      if (id === 'C1') assert.deepEqual(STEP_PANELS[id].calls.tools.map(operationKey), ['account:invite_teammate'],
-        'the invite path does not inherit the full team capability group');
+
+      if (id === 'C1') {
+        const { calls, moves } = STEP_PANELS[id];
+        assert.deepEqual(calls.tools.map(operationKey), [
+          'instance:read invitations', 'instance:create invitations?email=<address>',
+        ]);
+        assert.deepEqual(moves.filter(move => move.kind === 'call').map(({ call }) => [
+          call.operation, call.arguments, call.payload.inputFields,
+        ]), [
+          ['instance:read invitations', { path: 'invitations' }, []],
+          ['instance:create invitations?email=<address>',
+            { path: 'invitations?email=people-one@example.test', body: 'People One' }, ['body']],
+          ['instance:create invitations?email=<address>',
+            { path: 'invitations?email=people-two@example.test', body: 'People Two' }, ['body']],
+        ]);
+      }
+
       if (id === 'E1' && !STEP_PANELS[id].conversation.length) {
         assert.equal(await panelFor(id).locator('.chat-message').count(), 0, 'an unexplained request does not acquire an invented conversation');
       }

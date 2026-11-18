@@ -89,19 +89,6 @@ impl IdentityConfig {
     fn permits_owner_setup(&self) -> bool {
         !self.hosted || (self.bootstrap_subject.is_none() && self.setup_token_file.is_some())
     }
-
-    /// Whether this installation owns private-link invitations rather than an account site.
-    pub fn permits_private_invitations(
-        &self,
-        federation: &super::federation::config::FederationConfig,
-    ) -> bool {
-        !self.hosted
-            || (self.permits_owner_setup()
-                && federation.mode != super::federation::config::Mode::Tenant
-                && federation.dashboard_origin.is_none()
-                && env::var_os("STUDIO_FEDERATION_DASHBOARD_ORIGIN").is_none()
-                && env::var_os("STUDIO_ZITADEL_UPSTREAM_IDP_ID").is_none())
-    }
 }
 
 pub const PRIVATE_PASSWORD_INVITATIONS_DISABLED: &str = "Local password sign-in is disabled in this installation's identity provider. Enable local authentication before creating a private-link invitation. Or invite an existing SSO identity by its user ID.";

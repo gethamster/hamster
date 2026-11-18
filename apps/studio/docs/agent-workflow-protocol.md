@@ -94,15 +94,8 @@ returned and says the types couldn't be read.
 [`ontology.md`](../server/src/system_mcp/ontology.md) lists every path, with its body and
 query names; a test checks that it and the router's routes match exactly.
 
-`read invitations` is a read-only invitation handoff. It returns guidance for the
-installation's invitation mode; it neither sends an invitation nor changes membership or
-starts a Discovery ask. Its message is, hosted:
-
-> This connection cannot send invitations. No invitation was sent.
-
-and local:
-
-> This connection cannot create an identity account or send an email. No invitation was sent.
+`read invitations` is a read-only invitation handoff.
+[Read invitations](../server/src/system_mcp/ontology.md#invitations) for the steps.
 
 An organization admin's agent manages people through the same Studio functions as
 Settings > People and Settings > Access, under the member's live permissions, and each call is
@@ -110,7 +103,7 @@ audited as an agent operation (`system_mcp/people.rs`):
 
 - `read members` (`manage_org`, as the People page) lists members with their groups and the
   grants that reach them on resources whose access the member manages, the roles and groups,
-  and the pending invitations on a local instance.
+  and the pending invitations.
 - `create invitations?subject=<identity user ID>` invites an existing identity account
   (`identity_admin::invite_existing_as`: `manage_org` and the identity service's ownership
   check). It returns `invitationId` and `signInUrl`; no email is sent.
@@ -132,39 +125,7 @@ their own `personal` choice. The `instance` scope needs the installation adminis
 (`identity_administrators`); the agent has no browser session, so the check is the role alone,
 not the page's current-session match. Others get `forbidden` with recovery to `scope=personal`.
 
-Two invitation steps stay with the person, and the agent gets `forbidden` with the
-`handoff` of `read invitations` before anything is called. Creating a new identity account
-needs an installation admin's browser sign-in within the last five minutes
-(`authorize_identity`), which an agent token cannot give, so `create invitations` without
-`subject` is refused. A provisioned hosted instance gets its members from the
-account site, so `create invitations` and `update invitations/<invitationId>/revocation`
-there point to the account connection's `invite_teammate`; `read members` there
-returns `invitationsNote` instead of `invitations`. Grants stay
-Studio's in both modes: the account site sets only the initial Viewer or administrator roles.
 Other verbs on `invitations` return `method_not_allowed` with recovery to `read invitations`.
-
-Local agent instruction:
-
-> Tell the person where to invite their teammate. Do not sign in to Studio or the account site for them. Do not ask for a password. Do not say an invitation was sent.
-
-Hosted agent instruction:
-
-> Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Studio or the account site for the person. Do not ask for a password.
-
-The returned steps substitute this installation's public origin for `{studioOrigin}`
-and the public account-site origin for `{accountOrigin}`. Never use a private API
-origin or manufacture account/instance deep links: Studio does not know the account
-ID, and its federation organization UUID is not that ID. If no public account-site
-origin is available, hosted guidance names the account site without a fabricated
-link and returns `accountSiteNote`:
-"This instance has not supplied the account site's address."
-
-The canonical [invitation steps](../server/src/system_mcp/ontology.md#invitations)
-cover independent installations, including capability-owned Standalone, and
-provisioned hosted tenants. Invitation ownership is separate from identity mode:
-Standalone keeps hosted identity and closed signup while using the private-link
-handoff when no account site or managed upstream owner is configured.
-
 This path adds no first-run offer and leaves `read /` and `read help` suggestions
 and their ordering unchanged.
 

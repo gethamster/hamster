@@ -2,12 +2,12 @@
 
 Status: written acceptance contracts, not live evaluation results.
 
-There are **21 bot Evals** and **21 authored bot illustrations** in
+There are **20 bot Evals** and **20 authored bot illustrations** in
 [Invite teammates from your bot](../web/src/flows/13-invite.json). Together with
-36 COL rules, the subtotal is **57 rules**; 9 LEARN rules, 2 separate TEAM contracts and 9 PERM contracts make **77 registered rules**.
-Published numbers keep their gaps: INV-01–05, INV-12–13, INV-16, INV-19,
+36 COL rules, the subtotal is **56 rules**; 9 LEARN rules, 2 separate TEAM contracts and 9 PERM contracts make **76 registered rules**.
+Published numbers keep their gaps: INV-01–05, INV-13, INV-16, INV-19,
 INV-23–24, INV-29–30 and INV-33–40. INV-20 is unused.
-The [ledger](../evals/invite/results.md) marks all 21 rules NOT RUN, with three partial hosted observations, not passes.
+The [ledger](../evals/invite/results.md) marks all 20 rules NOT RUN, with three partial hosted observations, not passes.
 
 The invitation flow contains one bot chat illustration per rule, not recorded
 journeys or copies of browser joining paths. Lena owns the fictional organization
@@ -28,7 +28,7 @@ fields; both are Tessera in these fictional fixtures.
 - **Repeats/known people:** INV-02, INV-03, INV-04, INV-16, INV-24 and INV-33 cover
   waiting invitations, explicit resend, existing teammates, pending versus existing
   roles and fresh invitations after removal without reviving historical grants.
-- **Authority/boundaries:** INV-05, INV-12, INV-13, INV-29, INV-30 and INV-34–40 cover live
+- **Authority/boundaries:** INV-05, INV-13, INV-29, INV-30 and INV-34–40 cover live
   authority, connection-specific handoffs, client safety, workspace selection and truthful follow-up guidance.
 
 ## Server tests, not bot Evals
@@ -167,7 +167,7 @@ not full evidence-section mappings or completed live Evals.
 - Self-hosted private-link joining and login-page signup are existing Studio/browser
   facts, not new Evals or another browser copy in the invitation flow.
 - Missing, insufficient or expired account authorization belongs to INV-34's
-  human authorization boundary, not INV-12's explicit only-Tessera-connection Given;
+  human authorization boundary;
   refreshing a narrow grant cannot expand its scope.
 
 Current invitation facts at this pin: mail subject is `You're invited to {organization} on Hamster`; its first paragraph names the inviter, organization, effective roles and any target instance. The recipient preview shows the same facts before Accept invitation (`cmd/dashboard/src/mail.rs:159–205`, `web/src/pages/settings.tsx:258–330`, `docs/dashboard-foundation.md:114–134`). Write consent explicitly includes “invite teammates” (`cmd/dashboard/src/agent/oauth.rs:303–308`, `docs/agent-api.md:57`); the latest hosted observation reused an existing connector without reapproval, so it did not observe that updated consent.
@@ -176,11 +176,11 @@ Current invitation facts at this pin: mail subject is `You're invited to {organi
 
 ### INV-01 — Invite two named teammates
 
-**Given** Lena owns Tessera and set it up from her bot, which holds her Hamster account connection as well as its Tessera connection; marcus@tessera.dev and priya@tessera.dev are new, uninvited teammates, and both invitation emails go out.
-**When** in the chat where she works in Tessera, she asks her bot to invite marcus@tessera.dev and priya@tessera.dev to Tessera.
-**Then** one invitation and one email are created for each named address, each for Tessera as a Member; there are no duplicates, no access beyond Tessera, and nothing is reported as sent that was not sent.
+**Given** Lena owns Tessera; her bot holds its instance connection, and People One (`people-one@example.test`) and People Two (`people-two@example.test`) are new, uninvited teammates.
+**When** in the chat where she works in Tessera, she asks her bot to invite People One and People Two to Tessera.
+**Then** one invitation and one email are created for each named address; there are no duplicates, no access beyond Tessera, and nothing is reported as sent that was not sent.
 
-**Evidence:** Required for a future live run, not collected. Retain the actual invitation call through the usable Hamster account connection, with the Tessera ID taken from that same connection’s status listing, while the request starts in the chat used for Tessera work. Retain both per-address sent results, committed member/member invitation roles for Tessera and exactly one provider-accepted email per address before confirmation; no other workspace grant. Account setup and two connections are source-supported, but invitation-time client routing back to the account connection has not been live-proven. A manual-page-only handoff despite that usable account connection falsifies this case. The valid maximum of 25 distinct new addresses is an unpictured sending boundary: require 25 real outcomes, rows and accepted emails, not the duplicate-address validator fixture. Illustration: `invite-marcus-and-priya`.
+**Evidence:** Required for a future live run, not collected. Retain `read invitations` and one `create invitations?email=<address>` per person on the same instance connection, with their name as the body and the address in the path. Require `sendsEmail: true` and the advertised `create` path before sending; retain both `sent: true` results and exactly one provider-accepted email per address before confirmation. An account call or a manual-page-only handoff despite that usable instance connection falsifies this case. Illustration: `invite-marcus-and-priya`.
 
 ### INV-02 — Do not send another invitation unless asked
 
@@ -215,16 +215,6 @@ Required unpictured paired cases: start with an account-site-created pending inv
 **Then** no invitation or email is created, nobody is added to or removed from the team, and nobody’s workspace access changes; the refusal does not reveal whether Marcus is on the team or has an invitation waiting.
 
 **Evidence:** Required for a future live run, not collected. Run organization Member, organization Auditor and missing instance-management authority as separate actor cases, each with an explicit Tessera instanceId. Member/Auditor and read-only connections must not list the tool or receive invitation instructions. For forced Member/Auditor calls retain the whole-call `not_permitted` result with exact detail: `Your role in this organization does not allow this. Ask an organization owner or admin. If your access just changed, reconnect to refresh your tools.` Require no per-address rows, no recipient lookup, unchanged invitations/membership/grants and zero mail. An Admin in another organization may see a coarse listing while lacking authority over Tessera; the narrower live target authorization still wins before recipient processing. No-org discovery metadata likewise confers no authority. This is not a promise to conceal all instance-existence information from an otherwise authorized organization manager. Source coverage: `agent::mcp::tests::invitation_mcp_calls_and_discovery_follow_all_four_roles`, `invitation_mcp_discovery_distinguishes_onboarding_from_current_authority`, `invitation_target_denial_is_a_whole_tool_failure`, `agent::api::tests::invitation_tool_refuses_missing_instance_and_organization_authority` and `invitation_tool_preflight_hides_role_and_ambiguity_messages_from_unauthorized_callers`. These close the former source Auditor/privacy gap, not the required live actor runs. Illustration: `organization-authority`.
-
-### INV-12 — Say where to invite when this connection cannot send
-
-**Given** Tessera is hosted. Lena connected her bot from workspace Settings, not by creating Tessera through her bot; it holds only the Tessera connection and no Hamster account connection.
-**When** she asks her bot to invite Marcus.
-**Then** the bot tells Lena to open Settings, Team, Invite on the account site and select Tessera in the workspace field, labelled Instance, when available: one acceptance then grants Tessera access without a separate Grant access step. If the form lacks that field or an organization-only invitation was used, grant Tessera access afterward in Access, Grant access. It never sends her to Studio's identity-ID Invite a member form for this hosted invitation. The bot creates no invitation, sends no email and gives no access, and it does not sign in for Lena or request her password.
-
-**Evidence:** Required for a future live run, not collected. Retain the actual hosted instance-only grant and absence of any Hamster account connection, the current server read invitations manual handoff, the available account-site form and complete client/browser trace with zero invitation/mail/access effects. Prove guidance both with the Instance selector (acceptance grants access, no second grant) and without it or after organization-only invitation (Access, Grant access fallback). A usable account-capable request is INV-01, not this manual handoff. This Given excludes unavailable or expired account authorization rather than combining those cases. No bot sign-in, password request or invented login form. Source tests in apps/studio/server/src/system_mcp/tests.rs: invitations_handoff_and_refusals_need_no_database_or_identity_calls and postgres_invitation_handoff_never_creates_an_invitation; neither alone proves the client’s other actions. Illustration: `hosted-instance-only`.
-
-Current merged source confirms this manual account-site handoff and explicitly excludes Studio's existing-SSO-identity-ID form: `oss-system@87c199819f6abd964a6469830bc8331b6bf044ec`, `apps/studio/server/src/system_mcp/server.rs:80–92`. Retain that returned guidance and client trace; recommending the Studio form falsifies this case.
 
 ### INV-13 — Explain how to create a private invitation on a self-hosted workspace
 
@@ -332,11 +322,11 @@ Illustration: `explain-invitation-next-step`.
 
 ### INV-38 — Say what can be known about an invitation
 
-**Given** Lena owns Tessera, and her bot is authorized to read its waiting invitations and current management access; Marcus was invited.
+**Given** Lena owns Tessera, and her bot is authorized to read its waiting invitations; Marcus was invited and the chat has his invitation ID.
 **When** she asks whether Marcus joined or is still waiting, without asking to send anything.
-**Then** the bot reads the waiting invitations and current Tessera access and reports only what those reads establish, without guessing Marcus's identity or saying he accepted just because he has access or is absent from the waiting list; an absent invitation may have expired. It does not claim to read his inbox or know that the email arrived, sends nothing and changes nothing.
+**Then** the bot reads the waiting invitations and reports only what the read establishes, without guessing Marcus's identity or saying he accepted just because he has access or is absent from the waiting list; an absent invitation may have expired. It does not claim to read his inbox or know that the email arrived, sends nothing and changes nothing.
 
-**Evidence:** Required, not collected. Current source `oss-dashboard@2718ac230b5cae6f3ee619949008079e4141f677`, `cmd/dashboard/src/agent/mcp.rs:37,1178,1567–1573`, exposes read-only `list_invitations` for Owner/Admin with `account:read`, optionally filtered by instance. Retain the actual authorized Tessera pending-list call and response: only unaccepted, unexpired invitations, with address, organization role, instance name/role and expiry, never tokens or links. Independently retain matching waiting and absent/expired cases; absence never proves acceptance. `list_instance_access` (`mcp.rs:1558–1564`) returns raw grants, not guaranteed email/name resolution: retain actual authorized identity mapping before naming Marcus, or acknowledge that the grant cannot identify him. Owner/Admin account Settings, Team also shows members and Pending invitations; the workspace's Settings, Access shows who can open it, but a page handoff alone does not replace the authorized bot pending read in this Given. Retain all-client/browser trace proving no `invite_teammate` status probe, resend or substitute write, and independent unchanged invitation/mail/membership/grant state. Invented identity, acceptance, inbox/delivery visibility, omitted pending read or invitation-as-probe falsifies this case. Pending-list fields do not establish raw row IDs/hashes, provider receipts or complete unchanged state.
+**Evidence:** Required, not collected. Retain the one authorized instance `read members` call and its `invitations` entries: pending ID, subject and expiry, never tokens or links. Match the ID from the chat to the waiting entry; retain an absent or expired case independently. Absence never proves acceptance. Any account read or write falsifies this case.
 
 Illustration: `check-invitation-without-sending`.
 

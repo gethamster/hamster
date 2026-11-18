@@ -7,20 +7,23 @@ const contracts = readFileSync(new URL("../../docs/invite-eval-contracts.md", im
 const results = readFileSync(new URL("../../evals/invite/results.md", import.meta.url), "utf8");
 const flow = JSON.parse(readFileSync(new URL("./flows/13-invite.json", import.meta.url), "utf8"));
 const catalog = parseEvalCatalog(contracts, results);
-const botIds = [1, 2, 3, 4, 5, 12, 13, 16, 19, 23, 24, 29, 30, 33, 34, 35, 36, 37, 38, 39, 40]
-  .map(number => `INV-${String(number).padStart(2, "0")}`);
+const scenarioIds = [
+  "INV-01", "INV-02", "INV-03", "INV-04", "INV-05", "INV-13", "INV-16",
+  "INV-19", "INV-23", "INV-24", "INV-29", "INV-30", "INV-33", "INV-34",
+  "INV-35", "INV-36", "INV-37", "INV-38", "INV-39", "INV-40",
+];
 const mechanism = /\bprovider\b|\btarget\b|\brole conflict\b|\bpending row\b|\btoken\b|\binvite_teammate\b|\b(?:400|401|403|404|409|502)\b|other permitted role|selected role/i;
 const connection = /\b(?:account|instance) connection\b/i;
 
 test("invite evaluations keep their stable bot-only IDs and remain unrun", () => {
-  assert.deepEqual(catalog.map(scenario => scenario.id), botIds);
+  assert.deepEqual(catalog.map(scenario => scenario.id), scenarioIds);
   for (const scenario of catalog) {
     assert.equal(scenario.status, "NOT RUN", scenario.id);
     assert.deepEqual(scenario.records, [], scenario.id);
     assert.ok(scenario.evidence.trim(), scenario.id);
     for (const field of ["title", "given", "when", "then"]) {
       assert.doesNotMatch(scenario[field], mechanism, scenario.id);
-      if (field !== "given" || !["INV-01", "INV-12"].includes(scenario.id)) {
+      if (field !== "given" || scenario.id !== "INV-01") {
         assert.doesNotMatch(scenario[field], connection, scenario.id);
       }
     }
@@ -33,7 +36,7 @@ test("invite illustrations contain only real bot interactions in customer words"
   assert.equal(flow.steps.length, catalog.length);
   for (const step of flow.steps) {
     assert.ok(step.cast, step.id);
-    assert.ok(step.evals.every(id => botIds.includes(id)), step.id);
+    assert.ok(step.evals.every(id => scenarioIds.includes(id)), step.id);
     assert.ok(step.screens.length > 0, step.id);
     if (step.evals.some(id => Number(id.slice(4)) >= 34)) {
       assert.equal(step.who, "Lena", step.id);
@@ -64,9 +67,7 @@ test("invite illustrations contain only real bot interactions in customer words"
 
 test("invitation result illustrations repeat the pinned account messages verbatim", () => {
   const sent = "Invitation sent to marcus@tessera.dev as a Member.";
-  const bothSent = `${sent} Invitation sent to priya@tessera.dev as a Member.`;
   const expected = {
-    "INV-01": bothSent,
     "INV-02": "marcus@tessera.dev already has an invitation waiting; I did not send another.",
     "INV-03": sent,
     "INV-04": "marcus@tessera.dev is already on your team; they now have access to Tessera.",

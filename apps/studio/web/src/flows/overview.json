@@ -220,7 +220,7 @@
           "label": "Ask your bot to invite teammates",
           "actor": "you",
           "built": true,
-          "proof": "hosted",
+          "proof": "unproven",
           "link": {
             "file": "13-invite.json",
             "step": "invite-marcus-and-priya"
@@ -231,14 +231,14 @@
           "label": "Teammate opens the invitation, signs up and accepts",
           "actor": "teammate",
           "built": true,
-          "proof": "hosted"
+          "proof": "local"
         },
         {
           "id": "C5",
           "label": "Acceptance gives instance access",
           "actor": "system",
           "built": true,
-          "proof": "hosted"
+          "proof": "local"
         },
         {
           "id": "C6",

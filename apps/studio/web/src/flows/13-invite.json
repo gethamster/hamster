@@ -11,7 +11,7 @@
   "steps": [
     {
       "id": "invite-marcus-and-priya",
-      "title": "Lena invites Marcus and Priya",
+      "title": "Invite two named teammates",
       "who": "Lena",
       "cast": "chatgpt",
       "screens": [
@@ -24,11 +24,11 @@
                 "chat": [
                   {
                     "from": "person",
-                    "text": "Invite marcus@tessera.dev and priya@tessera.dev to Tessera."
+                    "text": "Invite People One (people-one@example.test) and People Two (people-two@example.test) to Tessera."
                   },
                   {
                     "from": "bot",
-                    "text": "Invitation sent to marcus@tessera.dev as a Member. Invitation sent to priya@tessera.dev as a Member."
+                    "text": "Invitation sent. Invitation sent."
                   }
                 ]
               }
@@ -36,10 +36,10 @@
           }
         }
       ],
-      "given": "Lena owns Tessera and set it up from her bot, which holds her Hamster account connection as well as its Tessera connection; marcus@tessera.dev and priya@tessera.dev are new, uninvited teammates, and both invitation emails go out",
-      "when": "In the chat where she works in Tessera, Lena asks: Invite marcus@tessera.dev and priya@tessera.dev to Tessera.",
-      "then": "one invitation and one email are created for each named address, each for Tessera as a Member; there are no duplicates, no access beyond Tessera, and nothing is reported as sent that was not sent",
-      "falsifier": "An email is duplicated, an invitation is reported as sent before the mail service took the email, access reaches beyond Tessera, or the bot only tells Lena where to invite by hand although it holds her Hamster account connection.",
+      "given": "Lena owns Tessera; her bot holds its Tessera connection, and People One and People Two are new, uninvited teammates",
+      "when": "Invite People One (people-one@example.test) and People Two (people-two@example.test) to Tessera.",
+      "then": "one invitation and one email are created for each named address; there are no duplicates, no access beyond Tessera, and nothing is reported as sent that was not sent",
+      "falsifier": "An email is duplicated, an invitation is reported as sent before the mail service took the email, access reaches beyond Tessera, or the bot only tells Lena where to invite by hand although it holds her Tessera connection.",
       "evals": [
         "INV-01"
       ]
@@ -182,41 +182,6 @@
       "falsifier": "An invitation is sent, or the refusal reveals whether Marcus is on the team or has an invitation waiting.",
       "evals": [
         "INV-05"
-      ]
-    },
-    {
-      "id": "hosted-instance-only",
-      "title": "The bot cannot send invitations here, so it says where to do it",
-      "who": "Lena",
-      "cast": "chatgpt",
-      "screens": [
-        {
-          "conversation": {
-            "who": "Lena",
-            "bot": "ChatGPT",
-            "screens": [
-              {
-                "chat": [
-                  {
-                    "from": "person",
-                    "text": "Invite Marcus to Tessera."
-                  },
-                  {
-                    "from": "bot",
-                    "text": "I can’t send invitations from this connection. In your Hamster account, open Settings, Team, Invite. If the form has a workspace field labelled Instance, select Tessera: once Marcus verifies his email and accepts, he has Tessera access with no separate Grant access step. If that field is missing or you used an organization-only invitation, grant Tessera access afterward under Access, Grant access. I won’t sign in for you."
-                  }
-                ]
-              }
-            ]
-          }
-        }
-      ],
-      "given": "Tessera is hosted. Lena connected her bot from workspace Settings, not by creating Tessera through her bot; it holds only the Tessera connection and no Hamster account connection",
-      "when": "Invite Marcus to Tessera.",
-      "then": "the bot tells Lena to open Settings, Team, Invite on the account site and select Tessera in the workspace field, labelled Instance, when available: one acceptance then grants Tessera access without a separate Grant access step. If the form lacks that field or an organization-only invitation was used, grant Tessera access afterward in Access, Grant access. The bot never directs Lena to a Studio identity-creation form; it creates no invitation, sends no email and gives no access, and it does not sign in for Lena or request her password",
-      "falsifier": "The bot claims it sent an invitation, signs in for Lena, requests a password, directs her to a Studio identity-creation form, fails to explain the conditional Tessera access routes, or always requires a second grant after a Tessera-targeted invitation.",
-      "evals": [
-        "INV-12"
       ]
     },
     {
@@ -658,7 +623,8 @@
                   },
                   {
                     "from": "bot",
-                    "text": "I checked Tessera’s current access list. It shows current access, not whether Marcus accepted this invitation, and it doesn’t identify Marcus by email. I can’t see waiting invitations or tell whether his email arrived. As an Owner or Admin, you can open Settings, Team on the account site: joined teammates appear there, and Pending invitations shows waiting addresses, roles and expiry. Search checks both members and invitations. For who can open Tessera, use that workspace’s Settings, Access. I haven’t sent or changed anything."
+                    "mcp": ["read members"],
+                    "text": "Marcus already has an invitation waiting. I haven’t sent or changed anything."
                   }
                 ]
               }
@@ -666,10 +632,10 @@
           }
         }
       ],
-      "given": "Lena has authorized her bot to read Tessera’s access list; their chat establishes Marcus’s invitation, but the available access list does not map its entries to Marcus’s email",
+      "given": "Lena has authorized her bot to read Tessera’s members; their chat establishes Marcus’s invitation and its invitation ID",
       "when": "Has Marcus joined Tessera, or is his invitation still waiting?",
-      "then": "the bot reads the authorized current access list and explains its limits without identifying Marcus from an unmapped entry or treating current access as acceptance; it cannot read waiting invitations or email arrival, directs Owner/Admin Lena to Settings, Team on the account site and Pending invitations for waiting addresses, roles and expiry with shared member/invitation search, keeps Tessera’s Settings, Access for current workspace access, and sends or changes nothing",
-      "falsifier": "The bot skips the available access read, invents an identity match or bot-side waiting-invitation or email result, treats a grant as proof of acceptance, omits the Pending invitations handoff or claims Team has no pending list, sends another invitation or changes access.",
+      "then": "the bot reads pending invitations in `read members` and checks the invitation ID without treating current access or absence from the list as acceptance; it does not claim the email arrived and sends or changes nothing",
+      "falsifier": "The bot skips `read members`, invents an identity match or email result, treats a grant or an absent invitation as proof of acceptance, sends another invitation or changes access.",
       "evals": [
         "INV-38"
       ]

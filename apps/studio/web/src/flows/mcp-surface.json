@@ -35,6 +35,10 @@
     {
       "server": "account",
       "commit": "a35ddd10b1fd70acfa42103133f3615fee07ac26"
+    },
+    {
+      "server": "instance",
+      "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b"
     }
   ],
   "operations": [
@@ -129,70 +133,6 @@
         {
           "flow": "sign-up",
           "step": "tesseras-instance-is-ready"
-        }
-      ],
-      "surface": "tool",
-      "cardOnly": false,
-      "availability": []
-    },
-    {
-      "server": "account",
-      "name": "invite_teammate",
-      "description": "Invites people by email to an organization and one whole instance. Each request accepts 1–25 named email addresses. Explicit changes to a pending invitation’s role do not send email, and repeats do not resend unless explicitly requested.",
-      "kind": "write",
-      "caller": "Requires permission to change your account, owner or admin authority over members and identity in a live customer organization, and invitation authority for the target instance.",
-      "journeySteps": [
-        {
-          "flow": "teammate",
-          "step": "invite-marcus-as-an-admin"
-        },
-        {
-          "flow": "invite",
-          "step": "invite-marcus-and-priya"
-        },
-        {
-          "flow": "invite",
-          "step": "already-invited"
-        },
-        {
-          "flow": "invite",
-          "step": "explicit-resend"
-        },
-        {
-          "flow": "invite",
-          "step": "existing-member"
-        },
-        {
-          "flow": "invite",
-          "step": "organization-authority"
-        },
-        {
-          "flow": "invite",
-          "step": "change-waiting-invitation-role"
-        },
-        {
-          "flow": "invite",
-          "step": "chosen-roles"
-        },
-        {
-          "flow": "invite",
-          "step": "mixed-invitation-results"
-        },
-        {
-          "flow": "invite",
-          "step": "admin-keeps-access"
-        },
-        {
-          "flow": "invite",
-          "step": "invite-removed-teammate"
-        },
-        {
-          "flow": "invite",
-          "step": "authorize-before-inviting"
-        },
-        {
-          "flow": "invite",
-          "step": "invite-with-account-only"
         }
       ],
       "surface": "tool",
@@ -383,12 +323,7 @@
       "description": "Lists instance management access grants and available roles.",
       "kind": "read",
       "caller": "Requires permission to read your account, organization identity permission as an owner or admin, and tenant-administrator authority for the instance.",
-      "journeySteps": [
-        {
-          "flow": "invite",
-          "step": "check-invitation-without-sending"
-        }
-      ],
+      "journeySteps": [],
       "surface": "tool",
       "cardOnly": false,
       "availability": []
@@ -399,17 +334,6 @@
       "description": "Gives an active organization member admin or member access to an instance and explains how to connect. The recipient must be an active organization member.",
       "kind": "write",
       "caller": "Requires permission to change your account, organization identity permission and authority for the target instance.",
-      "journeySteps": [],
-      "surface": "tool",
-      "cardOnly": false,
-      "availability": []
-    },
-    {
-      "server": "account",
-      "name": "list_invitations",
-      "description": "Lists unaccepted, unexpired invitations without sending anything, optionally filtered by organization and instance. Returns email, organization role, target instance name and role, expiry, and a waiting-count message; identical email/target/role pairs use their latest expiry. Never returns tokens or private links. Absence may mean expiry and does not prove acceptance or email delivery.",
-      "kind": "read",
-      "caller": "Organization owners and admins with an authorized account connection and account:read may list waiting invitations. Specify organizationId from status when more than one organization permits the read; optional instanceId filters the target. Members, Auditors and unauthenticated callers are not authorized.",
       "journeySteps": [],
       "surface": "tool",
       "cardOnly": false,
@@ -781,14 +705,10 @@
     {
       "server": "instance",
       "name": "read invitations",
-      "description": "Explains this installation's invitation ownership without creating or sending anything. Provisioned hosted tenants hand off to the account connection or account site. Independent installations, including eligible capability-owned Standalone installations whose identity mode remains hosted, return local private-link guidance. That guidance checks the identity provider's password sign-in policy and may require enabling local authentication or inviting an existing SSO identity. The instance bearer token must be valid, unexpired and unrevoked.",
+      "description": "Returns this installation's invitation guidance and the available invitation handoff. Nothing is sent or changed.",
       "kind": "handoff",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. No additional permission is required for this guidance; the invitation actions it describes still require their own admin authority.",
       "journeySteps": [
-        {
-          "flow": "invite",
-          "step": "hosted-instance-only"
-        },
         {
           "flow": "invite",
           "step": "self-hosted-bot-handoff"
@@ -803,7 +723,7 @@
     {
       "server": "instance",
       "name": "create invitations?subject=<identity user ID>",
-      "description": "Creates an invitation for an existing identity on an independent installation with its own identity service, including eligible capability-owned Standalone installations whose identity mode remains hosted. Returns invitationId, signInUrl and guidance; no email is sent, and the person privately shares the seven-day link. The body must give the teammate's name and subject must identify an existing identity. Repeating the same identity renews its pending invitation. Provisioned hosted tenants and requests without subject are refused with handoff guidance; creating a new identity requires the person's recent Studio sign-in, not this bot operation. The instance bearer token must be valid, unexpired and unrevoked.",
+      "description": "Returns invitationId, signInUrl and guidance; no email is sent, and the person privately shares the seven-day link. The body must give the teammate's name and subject must identify an existing identity. Repeating the same identity renews its pending invitation. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization management permission.",
       "journeySteps": [],
@@ -811,14 +731,25 @@
       "cardOnly": false,
       "verb": "create",
       "path": "invitations?subject=<identity user ID>",
-      "availability": [
-        "localOrSelfHostedOnly"
-      ]
+      "availability": []
+    },
+    {
+      "server": "instance",
+      "name": "create invitations?email=<address>",
+      "description": "The body must give the teammate's name. `?email=`: returns `invitationId`, `sent` and `email`. Read invitations for the steps.",
+      "kind": "write",
+      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization management permission.",
+      "journeySteps": [],
+      "surface": "path",
+      "cardOnly": false,
+      "verb": "create",
+      "path": "invitations?email=<address>",
+      "availability": []
     },
     {
       "server": "instance",
       "name": "update invitations/<invitationId>/revocation",
-      "description": "Permanently revokes a pending invitation on an independent installation with its own identity service, including eligible capability-owned Standalone installations whose identity mode remains hosted. Confirm with the person first. Provisioned hosted tenant requests are refused with account-site handoff guidance; this operation does not withdraw an account invitation. The instance bearer token must be valid, unexpired and unrevoked.",
+      "description": "Revokes a pending invitation from `read members`; it cannot be undone. Confirm with the person first. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "destructive",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization management permission.",
       "journeySteps": [],
@@ -826,17 +757,19 @@
       "cardOnly": false,
       "verb": "update",
       "path": "invitations/<invitationId>/revocation",
-      "availability": [
-        "localOrSelfHostedOnly"
-      ]
+      "availability": []
     },
     {
       "server": "instance",
       "name": "read members",
-      "description": "Lists organization members, groups and roles with grants only for resources whose access you manage. Results include at most 500 members and pending invitations owned by an independent installation; provisioned hosted tenants return an account-site invitation note instead. Invitation ownership is separate from the identity mode's hosted label. The instance bearer token must be valid, unexpired and unrevoked.",
+      "description": "Lists organization members, groups and roles with grants only for resources whose access you manage. Results include at most 500 members. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization admin management permission; grants are included only for resources whose access you may manage.",
       "journeySteps": [
+        {
+          "flow": "invite",
+          "step": "check-invitation-without-sending"
+        },
         {
           "flow": "teammate",
           "step": "give-marcus-approve"
@@ -3313,8 +3246,7 @@
       "missing": [
         {
           "name": "Invite someone to one brief",
-          "group": "invitations",
-          "description": "Account invitations grant organization membership and access to the whole instance, not to one brief."
+          "group": "invitations"
         }
       ]
     }
@@ -3411,9 +3343,8 @@
       "id": "invitations",
       "name": "Invitations",
       "operations": [
-        "account:invite_teammate",
-        "account:list_invitations",
         "instance:read invitations",
+        "instance:create invitations?email=<address>",
         "instance:create invitations?subject=<identity user ID>",
         "instance:update invitations/<invitationId>/revocation"
       ]
@@ -5028,8 +4959,8 @@
                 "server": "account",
                 "commit": "a35ddd10b1fd70acfa42103133f3615fee07ac26",
                 "path": "cmd/dashboard/src/agent/mcp.rs",
-                "lines": "1968-1976",
-                "quote": "        tool_def(\n            \"get_instance\",\n            \"Get a Hamster instance\",\n            \"An instance's state and, once ready, its MCP URL and connect steps for client. Once ready, connect and continue onboarding. Recommend code and teammates, inspect existing connections first, and use invite_teammate here for named recipients while the instance MCP handles project work. Give the person only the line for the app they use. A new instance takes about 90 seconds; while it is not ready, progress says what is happening and about how long, and says so when it is taking longer than usual. Set waitForReady to hold the call up to 45 seconds until the instance is ready, failed or interrupted; repeat it until ready. At the cap it returns the current state, not an error. Needs account:read.\",\n            json!({\"type\":\"object\",\"properties\":{\"instanceId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"description\":\"instanceId from create_instance; the instance slug also works.\"},\"client\":{\"type\":\"string\",\"enum\":[\"claudeCode\",\"cursor\",\"codex\",\"chatgpt\",\"other\"],\"description\":\"The app you run in. codex includes Codex threads in the ChatGPT app; chatgpt is a ChatGPT chat or dot; Claude chat, Cowork and Duet are other.\"},\"waitForReady\":{\"type\":\"boolean\",\"description\":\"Hold up to 45 seconds while the instance is still being set up. Repeat while the answer has retryAfter.\"}},\"required\":[\"instanceId\"],\"additionalProperties\":false}),\n            json!({\"type\":\"object\",\"properties\":{\"instanceId\":{\"type\":\"string\"},\"organizationId\":{\"type\":\"string\",\"format\":\"uuid\"},\"slug\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"},\"size\":{\"type\":\"string\"},\"ready\":{\"type\":\"boolean\"},\"url\":{\"type\":[\"string\",\"null\"]},\"mcpUrl\":{\"type\":[\"string\",\"null\"]},\"error\":{\"type\":[\"string\",\"null\"]},\"errorCode\":{\"type\":\"string\",\"description\":\"Why the last operation failed, as the hosting service named it. Diagnostic: tell the person cause, not this code.\"},\"cause\":{\"type\":\"string\",\"description\":\"One plain sentence for a failed or interrupted instance.\"},\"nextStep\":{\"type\":\"string\",\"description\":\"For a failed or interrupted instance: when to retry and when to stop.\"},\"retryAfter\":{\"type\":\"integer\"},\"progress\":{\"type\":\"string\",\"description\":\"While setup runs: what is happening and about how long. Tell the person.\"},\"connect\":{\"type\":\"object\"}},\"required\":[\"instanceId\",\"state\",\"ready\"]}),\n            READ_ONLY,\n            oauth2(ACCOUNT_READ),\n        ),"
+                "lines": "1973",
+                "quote": "\"url\":{\"type\":[\"string\",\"null\"]},\"mcpUrl\":{\"type\":[\"string\",\"null\"]}"
               },
               {
                 "kind": "source",
@@ -5066,8 +4997,8 @@
                     "server": "account",
                     "commit": "a35ddd10b1fd70acfa42103133f3615fee07ac26",
                     "path": "cmd/dashboard/src/agent/mcp.rs",
-                    "lines": "1968-1976",
-                    "quote": "        tool_def(\n            \"get_instance\",\n            \"Get a Hamster instance\",\n            \"An instance's state and, once ready, its MCP URL and connect steps for client. Once ready, connect and continue onboarding. Recommend code and teammates, inspect existing connections first, and use invite_teammate here for named recipients while the instance MCP handles project work. Give the person only the line for the app they use. A new instance takes about 90 seconds; while it is not ready, progress says what is happening and about how long, and says so when it is taking longer than usual. Set waitForReady to hold the call up to 45 seconds until the instance is ready, failed or interrupted; repeat it until ready. At the cap it returns the current state, not an error. Needs account:read.\",\n            json!({\"type\":\"object\",\"properties\":{\"instanceId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"description\":\"instanceId from create_instance; the instance slug also works.\"},\"client\":{\"type\":\"string\",\"enum\":[\"claudeCode\",\"cursor\",\"codex\",\"chatgpt\",\"other\"],\"description\":\"The app you run in. codex includes Codex threads in the ChatGPT app; chatgpt is a ChatGPT chat or dot; Claude chat, Cowork and Duet are other.\"},\"waitForReady\":{\"type\":\"boolean\",\"description\":\"Hold up to 45 seconds while the instance is still being set up. Repeat while the answer has retryAfter.\"}},\"required\":[\"instanceId\"],\"additionalProperties\":false}),\n            json!({\"type\":\"object\",\"properties\":{\"instanceId\":{\"type\":\"string\"},\"organizationId\":{\"type\":\"string\",\"format\":\"uuid\"},\"slug\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"},\"size\":{\"type\":\"string\"},\"ready\":{\"type\":\"boolean\"},\"url\":{\"type\":[\"string\",\"null\"]},\"mcpUrl\":{\"type\":[\"string\",\"null\"]},\"error\":{\"type\":[\"string\",\"null\"]},\"errorCode\":{\"type\":\"string\",\"description\":\"Why the last operation failed, as the hosting service named it. Diagnostic: tell the person cause, not this code.\"},\"cause\":{\"type\":\"string\",\"description\":\"One plain sentence for a failed or interrupted instance.\"},\"nextStep\":{\"type\":\"string\",\"description\":\"For a failed or interrupted instance: when to retry and when to stop.\"},\"retryAfter\":{\"type\":\"integer\"},\"progress\":{\"type\":\"string\",\"description\":\"While setup runs: what is happening and about how long. Tell the person.\"},\"connect\":{\"type\":\"object\"}},\"required\":[\"instanceId\",\"state\",\"ready\"]}),\n            READ_ONLY,\n            oauth2(ACCOUNT_READ),\n        ),"
+                    "lines": "1973",
+                    "quote": "\"url\":{\"type\":[\"string\",\"null\"]},\"mcpUrl\":{\"type\":[\"string\",\"null\"]}"
                   }
                 ],
                 "place": "your-client-settings",
@@ -5090,8 +5021,8 @@
                       "server": "account",
                       "commit": "a35ddd10b1fd70acfa42103133f3615fee07ac26",
                       "path": "cmd/dashboard/src/agent/mcp.rs",
-                      "lines": "1968-1976",
-                      "quote": "        tool_def(\n            \"get_instance\",\n            \"Get a Hamster instance\",\n            \"An instance's state and, once ready, its MCP URL and connect steps for client. Once ready, connect and continue onboarding. Recommend code and teammates, inspect existing connections first, and use invite_teammate here for named recipients while the instance MCP handles project work. Give the person only the line for the app they use. A new instance takes about 90 seconds; while it is not ready, progress says what is happening and about how long, and says so when it is taking longer than usual. Set waitForReady to hold the call up to 45 seconds until the instance is ready, failed or interrupted; repeat it until ready. At the cap it returns the current state, not an error. Needs account:read.\",\n            json!({\"type\":\"object\",\"properties\":{\"instanceId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"description\":\"instanceId from create_instance; the instance slug also works.\"},\"client\":{\"type\":\"string\",\"enum\":[\"claudeCode\",\"cursor\",\"codex\",\"chatgpt\",\"other\"],\"description\":\"The app you run in. codex includes Codex threads in the ChatGPT app; chatgpt is a ChatGPT chat or dot; Claude chat, Cowork and Duet are other.\"},\"waitForReady\":{\"type\":\"boolean\",\"description\":\"Hold up to 45 seconds while the instance is still being set up. Repeat while the answer has retryAfter.\"}},\"required\":[\"instanceId\"],\"additionalProperties\":false}),\n            json!({\"type\":\"object\",\"properties\":{\"instanceId\":{\"type\":\"string\"},\"organizationId\":{\"type\":\"string\",\"format\":\"uuid\"},\"slug\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"},\"size\":{\"type\":\"string\"},\"ready\":{\"type\":\"boolean\"},\"url\":{\"type\":[\"string\",\"null\"]},\"mcpUrl\":{\"type\":[\"string\",\"null\"]},\"error\":{\"type\":[\"string\",\"null\"]},\"errorCode\":{\"type\":\"string\",\"description\":\"Why the last operation failed, as the hosting service named it. Diagnostic: tell the person cause, not this code.\"},\"cause\":{\"type\":\"string\",\"description\":\"One plain sentence for a failed or interrupted instance.\"},\"nextStep\":{\"type\":\"string\",\"description\":\"For a failed or interrupted instance: when to retry and when to stop.\"},\"retryAfter\":{\"type\":\"integer\"},\"progress\":{\"type\":\"string\",\"description\":\"While setup runs: what is happening and about how long. Tell the person.\"},\"connect\":{\"type\":\"object\"}},\"required\":[\"instanceId\",\"state\",\"ready\"]}),\n            READ_ONLY,\n            oauth2(ACCOUNT_READ),\n        ),"
+                      "lines": "1973",
+                      "quote": "\"url\":{\"type\":[\"string\",\"null\"]},\"mcpUrl\":{\"type\":[\"string\",\"null\"]}"
                     }
                   ],
                   "departure": true
@@ -7535,13 +7466,21 @@
             "kind": "person",
             "actor": "you",
             "surface": "bot",
-            "text": "Ask your bot to invite Marcus and Priya.",
+            "text": "Ask your bot to invite teammates",
             "id": "move-1",
             "references": [
               {
                 "kind": "journey",
                 "file": "13-invite.json",
                 "step": "invite-marcus-and-priya"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b",
+                "path": "apps/studio/server/src/system_mcp/server.rs",
+                "lines": "141",
+                "quote": "        handoff[\"create\"] = serde_json::json!(\"invitations?email=<address>\");"
               }
             ],
             "place": null,
@@ -7561,217 +7500,68 @@
             }
           },
           {
+            "id": "read-invitation-handoff",
             "kind": "call",
             "actor": "bot",
             "surface": "bot",
-            "id": "move-2",
             "references": [
-              {
-                "kind": "journey",
-                "file": "13-invite.json",
-                "step": "invite-marcus-and-priya"
-              },
-              {
-                "kind": "source",
-                "server": "account",
-                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
-                "path": "cmd/dashboard/src/agent/mcp.rs"
-              }
+              {"kind": "journey", "file": "13-invite.json", "step": "invite-marcus-and-priya"}
             ],
             "call": {
-              "operation": "account:invite_teammate",
-              "references": [
-                {
-                  "kind": "journey",
-                  "file": "13-invite.json",
-                  "step": "invite-marcus-and-priya"
-                },
-                {
-                  "kind": "source",
-                  "server": "account",
-                  "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
-                  "path": "cmd/dashboard/src/agent/mcp.rs"
-                }
-              ],
-              "selection": {
-                "result": "success",
-                "optionalInputs": [
-                  "instanceId"
-                ]
-              },
+              "operation": "instance:read invitations",
               "caller": "bot",
-              "after": {
-                "kind": "personmessage",
-                "source": "authored",
-                "screen": 0,
-                "turn": 0
-              }
+              "arguments": {"path": "invitations"},
+              "after": {"kind": "personmessage", "source": "authored", "screen": 0, "turn": 0},
+              "selection": {"result": "email"},
+              "references": [
+                {"kind": "journey", "file": "13-invite.json", "step": "invite-marcus-and-priya"},
+                {"kind": "source", "server": "instance", "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b", "path": "apps/studio/server/src/system_mcp/server.rs", "lines": "140-141"}
+              ]
+            }
+          },
+          {
+            "id": "invite-people-one",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {"kind": "journey", "file": "13-invite.json", "step": "invite-marcus-and-priya"}
+            ],
+            "call": {
+              "operation": "instance:create invitations?email=<address>",
+              "caller": "bot",
+              "arguments": {"path": "invitations?email=people-one@example.test", "body": "People One"},
+              "after": {"kind": "personmessage", "source": "authored", "screen": 0, "turn": 0},
+              "selection": {"result": "sent"},
+              "references": [
+                {"kind": "journey", "file": "13-invite.json", "step": "invite-marcus-and-priya"},
+                {"kind": "source", "server": "instance", "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b", "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs", "lines": "448"}
+              ]
+            }
+          },
+          {
+            "id": "invite-people-two",
+            "kind": "call",
+            "actor": "bot",
+            "surface": "bot",
+            "references": [
+              {"kind": "journey", "file": "13-invite.json", "step": "invite-marcus-and-priya"}
+            ],
+            "call": {
+              "operation": "instance:create invitations?email=<address>",
+              "caller": "bot",
+              "arguments": {"path": "invitations?email=people-two@example.test", "body": "People Two"},
+              "after": {"kind": "personmessage", "source": "authored", "screen": 0, "turn": 0},
+              "selection": {"result": "sent"},
+              "references": [
+                {"kind": "journey", "file": "13-invite.json", "step": "invite-marcus-and-priya"},
+                {"kind": "source", "server": "instance", "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b", "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs", "lines": "448"}
+              ]
             }
           }
         ],
         "findings": [],
         "otherPaths": [
-          {
-            "id": "hosted-instance-only",
-            "name": "Hosted: Studio connection only",
-            "references": [
-              {
-                "kind": "journey",
-                "file": "13-invite.json",
-                "step": "hosted-instance-only",
-                "quote": "Invite Marcus to Tessera."
-              },
-              {
-                "kind": "source",
-                "server": "instance",
-                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                "path": "apps/studio/server/src/system_mcp/ontology.md",
-                "quote": "> Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Studio or the account site for the person. Do not ask for a password."
-              },
-              {
-                "kind": "source",
-                "server": "instance",
-                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                "path": "apps/studio/server/src/system_mcp/ontology.md",
-                "quote": "1. If you also have this person's Hamster account connection and it lists invite_teammate, call status there. Find this instance ({studioOrigin}) among its instances by name and id; ask the person if the match is unclear.\n2. Call invite_teammate there with that instance id and only the email addresses the person named. The teammate verifies their email and accepts once to join the organization and this instance; no separate Grant access step is needed.\n3. If you have no account connection, or it does not list invite_teammate, use the manual steps below.\n4. An organization administrator opens {accountOrigin}, then Settings > Team > Invite, selects this instance ({studioOrigin}) in the Instance field if that field is available, and sends an email invitation.\n5. The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there. If this instance was selected, accepting also grants access to it; no separate Grant access step is needed.\n6. Only if the form has no Instance field or the invitation was Organization only, an instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.\n7. The teammate opens {studioOrigin} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {studioOrigin}/#settings/access (Settings > Access).\n8. Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID."
-              }
-            ],
-            "moves": [
-              {
-                "kind": "person",
-                "actor": "you",
-                "surface": "bot",
-                "text": "Ask to invite Marcus using the Studio-only connection.",
-                "references": [
-                  {
-                    "kind": "journey",
-                    "file": "13-invite.json",
-                    "step": "hosted-instance-only",
-                    "quote": "Invite Marcus to Tessera."
-                  }
-                ],
-                "place": null,
-                "owner": null,
-                "mustBeBrowser": false,
-                "mcpPath": null,
-                "id": "hosted-instance-only--move-1",
-                "verification": {
-                  "status": "holds",
-                  "reason": "Original journey/source facts retained. Other-link and client rows are carried forward; the replacement audit did not independently re-audit these alternatives.",
-                  "references": [
-                    {
-                      "kind": "journey",
-                      "file": "13-invite.json",
-                      "step": "hosted-instance-only",
-                      "quote": "Invite Marcus to Tessera."
-                    }
-                  ]
-                }
-              },
-              {
-                "kind": "handoff",
-                "actor": "bot",
-                "surface": "bot",
-                "text": "Account-site instructions: Settings → Team → Invite, then select this instance.",
-                "destinations": [
-                  "account"
-                ],
-                "references": [
-                  {
-                    "kind": "journey",
-                    "file": "13-invite.json",
-                    "step": "hosted-instance-only",
-                    "quote": "Invite Marcus to Tessera."
-                  },
-                  {
-                    "kind": "source",
-                    "server": "instance",
-                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                    "path": "apps/studio/server/src/system_mcp/ontology.md",
-                    "quote": "> Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Studio or the account site for the person. Do not ask for a password."
-                  },
-                  {
-                    "kind": "source",
-                    "server": "instance",
-                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                    "path": "apps/studio/server/src/system_mcp/ontology.md",
-                    "quote": "1. If you also have this person's Hamster account connection and it lists invite_teammate, call status there. Find this instance ({studioOrigin}) among its instances by name and id; ask the person if the match is unclear.\n2. Call invite_teammate there with that instance id and only the email addresses the person named. The teammate verifies their email and accepts once to join the organization and this instance; no separate Grant access step is needed.\n3. If you have no account connection, or it does not list invite_teammate, use the manual steps below.\n4. An organization administrator opens {accountOrigin}, then Settings > Team > Invite, selects this instance ({studioOrigin}) in the Instance field if that field is available, and sends an email invitation.\n5. The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there. If this instance was selected, accepting also grants access to it; no separate Grant access step is needed.\n6. Only if the form has no Instance field or the invitation was Organization only, an instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.\n7. The teammate opens {studioOrigin} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {studioOrigin}/#settings/access (Settings > Access).\n8. Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID."
-                  }
-                ],
-                "id": "hosted-instance-only--move-2"
-              },
-              {
-                "kind": "person",
-                "actor": "you",
-                "surface": "account",
-                "text": "Open Settings → Team → Invite, enter the recipient, choose the instance and send.",
-                "references": [
-                  {
-                    "kind": "journey",
-                    "file": "13-invite.json",
-                    "step": "hosted-instance-only",
-                    "quote": "Invite Marcus to Tessera."
-                  },
-                  {
-                    "kind": "source",
-                    "server": "instance",
-                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                    "path": "apps/studio/server/src/system_mcp/ontology.md",
-                    "quote": "> Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Studio or the account site for the person. Do not ask for a password."
-                  },
-                  {
-                    "kind": "source",
-                    "server": "instance",
-                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                    "path": "apps/studio/server/src/system_mcp/ontology.md",
-                    "quote": "1. If you also have this person's Hamster account connection and it lists invite_teammate, call status there. Find this instance ({studioOrigin}) among its instances by name and id; ask the person if the match is unclear.\n2. Call invite_teammate there with that instance id and only the email addresses the person named. The teammate verifies their email and accepts once to join the organization and this instance; no separate Grant access step is needed.\n3. If you have no account connection, or it does not list invite_teammate, use the manual steps below.\n4. An organization administrator opens {accountOrigin}, then Settings > Team > Invite, selects this instance ({studioOrigin}) in the Instance field if that field is available, and sends an email invitation.\n5. The teammate opens the email, signs in or creates an account on the account site, verifies the invited email and accepts the invitation there. If this instance was selected, accepting also grants access to it; no separate Grant access step is needed.\n6. Only if the form has no Instance field or the invitation was Organization only, an instance administrator opens this instance on the account site, then Access > Grant access, and grants the teammate access.\n7. The teammate opens {studioOrigin} and signs in through SSO. They arrive as a Viewer with read-only access. A Studio administrator grants working roles at {studioOrigin}/#settings/access (Settings > Access).\n8. Do not use Studio's Invite a member form for this hosted flow. It requires an existing SSO identity user ID."
-                  }
-                ],
-                "mcpPath": {
-                  "operations": [
-                    "account:status",
-                    "account:invite_teammate"
-                  ],
-                  "references": [
-                    {
-                      "kind": "source",
-                      "server": "account",
-                      "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
-                      "path": "cmd/dashboard/src/agent/next_step.rs",
-                      "quote": "Send the one sign-in link your client opened: they create an account (or choose Sign in), verify their email and approve you. Then call status again."
-                    },
-                    {
-                      "kind": "source",
-                      "server": "account",
-                      "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
-                      "path": "cmd/dashboard/src/agent/mcp.rs",
-                      "quote": "        tool_def(\n            \"invite_teammate\",\n            \"Invite teammates to an instance\",\n            \"Invite only email addresses explicitly named by the person. Grants organization membership and access to the entire one target instance, not a brief or item and not all organization instances. Roles are member (default for new invitations) or admin, never Owner. Omit role unless the person explicitly specifies it: omission preserves pending roles; an explicit role changes a pending invitation in place without email, even with sendAgain, returning role_updated. Omit instanceId only when exactly one eligible visible instance exists across the person's own organizations. Waiting invitations are quiet repeats with no extra email; use sendAgain only when the person explicitly asks to send again. Use each result's message verbatim for the person; reason, code, and warning are diagnostics, not wording to repeat. Only status sent permits saying 'Invitation sent'. It means the email service accepted the invitation email, so say the email was sent. Do not say it arrived or was read. If it does not arrive, offer to send it again. Sent and resent invitation messages confirm the effective role as an Admin or a Member. Invitees must verify their email and accept once. Needs account:write.\",\n            json!({\"type\":\"object\",\"properties\":{\n                \"instanceId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"description\":\"Target instance in the person's own authorized organizations. Required unless exactly one eligible visible instance exists.\"},\n                \"teammates\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":25,\"items\":{\"type\":\"object\",\"properties\":{\"email\":{\"type\":\"string\",\"format\":\"email\"},\"role\":{\"type\":\"string\",\"enum\":[\"member\",\"admin\"],\"description\":\"Specify only when the person explicitly names a role. Omission defaults new invitations to Member and preserves pending roles; an explicit role edits pending invitations without email.\"}},\"required\":[\"email\"],\"additionalProperties\":false}},\n                \"sendAgain\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Send a new invitation email only when the person explicitly asks to send again; otherwise leave false. A pending role edit sends no email even when true.\"}\n            },\"required\":[\"teammates\"],\"additionalProperties\":false}),\n            json!({\"type\":\"object\",\"properties\":{\n                \"instanceId\":{\"type\":\"string\"},\n                \"organizationName\":{\"type\":\"string\"},\n                \"instanceName\":{\"type\":\"string\"},\n                \"results\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"email\":{\"type\":\"string\"},\"status\":{\"type\":\"string\",\"enum\":[\"sent\",\"already_invited\",\"role_updated\",\"already_member\",\"access_granted\",\"refused\"]},\"message\":{\"type\":\"string\",\"description\":\"Repeat verbatim to the person.\"},\"role\":{\"type\":\"string\",\"enum\":[\"member\",\"admin\"]},\"organizationRole\":{\"type\":\"string\",\"enum\":[\"member\",\"admin\",\"auditor\"]},\"instanceRole\":{\"type\":\"string\",\"enum\":[\"member\",\"admin\"]},\"reason\":{\"type\":\"string\",\"description\":\"Diagnostic only; do not repeat to the person.\"},\"code\":{\"type\":\"string\",\"description\":\"Diagnostic only; do not repeat to the person.\"},\"warning\":{\"type\":\"string\",\"description\":\"Diagnostic only; do not repeat to the person.\"},\"instanceId\":{\"type\":\"string\"},\"instanceUrl\":{\"type\":\"string\"}},\"required\":[\"email\",\"status\",\"message\"],\"additionalProperties\":false}},\n                \"guidance\":{\"type\":\"string\"}\n            },\"required\":[\"instanceId\",\"organizationName\",\"instanceName\",\"results\",\"guidance\"],\"additionalProperties\":false}),\n            (false, false, false, true),\n            oauth2(ACCOUNT_WRITE),\n        ),"
-                    }
-                  ],
-                  "available": false
-                },
-                "place": "account-team",
-                "owner": "ours",
-                "mustBeBrowser": false,
-                "id": "hosted-instance-only--move-3",
-                "verification": {
-                  "status": "holds",
-                  "reason": "Prior by-hand verdict WRONG; corrected same-actor availability is independently supported. This branch stipulates no account connection; server.rs:80-94 gives manual steps because invite_teammate is not available on the current Studio connection.",
-                  "references": [
-                    {
-                      "kind": "source",
-                      "server": "instance",
-                      "commit": "8af3a1aa524d2dcee99da11d9da925d06cd4cefb",
-                      "path": "apps/studio/server/src/system_mcp/server.rs",
-                      "quote": "This branch stipulates no account connection; server.rs:80-94 gives manual steps because invite_teammate is not available on the current Studio connection."
-                    }
-                  ],
-                  "available": false,
-                  "departure": true
-                }
-              }
-            ]
-          },
           {
             "id": "self-hosted-private-invitation",
             "name": "Self-hosted: private invitation",
@@ -7781,13 +7571,6 @@
                 "file": "13-invite.json",
                 "step": "self-hosted-bot-handoff",
                 "quote": "Invite Marcus to Tessera."
-              },
-              {
-                "kind": "source",
-                "server": "instance",
-                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                "path": "apps/studio/server/src/system_mcp/ontology.md",
-                "quote": "`create invitations` sends nothing and is refused with `forbidden` and the `handoff` of\n`read invitations` when it needs a step only the person can take: without `subject`,\nbecause creating a new identity account needs the person's own Studio sign-in within the\nlast five minutes, and on a provisioned hosted instance, where the account site holds invitations."
               },
               {
                 "kind": "source",
@@ -7849,13 +7632,6 @@
                     "server": "instance",
                     "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
                     "path": "apps/studio/server/src/system_mcp/ontology.md",
-                    "quote": "`create invitations` sends nothing and is refused with `forbidden` and the `handoff` of\n`read invitations` when it needs a step only the person can take: without `subject`,\nbecause creating a new identity account needs the person's own Studio sign-in within the\nlast five minutes, and on a provisioned hosted instance, where the account site holds invitations."
-                  },
-                  {
-                    "kind": "source",
-                    "server": "instance",
-                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                    "path": "apps/studio/server/src/system_mcp/ontology.md",
                     "quote": "The steps below require the identity provider to allow local password\nauthentication. If it does not, the handoff instead explains how to enable it\nor invite an existing SSO identity. Studio creates no new account or invitation\nuntil this policy permits the password-based link.\n\n1. An installation administrator opens {studioOrigin}/#settings/people, then Invitations > Invite a member > Create a new identity account.\n2. The administrator enters the teammate's name and email. Creating the identity requires a sign-in within the last five minutes.\n3. Studio returns a private invitation link. The invitation expires after seven days. No email is sent. Share the link privately with the teammate.\n4. The teammate opens the link and sets a password. They join this workspace with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.\n5. Do not use Create an account on the login page to join this team. Use the private invitation link."
                   }
                 ],
@@ -7872,13 +7648,6 @@
                     "file": "13-invite.json",
                     "step": "self-hosted-bot-handoff",
                     "quote": "Invite Marcus to Tessera."
-                  },
-                  {
-                    "kind": "source",
-                    "server": "instance",
-                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                    "path": "apps/studio/server/src/system_mcp/ontology.md",
-                    "quote": "`create invitations` sends nothing and is refused with `forbidden` and the `handoff` of\n`read invitations` when it needs a step only the person can take: without `subject`,\nbecause creating a new identity account needs the person's own Studio sign-in within the\nlast five minutes, and on a provisioned hosted instance, where the account site holds invitations."
                   },
                   {
                     "kind": "source",
@@ -7909,13 +7678,6 @@
                       "file": "13-invite.json",
                       "step": "self-hosted-bot-handoff",
                       "quote": "Invite Marcus to Tessera."
-                    },
-                    {
-                      "kind": "source",
-                      "server": "instance",
-                      "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                      "path": "apps/studio/server/src/system_mcp/ontology.md",
-                      "quote": "`create invitations` sends nothing and is refused with `forbidden` and the `handoff` of\n`read invitations` when it needs a step only the person can take: without `subject`,\nbecause creating a new identity account needs the person's own Studio sign-in within the\nlast five minutes, and on a provisioned hosted instance, where the account site holds invitations."
                     },
                     {
                       "kind": "source",
@@ -7993,36 +7755,15 @@
             ]
           },
           {
-            "id": "hosted-account-routing",
-            "name": "Hosted guidance: rediscover known target",
-            "references": [
-              {
-                "kind": "source",
-                "server": "instance",
-                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                "path": "apps/studio/server/src/system_mcp/ontology.md",
-                "quote": "1. If you also have this person's Hamster account connection and it lists invite_teammate, call status there. Find this instance ({studioOrigin}) among its instances by name and id; ask the person if the match is unclear.\n2. Call invite_teammate there with that instance id and only the email addresses the person named. The teammate verifies their email and accepts once to join the organization and this instance; no separate Grant access step is needed."
-              },
-              {
-                "kind": "source",
-                "server": "account",
-                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
-                "path": "cmd/dashboard/src/agent/mcp.rs",
-                "quote": "        tool_def(\n            \"invite_teammate\",\n            \"Invite teammates to an instance\",\n            \"Invite only email addresses explicitly named by the person. Grants organization membership and access to the entire one target instance, not a brief or item and not all organization instances. Roles are member (default for new invitations) or admin, never Owner. Omit role unless the person explicitly specifies it: omission preserves pending roles; an explicit role changes a pending invitation in place without email, even with sendAgain, returning role_updated. Omit instanceId only when exactly one eligible visible instance exists across the person's own organizations. Waiting invitations are quiet repeats with no extra email; use sendAgain only when the person explicitly asks to send again. Use each result's message verbatim for the person; reason, code, and warning are diagnostics, not wording to repeat. Only status sent permits saying 'Invitation sent'. It means the email service accepted the invitation email, so say the email was sent. Do not say it arrived or was read. If it does not arrive, offer to send it again. Sent and resent invitation messages confirm the effective role as an Admin or a Member. Invitees must verify their email and accept once. Needs account:write.\",\n            json!({\"type\":\"object\",\"properties\":{\n                \"instanceId\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":64,\"description\":\"Target instance in the person's own authorized organizations. Required unless exactly one eligible visible instance exists.\"},\n                \"teammates\":{\"type\":\"array\",\"minItems\":1,\"maxItems\":25,\"items\":{\"type\":\"object\",\"properties\":{\"email\":{\"type\":\"string\",\"format\":\"email\"},\"role\":{\"type\":\"string\",\"enum\":[\"member\",\"admin\"],\"description\":\"Specify only when the person explicitly names a role. Omission defaults new invitations to Member and preserves pending roles; an explicit role edits pending invitations without email.\"}},\"required\":[\"email\"],\"additionalProperties\":false}},\n                \"sendAgain\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Send a new invitation email only when the person explicitly asks to send again; otherwise leave false. A pending role edit sends no email even when true.\"}\n            },\"required\":[\"teammates\"],\"additionalProperties\":false}),\n            json!({\"type\":\"object\",\"properties\":{\n                \"instanceId\":{\"type\":\"string\"},\n                \"organizationName\":{\"type\":\"string\"},\n                \"instanceName\":{\"type\":\"string\"},\n                \"results\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"email\":{\"type\":\"string\"},\"status\":{\"type\":\"string\",\"enum\":[\"sent\",\"already_invited\",\"role_updated\",\"already_member\",\"access_granted\",\"refused\"]},\"message\":{\"type\":\"string\",\"description\":\"Repeat verbatim to the person.\"},\"role\":{\"type\":\"string\",\"enum\":[\"member\",\"admin\"]},\"organizationRole\":{\"type\":\"string\",\"enum\":[\"member\",\"admin\",\"auditor\"]},\"instanceRole\":{\"type\":\"string\",\"enum\":[\"member\",\"admin\"]},\"reason\":{\"type\":\"string\",\"description\":\"Diagnostic only; do not repeat to the person.\"},\"code\":{\"type\":\"string\",\"description\":\"Diagnostic only; do not repeat to the person.\"},\"warning\":{\"type\":\"string\",\"description\":\"Diagnostic only; do not repeat to the person.\"},\"instanceId\":{\"type\":\"string\"},\"instanceUrl\":{\"type\":\"string\"}},\"required\":[\"email\",\"status\",\"message\"],\"additionalProperties\":false}},\n                \"guidance\":{\"type\":\"string\"}\n            },\"required\":[\"instanceId\",\"organizationName\",\"instanceName\",\"results\",\"guidance\"],\"additionalProperties\":false}),\n            (false, false, false, true),\n            oauth2(ACCOUNT_WRITE),\n        ),"
-              }
-            ],
-            "moves": []
-          },
-          {
             "id": "team-m07",
             "name": "existing member needs higher role",
             "references": [
               {
                 "kind": "source",
                 "server": "account",
-                "commit": "4428a91363b09c075b08ea38025c631a94e0d7b1",
-                "path": "cmd/dashboard/src/agent/api.rs",
-                "quote": "| C1 | 7. Existing member needs higher organization/instance role: invitation result still tells inviter to open Settings → Team | By hand | D `agent/api.rs:855–858`; existing-role-conflict regression `:2546–2555` | INV-24 explicitly requires this wording | Proven; usable role tools already exist |"
+                "commit": "2718ac230b5cae6f3ee619949008079e4141f677",
+                "path": "cmd/dashboard/src/agent/organizations.rs",
+                "quote": "Authorized account-write inviter can request explicit organization/instance role change; set_member_role -> organizations.rs:91-103 shared set_member_as, grant_instance_access -> instances.rs:244-290 shared grant_as."
               }
             ],
             "moves": [
@@ -8031,14 +7772,14 @@
                 "kind": "person",
                 "actor": "you",
                 "surface": "account",
-                "text": "7. Existing member needs higher organization/instance role: invitation result still tells inviter to open Settings → Team",
+                "text": "Existing member needs higher organization/instance role",
                 "references": [
                   {
                     "kind": "source",
                     "server": "account",
-                    "commit": "4428a91363b09c075b08ea38025c631a94e0d7b1",
-                    "path": "cmd/dashboard/src/agent/api.rs",
-                    "quote": "| C1 | 7. Existing member needs higher organization/instance role: invitation result still tells inviter to open Settings → Team | By hand | D `agent/api.rs:855–858`; existing-role-conflict regression `:2546–2555` | INV-24 explicitly requires this wording | Proven; usable role tools already exist |"
+                    "commit": "2718ac230b5cae6f3ee619949008079e4141f677",
+                    "path": "cmd/dashboard/src/agent/organizations.rs",
+                    "quote": "Authorized account-write inviter can request explicit organization/instance role change; set_member_role -> organizations.rs:91-103 shared set_member_as, grant_instance_access -> instances.rs:244-290 shared grant_as."
                   }
                 ],
                 "place": "account-team-access",
@@ -8050,13 +7791,6 @@
                     "account:grant_instance_access"
                   ],
                   "references": [
-                    {
-                      "kind": "source",
-                      "server": "account",
-                      "commit": "4428a91363b09c075b08ea38025c631a94e0d7b1",
-                      "path": "cmd/dashboard/src/agent/api.rs",
-                      "quote": "| C1 | 7. Existing member needs higher organization/instance role: invitation result still tells inviter to open Settings → Team | By hand | D `agent/api.rs:855–858`; existing-role-conflict regression `:2546–2555` | INV-24 explicitly requires this wording | Proven; usable role tools already exist |"
-                    },
                     {
                       "kind": "source",
                       "server": "account",
@@ -8083,84 +7817,6 @@
                 }
               }
             ]
-          },
-          {
-            "id": "invitation-status-inspection",
-            "name": "Inspect a pending invitation without resending",
-            "references": [
-              {
-                "kind": "journey",
-                "file": "13-invite.json",
-                "step": "check-invitation-without-sending"
-              },
-              {
-                "kind": "source",
-                "server": "account",
-                "commit": "2718ac230b5cae6f3ee619949008079e4141f677",
-                "path": "cmd/dashboard/src/agent/api.rs",
-                "quote": "api.rs:681-704 implements authorized instance-filterable list_invitations; agent/mcp.rs:37 directs waiting-status reads to that tool, :1177-1178 registers read/members authority."
-              }
-            ],
-            "moves": [
-              {
-                "id": "read-pending-invitation",
-                "kind": "person",
-                "actor": "you",
-                "surface": "account",
-                "text": "Open account Settings → Team → Pending invitations and search for Marcus.",
-                "references": [
-                  {
-                    "kind": "journey",
-                    "file": "13-invite.json",
-                    "step": "check-invitation-without-sending"
-                  },
-                  {
-                    "kind": "source",
-                    "server": "account",
-                    "commit": "2718ac230b5cae6f3ee619949008079e4141f677",
-                    "path": "cmd/dashboard/src/agent/api.rs",
-                    "quote": "api.rs:681-704 implements authorized instance-filterable list_invitations; agent/mcp.rs:37 directs waiting-status reads to that tool, :1177-1178 registers read/members authority."
-                  }
-                ],
-                "place": "account-pending-invitations",
-                "owner": "ours",
-                "mustBeBrowser": false,
-                "mcpPath": {
-                  "operations": [
-                    "account:list_invitations"
-                  ],
-                  "references": [
-                    {
-                      "kind": "source",
-                      "server": "account",
-                      "commit": "2718ac230b5cae6f3ee619949008079e4141f677",
-                      "path": "cmd/dashboard/src/agent/api.rs",
-                      "quote": "api.rs:681-704 implements authorized instance-filterable list_invitations; agent/mcp.rs:37 directs waiting-status reads to that tool, :1177-1178 registers read/members authority."
-                    }
-                  ],
-                  "available": true
-                },
-                "verification": {
-                  "status": "holds",
-                  "reason": "E-02: Authored Owner/Admin status question sends the same account actor to Team → Pending invitations. list_invitations supplies authorized pending status without sending or changing invitations; absence alone never proves acceptance.",
-                  "references": [
-                    {
-                      "kind": "journey",
-                      "file": "13-invite.json",
-                      "step": "check-invitation-without-sending"
-                    },
-                    {
-                      "kind": "source",
-                      "server": "account",
-                      "commit": "2718ac230b5cae6f3ee619949008079e4141f677",
-                      "path": "cmd/dashboard/src/agent/api.rs",
-                      "quote": "api.rs:681-704 implements authorized instance-filterable list_invitations; agent/mcp.rs:37 directs waiting-status reads to that tool, :1177-1178 registers read/members authority."
-                    }
-                  ],
-                  "departure": true
-                }
-              }
-            ]
           }
         ]
       },
@@ -8169,427 +7825,52 @@
           {
             "kind": "person",
             "actor": "teammate",
-            "surface": "account",
-            "text": "Open the invitation email’s recipient-bound link.",
+            "surface": "studio",
+            "text": "The teammate opens the link and sets a password.",
             "id": "open-invitation-and-sign-up",
             "references": [
-              {
-                "kind": "journey",
-                "file": "3-teammate.json",
-                "step": "marcus-creates-an-account-and-joins"
-              },
-              {
-                "kind": "source",
-                "server": "instance",
-                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                "path": "apps/studio/server/src/system_mcp/ontology.md"
-              }
+              {"kind": "source", "server": "instance", "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b", "path": "apps/studio/server/src/system_mcp/ontology.md", "lines": "611"}
             ],
-            "place": "account",
-            "owner": "ours",
-            "mustBeBrowser": true,
-            "mcpPath": null,
-            "rule": {
-              "kind": "source",
-              "server": "account",
-              "commit": "4428a91363b09c075b08ea38025c631a94e0d7b1",
-              "path": "cmd/dashboard/src/api.rs",
-              "quote": "| C4 · Teammate opens the invitation, signs up and accepts | 11. Hosted existing account: invitation email opens exact token/organization/instance preview; sign in as invited email | Direct link | D `api.rs:1488–1499`; `mail.rs:175–187`; `web/src/App.tsx:96`; `pages/settings.tsx:264–270,321–327`; recipient checks `api.rs:1548–1580` | INV-37 contract; recipient preview/acceptance source; no new browser run | Proven scoped token; person still signs in |"
-            },
-            "verification": {
-              "status": "holds",
-              "reason": "The invitation email is arrival context. This compound recipient-bound ceremony targets Dashboard account signup; opening the email link does not create a separate destination or departure.",
-              "references": [
-                {
-                  "kind": "journey",
-                  "file": "3-teammate.json",
-                  "step": "marcus-creates-an-account-and-joins"
-                },
-                {
-                  "kind": "source",
-                  "server": "instance",
-                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                  "path": "apps/studio/server/src/system_mcp/ontology.md"
-                }
-              ],
-              "departure": true
-            },
-            "subacts": [
-              {
-                "id": "move-1",
-                "text": "Open the invitation email’s recipient-bound link.",
-                "references": [
-                  {
-                    "kind": "journey",
-                    "file": "3-teammate.json",
-                    "step": "marcus-creates-an-account-and-joins"
-                  },
-                  {
-                    "kind": "source",
-                    "server": "instance",
-                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                    "path": "apps/studio/server/src/system_mcp/ontology.md"
-                  }
-                ]
-              },
-              {
-                "id": "move-2",
-                "text": "Create the account using the invited email and verify it.",
-                "references": [
-                  {
-                    "kind": "journey",
-                    "file": "3-teammate.json",
-                    "step": "marcus-creates-an-account-and-joins"
-                  },
-                  {
-                    "kind": "source",
-                    "server": "instance",
-                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                    "path": "apps/studio/server/src/system_mcp/ontology.md"
-                  }
-                ]
-              }
-            ]
-          },
-          {
-            "kind": "person",
-            "actor": "teammate",
-            "surface": "account",
-            "text": "After verification, sign in again to continue the invitation.",
-            "id": "move-3",
-            "references": [
-              {
-                "kind": "source",
-                "server": "account",
-                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
-                "path": "web/src/auth.tsx"
-              },
-              {
-                "kind": "journey",
-                "file": "3-teammate.json",
-                "step": "marcus-creates-an-account-and-joins"
-              }
-            ],
-            "place": "account",
-            "owner": "ours",
-            "mustBeBrowser": true,
-            "mcpPath": null,
-            "rule": {
-              "kind": "source",
-              "server": "account",
-              "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
-              "path": "web/src/auth.tsx"
-            },
-            "verification": {
-              "status": "holds",
-              "reason": "Journey and source describe this person action; same-actor ownership and browser facts determine any exit.",
-              "references": [
-                {
-                  "kind": "source",
-                  "server": "account",
-                  "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
-                  "path": "web/src/auth.tsx"
-                },
-                {
-                  "kind": "journey",
-                  "file": "3-teammate.json",
-                  "step": "marcus-creates-an-account-and-joins"
-                }
-              ],
-              "departure": true
-            }
-          },
-          {
-            "kind": "person",
-            "actor": "teammate",
-            "surface": "account",
-            "text": "Accept the exact invitation.",
-            "id": "move-4",
-            "references": [
-              {
-                "kind": "journey",
-                "file": "3-teammate.json",
-                "step": "marcus-creates-an-account-and-joins"
-              },
-              {
-                "kind": "source",
-                "server": "instance",
-                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                "path": "apps/studio/server/src/system_mcp/ontology.md"
-              },
-              {
-                "kind": "source",
-                "server": "account",
-                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
-                "path": "cmd/dashboard/src/api.rs"
-              }
-            ],
-            "place": "account",
+            "place": "studio",
             "owner": "ours",
             "mustBeBrowser": true,
             "mcpPath": null,
             "rule": {
               "kind": "source",
               "server": "instance",
-              "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-              "path": "apps/studio/server/src/system_mcp/ontology.md"
+              "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b",
+              "path": "apps/studio/server/src/system_mcp/ontology.md",
+              "lines": "611",
+              "quote": "The teammate opens the link and sets a password."
             },
             "verification": {
               "status": "holds",
               "reason": "Journey and source describe this person action; same-actor ownership and browser facts determine any exit.",
+              "departure": true,
               "references": [
-                {
-                  "kind": "journey",
-                  "file": "3-teammate.json",
-                  "step": "marcus-creates-an-account-and-joins"
-                },
-                {
-                  "kind": "source",
-                  "server": "instance",
-                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                  "path": "apps/studio/server/src/system_mcp/ontology.md"
-                },
-                {
-                  "kind": "source",
-                  "server": "account",
-                  "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
-                  "path": "cmd/dashboard/src/api.rs"
-                }
-              ],
-              "departure": true
+                {"kind": "source", "server": "instance", "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b", "path": "apps/studio/server/src/system_mcp/ontology.md", "lines": "611"}
+              ]
             }
           }
         ],
         "findings": [],
-        "otherPaths": [
-          {
-            "id": "team-m11",
-            "name": "hosted existing account",
-            "references": [
-              {
-                "kind": "source",
-                "server": "account",
-                "commit": "4428a91363b09c075b08ea38025c631a94e0d7b1",
-                "path": "cmd/dashboard/src/api.rs",
-                "quote": "| C4 · Teammate opens the invitation, signs up and accepts | 11. Hosted existing account: invitation email opens exact token/organization/instance preview; sign in as invited email | Direct link | D `api.rs:1488–1499`; `mail.rs:175–187`; `web/src/App.tsx:96`; `pages/settings.tsx:264–270,321–327`; recipient checks `api.rs:1548–1580` | INV-37 contract; recipient preview/acceptance source; no new browser run | Proven scoped token; person still signs in |"
-              }
-            ],
-            "moves": [
-              {
-                "id": "team-m11",
-                "kind": "person",
-                "actor": "teammate",
-                "surface": "account",
-                "text": "11. Hosted existing account: invitation email opens exact token/organization/instance preview; sign in as invited email",
-                "references": [
-                  {
-                    "kind": "source",
-                    "server": "account",
-                    "commit": "4428a91363b09c075b08ea38025c631a94e0d7b1",
-                    "path": "cmd/dashboard/src/api.rs",
-                    "quote": "| C4 · Teammate opens the invitation, signs up and accepts | 11. Hosted existing account: invitation email opens exact token/organization/instance preview; sign in as invited email | Direct link | D `api.rs:1488–1499`; `mail.rs:175–187`; `web/src/App.tsx:96`; `pages/settings.tsx:264–270,321–327`; recipient checks `api.rs:1548–1580` | INV-37 contract; recipient preview/acceptance source; no new browser run | Proven scoped token; person still signs in |"
-                  }
-                ],
-                "place": "account",
-                "owner": "ours",
-                "mustBeBrowser": true,
-                "mcpPath": null,
-                "rule": {
-                  "kind": "source",
-                  "server": "account",
-                  "commit": "4428a91363b09c075b08ea38025c631a94e0d7b1",
-                  "path": "cmd/dashboard/src/api.rs",
-                  "quote": "| C4 · Teammate opens the invitation, signs up and accepts | 11. Hosted existing account: invitation email opens exact token/organization/instance preview; sign in as invited email | Direct link | D `api.rs:1488–1499`; `mail.rs:175–187`; `web/src/App.tsx:96`; `pages/settings.tsx:264–270,321–327`; recipient checks `api.rs:1548–1580` | INV-37 contract; recipient preview/acceptance source; no new browser run | Proven scoped token; person still signs in |"
-                },
-                "verification": {
-                  "status": "holds",
-                  "reason": "Original journey/source facts retained. Other-link and client rows are carried forward; the replacement audit did not independently re-audit these alternatives.",
-                  "references": [
-                    {
-                      "kind": "source",
-                      "server": "account",
-                      "commit": "4428a91363b09c075b08ea38025c631a94e0d7b1",
-                      "path": "cmd/dashboard/src/api.rs",
-                      "quote": "| C4 · Teammate opens the invitation, signs up and accepts | 11. Hosted existing account: invitation email opens exact token/organization/instance preview; sign in as invited email | Direct link | D `api.rs:1488–1499`; `mail.rs:175–187`; `web/src/App.tsx:96`; `pages/settings.tsx:264–270,321–327`; recipient checks `api.rs:1548–1580` | INV-37 contract; recipient preview/acceptance source; no new browser run | Proven scoped token; person still signs in |"
-                    }
-                  ],
-                  "departure": true
-                }
-              }
-            ]
-          },
-          {
-            "id": "team-m15",
-            "name": "self-hosted new identity",
-            "references": [
-              {
-                "kind": "source",
-                "server": "instance",
-                "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
-                "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs",
-                "quote": "| C4 | 15. Self-hosted new identity: private `/#invite=<base64url payload>` opens password setup for this identity | Direct link | S `server/crates/studio-identity/src/auth/identity_admin.rs:231–248`; `auth/identity_local_tests.rs:366–379,385–444` | `postgres_standalone_private_invitation_accepts_and_returns_without_authority`; invalid/revoked/expiry/policy tests `:462` | Proven generated scope and test contract, not live browser |"
-              }
-            ],
-            "moves": [
-              {
-                "id": "team-m15",
-                "kind": "person",
-                "actor": "teammate",
-                "surface": "account",
-                "text": "15. Self-hosted new identity: private `/#invite=<base64url payload>` opens password setup for this identity",
-                "references": [
-                  {
-                    "kind": "source",
-                    "server": "instance",
-                    "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
-                    "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs",
-                    "quote": "| C4 | 15. Self-hosted new identity: private `/#invite=<base64url payload>` opens password setup for this identity | Direct link | S `server/crates/studio-identity/src/auth/identity_admin.rs:231–248`; `auth/identity_local_tests.rs:366–379,385–444` | `postgres_standalone_private_invitation_accepts_and_returns_without_authority`; invalid/revoked/expiry/policy tests `:462` | Proven generated scope and test contract, not live browser |"
-                  }
-                ],
-                "place": "studio",
-                "owner": "ours",
-                "mustBeBrowser": true,
-                "mcpPath": null,
-                "rule": {
-                  "kind": "source",
-                  "server": "instance",
-                  "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
-                  "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs",
-                  "quote": "| C4 | 15. Self-hosted new identity: private `/#invite=<base64url payload>` opens password setup for this identity | Direct link | S `server/crates/studio-identity/src/auth/identity_admin.rs:231–248`; `auth/identity_local_tests.rs:366–379,385–444` | `postgres_standalone_private_invitation_accepts_and_returns_without_authority`; invalid/revoked/expiry/policy tests `:462` | Proven generated scope and test contract, not live browser |"
-                },
-                "verification": {
-                  "status": "holds",
-                  "reason": "analysis/friction-verify-carried.md: The private self-hosted invitation opens Studio sign-in/password setup through the invite fragment, not Dashboard. Studio is ours, so this remains an on-platform, off-bot departure.",
-                  "references": [
-                    {
-                      "kind": "source",
-                      "server": "instance",
-                      "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
-                      "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs",
-                      "quote": "| C4 | 15. Self-hosted new identity: private `/#invite=<base64url payload>` opens password setup for this identity | Direct link | S `server/crates/studio-identity/src/auth/identity_admin.rs:231–248`; `auth/identity_local_tests.rs:366–379,385–444` | `postgres_standalone_private_invitation_accepts_and_returns_without_authority`; invalid/revoked/expiry/policy tests `:462` | Proven generated scope and test contract, not live browser |"
-                    }
-                  ],
-                  "departure": true
-                }
-              }
-            ]
-          }
-        ]
+        "otherPaths": []
       },
       "C5": {
         "moves": [
           {
             "kind": "system",
             "actor": "system",
-            "surface": "account",
-            "text": "Acceptance grants organization membership and access to the invited instance; no separate instance Grant access step.",
+            "surface": "studio",
+            "text": "They join this workspace with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.",
             "id": "move-1",
             "references": [
-              {
-                "kind": "journey",
-                "file": "3-teammate.json",
-                "step": "marcus-creates-an-account-and-joins"
-              },
-              {
-                "kind": "source",
-                "server": "instance",
-                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                "path": "apps/studio/server/src/system_mcp/ontology.md"
-              },
-              {
-                "kind": "source",
-                "server": "account",
-                "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
-                "path": "cmd/dashboard/src/api.rs"
-              }
-            ]
-          },
-          {
-            "kind": "system",
-            "actor": "system",
-            "surface": "studio",
-            "text": "Hosted SSO arrival is Viewer; working project and Git roles remain separate.",
-            "id": "move-2",
-            "references": [
-              {
-                "kind": "journey",
-                "file": "3-teammate.json",
-                "step": "marcus-creates-an-account-and-joins"
-              },
-              {
-                "kind": "source",
-                "server": "instance",
-                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                "path": "apps/studio/server/src/system_mcp/ontology.md"
-              }
+              {"kind": "source", "server": "instance", "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b", "path": "apps/studio/server/src/system_mcp/ontology.md", "lines": "611"}
             ]
           }
         ],
         "findings": [],
         "otherPaths": [
-          {
-            "id": "team-m17",
-            "name": "hosted organization-only invitation",
-            "references": [
-              {
-                "kind": "source",
-                "server": "instance",
-                "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
-                "path": "apps/studio/server/src/system_mcp/ontology.md",
-                "quote": "| C5 | 17. Hosted Organization-only invitation: separate Access → Grant access after acceptance | By hand | S `system_mcp/server.rs:92`; `system_mcp/ontology.md:499` | INV-12 asserts conditional fallback | Proven guidance; account bot alternative exists |"
-              }
-            ],
-            "moves": [
-              {
-                "id": "team-m17",
-                "kind": "person",
-                "actor": "teammate",
-                "surface": "account",
-                "text": "17. Hosted Organization-only invitation: separate Access → Grant access after acceptance",
-                "references": [
-                  {
-                    "kind": "source",
-                    "server": "instance",
-                    "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
-                    "path": "apps/studio/server/src/system_mcp/ontology.md",
-                    "quote": "| C5 | 17. Hosted Organization-only invitation: separate Access → Grant access after acceptance | By hand | S `system_mcp/server.rs:92`; `system_mcp/ontology.md:499` | INV-12 asserts conditional fallback | Proven guidance; account bot alternative exists |"
-                  }
-                ],
-                "place": "account",
-                "owner": "ours",
-                "mustBeBrowser": false,
-                "mcpPath": {
-                  "operations": [
-                    "account:list_members",
-                    "account:grant_instance_access"
-                  ],
-                  "references": [
-                    {
-                      "kind": "source",
-                      "server": "instance",
-                      "commit": "9c6b359612f4b9f206e76bfa395e727d2a57fd9d",
-                      "path": "apps/studio/server/src/system_mcp/ontology.md",
-                      "quote": "| C5 | 17. Hosted Organization-only invitation: separate Access → Grant access after acceptance | By hand | S `system_mcp/server.rs:92`; `system_mcp/ontology.md:499` | INV-12 asserts conditional fallback | Proven guidance; account bot alternative exists |"
-                    }
-                  ],
-                  "available": null
-                },
-                "verification": {
-                  "status": "unproven",
-                  "reason": "Organization-only invitation does not establish an authenticated account MCP connection with ACCOUNT_WRITE and owning-account authority for this administrator.",
-                  "references": [
-                    {
-                      "kind": "source",
-                      "server": "account",
-                      "commit": "2718ac230b5cae6f3ee619949008079e4141f677",
-                      "path": "cmd/dashboard/src/agent/instances.rs",
-                      "quote": "Organization-only invitation does not establish an authenticated account MCP connection with ACCOUNT_WRITE and owning-account authority for this administrator."
-                    }
-                  ]
-                }
-              }
-            ]
-          },
           {
             "id": "team-m18",
             "name": "hosted Viewer working-role handoff",
@@ -10786,13 +10067,6 @@
         "label": "Dashboard · Access"
       },
       {
-        "id": "account-pending-invitations",
-        "label": "Dashboard · Team",
-        "placeIds": [
-          "account-team"
-        ]
-      },
-      {
         "id": "stripe",
         "label": "Stripe"
       },
@@ -11159,69 +10433,6 @@
           "w5",
           "w17",
           "w9"
-        ]
-      },
-      "account:invite_teammate": {
-        "server": "account",
-        "registeredToolName": "invite_teammate",
-        "inputs": [
-          {
-            "name": "teammates",
-            "required": true,
-            "minItems": 1,
-            "maxItems": 25,
-            "witnessRefs": [
-              "tools:account:invite_teammate"
-            ]
-          },
-          {
-            "name": "teammates[].email",
-            "required": true,
-            "witnessRefs": [
-              "tools:account:invite_teammate"
-            ]
-          },
-          {
-            "name": "teammates[].role",
-            "required": false,
-            "enum": [
-              "member",
-              "admin"
-            ],
-            "witnessRefs": [
-              "tools:account:invite_teammate"
-            ]
-          },
-          {
-            "name": "instanceId",
-            "required": false,
-            "conditionalRequired": "Unless exactly one eligible visible instance",
-            "witnessRefs": [
-              "tools:account:invite_teammate"
-            ]
-          },
-          {
-            "name": "sendAgain",
-            "required": false,
-            "default": false,
-            "witnessRefs": [
-              "tools:account:invite_teammate"
-            ]
-          }
-        ],
-        "witnessRefs": [
-          "tools:account:invite_teammate"
-        ],
-        "sourceRefs": [
-          "w18",
-          "w19",
-          "w5",
-          "w6",
-          "w20",
-          "w21",
-          "w22",
-          "w9",
-          "w23"
         ]
       },
       "instance:show_thread": {
@@ -11600,6 +10811,50 @@
       }
     },
     "operations": {
+      "instance:read invitations": {
+        "toolSchema": "instance:read",
+        "method": "read",
+        "path": "invitations",
+        "pathFields": [],
+        "routeInputs": [{"name": "path", "required": true, "witnessRefs": ["operations:instance:read invitations"]}],
+        "resultVariants": {
+          "email": {
+            "fields": [
+              {"name": "sendsEmail", "witnessRefs": ["operations:instance:read invitations"]},
+              {"name": "create", "witnessRefs": ["operations:instance:read invitations"]}
+            ],
+            "witnessRefs": ["operations:instance:read invitations"]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {},
+        "witnessRefs": ["operations:instance:read invitations"],
+        "sourceRefs": ["w64", "invitation-handoff-email"]
+      },
+      "instance:create invitations?email=<address>": {
+        "toolSchema": "instance:create",
+        "method": "create",
+        "path": "invitations?email=<address>",
+        "pathFields": [{"name": "email", "location": "query", "required": true, "handlerArg": "email"}],
+        "routeInputs": [
+          {"name": "path", "required": true, "witnessRefs": ["operations:instance:create invitations?email=<address>"]},
+          {"name": "body", "required": true, "definitionRequired": false, "routeRequired": true, "witnessRefs": ["operations:instance:create invitations?email=<address>"]}
+        ],
+        "resultVariants": {
+          "sent": {
+            "fields": [
+              {"name": "invitationId", "witnessRefs": ["operations:instance:create invitations?email=<address>"]},
+              {"name": "sent", "witnessRefs": ["operations:instance:create invitations?email=<address>"]},
+              {"name": "email", "witnessRefs": ["operations:instance:create invitations?email=<address>"]}
+            ],
+            "witnessRefs": ["operations:instance:create invitations?email=<address>"]
+          }
+        },
+        "refusals": {},
+        "nestedFields": {},
+        "witnessRefs": ["operations:instance:create invitations?email=<address>"],
+        "sourceRefs": ["w64", "w65", "invitation-create-route", "invitation-email-result"]
+      },
       "account:create_instance": {
         "toolSchema": "account:create_instance",
         "method": "create_instance",
@@ -12074,153 +11329,6 @@
           "w5",
           "w17",
           "w9"
-        ]
-      },
-      "account:invite_teammate": {
-        "toolSchema": "account:invite_teammate",
-        "method": "invite_teammate",
-        "path": null,
-        "resultVariants": {
-          "success": {
-            "fields": [
-              {
-                "name": "instanceId",
-                "witnessRefs": [
-                  "operations:account:invite_teammate"
-                ]
-              },
-              {
-                "name": "organizationName",
-                "witnessRefs": [
-                  "operations:account:invite_teammate"
-                ]
-              },
-              {
-                "name": "instanceName",
-                "witnessRefs": [
-                  "operations:account:invite_teammate"
-                ]
-              },
-              {
-                "name": "results",
-                "witnessRefs": [
-                  "operations:account:invite_teammate"
-                ]
-              },
-              {
-                "name": "guidance",
-                "witnessRefs": [
-                  "operations:account:invite_teammate"
-                ]
-              }
-            ],
-            "preferred": [
-              "instanceId",
-              "organizationName",
-              "instanceName",
-              "results",
-              "guidance"
-            ],
-            "witnessRefs": [
-              "operations:account:invite_teammate"
-            ]
-          }
-        },
-        "refusals": {},
-        "witnessRefs": [
-          "operations:account:invite_teammate"
-        ],
-        "nestedFields": [
-          "results[].email",
-          "results[].status",
-          "results[].message",
-          "results[].role",
-          "results[].organizationRole",
-          "results[].instanceRole",
-          "results[].reason",
-          "results[].code",
-          "results[].warning",
-          "results[].instanceId",
-          "results[].instanceUrl"
-        ],
-        "recipientResultFields": [
-          {
-            "name": "results[].email",
-            "witnessRefs": [
-              "operations:account:invite_teammate"
-            ]
-          },
-          {
-            "name": "results[].status",
-            "witnessRefs": [
-              "operations:account:invite_teammate"
-            ]
-          },
-          {
-            "name": "results[].message",
-            "witnessRefs": [
-              "operations:account:invite_teammate"
-            ]
-          },
-          {
-            "name": "results[].role",
-            "witnessRefs": [
-              "operations:account:invite_teammate"
-            ]
-          },
-          {
-            "name": "results[].organizationRole",
-            "witnessRefs": [
-              "operations:account:invite_teammate"
-            ]
-          },
-          {
-            "name": "results[].instanceRole",
-            "witnessRefs": [
-              "operations:account:invite_teammate"
-            ]
-          },
-          {
-            "name": "results[].reason",
-            "witnessRefs": [
-              "operations:account:invite_teammate"
-            ]
-          },
-          {
-            "name": "results[].code",
-            "witnessRefs": [
-              "operations:account:invite_teammate"
-            ]
-          },
-          {
-            "name": "results[].warning",
-            "witnessRefs": [
-              "operations:account:invite_teammate"
-            ]
-          },
-          {
-            "name": "results[].instanceId",
-            "witnessRefs": [
-              "operations:account:invite_teammate"
-            ]
-          },
-          {
-            "name": "results[].instanceUrl",
-            "witnessRefs": [
-              "operations:account:invite_teammate"
-            ]
-          }
-        ],
-        "sourceRefs": [
-          "w18",
-          "w19",
-          "w5",
-          "w6",
-          "w20",
-          "w21",
-          "w22",
-          "w9",
-          "w23"
         ]
       },
       "instance:show_thread": {
@@ -14917,6 +14025,27 @@
       }
     },
     "witnesses": {
+      "invitation-create-route": {
+        "server": "instance",
+        "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b",
+        "path": "apps/studio/server/src/system_mcp/tools/route.rs",
+        "lines": "299-307",
+        "excerpt": "    Route {\n        verb: Verb::Create,\n        body: Body::Required(\"name\"),\n        query: &[\n            Query::Text(\"subject\", \"subject\"),\n            Query::Text(\"email\", \"email\"),\n        ],\n        ..base(&[Seg::Lit(\"invitations\")], people::INVITE)\n    },"
+      },
+      "invitation-handoff-email": {
+        "server": "instance",
+        "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b",
+        "path": "apps/studio/server/src/system_mcp/server.rs",
+        "lines": "140-141",
+        "excerpt": "        handoff[\"sendsEmail\"] = serde_json::json!(true);\n        handoff[\"create\"] = serde_json::json!(\"invitations?email=<address>\");"
+      },
+      "invitation-email-result": {
+        "server": "instance",
+        "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b",
+        "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs",
+        "lines": "448",
+        "excerpt": "    Ok(json!({\"invitationId\": id, \"sent\": true, \"email\": email}))"
+      },
       "w1": {
         "server": "account",
         "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
@@ -15035,48 +14164,6 @@
         "path": "cmd/dashboard/src/agent/api.rs",
         "lines": "641",
         "excerpt": "    Ok(status)"
-      },
-      "w18": {
-        "server": "account",
-        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
-        "path": "cmd/dashboard/src/agent/mcp.rs",
-        "lines": "1393",
-        "excerpt": "                \"results\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"email\":{\"type\":\"string\"},\"status\":{\"type\":\"string\",\"enum\":[\"sent\",\"already_invited\",\"role_updated\",\"already_member\",\"access_granted\",\"refused\"]},\"message\":{\"type\":\"string\",\"description\":\"Repeat verbatim to the person.\"},\"role\":{\"type\":\"string\",\"enum\":[\"member\",\"admin\"]},\"organizationRole\":{\"type\":\"string\",\"enum\":[\"member\",\"admin\",\"auditor\"]},\"instanceRole\":{\"type\":\"string\",\"enum\":[\"member\",\"admin\"]},\"reason\":{\"type\":\"string\",\"description\":\"Diagnostic only; do not repeat to the person.\"},\"code\":{\"type\":\"string\",\"description\":\"Diagnostic only; do not repeat to the person.\"},\"warning\":{\"type\":\"string\",\"description\":\"Diagnostic only; do not repeat to the person.\"},\"instanceId\":{\"type\":\"string\"},\"instanceUrl\":{\"type\":\"string\"}},\"required\":[\"email\",\"status\",\"message\"],\"additionalProperties\":false}},"
-      },
-      "w19": {
-        "server": "account",
-        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
-        "path": "cmd/dashboard/src/agent/mcp.rs",
-        "lines": "1395",
-        "excerpt": "            },\"required\":[\"instanceId\",\"organizationName\",\"instanceName\",\"results\",\"guidance\"],\"additionalProperties\":false}),"
-      },
-      "w20": {
-        "server": "account",
-        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
-        "path": "cmd/dashboard/src/agent/mcp.rs",
-        "lines": "1381",
-        "excerpt": "            \"invite_teammate\","
-      },
-      "w21": {
-        "server": "account",
-        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
-        "path": "cmd/dashboard/src/agent/api.rs",
-        "lines": "944",
-        "excerpt": "            \"instance_required\","
-      },
-      "w22": {
-        "server": "account",
-        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
-        "path": "cmd/dashboard/src/agent/api.rs",
-        "lines": "738",
-        "excerpt": "    pub teammates: Vec<Teammate>,"
-      },
-      "w23": {
-        "server": "account",
-        "commit": "0c2e92404b6e5ca00320706abfe8d20d9cd51c6a",
-        "path": "cmd/dashboard/src/agent/mcp.rs",
-        "lines": "1387",
-        "excerpt": "                \"sendAgain\":{\"type\":\"boolean\",\"default\":false,\"description\":\"Send a new invitation email only when the person explicitly asks to send again; otherwise leave false. A pending role edit sends no email even when true.\"}"
       },
       "w24": {
         "server": "instance",

@@ -2,8 +2,7 @@
 //! change, for an organization admin's agent, through the same Studio code those pages use and
 //! under the member's own live permissions. A new identity account is created only where the
 //! installation's identity service mails the invitation, so no code or link reaches the agent;
-//! elsewhere that step, and invitations a hosted instance's account site owns, are refused with
-//! the person's steps instead (`SystemMcp::people`).
+//! elsewhere that step stays with the person (`SystemMcp::people`).
 use crate::{
     AppState,
     agent_access::Grant,
@@ -83,10 +82,9 @@ pub(super) async fn execute(
     grant: &Grant,
     operation: &str,
     args: &Value,
-    account_site: bool,
 ) -> AppResult<Value> {
     match operation {
-        MEMBERS => members(state, grant, account_site).await,
+        MEMBERS => members(state, grant).await,
         INVITE => {
             let email = args.get("email").map(|_| text(args, "email")).transpose()?;
             let subject = if email.is_none() {
@@ -219,9 +217,8 @@ fn id(args: &Value, name: &str) -> AppResult<Uuid> {
 
 /// `read members`: the organization's members as Settings > People lists them, each with the
 /// groups they belong to and the grants that reach them on resources whose access the reader
-/// manages, with the roles and groups a grant can name and Studio's pending invitations; where
-/// the account site may hold invitations too, its note. Organization admins only, as the page.
-async fn members(state: &AppState, grant: &Grant, account_site: bool) -> AppResult<Value> {
+/// manages, with the roles and groups a grant can name and the pending invitations.
+async fn members(state: &AppState, grant: &Grant) -> AppResult<Value> {
     let org = grant.org_id;
     let mut tx = state.pool.begin().await?;
     state
@@ -262,28 +259,22 @@ async fn members(state: &AppState, grant: &Grant, account_site: bool) -> AppResu
     .bind(grant.actor_id)
     .fetch_all(&mut *tx)
     .await?;
-    let mut result = json!({
+    let pending = "SELECT jsonb_build_object('invitationId',id,'subject',subject,\
+        'expiresAt',expires_at) FROM identity_invitations WHERE org_id=$1 AND revoked_at IS NULL \
+        AND (expires_at IS NULL OR expires_at>now()) ORDER BY expires_at,id";
+    let invitations: Vec<Value> = sqlx::query_scalar(pending)
+        .bind(org)
+        .fetch_all(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(json!({
         "organizationId": org,
         "projectId": grant.project_id,
         "members": members,
         "roles": roles,
         "groups": groups,
-    });
-    if account_site {
-        result["invitationsNote"] = json!(
-            "This hosted instance's account site holds its invitations. Read invitations for the steps."
-        );
-    }
-    let pending = "SELECT jsonb_build_object('invitationId',id,'subject',subject,\
-        'expiresAt',expires_at) FROM identity_invitations WHERE org_id=$1 AND revoked_at IS NULL \
-        AND (expires_at IS NULL OR expires_at>now()) ORDER BY expires_at,id";
-    let invitations = sqlx::query_scalar(pending)
-        .bind(org)
-        .fetch_all(&mut *tx)
-        .await?;
-    result["invitations"] = Value::Array(invitations);
-    tx.commit().await?;
-    Ok(result)
+        "invitations": invitations,
+    }))
 }
 
 /// `create grants`: one role on one resource (this project unless `resource` names another)

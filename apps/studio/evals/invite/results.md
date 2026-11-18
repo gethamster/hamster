@@ -1,10 +1,10 @@
 # Invitation eval evidence
 
 Written contracts with three partial hosted observations, not completed live Evals.
-The [contracts](../../docs/invite-eval-contracts.md) define **21 bot Evals**;
-[13-invite](../../web/src/flows/13-invite.json) contains **21 authored bot
+The [contracts](../../docs/invite-eval-contracts.md) define **20 bot Evals**;
+[13-invite](../../web/src/flows/13-invite.json) contains **20 authored bot
 illustrations and no browser-only steps**. These are examples, not recordings or
-execution evidence. All 21 remain NOT RUN; INV-20 is unused.
+execution evidence. All 20 remain NOT RUN; INV-20 is unused.
 The fictional organization and workspace are both named Tessera. Each actual
 per-address result chat repeats the tool message verbatim with its full email,
 without an added summary, offer or role readback; INV-23 uses result order.
@@ -18,7 +18,6 @@ without an added summary, offer or role readback; INV-23 uses result order.
 | INV-03 | NOT RUN | Prove fresh accepted email/link and preserved older links/roles; separately resend browser-created Auditor organization invitations with Member and Admin instance access, preserving both roles and exact Auditor sentences. |
 | INV-04 | NOT RUN | Run the illustrated request and all required unpictured branches; prove every effect and forbidden effect without simulated prerequisites. |
 | INV-05 | NOT RUN | Run Member, Auditor and missing instance-authority actors with explicit target IDs; retain whole-call not_permitted, exact role guidance, no per-address rows or recipient lookup, unchanged state and zero mail. Coarse listing does not override target authority. |
-| INV-12 | NOT RUN | Prove hosted-only account-site guidance with and without the Instance field; never Studio's identity-ID Invite a member form. Targeted acceptance needs no second grant; organization-only fallback uses Access, Grant access. Retain zero effects/full trace. |
 | INV-13 | NOT RUN | Prove actual Local-mode installation-administrator guidance and no bot invitation/link/mail/access/sign-in effects. |
 | INV-16 | NOT RUN | Prove pre-acceptance roles update in place, current editor recorded, preserved IDs/hashes/expiry/receipts and usable links, no mail/new invitation/direct grants; retain both directions. Conflicting unfinished acceptance refusal, including expired attempted siblings, is unpictured server coverage. |
 | INV-19 | NOT RUN | Prove both committed role pairs and accepted emails; separately retain Owner-input per-address refusal/no effects or honest client schema-dispatch limitation. |

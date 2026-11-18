@@ -100,10 +100,6 @@ async fn postgres_hosted_instance_credentials_require_membership_and_keep_return
         let mut fixture = signup_fixture_with_policy(true, true).await?;
         fixture.client.config.setup_token_file = None;
         let z = &fixture.client;
-        assert!(
-            !z.config
-                .permits_private_invitations(&state.config.federation)
-        );
         let created = z.request(HttpMethod::POST, "/v2/users/human", Some(json!({
             "email":{"email":"member@example.test"},"profile":{"givenName":"Instance member"},
             "password":{"password":"fixture-current-password"}
