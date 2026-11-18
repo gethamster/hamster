@@ -43,20 +43,7 @@ impl TierChange {
         subject: (&str, Uuid),
     ) -> AppResult<Self> {
         let (subject_type, subject_id) = subject;
-        let affected = sqlx::query_as::<_, (Uuid, Vec<String>, Option<i16>)>(AFFECTED)
-            .bind(org)
-            .bind(resource)
-            .bind(subject_type)
-            .bind(subject_id)
-            .bind(TIER_SOURCE)
-            .fetch_all(&mut *conn)
-            .await?;
-        for (scope, actions, tier) in affected {
-            let actions = delegated_actions(actions, tier, scope == org);
-            authz
-                .require_delegation_in_tx(conn, actor, org, scope, &actions)
-                .await?;
-        }
+        require_masked_authority(authz, conn, actor, org, resource, subject).await?;
         let user = if subject_type == "user" {
             let held = authz
                 .evaluate_all(conn, subject_id, org, resource, ACTIONS, false)
@@ -99,6 +86,34 @@ impl TierChange {
         }
         ensure_admin_remains(conn, self.org, self.had_admin).await
     }
+}
+
+/// Require the actor's authority over every grant a tier assignment of `subject` on `resource`
+/// masks or replaces. Giving the tier hides those grants and removing it brings them back, so
+/// both ask for it.
+pub(super) async fn require_masked_authority(
+    authz: &Authorization,
+    conn: &mut PgConnection,
+    actor: Uuid,
+    org: Uuid,
+    resource: Uuid,
+    (subject_type, subject_id): (&str, Uuid),
+) -> AppResult<()> {
+    let affected = sqlx::query_as::<_, (Uuid, Vec<String>, Option<i16>)>(AFFECTED)
+        .bind(org)
+        .bind(resource)
+        .bind(subject_type)
+        .bind(subject_id)
+        .bind(TIER_SOURCE)
+        .fetch_all(&mut *conn)
+        .await?;
+    for (scope, actions, tier) in affected {
+        let actions = delegated_actions(actions, tier, scope == org);
+        authz
+            .require_delegation_in_tx(conn, actor, org, scope, &actions)
+            .await?;
+    }
+    Ok(())
 }
 
 /// Whether an active member holds manage_org on the organization, from any grant.

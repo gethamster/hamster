@@ -383,3 +383,30 @@ async fn postgres_a_tier_is_stored_without_delegation() -> anyhow::Result<()> {
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_removing_a_tier_never_raises_someone_beyond_the_actor() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_removal_authority", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let admin = f.member().await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$2,'user',$3,$4,'allow','tenant_identity')")
+            .bind(Uuid::new_v4()).bind(f.org).bind(admin).bind(f.role(ADMIN_TIER)).execute(&pool).await?;
+        let steward = f.member().await?;
+        let content_steward = f.role_named("Content steward").await?;
+        f.give(admin, steward, f.org, content_steward, true).await?;
+        // An admin lowers the owner to Read only; the tier replaces the bootstrap grants.
+        let lowered = f.grant(admin, f.owner, f.org, READ_ONLY_TIER).await?;
+        assert!(!f.allows(f.owner, f.org, "manage_org").await?);
+        // A steward can delegate Read only, but removing it would give back what the
+        // steward cannot give.
+        let refused = remove_grant_as(&f.state, steward, f.org, lowered).await;
+        assert!(matches!(refused, Err(AppError::Forbidden)), "{refused:?}");
+        assert!(!f.allows(f.owner, f.org, "manage_org").await?);
+        // An admin can.
+        remove_grant_as(&f.state, admin, f.org, lowered).await?;
+        assert!(f.allows(f.owner, f.org, "manage_org").await?);
+        Ok(())
+    })
+    .await
+}

@@ -6,7 +6,7 @@ mod projects;
 mod structure;
 use super::{
     ACTIONS, Authorization, TIER_SOURCE,
-    tier_guard::{TierChange, ensure_admin_remains, has_admin},
+    tier_guard::{TierChange, ensure_admin_remains, has_admin, require_masked_authority},
     tiers::{delegated_actions, is_tier_name},
 };
 use crate::{
@@ -528,12 +528,18 @@ async fn remove_grant(
 pub async fn remove_grant_as(s: &AppState, actor: Uuid, org: Uuid, id: Uuid) -> AppResult<()> {
     let mut tx = s.pool.begin().await?;
     lock_org(&mut tx, org).await?;
-    let row=sqlx::query("SELECT g.resource_id,r.actions,r.tier FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.id=$2").bind(org).bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    let row=sqlx::query("SELECT g.resource_id,g.subject_type,g.subject_id,g.source,r.actions,r.tier FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.id=$2").bind(org).bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     let resource = row.get("resource_id");
     let actions = delegated_actions(row.get("actions"), row.get("tier"), resource == org);
     s.authz
         .require_delegation_in_tx(&mut tx, actor, org, resource, &actions)
         .await?;
+    // Removing a tier assignment brings back the grants it masked or replaced.
+    if row.get::<String, _>("source") == TIER_SOURCE {
+        let subject_type: String = row.get("subject_type");
+        let subject = (subject_type.as_str(), row.get("subject_id"));
+        require_masked_authority(&s.authz, &mut tx, actor, org, resource, subject).await?;
+    }
     let had_admin = has_admin(&mut tx, org).await?;
     sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND id=$2")
         .bind(org)
