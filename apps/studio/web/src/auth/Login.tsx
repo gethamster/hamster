@@ -124,7 +124,16 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       }
       return;
     }
-    if (result.redirectUrl) { navigating.current = true; window.location.assign(result.redirectUrl); return; }
+    if (result.redirectUrl) {
+      navigating.current = true;
+      // A return to this same page at a `#` link only moves within the document, so load it again.
+      const to = new URL(result.redirectUrl, window.location.href);
+      const here = window.location;
+      const sameDocument = Boolean(to.hash) && to.origin === here.origin && to.pathname === here.pathname && to.search === here.search;
+      window.location.assign(result.redirectUrl);
+      if (sameDocument) window.location.reload();
+      return;
+    }
     setRecovery(null); restart();
     await onAuthenticated();
   }
