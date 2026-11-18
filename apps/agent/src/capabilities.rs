@@ -336,18 +336,74 @@ pub async fn native_tools(
     session: &str,
     groups: Capabilities,
 ) -> anyhow::Result<DynamicToolResult> {
-    // A thread minion queries its exact binding; Chief's catalog is offline.
-    let permitted = if crate::minion::thread_minion() {
-        crate::external_native::admit_root(auth, session).await?;
-        let client = StudioClient::from_session(auth, session)?;
-        let context = client.context().await?;
-        crate::guidance::register_client(session, client.clone());
-        Some(context.capabilities)
-    } else {
-        // Chief's catalog needs no network call, so session-start resolution
-        // cannot fail transiently and leave the conversation without tools.
-        None
+    let permitted = permitted_capabilities(auth, session).await?;
+    native_tool_definitions(auth, groups, permitted)
+}
+
+/// How long one lookup of a thread minion's permitted capabilities stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolScope {
+    /// One lookup for the session.
+    Session,
+    /// One lookup for each opening turn.
+    Turn,
+}
+
+/// [`native_tools`] for a dynamic definition. Adam evaluates a definition before every
+/// model call, so the Studio lookup a thread minion needs is kept in the definition's memo
+/// for `scope` and is not repeated on each call. Chief's catalog is offline and is built
+/// again each time: it reads only the session's identity, so it stays byte-identical for a
+/// conversation.
+pub async fn native_tools_for(
+    ctx: &adam::DynamicResolveContext,
+    auth: &SessionAuthContext,
+    scope: ToolScope,
+    groups: Capabilities,
+) -> anyhow::Result<DynamicToolResult> {
+    if !crate::minion::thread_minion() {
+        return native_tool_definitions(auth, groups, None);
+    }
+    let turn = match scope {
+        ToolScope::Session => None,
+        ToolScope::Turn => ctx.turn.as_ref().map(|turn| turn.id.clone()),
     };
+    let key = serde_json::json!({"lookup": "system.permitted-capabilities", "turn": turn});
+    let (owned, session) = (auth.clone(), ctx.session.id.clone());
+    let permitted = ctx
+        .memo
+        .get_or_init(key, move |_| async move {
+            let permitted = permitted_capabilities(&owned, &session)
+                .await
+                .map_err(|error| adam::BoxError::from(error.to_string()))?;
+            Ok(serde_json::json!(permitted))
+        })
+        .await
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    native_tool_definitions(auth, groups, serde_json::from_value(permitted)?)
+}
+
+/// A thread minion's exact binding, read from Studio. `None` for Chief, whose catalog
+/// comes from its role and needs no network call, so resolution cannot fail transiently
+/// and leave the conversation without tools.
+async fn permitted_capabilities(
+    auth: &SessionAuthContext,
+    session: &str,
+) -> anyhow::Result<Option<Vec<String>>> {
+    if !crate::minion::thread_minion() {
+        return Ok(None);
+    }
+    crate::external_native::admit_root(auth, session).await?;
+    let client = StudioClient::from_session(auth, session)?;
+    let context = client.context().await?;
+    crate::guidance::register_client(session, client.clone());
+    Ok(Some(context.capabilities))
+}
+
+fn native_tool_definitions(
+    auth: &SessionAuthContext,
+    groups: Capabilities,
+    permitted: Option<Vec<String>>,
+) -> anyhow::Result<DynamicToolResult> {
     let mut out = BTreeMap::new();
     if crate::budgets::signals_discovery(auth) {
         return Ok(DynamicToolResult::Map(out));

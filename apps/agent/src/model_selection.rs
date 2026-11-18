@@ -7,13 +7,12 @@ use adam::model::{
     providers::{AnthropicModel, OpenAiChatModel, OpenAiResponsesModel},
 };
 use adam::{
-    AgentDefinition, AgentModel, DynamicDefinition, DynamicEvent, DynamicModelResult,
-    DynamicResolveContext, ModelApi, ModelInstance, ModelOptions, ModelSelection, StaticModel,
-    dynamic::DynamicResolver,
+    AgentDefinition, AgentModel, DynamicDefinition, DynamicModelResult, DynamicResolveContext,
+    ModelApi, ModelInstance, ModelOptions, ModelSelection, StaticModel, dynamic::DynamicResolver,
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,7 +53,8 @@ pub(crate) fn definition(
         reasoning: definition.reasoning,
         model_options: definition.model_options.clone(),
     };
-    let resolver: DynamicResolver<DynamicModelResult> = Arc::new(move |_, ctx| {
+    // Adam evaluates a dynamic model before each model call, as it did at each step start.
+    let resolver: DynamicResolver<DynamicModelResult> = Arc::new(move |ctx| {
         let fallback = fallback.clone();
         let packaged = packaged.clone();
         Box::pin(async move {
@@ -63,10 +63,9 @@ pub(crate) fn definition(
                 .map_err(Into::into)
         })
     });
-    definition.model =
-        DynamicDefinition::new(BTreeMap::from([(DynamicEvent::StepStarted, resolver)]))
-            .with_key_prefix("system-model-selection")
-            .into();
+    definition.model = DynamicDefinition::new(resolver)
+        .with_key_prefix("system-model-selection")
+        .into();
     // Dynamic models carry these values in each selection, not static metadata.
     definition.model_context_window_tokens = None;
     definition.model_options = None;

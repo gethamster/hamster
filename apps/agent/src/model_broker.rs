@@ -1934,12 +1934,11 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             1,
             "a durable step retry sent the call again: {done:?}"
         );
+        // Adam's harness gives a failed task its failure envelope as output; the message
+        // stays in `turn.failed`.
         let done = done.unwrap();
         assert_eq!(done["is_error"], true, "{done}");
-        assert_eq!(
-            done["output"],
-            "A model call was interrupted before it finished and was not repeated, so this turn stopped. The work done before it stands. Send a message to continue."
-        );
+        assert_eq!(done["output"]["code"], "model_request_refused", "{done}");
     }
     /// A provider failure reported in its own event after output started: the broker
     /// relays it and ends the body cleanly. Adam classifies OpenAI's `error` and
@@ -1993,7 +1992,9 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             assert_eq!(sent, 1, "{case}: sent {sent} times: {done:?}");
             let done = done.unwrap();
             assert_eq!(done["is_error"], true, "{case}: {done}");
-            assert_eq!(done["output"], message, "{case}");
+            // The provider's message stays in `turn.failed`; the output is the envelope.
+            let _ = message;
+            assert_eq!(done["output"]["code"], "model_request_refused", "{case}");
         }
     }
 
@@ -2074,10 +2075,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         );
         let done = done.unwrap();
         assert_eq!(done["is_error"], true, "{done}");
-        assert_eq!(
-            done["output"],
-            "Hosted Google model output needs a continuation, which a hosted call cannot send, so it was not sent again."
-        );
+        assert_eq!(done["output"]["code"], "model_request_refused", "{done}");
     }
     #[test]
     fn paid_calls_require_current_finite_bounded_receipts() {
@@ -2514,6 +2512,9 @@ pub(crate) mod stream_fixture {
         loop {
             attempt += 1;
             let settings = ModelCallSettings {
+                inline_completion_journal: None,
+                approval_resume_tools: Default::default(),
+                approval_resume_contexts: Default::default(),
                 model: hosted(url),
                 instructions: Vec::new(),
                 tools: Default::default(),
