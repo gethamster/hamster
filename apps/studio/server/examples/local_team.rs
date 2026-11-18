@@ -214,6 +214,8 @@ async fn main() -> anyhow::Result<()> {
     // As `studio serve`: Source merges approved Our Git changes and keeps settled thread
     // branches current with their base branch.
     tokio::spawn(studio::source::run(state.clone()));
+    // As `studio serve`: organizations created before migration 0154 get the access tier roles.
+    tokio::spawn(studio::authz::converge_tier_roles(state.pool.clone()));
     // As `studio serve`: verify invited members' addresses still left unverified.
     tokio::spawn(studio::auth::email_verification::heal_at_startup(
         state.clone(),

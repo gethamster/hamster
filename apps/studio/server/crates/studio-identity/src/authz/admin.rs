@@ -193,16 +193,12 @@ pub async fn change_group_membership_as(
     if !group_known || (!remove && !member) {
         return Err(AppError::NotFound);
     }
-    let grants=sqlx::query("SELECT g.resource_id,r.actions FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.subject_type='group' AND g.subject_id=$2").bind(org).bind(group).fetch_all(&mut *tx).await?;
+    let grants=sqlx::query("SELECT g.resource_id,r.actions,r.tier FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.subject_type='group' AND g.subject_id=$2").bind(org).bind(group).fetch_all(&mut *tx).await?;
     for grant in grants {
+        let resource: Uuid = grant.get("resource_id");
+        let actions = delegated_actions(grant.get("actions"), grant.get("tier"), resource == org);
         s.authz
-            .require_delegation_in_tx(
-                &mut tx,
-                actor,
-                org,
-                grant.get("resource_id"),
-                &grant.get::<Vec<String>, _>("actions"),
-            )
+            .require_delegation_in_tx(&mut tx, actor, org, resource, &actions)
             .await?;
     }
     let guest = "SELECT COALESCE((SELECT kind='guest' FROM memberships \
