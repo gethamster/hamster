@@ -4,6 +4,10 @@
 //! sets both and hands them to Studio. Studio admits thread environments to that
 //! budget, so the lifecycle owner is never asked to create or wake a sandbox the quota
 //! would refuse: an environment beyond it stays queued until a slot frees.
+//!
+//! The quota leaves room for one team workspace. Each project has its own, the size of a
+//! thread sandbox, so every workspace after the first takes one slot from the threads
+//! (`Budget::beside`).
 use super::*;
 use sqlx::postgres::PgRow;
 use std::collections::HashSet;
@@ -16,6 +20,30 @@ const RETAINED_VAR: &str = "STUDIO_THREAD_SANDBOX_LIMIT";
 struct Budget {
     running: usize,
     retained: usize,
+}
+
+impl Budget {
+    /// The budget left for threads beside `running` running and `kept` kept (running or
+    /// stopped) project workspaces. The quota already has room for one of each.
+    fn beside(self, (running, kept): (usize, usize)) -> Self {
+        Self {
+            running: self.running.saturating_sub(running.saturating_sub(1)),
+            retained: self.retained.saturating_sub(kept.saturating_sub(1)),
+        }
+    }
+}
+
+/// Project workspaces whose sandbox runs or was asked to start, and those that keep a
+/// sandbox, running or stopped.
+async fn workspaces(executor: impl sqlx::PgExecutor<'_>) -> AppResult<(usize, usize)> {
+    const RUNS: &str = "(w.phase IN ('starting','active','idle','stopping','lost') OR (w.phase='requested' AND p.archived_at IS NULL))";
+    let (running, kept): (i64, i64) = sqlx::query_as(&format!(
+        "SELECT count(*) FILTER (WHERE {RUNS}), count(*) FILTER (WHERE {RUNS} OR w.sandbox_id IS NOT NULL)
+         FROM team_workspaces w JOIN projects p ON p.id=w.project_id"
+    ))
+    .fetch_one(executor)
+    .await?;
+    Ok((running as usize, kept as usize))
 }
 
 /// The installation's budget, or none where its sandbox namespace bounds no thread
@@ -152,6 +180,7 @@ pub(super) async fn admit(
     let Some(budget) = budget()? else {
         return Ok(());
     };
+    let budget = budget.beside(workspaces(pool).await?);
     let slots: Vec<Slot> = rows.iter().map(Slot::of).collect();
     let admission = admit_slots(budget, &slots);
     let evicted = if admission.evict {
@@ -174,6 +203,7 @@ pub(super) async fn queued(conn: &mut sqlx::PgConnection) -> AppResult<HashSet<U
     let Some(budget) = budget()? else {
         return Ok(HashSet::new());
     };
+    let budget = budget.beside(workspaces(&mut *conn).await?);
     let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.sandbox_id,{} AS want,{SINCE} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.phase<>'retired'", super::minion::want()))
         .fetch_all(&mut *conn)
         .await?;

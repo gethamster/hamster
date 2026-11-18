@@ -16,6 +16,29 @@ const BUDGET: Budget = Budget {
     retained: 3,
 };
 
+/// The quota has room for one project workspace; each further one takes a thread's slot.
+#[test]
+fn each_project_workspace_after_the_first_takes_a_thread_slot() {
+    let left = |workspaces| {
+        let budget = BUDGET.beside(workspaces);
+        (budget.running, budget.retained)
+    };
+    assert_eq!(left((0, 0)), (2, 3));
+    assert_eq!(left((1, 1)), (2, 3));
+    assert_eq!(
+        left((2, 3)),
+        (1, 1),
+        "one stopped workspace still keeps its sandbox"
+    );
+    assert_eq!(left((3, 3)), (0, 1));
+    assert_eq!(left((9, 9)), (0, 0));
+    // With no slot left, a start is queued, not sent to a quota that would refuse it.
+    let slots = [slot("requested", "run", false, 5)];
+    let admission = admit_slots(BUDGET.beside((3, 3)), &slots);
+    assert_eq!(admission.queued, HashSet::from([slots[0].thread]));
+    assert!(!admission.evict);
+}
+
 #[test]
 fn a_full_running_budget_queues_every_start_without_evicting() {
     let slots = [
@@ -343,6 +366,20 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "stop",
         "no wake means no restart loop"
     );
+
+    // Each project has a workspace the size of a thread sandbox, and the quota has room for
+    // one. Three running workspaces take both running slots, so the start waits. With one
+    // workspace left, the threads have their whole budget again.
+    for name in ["one", "two", "three"] {
+        sqlx::query("WITH p AS (INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$3) RETURNING id,org_id) INSERT INTO team_workspaces(project_id,org_id,phase,sandbox_id) SELECT id,org_id,'active',$3 FROM p")
+            .bind(Uuid::new_v4()).bind(org).bind(name).execute(&pool).await?;
+    }
+    assert_eq!(want(&state, second).await?, "stop");
+    assert!(queued(&mut *pool.acquire().await?).await?.contains(&second));
+    sqlx::query("UPDATE team_workspaces SET phase='suspended',sandbox_id=NULL WHERE sandbox_id IN ('two','three')")
+        .execute(&pool)
+        .await?;
+    assert_eq!(want(&state, second).await?, "run");
 
     // A deployment that declares no budget admits every start.
     unsafe {
