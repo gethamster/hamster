@@ -137,7 +137,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   }
   if (loading) return <main className="flex min-h-screen items-center justify-center"><LoadingPulse label={error || 'Loading…'} /></main>
   if (!checked && !session) return <main className="flex min-h-screen flex-col items-center justify-center gap-4"><AuthMessage tone="error" icon={CircleAlert}>{error}</AuthMessage><Button variant="outline" onClick={() => void refresh()}>Try again</Button></main>
-  const loginRequested = ['authRequest', 'mfa', 'identityError'].some(key => new URLSearchParams(window.location.search).has(key)) || /(?:^#|&)(?:invite|reset)=/.test(window.location.hash)
+  const loginRequested = ['authRequest', 'mfa', 'identityError'].some(key => new URLSearchParams(window.location.search).has(key)) || /(?:^#|&)(?:invite|reset|join)=/.test(window.location.hash)
   if (!session || loginRequested) return <Login onAuthenticated={authenticated} sessionError={error || (expired ? SESSION_EXPIRED_MESSAGE : '')} />
   return <AuthContext.Provider value={{ session, refresh, logout }}><Fragment key={session.user.id}>{children}</Fragment></AuthContext.Provider>
 }

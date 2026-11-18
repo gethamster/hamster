@@ -30,6 +30,12 @@ function regularMembersLine(canInviteNewIdentity: boolean, emailInvitations: boo
  * read it, so an address alone never admits an account someone else may have registered. */
 const ACCOUNT_ID_SOURCE = 'Ask the teammate to sign in, open Settings → Security and send you the Account ID shown there.';
 
+/** The notice for an emailed invitation to an address that already has an account: the email
+ * carries a join link, and that account joins when it signs in from the link. */
+function existingAccountNotice(name: string): string {
+  return `Invitation sent. ${name || 'This teammate'} already has an account; they join when they open the email and sign in.`;
+}
+
 const invitationKinds = [
   { id: 'existing', name: 'Existing identity account' },
   { id: 'new', name: 'Create a new identity account' },
@@ -112,12 +118,12 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
       const body = createNewIdentity
         ? { name: values.get('name'), email: values.get('email') }
         : { name: values.get('name'), subject: values.get('subject') };
-      const result = await request<{ signInUrl: string } | { sent: true }>(`${base}/invitations`, {
+      const result = await request<{ signInUrl: string } | { sent: true; existingAccount?: boolean }>(`${base}/invitations`, {
         method: 'POST', body: JSON.stringify(body),
       });
       form.reset();
       if ('sent' in result) {
-        if (alive.current) setNotice('Invitation sent.');
+        if (alive.current) setNotice(result.existingAccount ? existingAccountNotice(String(body.name ?? '').trim()) : 'Invitation sent.');
         return;
       }
       setPrivateLink({ label: 'Invitation link', url: result.signInUrl });
@@ -198,7 +204,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
       <section className="grid gap-3" aria-labelledby="identity-invitations-heading"><h3 id="identity-invitations-heading" className="text-sm font-medium">Pending invitations</h3>
         {!data.invitations?.length && <SettingsStatus label="No pending invitations" />}
         <DividedList card>{data.invitations?.map(invitation => { const person = invitation.name ?? invitation.subject; return <DetailRow key={invitation.id} icon={null} title={person}
-          meta={<>{invitation.email && <span>{invitation.email} · </span>}{invitation.expiresAt && `Expires ${new Date(invitation.expiresAt).toLocaleString()}`}</>}
+          meta={<>{invitation.email && <span>{invitation.email} · </span>}{invitation.existingAccount && 'Existing account · '}{invitation.expiresAt && `Expires ${new Date(invitation.expiresAt).toLocaleString()}`}</>}
           actions={<Button variant="secondary" disabled={busy} aria-expanded={confirmRevoke === invitation.id} onClick={() => setConfirmRevoke(confirmRevoke === invitation.id ? null : invitation.id)}>Revoke invitation</Button>}
           panel={confirmRevoke === invitation.id && <ConfirmInline label={`Revoke invitation for ${person}`} message={`Revoke the invitation for ${person}? You cannot undo this.`} confirmLabel="Revoke" busy={busy}
             onConfirm={() => void act(async () => { await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' }); if (alive.current) setConfirmRevoke(null); }, { toastId: 'identity:revoke-invitation' })} onCancel={() => setConfirmRevoke(null)} />} />; })}</DividedList>

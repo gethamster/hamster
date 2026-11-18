@@ -15,7 +15,7 @@ page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 let canManageOrganization = true, canManageIdentity = true, canInviteNewIdentity = true, identityUnavailable = false, identityMode = 'local';
 let invitationPolicyError = null, identityActionFailure = null, identityReloadFailsAfterWrite = false, invitationEmailed = false;
-let invitationRefusal = null;
+let invitationRefusal = null, invitationExistingAccount = false;
 let failOrganizationAfterIdentityWrite = 0, organizationFailure = 0, identityHold = null;
 
 let passwordPolicyUnavailable = false;
@@ -60,6 +60,11 @@ await page.route('**/api/**', route => {
     return reply(route, {});
   }
   if (path === '/api/v1/identity/org-1/invitations' && method === 'POST' && invitationRefusal) return reply(route, invitationRefusal, 409);
+  if (path === '/api/v1/identity/org-1/invitations' && method === 'POST' && invitationEmailed && invitationExistingAccount) {
+    const { name, email } = route.request().postDataJSON();
+    invitations.push({ id: 'existing-account', subject: '400064141877876229', name, email, expiresAt: '2026-12-01T01:00:00Z', existingAccount: true });
+    return reply(route, { invitationId: 'existing-account', sent: true, email, existingAccount: true });
+  }
   if (path === '/api/v1/identity/org-1/invitations' && method === 'POST') return reply(route, invitationEmailed ? { invitationId: 'emailed', sent: true, email: 'emailed@example.test' } : { signInUrl: 'https://identity.example.test/invitation/fixture-only' });
   if (path === '/api/v1/identity/org-1/invitations/invite' && method === 'DELETE') { invitations.splice(0); return reply(route, {}); }
   if (path === '/api/v1/identity/org-1/providers' && method === 'POST') { providers.push({ id: `new-sso-${providers.length}`, name: route.request().postDataJSON().name }); return reply(route, {}); }
@@ -226,6 +231,24 @@ try {
     const shared = 'Invitation created. Share the link privately with the invited member.';
     await page.getByRole('status').getByText(shared, { exact: true }).waitFor();
     assert.deepEqual(writes.filter(write => write.path.endsWith('/invitations') && write.method === 'POST').at(-1).body, { name: `${mode} invitee`, email: `${mode}@example.test` });
+    if (mode !== 'local') continue;
+    // Without mail, an address that already has an account is refused on the Email field, in
+    // the words the sign-in page already uses for it; the form-level line stays empty.
+    invitationRefusal = { error: 'An account with this email already exists.', code: 'existingAccount' };
+    await invite.getByLabel('Name', { exact: true }).fill('Registered person');
+    await invite.getByLabel('Email', { exact: true }).fill('registered@example.test');
+    await invite.getByRole('button', { name: 'Create', exact: true }).click();
+    const email = invite.getByLabel('Email', { exact: true });
+    await email.and(page.locator('[aria-invalid="true"]')).waitFor();
+    const described = await email.getAttribute('aria-describedby');
+    const fieldError = page.locator(`[id="${described}"]`);
+    assert.equal(await fieldError.textContent(), 'An account with this email already exists. Ask the teammate to sign in, open Settings → Security and send you the Account ID shown there. Then invite it as an existing identity account.');
+    assert.equal(await page.getByRole('alert').filter({ hasText: 'already exists' }).count(), 1);
+    assert.equal(await email.inputValue(), 'registered@example.test', 'the typed address stays to correct');
+    invitationRefusal = null;
+    await email.fill('another@example.test');
+    await invite.getByRole('button', { name: 'Create', exact: true }).click();
+    await email.and(page.locator(':not([aria-invalid="true"])')).waitFor();
   }
   {
     // Where the identity service can send mail it emails the invitation: no link to share.
@@ -258,23 +281,19 @@ try {
     assert.equal(await page.getByText('Invitation created.', { exact: true }).count(), 0);
     await page.getByRole('status').getByText('Invitation sent.', { exact: true }).waitFor();
 
-    // An address that already has an account is refused on the Email field, in the words
-    // the sign-in page already uses for it; the form-level line stays empty.
-    invitationRefusal = { error: 'An account with this email already exists.', code: 'existingAccount' };
+    // An address that already has an account is invited by email too: the email carries a
+    // join link, and the pending list marks the invitation.
+    invitationExistingAccount = true;
     await invite.getByLabel('Name', { exact: true }).fill('Registered person');
     await invite.getByLabel('Email', { exact: true }).fill('registered@example.test');
     await create.click();
-    const email = invite.getByLabel('Email', { exact: true });
-    await email.and(page.locator('[aria-invalid="true"]')).waitFor();
-    const described = await email.getAttribute('aria-describedby');
-    const fieldError = page.locator(`[id="${described}"]`);
-    assert.equal(await fieldError.textContent(), 'An account with this email already exists. Ask the teammate to sign in, open Settings → Security and send you the Account ID shown there. Then invite it as an existing identity account.');
-    assert.equal(await page.getByRole('alert').filter({ hasText: 'already exists' }).count(), 1);
-    assert.equal(await email.inputValue(), 'registered@example.test', 'the typed address stays to correct');
-    invitationRefusal = null;
-    await email.fill('another@example.test');
-    await create.click();
-    await email.and(page.locator(':not([aria-invalid="true"])')).waitFor();
+    const joinNotice = 'Invitation sent. Registered person already has an account; they join when they open the email and sign in.';
+    await page.getByRole('status').getByText(joinNotice, { exact: true }).waitFor();
+    assert.equal(await page.getByRole('alert').filter({ hasText: 'already exists' }).count(), 0);
+    assert.equal(await page.getByLabel('Invitation link', { exact: true }).count(), 0);
+    await page.getByText('registered@example.test · Existing account · Expires', { exact: false }).waitFor();
+    invitationExistingAccount = false;
+    invitations.splice(invitations.findIndex(invitation => invitation.id === 'existing-account'), 1);
 
     // An emailed invitation needs no link, so the Accounts line keeps only its recovery sentence.
     await page.getByRole('tab', { name: 'Accounts', exact: true }).click();
