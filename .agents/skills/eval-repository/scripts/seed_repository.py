@@ -5,22 +5,25 @@
         --from <checkout> [--ref <ref>] [--name <name>] [--project <id>] [--history]
 
 It makes a snapshot of `<ref>` (one commit holding its tree; `--history` keeps the commits),
-copies it into the slot's Our Git container, loads it with WALGIT's own `import` command and
-connects the new repository to the project through Studio, as Source settings does.
-Import creates a repository: it does not move a branch that exists, so each name is used once.
+creates the repository in the slot's Our Git, pushes the snapshot through Studio's `/git/`
+and connects the new repository to the project through Studio, as Source settings does.
+Each name is used once: a repository that exists is refused.
 """
 import argparse
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "live-eval" / "scripts"))
 import live_eval  # noqa: E402
 
-CONFIG = "/config/walgit.toml"
+STUDIO_BASE_PORT = 28800
 
 
 def run(*command, **options):
@@ -30,15 +33,29 @@ def run(*command, **options):
     return done.stdout.strip()
 
 
-def container():
-    slot = live_eval.slot()
-    name = "supabuild-dev-our-git" if slot == 0 else f"supabuild-dev-{slot}-our-git"
-    running = run("docker", "ps", "--format", "{{.Names}}").splitlines()
-    if name not in running:
+def publish(bare, full_name):
+    """Create `full_name` in Our Git and push the snapshot's `main`, as the Source principal."""
+    tokens = live_eval.state_dir() / "our-git" / "tokens.json"
+    if not tokens.exists():
         raise SystemExit(
-            f"{name} is not running: set SUPABUILD_DEV_OUR_GIT=1 in .env and start this slot with `cargo dev up`."
+            "This slot has no Our Git: set SUPABUILD_DEV_OUR_GIT=1 in .env and start it with `cargo dev up`."
         )
-    return name
+    authorization = f"Bearer {json.loads(tokens.read_text())['source']}"
+    git = f"http://127.0.0.1:{STUDIO_BASE_PORT + live_eval.slot() * live_eval.PORT_STEP}/git/{full_name}"
+    create = urllib.request.Request(git, method="PUT", headers={"Authorization": authorization})
+    try:
+        urllib.request.urlopen(create, timeout=60).close()
+    except urllib.error.URLError as error:
+        raise SystemExit(f"Our Git did not create {full_name}: {error}. Is the slot running with Our Git?")
+    # The token goes to git in its environment: it must not show in `ps` or a trace.
+    environment = os.environ | {
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "http.extraHeader",
+        "GIT_CONFIG_VALUE_0": f"Authorization: {authorization}",
+        "GIT_CONFIG_KEY_1": "credential.helper",
+        "GIT_CONFIG_VALUE_1": "",
+    }
+    run("git", "-C", str(bare), "push", "--quiet", f"{git}.git", "refs/heads/main", env=environment)
 
 
 def snapshot(source, ref, history, bare):
@@ -80,28 +97,12 @@ def main():
     base = f"/api/v1/admin/organizations/{org}/projects/{project}/source/our-git"
     listed = [r["fullName"] for r in browser.json("GET", base + "/available").get("repositories", [])]
     if full_name in listed:
-        raise SystemExit(f"{full_name} already exists. Import does not move an existing branch: pass another --name.")
+        raise SystemExit(f"{full_name} already exists: pass another --name.")
 
-    git = container()
     with tempfile.TemporaryDirectory() as scratch:
         bare = Path(scratch) / "snapshot.git"
         commit, files = snapshot(args.source, args.ref, args.history, bare)
-        inside = f"/tmp/eval-{uuid.uuid4().hex[:12]}.git"
-        run("docker", "cp", "--quiet", str(bare), f"{git}:{inside}")
-    try:
-        # The import must write as the server does, or the server cannot read what it stored.
-        owner = run("docker", "exec", git, "stat", "-c", "%u:%g", "/data/cache")
-        run("docker", "exec", git, "chown", "-R", owner, inside)
-        imported = run(
-            "docker", "exec", "-u", owner, "-e", "HOME=/tmp", git,
-            "walgit", "import", "--config", CONFIG, "--from", inside, "--refs", "refs/heads/main", full_name,
-        )
-    finally:
-        subprocess.run(["docker", "exec", git, "rm", "-rf", inside], capture_output=True)
-    summary = [line for line in imported.splitlines() if line.startswith(("imported", "pack:", "  rejected"))]
-    # The summary line counts rejections ("0 rejected"); a rejected ref has a line of its own.
-    if any(line.lstrip().startswith("rejected") for line in summary):
-        raise SystemExit("The import was rejected:\n" + "\n".join(summary))
+        publish(bare, full_name)
 
     enrolled = browser.json(
         "POST", base + "/installation",
@@ -116,7 +117,6 @@ def main():
         "files": files,
         "project": project,
         "connected": selected.get("repositoryIds", []),
-        "import": summary,
     }, indent=2))
     print(
         "Check that Chief can read it: `live_eval.py call read '{\"path\":\"source\"}'` lists the repository, and a "

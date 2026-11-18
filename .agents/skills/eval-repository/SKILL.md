@@ -2,11 +2,10 @@
 name: eval-repository
 description: >-
   Use when a live eval on a `cargo dev` stack needs a real codebase behind the
-  project: load a snapshot of a repository into the stack's Our Git with its own
-  import command and connect it to the eval project, so Discovery research,
-  handoffs and delivery threads run against representative source. Use it before
-  judging how an agent searches, reads or changes code; do not push a large tree
-  to the local Our Git over HTTP.
+  project: load a snapshot of a repository into the stack's Our Git and connect it
+  to the eval project, so Discovery research, handoffs and delivery threads run
+  against representative source. Use it before judging how an agent searches,
+  reads or changes code.
 metadata:
   audience: "contributors"
 ---
@@ -23,53 +22,48 @@ already runs. It changes only the task-owned slot.
 
 ## What the stack runs
 
-With `SUPABUILD_DEV_OUR_GIT=1` in `.env`, `cargo dev` runs Our Git for the slot:
-WALGIT in the `supabuild-dev[-N]-our-git` container, storing every repository in a
-RustFS bucket in the same container, behind a small edge on the machine's LAN
-address. Studio and the sandboxes fetch from that edge. "Copying a repository into
-RustFS" means loading it into that WALGIT store.
+With `SUPABUILD_DEV_OUR_GIT=1` in `.env`, the slot has Our Git in the same shape as
+an own instance and a hosted tenant: Studio serves `/git/` and starts the Git service
+(WALGIT) as its own child process. The repositories are in the
+`supabuild-dev-our-git` bucket of the slot's RustFS. A small edge on the machine's LAN
+address passes `/git/` to Studio, and the sandboxes fetch from that edge. "Copying a
+repository into RustFS" means loading it into that store through `/git/`.
 
-## Load it with import, not push
+## Load it
 
 ```sh
 SUPABUILD_DEV_SLOT=N python3 -I .agents/skills/eval-repository/scripts/seed_repository.py \
   --from <checkout> [--ref origin/main] [--name <name>] [--project <id>] [--history]
 ```
 
-The script does four things, each of which can be done by hand:
+The script does three things, each of which can be done by hand:
 
 1. **Snapshot.** It writes one commit holding the tree of `--ref` (`git commit-tree
    <ref>^{tree}`) into a temporary bare repository on `main`, in one pack. One commit
    is enough for search, reads and a delivery thread's checkout. Pass `--history` when
    the eval needs the commits themselves.
-2. **Copy.** `docker cp` puts the bare repository in the Our Git container, owned by
-   the user the server runs as.
-3. **Import.** `walgit import --config /config/walgit.toml --from <path> --refs
-   refs/heads/main <owner>/<name>` loads the pack into the store and publishes the
-   branch. The owner is the installation's own: `system-<organization id without
-   dashes>`. Studio lists and enrolls only repositories under that owner.
-4. **Connect.** It enrolls the repository and selects it for the project through
+2. **Create and push.** With the slot's Source token it creates the repository
+   (`PUT /git/<owner>/<name>` on Studio) and pushes `main` to
+   `/git/<owner>/<name>.git`. The owner is the installation's own:
+   `system-<organization id without dashes>`. Studio lists and enrolls only
+   repositories under that owner.
+3. **Connect.** It enrolls the repository and selects it for the project through
    Studio's Source API, as Settings > Source does. Repositories already selected stay.
 
 It prints the repository's name, its `sourceId` for the research tools, the snapshot
 commit and the file count.
 
-Measured on a 2,500-file tree (6.5 MB packed): import took 150 ms. A `git push` of
-the same tree to the edge stalled for minutes with no activity, and so did a 3 MB
-push, although a five-file push had gone through earlier. Do not spend time on the
-push; the reason it stalls is not known.
-
 ## Rules that cost time when missed
 
-- **Import creates; it does not update.** A branch that exists is refused
-  (`rejected refs/heads/main: Conflict { expected: "(new)" ... }`). Load a changed
-  tree under a new `--name`. To make room, a repository can stay unselected; do not
-  delete store objects by hand.
+- **Each name is used once.** The script refuses a repository that exists. Load a
+  changed tree under a new `--name`. To make room, a repository can stay unselected;
+  do not delete store objects by hand.
 - **Pushing to `main` is policed.** A repository Studio created restricts `main` to
   the `source` principal (`rejected by rule 'system-source-main'` for `delivery`).
   Tokens for the slot are in `our-git/tokens.json` in its state directory. Never
-  print one: pass it with `git -c http.extraHeader=...` and keep `ps` and trace
-  output out of logs.
+  print one, and keep it out of `ps`: pass it to git in the environment
+  (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0=http.extraHeader`, `GIT_CONFIG_VALUE_0`), as
+  the script does, and keep trace output out of logs.
 - **The member needs `git_read` on the project.** Reading the project's knowledge is
   not enough. Without it Chief's `research_list` returns no sources and `context`
   shows `canReadGit: false`, and the eval silently tests an agent with no code. A

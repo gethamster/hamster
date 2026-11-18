@@ -1,39 +1,42 @@
-//! An optional Our Git for the stack: the local WALGIT image (WALGIT on a bundled
-//! RustFS store), so project source, repository creation and thread delivery to
-//! Our Git work without an external host. `SUPABUILD_DEV_OUR_GIT=1` enables it;
-//! setting `STUDIO_OUR_GIT_URL` uses another host instead. It never blocks the
-//! rest of the stack: if it cannot start, Studio runs without Our Git.
+//! An optional Our Git for the stack, in the same shape as an own instance and a
+//! hosted tenant: Studio serves `/git/` and starts the Git service (WALGIT) as its
+//! own child process. This module installs the pinned Git service program, gives
+//! Studio its settings, and keeps its repositories in the stack's RustFS.
+//! `SUPABUILD_DEV_OUR_GIT=1` enables it; setting `STUDIO_OUR_GIT_URL` uses another
+//! host instead. It never blocks the rest of the stack: if it cannot be prepared,
+//! Studio runs without Our Git.
 //!
-//! Studio on the host and thread sandboxes in Docker both reach it, and an Our
-//! Git credential may not go to a loopback or link-local address. It therefore
-//! publishes on this machine's private LAN address; without one it is skipped.
-//!
-//! WALGIT answers an unauthenticated request with only a `Bearer` challenge, and
-//! git sends its credential helper's password only to a `Basic` one. As Studio's
-//! Git edge does for hosted installs, a small edge in front of it adds that
-//! challenge; WALGIT itself stays on a private Docker network.
+//! Thread sandboxes in Docker must reach `/git/`, Studio listens on loopback only,
+//! and an Our Git credential may not go to a loopback or link-local address. A
+//! small edge therefore publishes on this machine's private LAN address and passes
+//! only `/git/` to Studio; without such an address Our Git is skipped.
 use super::{
     layout::{Layout, ports, slot},
-    secrets::{private_dir, private_file, token},
+    s3,
+    secrets::{Secrets, private_dir, private_file, token},
     services::{docker, running, wait},
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     env, fs,
-    io::{Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket},
     os::unix::fs::PermissionsExt,
-    path::Path,
+    path::{Path, PathBuf},
+    process::Command,
     time::Duration,
 };
 
-/// `system-local-walgit` from the same registry as the stack's Zitadel image.
-const IMAGE: &str = "us-central1-docker.pkg.dev/oss-foundry/dashboard/system-local-walgit@sha256:7b726c5491ba7161c188f102202bc287f6ef4a97eec8c8408e9cb6add807bde1";
 /// The edge, the same image distribution pins for its web server.
 const EDGE_IMAGE: &str = "docker.io/nginxinc/nginx-unprivileged@sha256:7377697a821c131a924a7105fafbe7414db4e9fcc77a6f08f776f33f141ec3f8";
+/// The Git service's bucket in the stack's RustFS, apart from the knowledge bucket.
+const BUCKET: &str = "supabuild-dev-our-git";
+/// The Git service needs this Git or newer.
+const MINIMUM_GIT: (u32, u32) = (2, 47);
 
-/// The WALGIT container; its RustFS data volume and private network share the name.
+/// The container that ran WALGIT before Studio started it. Removed on start; the
+/// name still labels its kept data volume and old network.
 pub fn container() -> String {
     slot().container("our-git")
 }
@@ -42,38 +45,24 @@ fn edge() -> String {
     slot().container("our-git-edge")
 }
 
-/// Forwards requests to WALGIT unchanged, streaming packs. Like Studio's Git edge,
-/// it answers a request without credentials with a 401 and the `Basic` challenge
-/// git answers (WALGIT refuses an anonymous push with a 403, which git does not
-/// retry), and replaces WALGIT's `Bearer` challenge the same way.
-fn edge_config(upstream: &str) -> String {
+/// Passes `/git/` to Studio unchanged, streaming packs, and nothing else: no other
+/// Studio route leaves this machine. Studio does every Git check itself.
+fn edge_config(studio_port: u16) -> String {
     format!(
-        r#"map $status $our_git_challenge {{
-    401 'Basic realm="Git", charset="UTF-8"';
-    default '';
-}}
-server {{
+        r#"server {{
     listen 8080;
     client_max_body_size 0;
-    resolver 127.0.0.11 valid=10s;
-    set $our_git http://{upstream}:8080;
-    add_header WWW-Authenticate $our_git_challenge always;
-    location = /readyz {{
-        proxy_pass $our_git;
-    }}
-    location / {{
-        if ($http_authorization = "") {{
-            return 401;
-        }}
-        proxy_pass $our_git;
+    location /git/ {{
+        proxy_pass http://host.docker.internal:{studio_port};
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;
         proxy_request_buffering off;
         proxy_buffering off;
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
-        proxy_hide_header WWW-Authenticate;
-        add_header WWW-Authenticate $our_git_challenge always;
+    }}
+    location / {{
+        return 404;
     }}
 }}
 "#
@@ -88,22 +77,25 @@ struct Tokens {
     delivery: String,
     #[serde(default)]
     read: String,
+}
+
+/// What Studio needs to serve Our Git and start the Git service.
+pub struct OurGit {
+    address: Ipv4Addr,
+    tokens: Tokens,
+    program: PathBuf,
+    cache: PathBuf,
     store_access: String,
     store_secret: String,
 }
 
-/// What Studio needs to use the running service.
-pub struct OurGit {
-    address: Ipv4Addr,
-    tokens: Tokens,
-}
-
 impl OurGit {
     pub fn url(&self) -> String {
-        format!("http://{}:{}/", self.address, ports().our_git)
+        format!("http://{}:{}/git/", self.address, ports().our_git)
     }
 
     pub fn studio_environment(&self) -> Vec<(&'static str, String)> {
+        let path = |path: &Path| path.to_string_lossy().into_owned();
         vec![
             ("STUDIO_OUR_GIT_URL", self.url()),
             ("SYSTEM_TEAM_MANAGED_OUR_GIT", "1".into()),
@@ -119,8 +111,10 @@ impl OurGit {
             ),
             // Enrollment stores the delivery credential for threads.
             ("STUDIO_OUR_GIT_ENROLL_TOKEN", self.tokens.delivery.clone()),
-            // Studio serves `/git/` itself: it verifies each credential with WALGIT on
-            // loopback, and these principals are the installation's own.
+            // Studio serves `/git/` itself. It starts the Git service on this loopback
+            // address and verifies each credential there; these principals are the
+            // installation's own.
+            ("STUDIO_OUR_GIT_PROGRAM", path(&self.program)),
             (
                 "STUDIO_GIT_AUTH_URL",
                 format!("http://{}/_auth/me", loopback()),
@@ -133,24 +127,53 @@ impl OurGit {
                 "STUDIO_GIT_MERGE_SERVICE_PRINCIPALS_JSON",
                 r#"["source"]"#.into(),
             ),
+            // The Git service's own settings, which Studio passes on unchanged. The
+            // store keys have their own names so that no other S3 client reads them.
+            ("WALGIT__STORE__BACKEND", "s3".into()),
+            ("WALGIT__STORE__BUCKET", BUCKET.into()),
+            ("WALGIT__STORE__S3__ENDPOINT", store_endpoint()),
+            ("WALGIT__STORE__S3__REGION", "us-east-1".into()),
+            ("WALGIT__STORE__S3__FORCE_PATH_STYLE", "true".into()),
+            (
+                "WALGIT__STORE__S3__ACCESS_KEY_ENV",
+                "SUPABUILD_DEV_OUR_GIT_STORE_ACCESS_KEY".into(),
+            ),
+            (
+                "WALGIT__STORE__S3__SECRET_KEY_ENV",
+                "SUPABUILD_DEV_OUR_GIT_STORE_SECRET_KEY".into(),
+            ),
+            (
+                "SUPABUILD_DEV_OUR_GIT_STORE_ACCESS_KEY",
+                self.store_access.clone(),
+            ),
+            (
+                "SUPABUILD_DEV_OUR_GIT_STORE_SECRET_KEY",
+                self.store_secret.clone(),
+            ),
+            ("WALGIT__CACHE__DIR", path(&self.cache)),
+            ("WALGIT__CACHE__MAX_BYTES", "1GiB".into()),
         ]
     }
 }
 
-/// Where Studio, and only this machine, reaches WALGIT directly.
+/// Where Studio, and only this machine, reaches the Git service directly.
 fn loopback() -> String {
     format!("127.0.0.1:{}", ports().our_git)
 }
 
-/// Start (or keep) the service when enabled and no external host is configured.
-/// A failure is reported and leaves the stack without Our Git.
-pub fn ensure(layout: &Layout) -> Option<OurGit> {
+fn store_endpoint() -> String {
+    format!("http://127.0.0.1:{}", ports().rustfs)
+}
+
+/// Prepare Our Git when enabled and no external host is configured. A failure is
+/// reported and leaves the stack without Our Git.
+pub fn ensure(layout: &Layout, secrets: &Secrets) -> Option<OurGit> {
     if env::var("SUPABUILD_DEV_OUR_GIT").map_or(true, |value| value != "1")
         || env::var_os("STUDIO_OUR_GIT_URL").is_some()
     {
         return None;
     }
-    match start(layout) {
+    match start(layout, secrets) {
         Ok(our_git) => our_git,
         Err(error) => {
             eprintln!("[dev] Our Git is unavailable; Studio runs without it: {error:#}");
@@ -159,7 +182,7 @@ pub fn ensure(layout: &Layout) -> Option<OurGit> {
     }
 }
 
-fn start(layout: &Layout) -> Result<Option<OurGit>> {
+fn start(layout: &Layout, secrets: &Secrets) -> Result<Option<OurGit>> {
     let Some(address) = private_address() else {
         eprintln!(
             "[dev] Our Git skipped: this machine has no private LAN address that both Studio and \
@@ -167,58 +190,195 @@ fn start(layout: &Layout) -> Result<Option<OurGit>> {
         );
         return Ok(None);
     };
-    eprintln!(
-        "==> Start Our Git (WALGIT) on {address}:{}",
-        ports().our_git
-    );
+    eprintln!("==> Prepare Our Git on {address}:{}", ports().our_git);
+    require_git()?;
     let directory = layout.path("our-git");
     private_dir(&directory)?;
     let tokens = tokens(&directory.join("tokens.json"))?;
-    // The configuration names token variables, never values. It is copied into the
-    // container, whose unprivileged user must read it, so it is world-readable.
-    let config = directory.join("config");
-    fs::create_dir_all(&config)?;
-    fs::set_permissions(&config, fs::Permissions::from_mode(0o755))?;
-    fs::write(config.join("walgit.toml"), CONFIG)?;
-    fs::set_permissions(
-        config.join("walgit.toml"),
-        fs::Permissions::from_mode(0o644),
-    )?;
-    let edge_config = directory.join("edge");
-    fs::create_dir_all(&edge_config)?;
-    fs::set_permissions(&edge_config, fs::Permissions::from_mode(0o755))?;
-    fs::write(edge_config.join("default.conf"), edge_config_text())?;
-    fs::set_permissions(
-        edge_config.join("default.conf"),
-        fs::Permissions::from_mode(0o644),
-    )?;
-    network()?;
-    run_walgit(layout, &tokens, &config)?;
-    run_edge(address, &edge_config)?;
-    wait("Our Git", || ready(address))?;
-    Ok(Some(OurGit { address, tokens }))
+    let program = install(layout, &directory)?;
+    retire_previous(&directory)?;
+    let cache = directory.join("cache");
+    private_dir(&cache)?;
+    s3::ensure_bucket(&store_endpoint(), secrets, BUCKET)?;
+    // The edge's unprivileged user must read its configuration.
+    let edge_config_directory = directory.join("edge");
+    fs::create_dir_all(&edge_config_directory)?;
+    fs::set_permissions(&edge_config_directory, fs::Permissions::from_mode(0o755))?;
+    let edge_file = edge_config_directory.join("default.conf");
+    fs::write(&edge_file, edge_config(ports().studio))?;
+    fs::set_permissions(&edge_file, fs::Permissions::from_mode(0o644))?;
+    run_edge(address, &edge_config_directory)?;
+    // The Git service itself starts with Studio; only the edge is up now.
+    wait("Our Git edge", || {
+        let target = SocketAddr::new(IpAddr::V4(address), ports().our_git);
+        TcpStream::connect_timeout(&target, Duration::from_millis(500)).is_ok()
+    })?;
+    Ok(Some(OurGit {
+        address,
+        tokens,
+        program,
+        cache,
+        store_access: secrets.s3_access_key.clone(),
+        store_secret: secrets.s3_secret_key.clone(),
+    }))
 }
 
-const CONFIG: &str = r#"[server]
-listen = "0.0.0.0:8080"
-auto_create_on_push = false
-[server.auth]
-mode = "token"
-anonymous_read = false
-tokens = [{ principal = "source", token_env = "WALGIT_TOKEN_SOURCE", write = true, admin = true }, { principal = "delivery", token_env = "WALGIT_TOKEN_DELIVERY", write = true, admin = false }, { principal = "read", token_env = "WALGIT_TOKEN_READ", write = false, admin = false }]
-[store]
-backend = "s3"
-bucket = "walgit"
-[store.s3]
-endpoint = "http://127.0.0.1:9000"
-region = "us-east-1"
-access_key_env = "AWS_ACCESS_KEY_ID"
-secret_key_env = "AWS_SECRET_ACCESS_KEY"
-force_path_style = true
-[cache]
-dir = "/data/cache"
-max_bytes = "1GiB"
-"#;
+fn require_git() -> Result<()> {
+    let output = Command::new("git").arg("--version").output()?;
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    if !git_is_new_enough(&text) {
+        bail!(
+            "Our Git needs Git {}.{} or newer on PATH; found `{}`",
+            MINIMUM_GIT.0,
+            MINIMUM_GIT.1,
+            text.trim()
+        );
+    }
+    Ok(())
+}
+
+/// `git version 2.54.0 (Apple Git-157)` and the like.
+fn git_is_new_enough(version: &str) -> bool {
+    let mut numbers = version
+        .split_whitespace()
+        .nth(2)
+        .unwrap_or("")
+        .split('.')
+        .map(|part| part.parse::<u32>().ok());
+    matches!(
+        (numbers.next().flatten(), numbers.next().flatten()),
+        (Some(major), Some(minor)) if (major, minor) >= MINIMUM_GIT
+    )
+}
+
+/// The package distribution pins for this machine: its release tag, file name and digest.
+struct Package {
+    tag: String,
+    name: String,
+    sha256: String,
+}
+
+fn package(tracks: &serde_json::Value) -> Result<Package> {
+    let target = match (env::consts::OS, env::consts::ARCH) {
+        ("macos", "aarch64") => "local-darwin-arm64",
+        // ponytail: the Linux package has a different layout that is not verified
+        // here. Add it when a Linux developer needs the local Our Git.
+        (os, arch) => bail!(
+            "the local Our Git has no package for {os}/{arch}; set STUDIO_OUR_GIT_URL to use \
+             another host"
+        ),
+    };
+    let artifact =
+        &tracks["tracks"]["developer-preview"]["components"]["walgit"]["artifacts"][target];
+    let (Some(uri), Some(sha256)) = (artifact["uri"].as_str(), artifact["sha256"].as_str()) else {
+        bail!("distribution/tracks.json names no Our Git package for {target}");
+    };
+    // https://github.com/<owner>/<repository>/releases/download/<tag>/<name>
+    let mut parts = uri.rsplit('/');
+    let (Some(name), Some(tag)) = (parts.next(), parts.next()) else {
+        bail!("the Our Git package address is not a release download");
+    };
+    let plain = |text: &str| {
+        !text.is_empty()
+            && !text.starts_with('-')
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    };
+    if !uri.starts_with(&format!("https://github.com/{RELEASES}/releases/download/"))
+        || !plain(tag)
+        || !plain(name)
+        || sha256.len() != 64
+        || !sha256.chars().all(|c| c.is_ascii_hexdigit())
+    {
+        bail!("the Our Git package address is not a System release download");
+    }
+    Ok(Package {
+        tag: tag.into(),
+        name: name.into(),
+        sha256: sha256.into(),
+    })
+}
+
+/// The private repository whose releases hold the package.
+const RELEASES: &str = "gethamster/system";
+
+/// Install the pinned package once per digest and return the program Studio starts.
+fn install(layout: &Layout, directory: &Path) -> Result<PathBuf> {
+    let tracks = fs::read(layout.system.join("distribution/tracks.json"))
+        .context("read distribution/tracks.json")?;
+    let package = package(&serde_json::from_slice(&tracks)?)?;
+    let home = directory.join(format!("package-{}", &package.sha256[..16]));
+    if !home.join("bin/walgit").exists() {
+        eprintln!("==> Download {}", package.name);
+        let download = directory.join("download");
+        let _ = fs::remove_dir_all(&download);
+        private_dir(&download)?;
+        // The release is private: the GitHub CLI downloads it with the developer's sign-in.
+        let status = Command::new("gh")
+            .args(["release", "download", &package.tag, "-R", RELEASES, "-p"])
+            .arg(&package.name)
+            .arg("-D")
+            .arg(&download)
+            .status()
+            .context("run `gh` (the GitHub CLI)")?;
+        if !status.success() {
+            bail!("the Our Git package did not download; run `gh auth login` and try again");
+        }
+        let archive = download.join(&package.name);
+        let actual: String = Sha256::digest(fs::read(&archive)?)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if actual != package.sha256 {
+            bail!("{} does not match the pinned digest", package.name);
+        }
+        let unpacked = download.join("unpacked");
+        fs::create_dir(&unpacked)?;
+        let status = Command::new("tar")
+            .arg("-xzf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&unpacked)
+            .status()?;
+        if !status.success() || !unpacked.join("bin/walgit").exists() {
+            bail!("extracting {} failed", package.name);
+        }
+        let _ = fs::remove_dir_all(&home);
+        fs::rename(&unpacked, &home)?;
+        fs::remove_dir_all(&download)?;
+    }
+    // The package carries the GNU tools the Git service needs. They go on its PATH
+    // only, so Studio keeps its own.
+    let program = directory.join("walgit");
+    let bin = home.join("bin");
+    fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\nPATH='{0}':\"$PATH\" exec '{0}/walgit' \"$@\"\n",
+            bin.display()
+        ),
+    )?;
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
+    Ok(program)
+}
+
+/// Studio uses a Git service that already answers on its address. Remove what could
+/// answer there from before: the container that ran WALGIT (its data volume is
+/// kept), and a Git service whose Studio was stopped by force.
+fn retire_previous(directory: &Path) -> Result<()> {
+    let name = container();
+    if docker(&["container", "inspect", &name]).is_ok() {
+        eprintln!("[dev] removing {name}: Studio now starts Our Git (its data volume is kept)");
+        docker(&["rm", "-f", &name])?;
+    }
+    // Only this slot's programs run from this directory.
+    let pattern = format!("{}/package-", directory.display());
+    let _ = Command::new("pkill")
+        .args(["-KILL", "-f", &pattern])
+        .status();
+    Ok(())
+}
 
 fn tokens(path: &std::path::Path) -> Result<Tokens> {
     let mut tokens: Tokens = if path.exists() {
@@ -228,8 +388,6 @@ fn tokens(path: &std::path::Path) -> Result<Tokens> {
             source: token()?,
             delivery: token()?,
             read: String::new(),
-            store_access: format!("git{}", &token()?[..17]).to_lowercase(),
-            store_secret: token()?,
         }
     };
     if !tokens.read.is_empty() {
@@ -240,21 +398,8 @@ fn tokens(path: &std::path::Path) -> Result<Tokens> {
     Ok(tokens)
 }
 
-fn edge_config_text() -> String {
-    edge_config(&container())
-}
-
-/// The private network WALGIT and its edge share.
-fn network() -> Result<()> {
-    let name = container();
-    if docker(&["network", "inspect", &name]).is_err() {
-        docker(&["network", "create", "--label", &slot().label(), &name])?;
-    }
-    Ok(())
-}
-
-/// Keep a running container that `current` accepts, else (re)create it with
-/// `create`, copy its configuration in and start it. Volumes are kept.
+/// Keep a running edge that `current` accepts, else (re)create it, copy its
+/// configuration in and start it.
 fn ensure_container(
     name: &str,
     current: impl Fn() -> bool,
@@ -266,17 +411,17 @@ fn ensure_container(
         docker(&["cp", &source, &format!("{name}:{}", config.1)]).map(drop)
     };
     if docker(&["container", "inspect", name]).is_ok() {
-        // The configuration may have changed since the container was created.
-        copy()?;
-        if running(name) {
-            docker(&["restart", name])?;
-        } else {
-            let _ = docker(&["start", name]);
-        }
-        if running(name) && current() {
+        if current() {
+            // The configuration may have changed since the container was created.
+            copy()?;
+            if running(name) {
+                docker(&["restart", name])?;
+            } else {
+                docker(&["start", name])?;
+            }
             return Ok(());
         }
-        eprintln!("[dev] recreating {name} (its data volume is kept)");
+        eprintln!("[dev] recreating {name}");
         docker(&["rm", "-f", name])?;
     }
     let label = slot().label();
@@ -288,10 +433,7 @@ fn ensure_container(
         "unless-stopped",
         "--label",
         &label,
-        "--network",
     ];
-    let network = container();
-    args.push(&network);
     args.extend(create);
     docker(&args).with_context(|| format!("{name} could not be created"))?;
     copy()?;
@@ -299,32 +441,11 @@ fn ensure_container(
     Ok(())
 }
 
-fn run_walgit(layout: &Layout, tokens: &Tokens, config: &Path) -> Result<()> {
-    let name = container();
-    // Credentials reach Docker through an owner-only env file, never argv.
-    let env_file = layout.path(&format!("{name}.env"));
-    let lines = [
-        ("RUSTFS_ACCESS_KEY", &tokens.store_access),
-        ("RUSTFS_SECRET_KEY", &tokens.store_secret),
-        ("AWS_ACCESS_KEY_ID", &tokens.store_access),
-        ("AWS_SECRET_ACCESS_KEY", &tokens.store_secret),
-        ("WALGIT_TOKEN_SOURCE", &tokens.source),
-        ("WALGIT_TOKEN_DELIVERY", &tokens.delivery),
-        ("WALGIT_TOKEN_READ", &tokens.read),
-    ]
-    .iter()
-    .map(|(key, value)| format!("{key}={value}\n"))
-    .collect::<String>();
-    private_file(
-        &env_file,
-        format!("{lines}AWS_DEFAULT_REGION=us-east-1\n").as_bytes(),
-    )?;
-    let (env_path, volume) = (
-        env_file.to_string_lossy().into_owned(),
-        format!("{name}:/object-data"),
-    );
-    // Published on loopback for Studio; sandboxes reach only the edge.
-    let publish = loopback();
+/// The edge publishes on `address`; a new address recreates it, as does an edge
+/// from before Studio served `/git/`.
+fn run_edge(address: Ipv4Addr, config: &Path) -> Result<()> {
+    let name = edge();
+    let publish = format!("{address}:{}", ports().our_git);
     let port = format!("{publish}:8080");
     let current = || {
         docker(&["port", &name, "8080/tcp"])
@@ -332,61 +453,28 @@ fn run_walgit(layout: &Layout, tokens: &Tokens, config: &Path) -> Result<()> {
             && docker(&[
                 "inspect",
                 "--format",
-                "{{ index .Config.Labels \"supabuild.our-git-reader\" }}",
+                "{{ index .Config.Labels \"supabuild.our-git-edge\" }}",
                 &name,
             ])
-            .is_ok_and(|label| label.trim() == "1")
+            .is_ok_and(|label| label.trim() == "studio")
     };
     ensure_container(
         &name,
         current,
         &[
             "--label",
-            "supabuild.our-git-reader=1",
-            "--env-file",
-            &env_path,
-            "-v",
-            &volume,
+            "supabuild.our-git-edge=studio",
+            // ponytail: on Linux this reaches the Docker bridge address, where a
+            // loopback-only Studio does not listen. Bind Studio there when a Linux
+            // developer needs the local Our Git (the package is macOS only today).
+            "--add-host",
+            "host.docker.internal:host-gateway",
             "-p",
             &port,
-            IMAGE,
+            EDGE_IMAGE,
         ],
-        (config, "/config"),
-    )
-    .context(
-        "Our Git did not start; `gcloud auth configure-docker us-central1-docker.pkg.dev` \
-         lets Docker pull it (see apps/cli/README.md)",
-    )
-}
-
-/// The edge publishes on `address`; a new address recreates it.
-fn run_edge(address: Ipv4Addr, config: &Path) -> Result<()> {
-    let name = edge();
-    let publish = format!("{address}:{}", ports().our_git);
-    let port = format!("{publish}:8080");
-    let published = || {
-        docker(&["port", &name, "8080/tcp"])
-            .is_ok_and(|bindings| bindings.lines().any(|line| line.trim() == publish))
-    };
-    ensure_container(
-        &name,
-        published,
-        &["-p", &port, EDGE_IMAGE],
         (config, "/etc/nginx/conf.d"),
     )
-}
-
-fn ready(address: Ipv4Addr) -> bool {
-    let target = SocketAddr::new(IpAddr::V4(address), ports().our_git);
-    let Ok(mut stream) = TcpStream::connect_timeout(&target, Duration::from_millis(500)) else {
-        return false;
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let mut status = [0u8; 12];
-    stream
-        .write_all(b"GET /readyz HTTP/1.0\r\nHost: our-git\r\n\r\n")
-        .and_then(|()| stream.read_exact(&mut status))
-        .is_ok_and(|()| status.ends_with(b"200"))
 }
 
 /// The private IPv4 address this machine routes from. Connecting a UDP socket
@@ -426,34 +514,72 @@ mod tests {
     }
 
     #[test]
-    fn the_edge_challenges_git_for_credentials_with_basic_only_on_401() {
-        let config = edge_config("supabuild-dev-our-git");
-        assert!(config.contains("set $our_git http://supabuild-dev-our-git:8080;"));
-        assert!(config.contains("401 'Basic realm=\"Git\", charset=\"UTF-8\"';"));
-        assert!(config.contains("default '';"));
-        assert!(config.contains("if ($http_authorization = \"\") {\n            return 401;"));
-        assert!(config.contains("location = /readyz {"));
-        assert!(config.contains("proxy_hide_header WWW-Authenticate;"));
+    fn the_edge_passes_only_git_to_studio() {
+        let config = edge_config(28800);
+        assert!(
+            config.contains(
+                "location /git/ {\n        proxy_pass http://host.docker.internal:28800;\n"
+            )
+        );
+        assert!(config.contains("location / {\n        return 404;"));
         assert!(config.contains("proxy_request_buffering off;"));
+        assert_eq!(config.matches("proxy_pass").count(), 1);
     }
 
     #[test]
-    fn studio_gets_the_service_url_allowlist_and_distinct_principals() {
+    fn git_older_than_the_service_needs_is_refused() {
+        assert!(git_is_new_enough("git version 2.54.0 (Apple Git-157)\n"));
+        assert!(git_is_new_enough("git version 2.47.3"));
+        assert!(git_is_new_enough("git version 3.0.0"));
+        assert!(!git_is_new_enough("git version 2.39.5 (Apple Git-154)"));
+        assert!(!git_is_new_enough(""));
+    }
+
+    #[test]
+    fn the_package_comes_only_from_a_pinned_system_release() {
+        let tracks = |uri: &str| {
+            serde_json::json!({"tracks": {"developer-preview": {"components": {"walgit": {
+                "artifacts": {"local-darwin-arm64": {"uri": uri, "sha256": "ab".repeat(32)}}
+            }}}}})
+        };
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            let package = package(&tracks(
+                "https://github.com/gethamster/system/releases/download/v1-tracks.1/walgit-1.tar.gz",
+            ))
+            .unwrap();
+            assert_eq!(
+                (package.tag.as_str(), package.name.as_str()),
+                ("v1-tracks.1", "walgit-1.tar.gz")
+            );
+        }
+        for uri in [
+            "https://example.com/gethamster/system/releases/download/v1/walgit.tar.gz",
+            "https://github.com/gethamster/system/releases/download/--repo=x/walgit.tar.gz",
+            "https://github.com/gethamster/system/releases/download/v1/",
+        ] {
+            assert!(package(&tracks(uri)).is_err(), "{uri}");
+        }
+    }
+
+    #[test]
+    fn studio_gets_the_git_address_program_store_and_distinct_principals() {
         let our_git = OurGit {
             address: Ipv4Addr::new(192, 168, 1, 4),
             tokens: Tokens {
                 source: "s".into(),
                 delivery: "d".into(),
                 read: "r".into(),
-                store_access: "a".into(),
-                store_secret: "k".into(),
             },
+            program: "/state/our-git/walgit".into(),
+            cache: "/state/our-git/cache".into(),
+            store_access: "a".into(),
+            store_secret: "k".into(),
         };
         let environment: std::collections::HashMap<_, _> =
             our_git.studio_environment().into_iter().collect();
         assert_eq!(
             environment["STUDIO_OUR_GIT_URL"],
-            format!("http://192.168.1.4:{}/", ports().our_git)
+            format!("http://192.168.1.4:{}/git/", ports().our_git)
         );
         assert_eq!(
             environment["STUDIO_OUR_GIT_ALLOWED_IPS"],
@@ -471,5 +597,15 @@ mod tests {
             environment["STUDIO_GIT_AUTH_URL"],
             format!("http://127.0.0.1:{}/_auth/me", ports().our_git)
         );
+        assert_eq!(
+            environment["STUDIO_OUR_GIT_PROGRAM"],
+            "/state/our-git/walgit"
+        );
+        // The store keys reach the Git service under names no other S3 client reads.
+        assert_eq!(
+            environment[environment["WALGIT__STORE__S3__SECRET_KEY_ENV"].as_str()],
+            "k"
+        );
+        assert!(!environment.contains_key("AWS_SECRET_ACCESS_KEY"));
     }
 }

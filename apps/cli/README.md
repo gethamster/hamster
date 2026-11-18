@@ -157,23 +157,29 @@ credential placeholders. Add `SUPABUILD_DEV_GITHUB_IN_ACCESS=1` to run the App a
 hosted tenants do: the stack's sandbox access then holds it, and Studio receives
 none of its settings and learns the App from sandbox access.
 
-Set `SUPABUILD_DEV_OUR_GIT=1` in `.env` to also run an Our Git for the stack:
-the `system-local-walgit` image (WALGIT on a
-bundled RustFS store, pulled from the same registry as Zitadel) in the
-`supabuild-dev-our-git` container, with its repositories in the volume of the
-same name. A small edge (`supabuild-dev-our-git-edge`) in front of it adds the
-`Basic` challenge git needs, as Studio's Git edge does for hosted installs. It is optional: if it cannot start, the stack runs without it. Choose
+Set `SUPABUILD_DEV_OUR_GIT=1` in `.env` to also run an Our Git for the stack, in
+the same shape as an own instance and a hosted tenant: Studio serves `/git/` and
+starts the Git service (WALGIT) as its own child process. `cargo dev` downloads
+the pinned Git service package for this machine from the System releases with the
+GitHub CLI (`gh auth login` first; macOS on Apple silicon only today) and checks
+its digest. The repositories are in the `supabuild-dev-our-git` bucket of the
+stack's RustFS. Git 2.47 or newer must be on `PATH`. It is optional: if it cannot
+be prepared, the stack runs without it. Choose
 **Our Git** under a project's **Source** settings to create a
-repository or pick one, and its threads clone and push to it. Studio and the
-sandboxes both reach it on this machine's private LAN address at port 28691
-(plus the slot offset), because an Our Git credential may not go to a loopback
-address. The container is recreated when that address changes and is skipped when the
-machine has none. The local fixture records the bundled service origin and updates
+repository or pick one, and its threads clone and push to it. Sandboxes cannot
+reach Studio's loopback address, and an Our Git credential may not go to a
+loopback address. A small edge (`supabuild-dev-our-git-edge`) therefore publishes
+on this machine's private LAN address at port 28691 (plus the slot offset) and
+passes only `/git/` to Studio. The edge is recreated when that address changes,
+and Our Git is skipped when the machine has none. The local fixture records the
+service origin and updates
 active connections to that same service after an address change, preserving their
 repository IDs and history. External provider connections are not rewritten.
 Its tokens are generated into `our-git/tokens.json` in the
 state directory. To use another Our Git host, set `STUDIO_OUR_GIT_URL`,
 `STUDIO_OUR_GIT_ALLOWED_IPS`, and the `STUDIO_OUR_GIT_*_TOKEN` settings instead.
+A stack that ran the earlier `supabuild-dev-our-git` container starts with no
+repositories: that container is removed and its data volume is kept, not moved.
 Docker must reach the published address; check firewall rules if threads cannot clone.
 
 Studio Signals settings supplied through `STUDIO_SIGNALS_URL` and

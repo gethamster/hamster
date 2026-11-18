@@ -515,7 +515,7 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     let mut vite = web(layout)?;
     eprintln!("==> Start Postgres and RustFS");
     services::ensure_all(layout, &secrets)?;
-    let our_git = super::our_git::ensure(layout);
+    let our_git = super::our_git::ensure(layout, &secrets);
     let minion_image = &artifacts.minion_image;
     identity::ensure(layout)?;
     supervise::install_signal_handlers();
