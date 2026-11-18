@@ -29,15 +29,16 @@ decide. A card tool names another project with its `project` argument instead of
 and events name the project they come from. See
 [Projects a connection covers](agent-integrations.md#projects-a-connection-covers).
 
-A seventh tool, `submit_feedback`, takes no path. The agent calls it itself when a System
-tool errors, returns something wrong or confusing, lacks what the task needs or has a
-misleading description, once per problem, and when the person asks to send feedback. It
-takes a `kind` (`broken`, `confusing`, `missing` or `idea`), a `body` saying what happened,
-and optionally the `tool`, what it `expected`, the `error` text and an `image` (base64
-`data` with a PNG, JPEG, WebP or GIF `mimeType`, at most 512 KiB). Studio records each
-report in `mcp_feedback` with the grant's member, project and OAuth client and the MCP
-client's name and version, stores the image in knowledge object storage, and audits the
-call as `feedback.send`. An identical report from the same member and project within a day
+Use `create feedback/tools?kind=broken|confusing|missing|idea` with a report in
+`body`. Call it once per problem when a Supabuild tool errors, returns something wrong or
+confusing, lacks what the task needs, or has a misleading description, and when the person
+asks to report a tool problem. The call optionally names the operation with `tool`. The
+older `submit_feedback` call still takes `expected`, `error` and `image` (base64 `data`
+with a PNG, JPEG, WebP or GIF `mimeType`, at most 512 KiB), and Studio stores that image
+in knowledge object storage.
+Studio records each report in `mcp_feedback` with the grant's member, project and OAuth
+client and the MCP client's name and version, and audits the call as `feedback.send`.
+An identical report from the same member and project within a day
 is recorded once, and a member may send 20 an hour (`rate_limited` past that).
 
 To share feedback with the connected project, use `create` with
@@ -51,8 +52,9 @@ Operators can set `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` in Studio to the UUID
 of a maintenance project in that installation. Limit access to the team that builds Studio.
 New tool reports show the full description and kind in **Feedback** under
 **Suggested Threads** in that project. The original report retains the source
-project, grant, client, tool context, and any screenshot. The sender can
-`read feedback/<feedbackId>` for its destination and status, without the report text.
+project, grant, client, tool context, and any screenshot sent with `submit_feedback`.
+The sender can `read feedback/<feedbackId>` for its destination and status, without the
+report text.
 
 Studio can also receive tool feedback relayed from other installations. It serves
 `POST /api/v1/hosted-tool-feedback` only when `STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE` is
@@ -61,7 +63,8 @@ in that file as `Authorization: Bearer <token>`, and whatever sends to the route
 given the same secret. Studio reads the file on every request, so a rotated token takes
 effect in Studio without a restart. The JSON body, at most 8 KiB, holds `version` 1, the
 sending `installationId`, the `reportId`, `recordedAt` in UTC, the `kind` (`broken`,
-`confusing`, `missing` or `idea`), up to 2,500 characters of `reportedText`, and optionally
+`confusing`, `missing` or `idea`), `reportedText` of at most 2,500 characters and 5,000
+bytes when JSON-encoded, and optionally
 `sourceRevision` and `operation`. Studio refuses fields it does not know, so when the
 format changes, release the receiver first, then what relays to it, then the instances
 that send. Accepted feedback goes to the project named by
@@ -72,6 +75,14 @@ installations (`rate_limited` with `Retry-After` past that). Without an active m
 project it refuses new reports as `unavailable`. A retry of a report it already accepted
 gets the original receipt; the same report ID with different content is refused as
 `conflict`.
+
+A managed installation without an active maintenance project queues new tool reports for
+its hosted operators and sends them through the account site, whose tenant manager relays
+them to the receiver above with the secret in its `TENANT_TOOL_FEEDBACK_RELAY_TOKEN_FILE`.
+The tenant manager reads that file at startup, so after a rotation it needs a restart.
+A report carries its ID, time, build revision, normalized operation, kind and the text as
+written, without the local connection or attachment details. Project feedback stays on
+the installation. An installation without managed platform bindings sends nothing.
 
 Each tool has a `title`, explicit hints for the worst effect of any path it serves, and
 `_meta["anthropic/alwaysLoad"]: true` so clients that defer tool definitions behind a

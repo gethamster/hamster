@@ -625,7 +625,13 @@ impl SystemMcp {
                 }
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == feedback::TOOLS_OPERATION => {
-                self.feedback(&call.arguments, access, context).await?
+                self.feedback(
+                    &call.arguments,
+                    access,
+                    context,
+                    feedback::EntryPoint::Canonical,
+                )
+                .await?
             }
             Ok(tools::Resolved::Call(call))
                 if [
@@ -1446,15 +1452,14 @@ impl SystemMcp {
         })
     }
 
-    /// `submit_feedback`: a report about System's own tools, recorded as the grant's and
-    /// audited as an agent operation. The client's name and version come from the request's own
-    /// metadata (2026-07-28): a stateless connection-era call carries none, and the SDK's
-    /// fallback for it is a placeholder, not the client.
+    /// Record tool feedback under the grant and audit it as an agent operation.
+    /// Client metadata comes from the request; older stateless calls provide none.
     async fn feedback(
         &self,
         arguments: &Value,
         access: &Access,
         context: &RequestContext<RoleServer>,
+        entry_point: feedback::EntryPoint,
     ) -> Result<Value, ErrorData> {
         let report = match feedback::request(arguments) {
             Ok(report) => report,
@@ -1475,7 +1480,7 @@ impl SystemMcp {
             Ok(()) => guard.commit().await.and(outcome),
             Err(error) => Err(error),
         };
-        Ok(feedback::outcome(outcome))
+        Ok(feedback::outcome(outcome, entry_point))
     }
 }
 
@@ -1606,7 +1611,8 @@ impl ServerHandler for SystemMcp {
                         &format!("mcp.{}", request.name),
                         &arguments,
                     );
-                    self.feedback(&arguments, access, &context).await?
+                    self.feedback(&arguments, access, &context, feedback::EntryPoint::Legacy)
+                        .await?
                 }
                 None if request.name == mcp_apps::DECIDE => {
                     let access = access(&context).ok_or_else(unknown)?;

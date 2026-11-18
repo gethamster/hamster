@@ -34,8 +34,7 @@ fn the_feedback_tools_path_says_when_to_use_it_and_what_a_report_holds() {
     for rule in [
         "`feedback/tools?kind=broken\\|confusing\\|missing\\|idea",
         "Reports a problem with these tools to the people who run this Supabuild installation",
-        "say what you sent, what came back, the error word for word and what you expected",
-        "keep the person's own conversation and any secrets out",
+        "Describe the tool problem and what you expected, with the error word for word; leave out private conversation, credentials, customer data, and project details.",
         "The same report within a day is recorded once",
     ] {
         assert!(section.contains(rule), "{rule}");
@@ -143,25 +142,82 @@ fn refusals_name_what_to_fix() {
 
 #[test]
 fn failures_say_whether_to_retry() {
-    let error =
-        |outcome: AppResult<Value>| super::outcome(outcome)["structuredContent"]["error"].clone();
-    let limited = error(Err(AppError::TooMany("Too many.".into())));
+    let error = |outcome: AppResult<Value>, entry| {
+        super::outcome(outcome, entry)["structuredContent"]["error"].clone()
+    };
+    let limited = error(
+        Err(AppError::TooMany("Too many.".into())),
+        EntryPoint::Canonical,
+    );
     assert_eq!(
         (&limited["code"], &limited["status"], &limited["retryable"]),
         (&json!("rate_limited"), &json!(429), &json!(false))
     );
-    let down = error(Err(AppError::Unavailable("Storage is down.".into())));
-    assert_eq!(down["code"], "unavailable");
-    assert_eq!(down["retryable"], true);
-    assert!(
-        down["recovery"]
-            .as_str()
-            .unwrap()
-            .contains("identical report is recorded once")
+    for (entry, operation) in [
+        (EntryPoint::Canonical, "create feedback/tools"),
+        (EntryPoint::Legacy, "submit_feedback"),
+    ] {
+        let down = error(Err(AppError::Unavailable("Storage is down.".into())), entry);
+        assert_eq!(down["code"], "unavailable");
+        assert_eq!(down["retryable"], true);
+        assert_eq!(
+            down["recovery"],
+            format!(
+                "The report may not have been recorded. Call {operation} again with the same input: an identical report is recorded once."
+            )
+        );
+    }
+    let ok = super::outcome(
+        Ok(create_receipt(transport_receipt(Uuid::nil(), None), false)),
+        EntryPoint::Canonical,
     );
-    let ok = super::outcome(Ok(receipt(Uuid::nil(), false)));
     assert_eq!(ok["isError"], false);
     assert_eq!(ok["structuredContent"]["replayed"], false);
+}
+
+#[test]
+fn hosted_wire_skips_nul_before_normalizing_text_or_metadata() {
+    let fresh =
+        || accepted(json!({"kind":"broken","body":"The tool failed.","tool":"read threads"}));
+    let wire = |report: &Report, revision: Option<&str>| {
+        hosted_report(
+            Uuid::nil(),
+            chrono::Utc::now(),
+            report,
+            revision.map(str::to_owned),
+        )
+        .unwrap()
+    };
+
+    assert!(wire(&fresh(), Some("revision")).is_some());
+    let mut report = fresh();
+    report.body.push('\0');
+    assert!(wire(&report, None).is_none());
+    let mut report = fresh();
+    report.tool = Some("read threads?private=\0".into());
+    assert!(wire(&report, None).is_none());
+    assert!(wire(&fresh(), Some("revision\0")).is_none());
+}
+
+#[test]
+fn hosted_wire_sends_the_text_as_written() {
+    let written = "The tool didn't return the thread's id.\n\
+        It answered \"thread 4b1f0c2e-7d9a-4e3b-9c51-2f6a8d0e1b37 not found\".\n\
+        See https://studio.example.test/threads/4b1f0c2e-7d9a-4e3b-9c51-2f6a8d0e1b37 'today'.";
+    let report = accepted(json!({"kind":"broken","body":format!("{written}\u{7}")}));
+    let wire = hosted_report(Uuid::nil(), chrono::Utc::now(), &report, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(wire.reported_text, written);
+    use crate::system_mcp::hosted_feedback::{TEXT_CHARS, TEXT_JSON_BYTES};
+    for long in ["a".repeat(3000), "\n".repeat(3000)] {
+        let report = accepted(json!({"kind":"broken","body":format!("x{long}")}));
+        let wire = hosted_report(Uuid::nil(), chrono::Utc::now(), &report, None)
+            .unwrap()
+            .unwrap();
+        assert!(wire.reported_text.chars().count() <= TEXT_CHARS);
+        assert!(serde_json::to_vec(&wire.reported_text).unwrap().len() <= TEXT_JSON_BYTES);
+    }
 }
 
 #[tokio::test]
@@ -184,7 +240,10 @@ async fn postgres_studio_tool_feedback_routes_to_maintenance_project_once() -> a
         };
         let first = submit(Some(maintenance.project_id)).await?;
         let again = submit(Some(maintenance.project_id)).await?;
+        assert_eq!(first["destination"], "maintenance");
+        assert_eq!(first["status"], "available");
         assert_eq!(again["feedbackId"], first["feedbackId"]);
+        assert_eq!(again["status"], "available");
         assert_eq!(again["replayed"], true);
 
         let envelopes: Vec<(String, String, String)> =
@@ -193,7 +252,11 @@ async fn postgres_studio_tool_feedback_routes_to_maintenance_project_once() -> a
                 .await?;
         assert_eq!(
             envelopes,
-            vec![("observe".into(), "feedback.tool.reported".into(), "complete".into())],
+            vec![(
+                "observe".into(),
+                "feedback.tool.reported".into(),
+                "complete".into()
+            )],
         );
 
         let rows: Vec<(Uuid, Uuid, Value)> = sqlx::query_as(
@@ -210,7 +273,13 @@ async fn postgres_studio_tool_feedback_routes_to_maintenance_project_once() -> a
                 json!({
                     "title":"Supabuild tool feedback",
                     "summary":"A report about a Supabuild tool.",
-                    "evidence":{"feedbackId":first["feedbackId"],"kind":"broken","body":"The thread list failed."}
+                    "evidence":{
+                        "feedbackId":first["feedbackId"],
+                        "kind":"broken",
+                        "body":"The thread list failed.",
+                        "operation":"read threads/<threadId>",
+                        "sourceRevision":crate::platform_telemetry::source_revision()
+                    }
                 })
             )]
         );
@@ -472,4 +541,186 @@ async fn postgres_maintenance_unstarted_stays_listed() -> anyhow::Result<()> {
             anyhow::Ok(())
         }).await
     }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_hosted_feedback_sender_is_atomic_and_keeps_other_feedback_local()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("hosted_feedback_source_mcp", |pool| async move {
+        use crate::system_mcp::{events::tests::{member, state_for}, tests::call_as};
+        use crate::tenant_activity::hosted_feedback::{OUTBOX_PRODUCER, with_test_bindings};
+        let state = state_for(pool.clone()).await?;
+        let sender = member(&state, "Sender").await?;
+        let maintenance = member(&state, "Maintainer").await?;
+        let forwarded = format!("read projects/{}/threads/{}?private=hidden-query", sender.project_id, Uuid::new_v4());
+        let submit = || accepted(json!({"kind":"broken","tool":forwarded,
+                                        "body":"Thread list did not update.\nIt said 'retry'."}));
+        let call = |verb, arguments| {
+            let state = state.clone();
+            let sender = sender.clone();
+            async move {
+                let guard = crate::agent_access::operation_guard(&state, sender.id).await?;
+                let result = call_as(state, sender, Some(guard), verb, arguments).await?;
+                anyhow::Ok(result["result"]["structuredContent"].clone())
+            }
+        };
+
+        with_test_bindings(TEST_MAINTENANCE_PROJECT.scope(None, async {
+            sqlx::query("ALTER TABLE intelligence_events ADD CONSTRAINT refuse_hosted CHECK (producer <> 'studio:hosted-tool-feedback')")
+                .execute(&pool).await?;
+            assert!(record(&state, &sender, None, submit()).await.is_err());
+            let saved: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp_feedback")
+                .fetch_one(&pool).await?;
+            assert_eq!(saved, 0);
+            sqlx::query("ALTER TABLE intelligence_events DROP CONSTRAINT refuse_hosted").execute(&pool).await?;
+
+            let receipt = record(&state, &sender, None, submit()).await?;
+            assert_eq!(receipt["destination"], "hosted_operators");
+            assert_eq!(receipt["status"], "queued");
+            let id = receipt["feedbackId"].as_str().expect("MCP tool report ID");
+            let payload: Value = sqlx::query_scalar("SELECT payload FROM intelligence_events WHERE producer=$1")
+                .bind(OUTBOX_PRODUCER).fetch_one(&pool).await?;
+            assert_eq!(payload.as_object().unwrap().len(), 7);
+            assert_eq!(payload["reportId"], id);
+            assert_eq!(payload["version"], 1);
+            assert_eq!(payload["kind"], "broken");
+            assert_eq!(payload["operation"], "read threads/<threadId>");
+            assert_eq!(payload["reportedText"], "Thread list did not update.\nIt said 'retry'.");
+            assert!(payload.get("sourceRevision").is_some());
+            assert!(payload["recordedAt"].is_string());
+
+            // Another reserved producer's row on the same project is listed without its
+            // payload; the outbox row is not listed at all.
+            sqlx::query(
+                "INSERT INTO intelligence_events
+                   (id,org_id,resource_id,producer,operation_id,direction,kind,payload_hash,payload,state)
+                 SELECT gen_random_uuid(),org_id,resource_id,'studio:sibling','sibling',direction,
+                        'sibling.kind',payload_hash,'{}',state
+                 FROM intelligence_events WHERE producer=$1",
+            ).bind(OUTBOX_PRODUCER).execute(&pool).await?;
+            let revision: i64 = sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1")
+                .bind(sender.org_id).fetch_one(&pool).await?;
+            let context = crate::intelligence::ExecutionContext {
+                organization_id: sender.org_id,
+                actor_id: sender.actor_id,
+                initiating_actor_id: sender.actor_id,
+                conversation_id: None,
+                audience: vec![],
+                project_id: Some(sender.project_id),
+                resource_id: None,
+                policy_revision: revision,
+                external_grant_id: None,
+                capabilities: vec![],
+            };
+            let listed = crate::intelligence::events::execute(
+                &state, &context, "event.list", json!({"resourceId":sender.project_id}),
+            ).await?;
+            let listed = listed["events"].as_array().unwrap();
+            let sibling = listed.iter().find(|event| event["producer"] == "studio:sibling").unwrap();
+            assert!(sibling.get("payload").is_none());
+            assert!(listed.iter().all(|event| event["producer"] != OUTBOX_PRODUCER));
+            sqlx::query("DELETE FROM intelligence_events WHERE producer='studio:sibling'")
+                .execute(&pool).await?;
+
+            let detail = call("read", json!({"path":format!("feedback/{id}")})).await?;
+            assert_eq!(detail, json!({"feedbackId":id,"destination":"hosted_operators","status":"queued"}));
+            let project_body = "Only my project.";
+            let project = record_project(
+                &state, &sender, &json!({"operationId":"project","body":project_body}),
+            ).await?;
+            let replay = call("create", json!({
+                "path":"feedback?key=project", "body":project_body
+            })).await?;
+            assert!(project["feedbackId"].is_string(), "{project}");
+            assert_eq!(replay["feedbackId"], project["feedbackId"]);
+            let kept_local = TEST_MAINTENANCE_PROJECT.scope(Some(maintenance.project_id), record(
+                &state, &sender, None, accepted(json!({"kind":"idea","body":"Keep this on the installation."})),
+            )).await?;
+            assert_eq!(kept_local["destination"], "maintenance");
+            assert_eq!(kept_local["status"], "available");
+            let count: i64 = sqlx::query_scalar("SELECT count(*) FROM intelligence_events WHERE producer=$1")
+                .bind(OUTBOX_PRODUCER).fetch_one(&pool).await?;
+            assert_eq!(count, 1);
+
+            sqlx::query(
+                "INSERT INTO intelligence_events
+                   (id,org_id,resource_id,producer,operation_id,direction,kind,payload_hash,payload,state,thread_key)
+                 SELECT gen_random_uuid(),org_id,resource_id,producer,series::text,direction,kind,
+                        payload_hash,'{}',state,thread_key
+                 FROM intelligence_events CROSS JOIN generate_series(1,99) series
+                 WHERE producer=$1",
+            ).bind(OUTBOX_PRODUCER).execute(&pool).await?;
+            let overflow = || record(&state, &sender, None,
+                accepted(json!({"kind":"idea","body":"Queue overflow."})));
+            let saved = overflow().await?;
+            assert_eq!(saved["destination"], "installation");
+            assert_eq!(saved["status"], "saved");
+            let saved_id = saved["feedbackId"].as_str().unwrap();
+            let detail = call("read", json!({"path":format!("feedback/{saved_id}")})).await?;
+            assert_eq!(detail, json!({"feedbackId":saved_id,"destination":"installation","status":"saved"}));
+
+            sqlx::query("UPDATE intelligence_events SET state='complete' WHERE producer=$1")
+                .bind(OUTBOX_PRODUCER).execute(&pool).await?;
+            let replay = overflow().await?;
+            assert_eq!(replay["feedbackId"], saved_id);
+            assert_eq!(replay["replayed"], true);
+            assert_eq!(replay["destination"], "installation");
+            assert_eq!(replay["status"], "saved");
+            let replay = record(&state, &sender, None, submit()).await?;
+            assert_eq!(replay["feedbackId"], id);
+            assert_eq!(replay["replayed"], true);
+            assert_eq!(replay["destination"], "hosted_operators");
+            assert_eq!(replay["status"], "delivered");
+            anyhow::Ok(())
+        })).await
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_canonical_and_legacy_mcp_calls_share_one_tool_report() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_feedback_alias", |pool| async move {
+        use crate::system_mcp::{
+            events::tests::{member, state_for},
+            tests::call_as,
+        };
+        let state = state_for(pool.clone()).await?;
+        let sender = member(&state, "Sender").await?;
+        let call = |verb, arguments| {
+            let state = state.clone();
+            let sender = sender.clone();
+            async move {
+                let guard = crate::agent_access::operation_guard(&state, sender.id).await?;
+                let result = call_as(state, sender, Some(guard), verb, arguments).await?;
+                anyhow::Ok(result["result"]["structuredContent"].clone())
+            }
+        };
+
+        let body = "The thread list did not update.";
+        let legacy = call(
+            NAME,
+            json!({"kind":"broken","body":body,"tool":"read threads"}),
+        )
+        .await?;
+        assert!(legacy["feedbackId"].is_string(), "{legacy}");
+        assert_eq!(legacy["status"], "saved");
+        let canonical = call(
+            "create",
+            json!({
+                "path":"feedback/tools?kind=broken&tool=read%20threads", "body":body
+            }),
+        )
+        .await?;
+        assert_eq!(canonical["feedbackId"], legacy["feedbackId"], "{canonical}");
+        assert_eq!(canonical["replayed"], true);
+        assert_eq!(canonical["destination"], legacy["destination"]);
+        assert_eq!(canonical["status"], legacy["status"]);
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp_feedback")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(count, 1);
+        anyhow::Ok(())
+    })
+    .await
 }

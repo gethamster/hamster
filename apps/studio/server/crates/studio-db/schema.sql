@@ -5497,6 +5497,12 @@ CREATE INDEX intelligence_hosted_feedback_admission ON public.intelligence_event
 CREATE UNIQUE INDEX intelligence_hosted_feedback_identity ON public.intelligence_events USING btree (operation_id) WHERE ((producer = 'studio:feedback.tools'::text) AND (kind = 'feedback.tool.reported'::text) AND (thread_key IS NOT NULL));
 
 --
+-- Name: intelligence_hosted_feedback_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX intelligence_hosted_feedback_pending ON public.intelligence_events USING btree (thread_key, created_at, id) WHERE ((producer = 'studio:hosted-tool-feedback'::text) AND (kind = 'hosted-tool-feedback.send'::text) AND (direction = 'outbox'::text) AND (state = ANY (ARRAY['queued'::text, 'leased'::text])));
+
+--
 -- Name: intelligence_native_inputs_pending; Type: INDEX; Schema: public; Owner: -
 --
 

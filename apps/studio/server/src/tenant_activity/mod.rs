@@ -1,5 +1,6 @@
 //! Managed cloud activity reports. Unconfigured installations create no reporting worker.
 mod capture;
+pub(crate) mod hosted_feedback;
 mod reporter;
 #[cfg(test)]
 mod tests;
@@ -69,6 +70,20 @@ impl Settings {
             std::env::var("STUDIO_MANAGED_TENANT_ACTIVITY_ORIGIN").ok(),
             std::env::var("STUDIO_MANAGED_TENANT_ACTIVITY_KEY_FILE").ok(),
         )
+    }
+
+    async fn authenticated_post(
+        &self,
+        client: &reqwest::Client,
+        url: reqwest::Url,
+    ) -> anyhow::Result<reqwest::RequestBuilder> {
+        let contents = tokio::fs::read_to_string(&self.key_file).await?;
+        let key = contents.trim();
+        anyhow::ensure!(
+            (32..=256).contains(&key.len()) && key.bytes().all(|byte| byte.is_ascii_graphic()),
+            "managed tenant activity key is malformed"
+        );
+        Ok(client.post(url).bearer_auth(key))
     }
 }
 

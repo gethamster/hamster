@@ -140,7 +140,8 @@ async fn execute_inner(
             c::authorize(state, &mut tx, context, resource, "read").await?;
             let after = args["cursor"].as_i64().unwrap_or(0);
             let limit = args["limit"].as_i64().unwrap_or(100).clamp(1, 200);
-            let rows=sqlx::query("SELECT * FROM intelligence_events WHERE org_id=$1 AND resource_id=$2 AND cursor>$3 ORDER BY cursor LIMIT $4").bind(context.organization_id).bind(resource).bind(after).bind(limit).fetch_all(&mut *tx).await?;
+            // Hosted feedback waiting to be sent is not this project's activity.
+            let rows=sqlx::query("SELECT * FROM intelligence_events WHERE org_id=$1 AND resource_id=$2 AND cursor>$3 AND producer<>$5 ORDER BY cursor LIMIT $4").bind(context.organization_id).bind(resource).bind(after).bind(limit).bind(crate::tenant_activity::hosted_feedback::OUTBOX_PRODUCER).fetch_all(&mut *tx).await?;
             let events: Vec<_> = rows.iter().map(|row| {
                 if reserved_producer(&row.get::<String,_>("producer")) {json!({"id":row.get::<Uuid,_>("id"),"cursor":row.get::<i64,_>("cursor"),"resourceId":row.get::<Uuid,_>("resource_id"),"producer":row.get::<String,_>("producer"),"kind":row.get::<String,_>("kind"),"direction":row.get::<String,_>("direction"),"state":row.get::<String,_>("state")})} else {project(row)}
             }).collect();

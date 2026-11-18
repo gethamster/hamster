@@ -203,6 +203,7 @@ async fn serve() -> anyhow::Result<()> {
         authz: Arc::new(Authorization::new(pool.clone()).await?),
     };
     let tenant_activity = crate::tenant_activity::start(state.clone())?;
+    let hosted_feedback = crate::tenant_activity::hosted_feedback::start(state.clone())?;
     let platform_telemetry = crate::platform_telemetry::start(pool.clone());
     crate::telemetry::retire_installation_projects(&state).await?;
     let team_state = state.clone();
@@ -336,6 +337,9 @@ async fn serve() -> anyhow::Result<()> {
     }
     if let Some(reporter) = tenant_activity {
         reporter.abort();
+    }
+    if let Some(sender) = hosted_feedback {
+        sender.abort();
     }
     team_dispatch.abort();
     chief_dispatch.abort();

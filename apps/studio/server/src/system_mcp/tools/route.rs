@@ -1213,6 +1213,26 @@ pub(super) fn shape(
     rest.is_empty().then_some(captured)
 }
 
+pub(in crate::system_mcp) fn reported_template(tool: &str) -> Option<String> {
+    let (verb, path) = tool.split_once(char::is_whitespace)?;
+    let verb = Verb::parse(verb)?;
+    let path = path.trim().split('?').next()?.trim_matches('/');
+    let decoded = path
+        .split('/')
+        .map(percent_decode)
+        .collect::<Option<Vec<_>>>()?;
+    let segments: Vec<_> = decoded.iter().map(String::as_str).collect();
+    let segments = match segments.as_slice() {
+        ["projects", _, rest @ ..] if !rest.is_empty() => rest,
+        _ => segments.as_slice(),
+    };
+    ROUTES
+        .iter()
+        .find(|route| route.verb == verb && shape(route.path, segments).is_some())
+        .map(Route::label)
+        .filter(|label| label.is_ascii() && label.len() <= 120)
+}
+
 /// The route a tool call names, with the operation's arguments. A tool error when the path,
 /// verb, key, body or query does not fit any route.
 pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {

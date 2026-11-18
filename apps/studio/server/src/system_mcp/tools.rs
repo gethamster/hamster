@@ -250,6 +250,7 @@ const REPLACED: [(&str, &str); 14] = [
 mod route;
 use super::signals;
 pub(super) use route::percent_encode;
+pub(super) use route::reported_template;
 use route::{Body, Empty, Retry, Route, Seg};
 pub use route::{
     CHANGES_APPROVE, CHANGES_GET, CHANGES_LIST, CHANGES_REJECT, CHANGES_SUBMIT, DECIDE_OPERATION,
