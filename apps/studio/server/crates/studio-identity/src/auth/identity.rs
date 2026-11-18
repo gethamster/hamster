@@ -207,6 +207,15 @@ fn password_complexity_rejection(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
+fn authenticator_code_rejection(bytes: &[u8]) -> bool {
+    let Ok(error) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    error["message"]
+        .as_str()
+        .is_some_and(|message| message.ends_with("(EVENT-8isk2)"))
+}
+
 impl ZitadelClient {
     pub fn for_state(_state: &AppState) -> AppResult<Self> {
         Self::new(
@@ -646,6 +655,9 @@ impl ZitadelClient {
             bytes.extend_from_slice(&chunk);
         }
         if !status.is_success() {
+            if status == StatusCode::BAD_REQUEST && authenticator_code_rejection(&bytes) {
+                return Err(AppError::AuthenticatorCode);
+            }
             if matches!(status.as_u16(), 400 | 409)
                 && !matches!(kind, IdentityRequestKind::PasswordLogin)
                 && let Some(message) = password_complexity_rejection(&bytes)

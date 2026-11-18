@@ -32,6 +32,20 @@ async function fixture(conditional = false, hosted = false, options = {}) {
     if (path === '/auth/password/policy') return route.fulfill({ json: {
       minLength: 8, hasUppercase: true, hasLowercase: false, hasNumber: false, hasSymbol: false,
     } });
+    if (options.authenticatorRefusal && path === '/auth/mfa/finish') {
+      if (requests.filter(request => request.path === path).length === 3) {
+        return route.fulfill({ status: 503, json: {
+          error: 'Sign-in is unavailable. Try again in a few minutes.',
+        } });
+      }
+      return route.fulfill({ status: 400, json: {
+        error: 'The sign-in credentials or authenticator code are incorrect.',
+        code: 'authenticator_code',
+      } });
+    }
+    if (options.enrollment && path === '/auth/mfa/enroll') {
+      return route.fulfill({ json: { secret: 'FIXTURESECRET' } });
+    }
     if (options.passwordPolicyRefusal && ['/auth/signup', '/auth/recovery/finish'].includes(path)) {
       const attempt = requests.filter(request => request.path === path).length;
       if (attempt > 1 && options.passwordRetryFailure) {
@@ -49,7 +63,10 @@ async function fixture(conditional = false, hosted = false, options = {}) {
       : path === '/auth/passkeys/begin' ? { flowId: 'passkey-flow', expiresIn: 300, publicKey: { challenge: 'AQID', rpId: '127.0.0.1', userVerification: 'required', allowCredentials: [] } }
       : path === '/auth/passkeys/finish' ? { redirectUrl: origin + '/passkey-complete' }
       : path === '/auth/password' && hosted ? { error: 'The email or password is incorrect.' }
-      : path === '/auth/password' ? { mfaRequired: true, flowId: 'mfa-flow', expiresIn: 300 }
+      : path === '/auth/password' ? {
+        mfaRequired: true, mfaEnrollmentRequired: options.enrollment,
+        flowId: 'mfa-flow', expiresIn: 300,
+      }
       : path === '/auth/mfa/finish' ? { redirectUrl: origin + '/password-complete' }
       : path === '/auth/providers/upstream' ? { redirectUrl: origin + '/provider-complete' }
       : path === '/auth/recovery/start' ? options.recoveryResponse
@@ -62,6 +79,45 @@ async function fixture(conditional = false, hosted = false, options = {}) {
   return { context, page, requests };
 }
 try {
+  for (const enrollment of [false, true]) {
+    const { context, page } = await fixture(false, false, {
+      authenticatorRefusal: true, enrollment,
+    });
+    await page.getByLabel('Email', { exact: true }).fill('person@example.test');
+    await page.getByLabel('Password', { exact: true }).fill('Fixture-password-1!');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    const code = page.getByLabel('Authenticator code', { exact: true });
+    await code.fill('000000');
+    await page.getByRole('button', { name: 'Verify', exact: true }).click();
+
+    const refusal = page.getByRole('alert').filter({
+      hasText: 'The sign-in credentials or authenticator code are incorrect.',
+    });
+    await refusal.waitFor();
+
+    assert.equal(await page.locator('#signin-error').count(), 0);
+    assert.equal(await code.getAttribute('aria-invalid'), 'true');
+    assert.equal(await code.getAttribute('aria-describedby'), await refusal.getAttribute('id'));
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-invalid') === 'true');
+    assert.equal(await code.evaluate(element => element === document.activeElement
+      && element.selectionStart === 0 && element.selectionEnd === 6), true);
+
+    await code.fill('123456');
+    assert.equal(await refusal.count(), 0);
+    assert.notEqual(await code.getAttribute('aria-invalid'), 'true');
+
+    await page.getByRole('button', { name: 'Verify', exact: true }).click();
+    await refusal.waitFor();
+
+    await page.getByRole('button', { name: 'Verify', exact: true }).click();
+    await page.locator('#signin-error').waitFor();
+
+    assert.equal(await refusal.count(), 0);
+    assert.notEqual(await code.getAttribute('aria-invalid'), 'true');
+
+    await context.close();
+    console.log(`PASS authenticator field refusal enrollment=${enrollment}`);
+  }
   const invitation = emailCode => Buffer.from(JSON.stringify({
     subject: 'invited-person', code: 'fixture-link', ...(emailCode ? { emailCode: 'fixture-email' } : {}),
   })).toString('base64url');

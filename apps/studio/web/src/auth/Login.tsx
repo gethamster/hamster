@@ -59,6 +59,8 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
 
   const [passwordError, setPasswordError] = useState('');
   const passwordInput = useRef<HTMLInputElement>(null);
+  const [codeError, setCodeError] = useState('');
+  const codeInput = useRef<HTMLInputElement>(null);
 
   async function readPasswordPolicy() {
     setPolicyError('');
@@ -87,6 +89,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   function restart() {
     setFlow(null); setCode(''); setPassword(''); setNotice('');
     setPasswordError('');
+    setCodeError('');
 
     const url = new URL(window.location.href);
     url.searchParams.delete('mfa'); url.searchParams.delete('enroll'); url.searchParams.delete('identityError');
@@ -126,15 +129,20 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     passkeyAbort.current?.abort();
     operating.current = true; setBusy(true); setError(''); setNotice(''); setProviderFailure('');
     setPasswordError('');
+    setCodeError('');
     try { await work(); }
     catch (e) {
       if (!alive.current) return;
-      if (e instanceof IdentityError && e.code === 'password_policy') {
-        setPasswordError(e.message);
+      if (e instanceof IdentityError
+        && (e.code === 'password_policy' || e.code === 'authenticator_code')) {
+        const passwordRefusal = e.code === 'password_policy';
+        const input = passwordRefusal ? passwordInput : codeInput;
+        if (passwordRefusal) setPasswordError(e.message);
+        else setCodeError(e.message);
         requestAnimationFrame(() => {
           if (!alive.current) return;
-          passwordInput.current?.focus();
-          passwordInput.current?.select();
+          input.current?.focus();
+          input.current?.select();
         });
         return;
       }
@@ -257,7 +265,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       <h1 tabIndex={-1} className="text-title-compact font-semibold tracking-tight text-balance">{title}</h1>
       {subtitle && <p className="text-sm text-muted-foreground text-pretty">{subtitle}</p>}
     </header>
-    {!passwordError && (error || sessionError) &&
+    {!passwordError && !codeError && (error || sessionError) &&
       <AuthMessage id="signin-error" tone="error" icon={CircleAlert}>
         {error || sessionError}
       </AuthMessage>}
@@ -276,7 +284,8 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       {showForm && <form onSubmit={submit} aria-label={flow ? 'Verify sign-in' : recovery ? 'Reset password' : screen === 'setup' ? 'Sign up' : screen === 'recover' ? 'Recover password' : 'Sign in'}>
         <fieldset
           disabled={busy}
-          aria-describedby={!passwordError && (error || sessionError) ? 'signin-error' : undefined}
+          aria-describedby={!passwordError && !codeError && (error || sessionError)
+            ? 'signin-error' : undefined}
           className="grid min-w-0 gap-4">
           {flow ? <>
             {flow.secret && <AuthField label="Authenticator setup secret" readOnly value={flow.secret} autoComplete="off" spellCheck={false} className="font-mono" hint="Add this secret to your authenticator. Verification expires after five minutes." />}
@@ -287,7 +296,12 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
             })}>Set up authenticator</Button>}
             {/* Password managers fill the username into the first text field; give them this one so the code field stays empty. */}
             <input type="text" name="username" autoComplete="username" value={loginName} readOnly hidden />
-            <AuthField label="Authenticator code" autoFocus name="one-time-code" autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} spellCheck={false} className="tracking-[0.2em] tabular-nums" value={code} onChange={e => setCode(e.target.value)} required />
+            <AuthField label="Authenticator code" autoFocus ref={codeInput}
+              name="one-time-code" autoComplete="one-time-code" inputMode="numeric"
+              pattern="[0-9]{6}" maxLength={6} spellCheck={false}
+              className="tracking-[0.2em] tabular-nums" value={code}
+              onChange={e => { setCode(e.target.value); setCodeError(''); }} required
+              hint={codeError} hintError={!!codeError} />
             <Button type="submit" size="lg" className={submitButton} disabled={flow.enrollment && !flow.secret}>{busy ? 'Verifying…' : 'Verify'}</Button>
           </> : <>
             {!recovery && <AuthField label="Email" icon={Mail} type="email" name="email" inputMode="email" autoFocus={normalLogin} autoComplete={normalLogin ? 'username webauthn' : 'username'} autoCapitalize="none" spellCheck={false} value={loginName} onChange={e => setLoginName(e.target.value)} required />}

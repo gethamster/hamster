@@ -1667,3 +1667,78 @@ async fn password_fixture_reply(
     }
     None
 }
+
+#[tokio::test]
+async fn totp_session_refusals() -> anyhow::Result<()> {
+    assert_authenticator_refusals(
+        HttpMethod::PATCH,
+        "/v2/sessions/fixture-session",
+        json!({"checks":{"totp":{"code":"000000"}}}),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn totp_enrollment_refusals() -> anyhow::Result<()> {
+    assert_authenticator_refusals(
+        HttpMethod::POST,
+        "/v2/users/fixture-user/totp/verify",
+        json!({"code":"000000"}),
+    )
+    .await
+}
+
+async fn assert_authenticator_refusals(
+    method: HttpMethod,
+    path: &str,
+    request: Value,
+) -> anyhow::Result<()> {
+    for (identifier, expected) in [
+        ("EVENT-8isk2", Some("authenticator_code")),
+        ("TOTP-Auw0a", None),
+        ("COMMAND-SF3fg", None),
+    ] {
+        let app = Router::new().fallback(move || async move {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"code":3,"message":format!("Localized refusal ({identifier})")})),
+            )
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let origin = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let mut credential = tempfile::NamedTempFile::new()?;
+        writeln!(credential, "disposable-provider-fixture-service-token")?;
+        let client = ZitadelClient::new(IdentityConfig {
+            api_url: origin.clone(),
+            issuer: origin,
+            service_token_file: credential.path().into(),
+            service_key_file: None,
+            client_id: "fixture-client".into(),
+            client_secret_file: None,
+            org_id: "fixture-org".into(),
+            project_id: String::new(),
+            hosted: false,
+            bootstrap_subject: None,
+            setup_token_file: None,
+        })?;
+        let error = client
+            .request(method.clone(), path, Some(request.clone()))
+            .await
+            .unwrap_err();
+        let (status, body) = error.answer();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{identifier} at {path}");
+        let expected_body = match expected {
+            Some(code) => json!({
+                "error":"The sign-in credentials or authenticator code are incorrect.",
+                "code":code,
+            }),
+            None => json!({
+                "error":"Identity request was rejected. Check the supplied information.",
+            }),
+        };
+        assert_eq!(body, expected_body, "{identifier} at {path}");
+        server.abort();
+    }
+    Ok(())
+}

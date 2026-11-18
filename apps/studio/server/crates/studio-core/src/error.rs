@@ -61,6 +61,8 @@ pub enum AppError {
     Invalid(String),
     #[error("{0}")]
     PasswordPolicy(String),
+    #[error("The sign-in credentials or authenticator code are incorrect.")]
+    AuthenticatorCode,
     /// Source cannot select a repository until the member refreshes GitHub reach.
     #[error("{0}")]
     SourceGitHubReach(String),
@@ -267,6 +269,7 @@ impl AppError {
                 (StatusCode::FORBIDDEN, self.to_string())
             }
             Self::NotFound => (StatusCode::NOT_FOUND, self.to_string()),
+            Self::AuthenticatorCode => (StatusCode::BAD_REQUEST, self.to_string()),
             Self::Invalid(message)
             | Self::PasswordPolicy(message)
             | Self::SourceGitHubReach(message) => (StatusCode::BAD_REQUEST, message.clone()),
@@ -305,6 +308,9 @@ impl AppError {
         }
         if matches!(self, Self::PasswordPolicy(_)) {
             body["code"] = json!("password_policy");
+        }
+        if matches!(self, Self::AuthenticatorCode) {
+            body["code"] = json!("authenticator_code");
         }
         if matches!(self, Self::ReauthenticationRequired) {
             body["code"] = json!("reauthentication_required");

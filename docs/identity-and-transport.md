@@ -38,6 +38,15 @@ writes. The identity service checks emailed reset codes without consuming them,
 then checks complexity before recording the password change. Recovery and private
 invitation links therefore remain usable after a complexity refusal.
 
+## Authenticator code refusals
+
+Studio maps the identity service's `EVENT-8isk2` refusal to HTTP 400 with
+`code: "authenticator_code"` for both TOTP enrollment and session verification.
+The sign-in form shows “The sign-in credentials or authenticator code are
+incorrect.” at the authenticator code field, focuses and selects the code, and
+clears the refusal on editing or another submission. Replayed codes, locked
+accounts and other identity refusals retain their existing behavior.
+
 ## Durable operations
 
 Derive callers from verified credentials. Tenant and project fields select a
