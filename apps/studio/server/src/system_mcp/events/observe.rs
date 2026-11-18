@@ -1386,13 +1386,22 @@ fn change_notice(change: &str, data: &Value, feature: Option<&str>) -> (String, 
     let yours = data["sourceChange"]["canApprove"] == true;
     let conflict = conflicted(data);
     let base = base_branch(data);
-    let resolve = if finished(data) {
+    // Stopped work never starts again. Completed work does, once someone submits its change.
+    let resolve = if data["state"] == "stopped" {
         format!(
-            "conflicts with {base}, and its thread has finished and takes no more messages. Reject the change and start the work again in a new thread"
+            "conflicts with {base}, and its thread was stopped and takes no more messages. Reject the change and start the work again in a new thread"
+        )
+    } else if finished(data) {
+        format!(
+            "conflicts with {base}. Submit it for review, and Studio starts its thread again to merge {base} and resolve the conflicts"
         )
     } else {
         format!("conflicts with {base}. Ask the thread to merge {base} and resolve the conflicts")
     };
+    let asked = data["sourceChange"]["heldReason"] == "resolving";
+    let resolving = format!(
+        "conflicts with {base}. Studio asked its thread to merge {base} and resolve the conflicts"
+    );
     let (fallback, body) = match change {
         "available" if data["sourceChange"]["canReview"] == true => (
             "A delivery thread's change is ready to submit for review.",
@@ -1415,13 +1424,21 @@ fn change_notice(change: &str, data: &Value, feature: Option<&str>) -> (String, 
             "was approved and is merging",
         ),
         "merged" => ("A delivery thread's change was merged.", "was merged"),
+        "held" if conflict && data["state"] == "stopped" => (
+            "A delivery thread's change conflicts with its base branch, and the thread was stopped. Reject the change and start the work again in a new thread.",
+            resolve.as_str(),
+        ),
         "held" if conflict && finished(data) => (
-            "A delivery thread's change conflicts with its base branch, and the thread has finished. Reject the change and start the work again in a new thread.",
+            "A delivery thread's change conflicts with its base branch. Submit it for review, and Studio starts its thread again to resolve the conflicts.",
             resolve.as_str(),
         ),
         "held" if conflict => (
             "A delivery thread's change conflicts with its base branch. Ask the thread to merge the base branch and resolve the conflicts.",
             resolve.as_str(),
+        ),
+        "held" if asked => (
+            "A delivery thread's change conflicts with its base branch. Studio asked the thread to resolve the conflicts.",
+            resolving.as_str(),
         ),
         "held" => (
             "A delivery thread's change needs attention before it can merge.",
@@ -1429,12 +1446,15 @@ fn change_notice(change: &str, data: &Value, feature: Option<&str>) -> (String, 
         ),
         _ => return ("A delivery thread failed.".into(), false),
     };
-    let size =
-        if matches!(change, "available" | "submitted" | "held") && !conflict && !size.is_empty() {
-            format!(": {size}")
-        } else {
-            String::new()
-        };
+    let size = if matches!(change, "available" | "submitted" | "held")
+        && !conflict
+        && !asked
+        && !size.is_empty()
+    {
+        format!(": {size}")
+    } else {
+        String::new()
+    };
     let feature = feature.filter(|name| {
         change_title
             .as_deref()
@@ -2393,13 +2413,26 @@ mod tests {
             said("available", &live("available", true, None)),
             "On “Saved carts”, “Fix login” is ready to submit for review: 3 files, +30 -1."
         );
-        // Finished work takes no more messages, so a conflict there is rejected and redone;
-        // open work is asked to resolve it, with the call that sends the message.
+        // Completed work starts again once its change is submitted; stopped work never does,
+        // so a conflict there is rejected and redone. Open work is asked to resolve it, with
+        // the call that sends the message.
         let mut conflict = live("held", false, Some("conflict"));
         conflict["sourceChange"]["baseBranch"] = json!("main");
         assert_eq!(
             said("held", &conflict),
-            "On “Saved carts”, “Fix login” conflicts with main, and its thread has finished and takes no more messages. Reject the change and start the work again in a new thread."
+            "On “Saved carts”, “Fix login” conflicts with main. Submit it for review, and Studio starts its thread again to merge main and resolve the conflicts."
+        );
+        conflict["state"] = json!("stopped");
+        assert_eq!(
+            said("held", &conflict),
+            "On “Saved carts”, “Fix login” conflicts with main, and its thread was stopped and takes no more messages. Reject the change and start the work again in a new thread."
+        );
+        conflict["state"] = json!("completed");
+        let mut resolving = conflict.clone();
+        resolving["sourceChange"]["heldReason"] = json!("resolving");
+        assert_eq!(
+            said("held", &resolving),
+            "On “Saved carts”, “Fix login” conflicts with main. Studio asked its thread to merge main and resolve the conflicts."
         );
         assert_eq!(
             said("completed", &conflict),

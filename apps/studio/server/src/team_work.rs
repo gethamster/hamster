@@ -12,6 +12,7 @@ use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
 pub(crate) mod attention;
+pub(crate) mod base_conflict;
 pub mod capacity;
 mod code_checkpoint;
 mod completion;
@@ -42,7 +43,9 @@ const DELIVERY_ATTEMPTS: i32 = 5;
 const RETRYABLE: &str =
     "(state='exhausted' OR (state='blocked' AND failure_code='authority_or_session'))";
 /// Lifecycle states no delivery, answer or question moves work out of: failed work
-/// resumes only through `team.retry`; completed and stopped work never resumes. `ended`
+/// resumes only through `team.retry`; completed work starts again only when Source asks it
+/// to resolve a conflict with its base branch (`base_conflict`); stopped work never
+/// resumes. `ended`
 /// is the same set for a state already read. Code that treats one of these states on its
 /// own (attention, completion, the sandbox and preview guards, the owner's `desired`, the
 /// `team.retry` guard on `"completed" | "stopped"`, and in the web `canStop`,

@@ -1341,6 +1341,9 @@ impl SystemMcp {
             feedback::ENTRY_OPERATION => {
                 feedback::append_project(&self.state, &access.grant, &call.arguments).await
             }
+            feedback::GET_OPERATION => {
+                feedback::read_report(&self.state, &access.grant, &call.arguments).await
+            }
             _ => feedback::read_project(&self.state, &access.grant, &call.arguments).await,
         };
         let recorded = agent_access::audit_operation(

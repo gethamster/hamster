@@ -49,9 +49,10 @@ unavailable. Discovery can propose a Thread for the project to start.
 
 Operators can set `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` in Studio to the UUID
 of a maintenance project in that installation. Limit access to the team that builds Studio.
-New `submit_feedback` reports then queue the submitted description and category
-for Discovery in that project. The original report retains the source project,
-grant, client, tool context, and any screenshot.
+New tool reports show the full description and kind in **Feedback** under
+**Suggested Threads** in that project. The original report retains the source
+project, grant, client, tool context, and any screenshot. The sender can
+`read feedback/<feedbackId>` for its destination and status, without the report text.
 
 Each tool has a `title`, explicit hints for the worst effect of any path it serves, and
 `_meta["anthropic/alwaysLoad"]: true` so clients that defer tool definitions behind a

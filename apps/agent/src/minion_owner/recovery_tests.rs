@@ -1141,6 +1141,31 @@ async fn thread_capacity_refusal_retains_identity_without_delete_or_create_churn
     assert_eq!(activations[0]["sandboxId"], id);
 }
 
+/// Studio asks again for the environment of a thread whose sandbox the owner deleted when it
+/// retired it: completed work that starts again to resolve a conflict with its base branch.
+/// The owner kept nothing of the retired thread, so it creates a new sandbox, named for the
+/// next generation, and activates that generation.
+#[tokio::test]
+async fn a_retired_thread_requested_again_starts_its_next_generation_in_a_new_sandbox() {
+    let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("activate", 409)]).await;
+    let mut again = desired("run", "requested");
+    again["generation"] = json!(2);
+    again["sandboxId"] = Value::Null;
+    again["sandboxName"] = Value::Null;
+    let _ = h.owner.converge(&again).await;
+    let name = format!("{NAME}-3");
+    assert_eq!(
+        h.placement.calls().first(),
+        Some(&format!("create {name}")),
+        "no earlier sandbox name is reused"
+    );
+    let activations = h.sent("activate").await;
+    assert_eq!(activations.len(), 1);
+    assert_eq!(activations[0]["generation"], 3);
+    assert_eq!(activations[0]["sandboxName"], name);
+    assert_eq!(activations[0]["sandboxId"], format!("{name}-id"));
+}
+
 /// A suspended thread that wakes into a pool still making room for its own sandbox waits for
 /// it as a first launch does: no stop, no delete, so its files survive (`recover`).
 #[tokio::test]

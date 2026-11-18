@@ -7,7 +7,7 @@ import { PillPicker } from './components/PillPicker';
 import { DividedList } from './components/DividedList';
 import { SettingsRow, SettingsSection, SettingsStatus } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
-import { effectiveModel, loadModelCatalog, loadModelSettings, saveModelDefault, type AvailableModel, type EffectiveModel, type ModelDefault, type ModelRole, type ModelSettings, type ModelSettingsConnection, type UnusableConnection } from './model-settings';
+import { effectiveModel, loadModelCatalog, loadModelSettings, reasoningLabels, saveModelDefault, saveReasoning, type AvailableModel, type EffectiveModel, type ModelDefault, type ModelRole, type ModelSettings, type ModelSettingsConnection, type ReasoningEffort, type ReasoningOptions, type UnusableConnection } from './model-settings';
 import type { ProviderConnection, ProviderScope } from './provider-connections';
 import { userMessage } from "./api-errors.mjs";
 
@@ -64,9 +64,27 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
         ...(selected.connectionId?[{...selected,scope,role}]:[]),
       ]}:current);
       setDrafts(current=>({...current,[key(scope,role)]:selected}));
+      // The reasoning levels on offer follow the Discovery model, which this may have changed.
+      const fresh=await loadModelSettings().catch(()=>undefined);
+      if(fresh)setSettings(current=>current?{...current,reasoning:fresh.reasoning,reasoningOptions:fresh.reasoningOptions}:current);
     } catch(failure) {
       setError(userMessage(failure));
       setDrafts(current=>({...current,[key(scope,role)]:previous}));
+    } finally {applying.current=false;setBusy(undefined);}
+  }
+  async function applyReasoning(effort:ReasoningEffort|'') {
+    if(!settings||applying.current)return;
+    const previous=settings.reasoning.find(item=>item.scope===scope)?.effort??'';
+    if(effort===previous)return;
+    applying.current=true;setBusy('discovery');setError('');
+    try {
+      await saveReasoning(scope,effort);
+      setSettings(current=>current?{...current,reasoning:[
+        ...current.reasoning.filter(item=>item.scope!==scope),
+        ...(effort?[{scope,role:'discovery' as const,effort}]:[]),
+      ]}:current);
+    } catch(failure) {
+      setError(userMessage(failure));
     } finally {applying.current=false;setBusy(undefined);}
   }
   const notice=settings?unusableNotice(settings.unusable,scope):'';
@@ -97,6 +115,7 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
           const effectiveConnection=settings.connections.find(item=>item.id===effectiveDefault?.connectionId);
           return <ModelChoice key={`${scope}:${role.id}`} role={role.id} name={role.name} scope={scope} selected={selected}
             connections={connections} effective={effective} inherited={effectiveModel(inheritedSettings,scope,role.id)} inheritedUnavailable={effectiveConnection?.usable===false} inheritedUnusableMessage={effectiveConnection?.unusableMessage} busy={!!busy||(scope==='instance'&&!settings.canManageInstance)} saving={busy===role.id}
+            reasoning={role.id==='discovery'?{value:settings.reasoning.find(item=>item.scope===scope)?.effort??'',options:settings.reasoningOptions[scope],onApply:effort=>void applyReasoning(effort)}:undefined}
             onChange={value=>setDrafts(current=>({...current,[key(scope,role.id)]:value}))}
             onApply={value=>void apply(role.id,value)}/>;
         })}
@@ -106,9 +125,9 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
   </section>;
 }
 
-function ModelChoice({role,name,scope,selected,connections,effective,inherited,inheritedUnavailable,inheritedUnusableMessage,busy,saving,onChange,onApply}: {
+function ModelChoice({role,name,scope,selected,connections,effective,inherited,inheritedUnavailable,inheritedUnusableMessage,busy,saving,reasoning,onChange,onApply}: {
   role:ModelRole;name:string;scope:ProviderScope;selected:Choice;connections:ModelSettingsConnection[];effective:EffectiveModel|null;inherited:EffectiveModel|null;inheritedUnavailable:boolean;inheritedUnusableMessage?:string;
-  busy:boolean;saving:boolean;onChange:(choice:Choice)=>void;onApply:(choice:Choice)=>void;
+  busy:boolean;saving:boolean;reasoning?:{value:ReasoningEffort|'';options:ReasoningOptions;onApply:(effort:ReasoningEffort|'')=>void};onChange:(choice:Choice)=>void;onApply:(choice:Choice)=>void;
 }) {
   const [models,setModels] = useState<AvailableModel[]>([]);
   const [loading,setLoading] = useState(false);
@@ -147,9 +166,23 @@ function ModelChoice({role,name,scope,selected,connections,effective,inherited,i
             onChange={event=>onChange({...selected,modelId:event.target.value})} onBlur={()=>onApply(selected)}
             onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();onApply(selected);}}}/>}</div>}/>}
         <SettingsRow label="Source" description={sourceLabel}/>
+        {reasoning&&<ReasoningRow name={name} disabled={disabled} {...reasoning}/>}
       </DividedList>
     </SettingsSection>
     {unavailableMessage&&<p role="status" className="text-sm text-muted-foreground">{unavailableMessage}</p>}
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
   </section>;
+}
+
+/** How much the Discovery model reasons. The levels are the ones the model itself advertises. */
+function ReasoningRow({name,value,options,disabled,onApply}: {name:string;value:ReasoningEffort|'';options:ReasoningOptions;disabled:boolean;onApply:(effort:ReasoningEffort|'')=>void}) {
+  if(!options.adjustable)return <SettingsRow label="Reasoning" description="Choose a provider and model above to set how much the model reasons."/>;
+  if(!options.supported.length)return <SettingsRow label="Reasoning" description="This model does not offer reasoning levels."/>;
+  const choices=[{value:'',label:options.default?`Model default · ${reasoningLabels[options.default]}`:'Model default'},
+    ...options.supported.map(effort=>({value:effort,label:reasoningLabels[effort]}))];
+  // A level saved for an earlier model stays visible, so the person can see it no longer applies.
+  if(value&&!options.supported.includes(value))choices.push({value,label:`${reasoningLabels[value]} · not offered by this model`});
+  return <SettingsRow label="Reasoning" description="Higher effort gives more thorough answers. It takes longer and uses more of the model budget."
+    control={<div className="w-72 max-w-full"><PillPicker variant="field" value={value} options={choices} ariaLabel={`${name} reasoning`} disabled={disabled}
+      onChange={effort=>onApply(effort as ReasoningEffort|'')}/></div>}/>;
 }

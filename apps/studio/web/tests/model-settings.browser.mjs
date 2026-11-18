@@ -13,7 +13,10 @@ const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
 const installationDefault = { provider: 'vertex', modelId: 'gemini-4-argon', source: 'installation' };
-const complete = { defaults: [], connections: [], unusable: [], canManageInstance: false, installationDefault };
+const noReasoning = { supported: [], default: null, adjustable: false };
+const complete = { defaults: [], connections: [], unusable: [], canManageInstance: false, installationDefault,
+  reasoning: [], reasoningOptions: { personal: noReasoning, instance: noReasoning } };
+const reasoningWrites = [];
 const connection = { id: 'mine', libraryId: 'openrouter', name: 'OpenRouter', scope: 'personal', state: 'active', selected: true, usable: true };
 let settings = complete;
 const writes = [];
@@ -33,6 +36,15 @@ await page.route('**/api/v1/models/settings', route => {
   }
   return reply(route, settings);
 });
+await page.route('**/api/v1/models/reasoning', route => {
+  const input = route.request().postDataJSON();
+  reasoningWrites.push(input);
+  settings = { ...settings, reasoning: [
+    ...settings.reasoning.filter(item => item.scope !== input.scope),
+    ...(input.effort ? [input] : []),
+  ] };
+  return reply(route, { saved: true });
+});
 await page.route('**/api/v1/models/catalog?*', route => {
   catalogRequests.push(new URL(route.request().url()).searchParams.get('connectionId'));
   return reply(route, { models: [{ id: 'particle-ai/particle-1', name: 'Particle' }] });
@@ -48,7 +60,7 @@ try {
     await page.goto(`${server.resolvedUrls.local[0]}#settings/models`);
     await page.reload();
   };
-  for (const field of ['defaults', 'connections', 'unusable', 'canManageInstance', 'installationDefault']) {
+  for (const field of ['defaults', 'connections', 'unusable', 'canManageInstance', 'installationDefault', 'reasoning', 'reasoningOptions']) {
     settings = Object.fromEntries(Object.entries(complete).filter(([key]) => key !== field));
     await open();
     const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
@@ -94,6 +106,35 @@ try {
   const discovery = dialog.getByRole('region', { name: 'Discovery model', exact: true });
   await discovery.getByText('particle-ai/particle-1', { exact: true }).waitFor();
   await discovery.getByText('Personal', { exact: true }).waitFor();
+  // The installation default takes no reasoning level, so Discovery says how to get one.
+  await discovery.getByText('Choose a provider and model above to set how much the model reasons.', { exact: true }).waitFor();
+
+  // Discovery offers the levels its model advertises, and saves the one the person picks.
+  const particle = { supported: ['low', 'medium', 'high', 'xhigh', 'max'], default: 'high', adjustable: true };
+  settings = { ...settings, reasoningOptions: { personal: particle, instance: noReasoning } };
+  await open();
+  const reasoning = discovery.getByRole('combobox', { name: 'Discovery reasoning', exact: true });
+  await reasoning.filter({ hasText: 'Model default · High' }).waitFor();
+  assert.equal(await defaultModel.getByRole('combobox', { name: 'Default reasoning', exact: true }).count(), 0, 'only Discovery has a reasoning level');
+  await reasoning.click();
+  await page.getByRole('option', { name: 'Max', exact: true }).waitFor();
+  assert.deepEqual(await page.getByRole('option').allTextContents(), ['Model default · High', 'Low', 'Medium', 'High', 'Extra', 'Max']);
+  await page.getByRole('option', { name: 'Low', exact: true }).click();
+  await reasoning.filter({ hasText: 'Low' }).waitFor();
+  assert.deepEqual(reasoningWrites, [{ scope: 'personal', role: 'discovery', effort: 'low' }]);
+  // A level saved for an earlier model shows that this model does not offer it.
+  settings = { ...settings, reasoning: [{ scope: 'personal', role: 'discovery', effort: 'minimal' }] };
+  await open();
+  await reasoning.filter({ hasText: 'Minimal · not offered by this model' }).waitFor();
+  await reasoning.click();
+  await page.getByRole('option', { name: 'Model default · High', exact: true }).click();
+  await reasoning.filter({ hasText: 'Model default · High' }).waitFor();
+  assert.deepEqual(reasoningWrites.at(-1), { scope: 'personal', role: 'discovery', effort: null });
+  settings = { ...settings, reasoning: [], reasoningOptions: { personal: { supported: [], default: null, adjustable: true }, instance: noReasoning } };
+  await open();
+  await discovery.getByText('This model does not offer reasoning levels.', { exact: true }).waitFor();
+  settings = { ...complete, connections: [connection], defaults: [personalDefault] };
+  await open();
 
   await dialog.getByRole('tab', { name: 'Instance', exact: true }).click();
   await provider.filter({ hasText: 'Use installation default · Vertex AI' }).waitFor();
