@@ -177,6 +177,10 @@ guard is not absolute: a jump to the limit in less than a fifth of a second stil
 stops the container. Give Studio room for the service: a 400 MB push used about
 430 MiB.
 
+The Git service starts its answer to an accepted push before it has read the whole
+upload. nginx stops sending an upload once the answer starts, so Studio holds an
+accepting answer until it has forwarded the upload. A refusal goes back at once.
+
 An edge that already applies [the authorization configuration](../deploy/git-access.nginx.conf)
 keeps working: Studio still serves the two internal routes that file calls. Do not
 add that file to a new installation. Set `STUDIO_GIT_AUTH_URL` to the Git service's loopback

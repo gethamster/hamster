@@ -326,3 +326,108 @@ async fn empty_rpc_probe_preserves_bytes_without_requesting_merge_authority() {
             .is_err()
     );
 }
+
+/// A Git service that answers `head` as soon as it has the request head. With
+/// `reads`, it then reads the upload to its end and finishes its answer.
+async fn early_answer(head: &'static str, reads: bool) -> (Config, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut seen = Vec::new();
+        let mut buffer = [0u8; 4096];
+        while !seen.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = socket.read(&mut buffer).await.unwrap();
+            seen.extend_from_slice(&buffer[..read]);
+        }
+        socket.write_all(head.as_bytes()).await.unwrap();
+        if !reads {
+            // Keep the connection open and read nothing more.
+            std::future::pending::<()>().await;
+        }
+        while !seen.ends_with(b"0\r\n\r\n") {
+            let read = socket.read(&mut buffer).await.unwrap();
+            seen.extend_from_slice(&buffer[..read]);
+        }
+        socket.write_all(b"2\r\nok\r\n0\r\n\r\n").await.unwrap();
+    });
+    let config = Config {
+        auth_url: auth_url_checked(&format!("http://{address}/_auth/me")).unwrap(),
+        services: HashSet::new(),
+        merge_services: HashSet::new(),
+        merge_authorization: None,
+        organization: None,
+    };
+    (config, task)
+}
+
+/// A push whose upload stays open until the returned sender is dropped.
+fn open_upload() -> (
+    Prelude,
+    futures::channel::mpsc::UnboundedSender<Result<Bytes, std::io::Error>>,
+) {
+    let (upload, rest) = futures::channel::mpsc::unbounded();
+    let prelude = Prelude {
+        bytes: Bytes::from_static(b"0000"),
+        carry: Bytes::new(),
+        stream: Body::from_stream(rest).into_data_stream(),
+        refs: HashSet::new(),
+        updates: Vec::new(),
+    };
+    (prelude, upload)
+}
+
+#[tokio::test]
+async fn an_accepting_answer_waits_until_the_upload_is_forwarded() {
+    let (config, service) = early_answer(
+        "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n",
+        true,
+    )
+    .await;
+    let (prelude, upload) = open_upload();
+    let headers = HeaderMap::new();
+    let forwarding = forward(&headers, &config, "team/app", prelude, None);
+    tokio::pin!(forwarding);
+    upload
+        .unbounded_send(Ok(Bytes::from_static(b"PACK")))
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), &mut forwarding)
+            .await
+            .is_err(),
+        "the answer started, but the upload has not ended"
+    );
+    drop(upload);
+    let response = tokio::time::timeout(Duration::from_secs(5), forwarding)
+        .await
+        .expect("the answer follows the end of the upload")
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 64)
+        .await
+        .unwrap();
+    assert_eq!(&body[..], b"ok");
+    service.abort();
+}
+
+#[tokio::test]
+async fn a_refusal_returns_at_once_when_the_git_service_reads_no_more() {
+    let (config, service) = early_answer(
+        "HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n",
+        false,
+    )
+    .await;
+    let (prelude, upload) = open_upload();
+    let headers = HeaderMap::new();
+    let response = tokio::time::timeout(
+        Duration::from_secs(2),
+        forward(&headers, &config, "team/app", prelude, None),
+    )
+    .await
+    .expect("a refusal does not wait for the upload")
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    drop(upload);
+    service.abort();
+}

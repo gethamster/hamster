@@ -331,8 +331,18 @@ async fn forward(
         .auth_url
         .join(&format!("/{repository}.git/git-receive-pack"))
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    // The Git service starts its answer to an accepted push before it has read the
+    // whole upload. A proxy in front of Studio (nginx) stops sending an upload once
+    // the answer starts, and the push then never finishes. Hold an accepting answer
+    // until the upload is forwarded.
+    let (forwarded, upload_forwarded) = tokio::sync::oneshot::channel::<()>();
+    let mut forwarded = Some(forwarded);
     let content = stream::iter([Ok::<_, axum::Error>(prelude.bytes), Ok(prelude.carry)])
-        .chain(prelude.stream);
+        .chain(prelude.stream)
+        .chain(stream::poll_fn(move |_| {
+            forwarded.take();
+            std::task::Poll::Ready(None)
+        }));
     let mut request = client.post(url).body(reqwest::Body::wrap_stream(content));
     for name in [header::AUTHORIZATION, header::COOKIE, header::CONTENT_TYPE] {
         if delegated.is_some() && (name == header::AUTHORIZATION || name == header::COOKIE) {
@@ -353,6 +363,11 @@ async fn forward(
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let status = upstream.status();
+    // A refusal goes back at once: the Git service may never read the rest. The wait
+    // also ends when the upload is dropped unfinished.
+    if status.is_success() {
+        let _ = upload_forwarded.await;
+    }
     let response_headers = upstream.headers().clone();
     let mut response = Response::new(Body::from_stream(upstream.bytes_stream()));
     *response.status_mut() = status;
