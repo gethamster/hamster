@@ -827,11 +827,12 @@ impl Owner {
                     }
                 };
                 // The desired state is unchanged; the next attempt retries.
-                self.store.record(json!({"event": "failed",
+                let (event, reason) = backoff::journal_outcome(&error);
+                self.store.record(json!({"event": event,
                     "want": want, "phase": phase, "subject": subject,
                     "retryAfterMs": retry.as_millis() as u64,
                     "permanent": permanent, "parked": permanent,
-                    "error": format!("{error:#}").chars().take(300).collect::<String>()}));
+                    "error": reason.chars().take(300).collect::<String>()}));
                 let retry_at = (!permanent).then(|| {
                     (chrono::Utc::now()
                         + chrono::Duration::from_std(retry).expect("bounded lifecycle backoff"))
@@ -2391,7 +2392,8 @@ impl Owner {
         if !self.drain.is_stopping() {
             return false;
         }
-        self.store.record(json!({"event": "start_deferred", "subject": key,
+        self.store
+            .record(json!({"event": "start_deferred", "subject": key,
             "phase": env["phase"], "generation": env["generation"]}));
         true
     }

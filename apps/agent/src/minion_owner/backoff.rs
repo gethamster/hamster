@@ -129,6 +129,17 @@ pub(super) fn no_capacity() -> anyhow::Error {
 /// that stays full makes these lookups a load on Access.
 const CAPACITY_POLL: Duration = Duration::from_secs(5);
 
+/// How the journal names an attempt's outcome. A sandbox that waits for a node is
+/// the owner's own expected wait, not a refusal: it is journaled as
+/// `waiting_for_capacity` with the plain reason, without the `CallerRefused` text
+/// ("declined by the gateway or Access") its error carries for classification.
+pub(super) fn journal_outcome(error: &anyhow::Error) -> (&'static str, String) {
+    if awaiting_capacity(error) {
+        return ("waiting_for_capacity", NO_CAPACITY.to_owned());
+    }
+    ("failed", format!("{error:#}"))
+}
+
 fn awaiting_capacity(error: &anyhow::Error) -> bool {
     error
         .chain()
@@ -518,5 +529,22 @@ mod tests {
             let value = jitter();
             assert!((0.0..1.0).contains(&value));
         }
+    }
+
+    #[test]
+    fn a_wait_for_a_node_is_journaled_as_a_wait_not_a_refusal() {
+        let (event, reason) = journal_outcome(&no_capacity());
+        assert_eq!(
+            (event, reason.as_str()),
+            ("waiting_for_capacity", NO_CAPACITY)
+        );
+        // Classification still sees the refusal marker and the capacity class.
+        assert!(refused_by_caller(&no_capacity()));
+        assert_eq!(failure_class(&no_capacity()), "capacity");
+        let (event, reason) = journal_outcome(&anyhow::anyhow!("sandbox command exited 74"));
+        assert_eq!(
+            (event, reason.as_str()),
+            ("failed", "sandbox command exited 74")
+        );
     }
 }
