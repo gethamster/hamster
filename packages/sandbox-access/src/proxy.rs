@@ -644,6 +644,74 @@ where
     }
 }
 
+/// How long a sandbox identity lookup is asked again while the gateway does not decide it.
+/// The gateway answers `Unavailable` at once when its identity provider gives it no answer
+/// for one call, and the next call is answered. The wait is short: it runs inside the
+/// caller's request timeout, after the waits for Studio and for the gateway connection.
+const LOOKUP_WAIT: Wait = Wait {
+    first: Duration::from_millis(250),
+    cap: Duration::from_secs(1),
+    budget: Duration::from_secs(3),
+};
+
+/// Why one sandbox identity lookup gave no sandbox.
+#[derive(Debug)]
+enum LookupFailed {
+    /// Access could not ask the gateway.
+    Access(ApiError),
+    /// The gateway's own status for the lookup.
+    Gateway(tonic::Status),
+}
+
+async fn lookup_sandbox(
+    app: &App,
+    binding: &Binding,
+    operation: &Operation,
+    token: &str,
+    runtime: crate::runtime::Runtime,
+) -> Result<PreflightResponse, Failed<LookupFailed>> {
+    use crate::proto::openshell::v1::GetSandboxRequest;
+    let access = |error| Failed::answered(LookupFailed::Access(error));
+    let mut request = tonic::Request::new(GetSandboxRequest {
+        name: operation.sandbox_ref.clone(),
+        workspace_scope: crate::provision::scope(&binding.workspace_id),
+    });
+    request.metadata_mut().insert(
+        "authorization",
+        format!("Bearer {token}").parse().map_err(|_| {
+            access(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "identity_unavailable",
+            ))
+        })?,
+    );
+    let mut client = tonic::client::Grpc::new(
+        crate::provision::channel_waiting_for(app, runtime)
+            .await
+            .map_err(access)?,
+    )
+    .max_decoding_message_size(4 * 1024 * 1024);
+    client.ready().await.map_err(|_| {
+        // Nothing was sent on a connection that is not ready.
+        Failed::unreached(LookupFailed::Access(ApiError(
+            StatusCode::BAD_GATEWAY,
+            "gateway_unavailable",
+        )))
+    })?;
+    let response: tonic::Response<PreflightResponse> = client
+        .unary(
+            request,
+            http::uri::PathAndQuery::from_static("/openshell.v1.OpenShell/GetSandbox"),
+            tonic_prost::ProstCodec::default(),
+        )
+        .await
+        .map_err(|status| Failed {
+            reach: lookup_reach(status.code()),
+            error: LookupFailed::Gateway(status),
+        })?;
+    Ok(response.into_inner())
+}
+
 async fn verify_sandbox_id(
     app: &App,
     binding: &Binding,
@@ -652,32 +720,19 @@ async fn verify_sandbox_id(
     token: &str,
     runtime: crate::runtime::Runtime,
 ) -> Result<(), LookupRefusal> {
-    use crate::proto::openshell::v1::GetSandboxRequest;
-    let mut request = tonic::Request::new(GetSandboxRequest {
-        name: operation.sandbox_ref.clone(),
-        workspace_scope: crate::provision::scope(&binding.workspace_id),
-    });
-    request.metadata_mut().insert(
-        "authorization",
-        format!("Bearer {token}")
-            .parse()
-            .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "identity_unavailable"))?,
-    );
-    let mut client =
-        tonic::client::Grpc::new(crate::provision::channel_waiting_for(app, runtime).await?)
-            .max_decoding_message_size(4 * 1024 * 1024);
-    client
-        .ready()
-        .await
-        .map_err(|_| ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))?;
-    let response: tonic::Response<PreflightResponse> = client
-        .unary(
-            request,
-            http::uri::PathAndQuery::from_static("/openshell.v1.OpenShell/GetSandbox"),
-            tonic_prost::ProstCodec::default(),
-        )
-        .await
-        .map_err(|status| {
+    let mut attempts = 0_u32;
+    // The lookup only reads, so one the gateway did not decide is asked again. A call
+    // refused here cannot always be made again by its caller: the thread owner's forward
+    // of a model reply into the sandbox has sent part of the reply by then.
+    let looked_up = wait::ride_through(LOOKUP_WAIT, Call::Identified, || {
+        attempts += 1;
+        lookup_sandbox(app, binding, operation, token, runtime)
+    })
+    .await;
+    let response = match looked_up {
+        Ok(response) => response,
+        Err(LookupFailed::Access(error)) => return Err(error.into()),
+        Err(LookupFailed::Gateway(status)) => {
             tracing::warn!(
                 site = "gateway_identity_lookup",
                 reason = lookup_reason(status.code()),
@@ -686,11 +741,24 @@ async fn verify_sandbox_id(
                 sandbox = %operation.sandbox_ref,
                 request_id = ?operation.request_id,
                 upstream_status = status.code() as i32,
+                attempts,
                 "sandbox_identity_refused"
             );
-            lookup_refusal(&status)
-        })?;
-    let sandbox = response.into_inner().sandbox.ok_or(ApiError(
+            return Err(lookup_refusal(&status));
+        }
+    };
+    if attempts > 1 {
+        tracing::info!(
+            site = "gateway_identity_lookup",
+            tenant = %binding.tenant_id,
+            workspace = %binding.workspace_id,
+            sandbox = %operation.sandbox_ref,
+            request_id = ?operation.request_id,
+            attempts,
+            "sandbox identity lookup answered after the gateway did not decide it"
+        );
+    }
+    let sandbox = response.sandbox.ok_or(ApiError(
         StatusCode::BAD_GATEWAY,
         "invalid_sandbox_identity",
     ))?;
@@ -739,25 +807,47 @@ impl From<ApiError> for LookupRefusal {
 /// the caller must see them as the gateway's refusal (`ResourceExhausted`, which a
 /// direct call would get too) or as an unavailable gateway (502), which it retries
 /// without holding them against the sandbox. Only an answer about the sandbox itself
-/// (absent, or not this caller's) is `sandbox_identity_unavailable`.
+/// (absent, or not this caller's) is `sandbox_identity_unavailable`. A lookup the gateway
+/// did not decide reaches this report only after [`LOOKUP_WAIT`].
 fn lookup_refusal(status: &tonic::Status) -> LookupRefusal {
     use tonic::Code;
     match status.code() {
         Code::ResourceExhausted => LookupRefusal::Gateway(tonic::Status::resource_exhausted(
             "the gateway declined the sandbox identity lookup",
         )),
-        Code::Unavailable
-        | Code::DeadlineExceeded
-        | Code::Unknown
-        | Code::Internal
-        | Code::Cancelled
-        | Code::Aborted => {
+        code if lookup_undecided(code) => {
             LookupRefusal::Access(ApiError(StatusCode::BAD_GATEWAY, "gateway_unavailable"))
         }
         _ => LookupRefusal::Access(ApiError(
             StatusCode::CONFLICT,
             "sandbox_identity_unavailable",
         )),
+    }
+}
+
+/// Whether the gateway failed the lookup without deciding it: it was restarting, it lost
+/// the call, or its identity provider gave it no answer.
+fn lookup_undecided(code: tonic::Code) -> bool {
+    use tonic::Code;
+    matches!(
+        code,
+        Code::Unavailable
+            | Code::DeadlineExceeded
+            | Code::Unknown
+            | Code::Internal
+            | Code::Cancelled
+            | Code::Aborted
+    )
+}
+
+/// How far a failed lookup got. An undecided one may have been received; the lookup only
+/// reads, so [`Call::Identified`] sends it again. The gateway's rate limit and its answers
+/// about the sandbox are final.
+fn lookup_reach(code: tonic::Code) -> Reach {
+    if lookup_undecided(code) {
+        Reach::Unknown
+    } else {
+        Reach::Answered
     }
 }
 
