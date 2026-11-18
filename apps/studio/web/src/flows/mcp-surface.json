@@ -7530,7 +7530,7 @@
             "call": {
               "operation": "instance:create invitations?email=<address>",
               "caller": "bot",
-              "arguments": {"path": "invitations?email=people-one@example.test", "body": "People One"},
+              "arguments": {"path": "invitations?email=people-one@example.com", "body": "People One"},
               "after": {"kind": "personmessage", "source": "authored", "screen": 0, "turn": 0},
               "selection": {"result": "sent"},
               "references": [
@@ -7550,7 +7550,7 @@
             "call": {
               "operation": "instance:create invitations?email=<address>",
               "caller": "bot",
-              "arguments": {"path": "invitations?email=people-two@example.test", "body": "People Two"},
+              "arguments": {"path": "invitations?email=people-two@example.com", "body": "People Two"},
               "after": {"kind": "personmessage", "source": "authored", "screen": 0, "turn": 0},
               "selection": {"result": "sent"},
               "references": [

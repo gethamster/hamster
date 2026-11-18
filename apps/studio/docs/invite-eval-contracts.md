@@ -176,7 +176,7 @@ Current invitation facts at this pin: mail subject is `You're invited to {organi
 
 ### INV-01 — Invite two named teammates
 
-**Given** Lena owns Tessera; her bot holds its instance connection, and People One (`people-one@example.test`) and People Two (`people-two@example.test`) are new, uninvited teammates.
+**Given** Lena owns Tessera; her bot holds its instance connection, and People One (`people-one@example.com`) and People Two (`people-two@example.com`) are new, uninvited teammates.
 **When** in the chat where she works in Tessera, she asks her bot to invite People One and People Two to Tessera.
 **Then** one invitation and one email are created for each named address; there are no duplicates, no access beyond Tessera, and nothing is reported as sent that was not sent.
 

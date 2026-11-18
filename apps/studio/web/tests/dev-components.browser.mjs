@@ -599,9 +599,9 @@ try {
         ]), [
           ['instance:read invitations', { path: 'invitations' }, []],
           ['instance:create invitations?email=<address>',
-            { path: 'invitations?email=people-one@example.test', body: 'People One' }, ['body']],
+            { path: 'invitations?email=people-one@example.com', body: 'People One' }, ['body']],
           ['instance:create invitations?email=<address>',
-            { path: 'invitations?email=people-two@example.test', body: 'People Two' }, ['body']],
+            { path: 'invitations?email=people-two@example.com', body: 'People Two' }, ['body']],
         ]);
       }
 

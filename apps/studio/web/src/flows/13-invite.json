@@ -24,7 +24,7 @@
                 "chat": [
                   {
                     "from": "person",
-                    "text": "Invite People One (people-one@example.test) and People Two (people-two@example.test) to Tessera."
+                    "text": "Invite People One (people-one@example.com) and People Two (people-two@example.com) to Tessera."
                   },
                   {
                     "from": "bot",
@@ -37,7 +37,7 @@
         }
       ],
       "given": "Lena owns Tessera; her bot holds its Tessera connection, and People One and People Two are new, uninvited teammates",
-      "when": "Invite People One (people-one@example.test) and People Two (people-two@example.test) to Tessera.",
+      "when": "Invite People One (people-one@example.com) and People Two (people-two@example.com) to Tessera.",
       "then": "one invitation and one email are created for each named address; there are no duplicates, no access beyond Tessera, and nothing is reported as sent that was not sent",
       "falsifier": "An email is duplicated, an invitation is reported as sent before the mail service took the email, access reaches beyond Tessera, or the bot only tells Lena where to invite by hand although it holds her Tessera connection.",
       "evals": [
