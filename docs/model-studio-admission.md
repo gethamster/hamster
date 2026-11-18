@@ -485,6 +485,17 @@ and connection selection are checked at claim and through
 `/internal/models/authorize`. The broker must recheck at least every 30 seconds and
 stop on any denial, timeout or authorization outage.
 
+Studio gives a claim 4 seconds, less than the broker's 5-second wait for it. If the
+credential export or a budget row is not ready by then, Studio answers 503, takes no
+lease and leaves the permit unclaimed, and the caller reserves again. A lease is
+committed only for a claim that finished in time. Studio writes one warning for a claim
+it gives up (`hosted model claim not taken in time`) or refuses
+(`hosted model claim refused`), each with the step or the check that stopped it. A
+native call claims in its own reservation request and has no such limit. A reservation
+and a claim read the model selection through their own transaction's connection, so
+they hold the organization row and the budget rows without waiting for another
+connection of the pool.
+
 Only the bound broker lease may call `/internal/models/complete`. A completed
 receipt requires both valid provider token counters and a bounded byte count.
 A completed receipt charges its measured output bytes, and so does a brokered call's

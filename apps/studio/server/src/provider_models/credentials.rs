@@ -46,9 +46,9 @@ pub(super) async fn from_source(
 ) -> AppResult<Zeroizing<String>> {
     let scope: Value = row.get("scope");
     let check = async || {
-        let (scoped, context) = crate::intelligence::budgets::scoped(state, &scope).await?;
+        let (_, context) = crate::intelligence::budgets::scoped(state, &scope).await?;
         let mut conn = state.pool.acquire().await?;
-        selection::authorize_call(&scoped, &context, &mut conn, row).await
+        selection::authorize_call(&mut conn, &context, row).await
     };
     check().await?;
     let key = match row.get::<String, _>("provider").as_str() {

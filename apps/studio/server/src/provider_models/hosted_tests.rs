@@ -872,8 +872,12 @@ impl Claims {
     /// Reserves the conversation's one request, as each attempt of the agent's wait does:
     /// the same request hash with a new call id.
     async fn reserve(&self) -> anyhow::Result<Value> {
+        self.reserve_request('a').await
+    }
+    /// Reserves the request whose hash repeats `hash`: another request of the conversation.
+    async fn reserve_request(&self, hash: char) -> anyhow::Result<Value> {
         let request = json!({"scope":self.scope,"hostedBroker":true,"callId":Uuid::new_v4(),
-            "requestHash":"a".repeat(64),"provider":"openrouter.chat","modelId":"particle-ai/particle-1",
+            "requestHash":hash.to_string().repeat(64),"provider":"openrouter.chat","modelId":"particle-ai/particle-1",
             "inputBytes":500,"requestedOutputTokens":100});
         Ok(
             budgets::try_execute(&self.state, "budget.reserve", &request)
@@ -965,8 +969,8 @@ async fn postgres_a_claim_that_cannot_finish_before_the_broker_gives_up_is_not_t
     result
 }
 
-// The broker waits 5 s for a claim and then refuses the call with its own 403, which ends
-// the turn and the session. A claim that waits longer than that for a budget row (here the
+// The broker waits 5 s for a claim and then refuses the call with its own 403, which the
+// agent does not wait out. A claim that waits longer than that for a budget row (here the
 // instance window's, held as another call's slow reservation holds it) must answer 503 in
 // time and leave the permit unclaimed, so the agent's wait reserves and claims again.
 async fn claim_deadline(pool: sqlx::PgPool) -> anyhow::Result<()> {
@@ -1045,4 +1049,53 @@ impl Logged {
             .map(str::to_owned)
             .collect()
     }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_a_reservation_and_a_claim_wait_for_no_second_connection() -> anyhow::Result<()> {
+    // A pool of one connection: a request that opens its transaction and then reads through
+    // the pool waits for a connection that only its own transaction can give back.
+    let scratch = studio_db::test_util::TestSchema::create("admission_one_connection", 1).await?;
+    let result = one_connection(scratch.pool()).await;
+    scratch.drop().await?;
+    result
+}
+
+// Foundry, 18 November 2026: `budget.reserve` took 5-7 s and Studio's database had sessions
+// `idle in transaction`. A reservation and a claim held the organization row and the budget
+// rows while they read the model selection through other connections of the pool, so under
+// a few calls at once each held a connection, and the rows every other call needs, while it
+// waited for another connection.
+async fn one_connection(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use axum::http::StatusCode;
+    let claims = Claims::new(pool).await?;
+    let limit = std::time::Duration::from_secs(10);
+    let waited = |what: &'static str| {
+        move |_| anyhow::anyhow!("{what} held its connection and waited for a second one")
+    };
+    // Three calls of one conversation at once, as a turn and its specialists make them.
+    let reserved = tokio::time::timeout(limit, async {
+        tokio::try_join!(
+            claims.reserve_request('a'),
+            claims.reserve_request('b'),
+            claims.reserve_request('c'),
+        )
+    })
+    .await
+    .map_err(waited("a reservation"))??;
+    let (first, second, third) = (&reserved.0, &reserved.1, &reserved.2);
+    let leases = tokio::time::timeout(limit, async {
+        tokio::join!(
+            claims.claim(first),
+            claims.claim(second),
+            claims.claim(third)
+        )
+    })
+    .await
+    .map_err(waited("a claim"))?;
+    for (status, lease) in [leases.0, leases.1, leases.2] {
+        assert_eq!(status, StatusCode::OK, "{lease}");
+    }
+    Ok(())
 }

@@ -98,14 +98,26 @@ pub(crate) async fn selected(
     org: Uuid,
     actor: Option<Uuid>,
 ) -> AppResult<std::collections::BTreeMap<String, String>> {
+    if tenant().is_err() {
+        return Ok(Default::default());
+    }
+    selected_on(&mut *pool.acquire().await?, org, actor).await
+}
+
+/// [`selected`], read through `conn` alone, for a caller that holds a transaction.
+pub(crate) async fn selected_on(
+    conn: &mut sqlx::PgConnection,
+    org: Uuid,
+    actor: Option<Uuid>,
+) -> AppResult<std::collections::BTreeMap<String, String>> {
     let Ok(tenant) = tenant() else {
         return Ok(Default::default());
     };
     if let Some(actor) = actor {
-        import_legacy(pool, actor).await?;
+        import_legacy_on(&mut *conn, actor).await?;
     }
     let rows=sqlx::query(&format!("SELECT slot,provider_name,scope,owner_user_id FROM provider_connections,{ONE_SANDBOX} WHERE {SANDBOX_CONNECTIONS} ORDER BY CASE scope WHEN 'instance' THEN 0 WHEN 'organization' THEN 1 ELSE 2 END,id"))
-        .bind(tenant).bind(org).bind(actor).fetch_all(pool).await?;
+        .bind(tenant).bind(org).bind(actor).fetch_all(&mut *conn).await?;
     let mut by_slot = std::collections::BTreeMap::new();
     for row in rows {
         by_slot.insert(

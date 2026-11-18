@@ -120,9 +120,8 @@ async fn reserve_owned(
     }
     let (connection_id, provider_connection_id, revision) = if let Some(selection) = selection {
         crate::provider_models::authorize_selected(
-            &scoped,
-            &context,
             &mut tx,
+            &context,
             selection,
             args["scope"]["specialist"].as_str(),
         )
@@ -637,7 +636,7 @@ async fn authorized(
         .get::<Option<Uuid>, _>("provider_connection_id")
         .is_some()
     {
-        crate::provider_models::authorize_call(state, context, conn, row).await?;
+        crate::provider_models::authorize_call(conn, context, row).await?;
     } else {
         connections::valid(state, conn, row).await?;
     }
@@ -664,8 +663,8 @@ fn projection(row: &PgRow, lease: Uuid) -> Value {
 }
 
 /// How long Studio works on a claim before it answers 503. The broker waits 5 s for the
-/// reply and then refuses the call with its own 403, which the agent takes as final and
-/// which ends the turn and the session. A 503 the agent waits out with a fresh reservation.
+/// reply and then refuses the call with its own 403, a refusal the agent does not wait out.
+/// A 503 the agent waits out with a fresh reservation.
 /// So a claim that cannot finish in time (its credential export, or a budget row another
 /// call's reservation holds) gives up before the broker does, and takes no lease.
 const CLAIM_SECONDS: u64 = 4;
