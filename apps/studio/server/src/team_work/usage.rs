@@ -53,6 +53,8 @@ struct Use {
     member: (Uuid, String),
     tokens: i64,
     seconds: f64,
+    /// Whether one of its environments is still allocated, so its cost still grows.
+    running: bool,
 }
 
 fn amounts(tokens: i64, seconds: f64) -> Value {
@@ -97,6 +99,7 @@ fn report(month: &str, uses: &[Use]) -> Value {
     json!({
         "billed": true,
         "month": month,
+        "threadCount": uses.len(),
         "total": amounts(uses.iter().map(|u| u.tokens).sum(), uses.iter().map(|u| u.seconds).sum()),
         "projects": group(|u| &u.project),
         "members": group(|u| &u.member),
@@ -106,6 +109,7 @@ fn report(month: &str, uses: &[Use]) -> Value {
             row["title"] = json!(u.title);
             row["projectName"] = json!(u.project.1);
             row["memberName"] = json!(u.member.1);
+            row["running"] = json!(u.running);
             row
         }).collect::<Vec<_>>(),
     })
@@ -141,13 +145,15 @@ async fn handler(
            WHERE c.ownership='platform' AND p.provider_connection_id IS NULL AND NOT p.native_call \
              AND p.created_at>=$2 AND p.created_at<$3 GROUP BY 1), \
          e AS (SELECT t.thread_id, sum(extract(epoch FROM LEAST(COALESCE(d.revoked_at, now()), $3) \
-                 - GREATEST(d.created_at, $2)))::float8 AS seconds \
+                 - GREATEST(d.created_at, $2)))::float8 AS seconds, \
+                 bool_or(d.revoked_at IS NULL) AS running \
            FROM t JOIN team_delivery_bindings d ON d.thread_id=t.thread_id \
            WHERE d.created_at<$3 AND COALESCE(d.revoked_at, now())>$2 GROUP BY 1) \
          SELECT t.thread_id, COALESCE(wt.title, 'Untitled thread') AS title, \
            t.project_id, COALESCE(p.name, 'Unknown project') AS project, \
            t.actor_id, COALESCE(u.name, 'Unknown member') AS member, \
-           COALESCE(m.tokens, 0) AS tokens, COALESCE(e.seconds, 0) AS seconds \
+           COALESCE(m.tokens, 0) AS tokens, COALESCE(e.seconds, 0) AS seconds, \
+           COALESCE(e.running, false) AS running \
          FROM t LEFT JOIN m USING (thread_id) LEFT JOIN e USING (thread_id) \
          LEFT JOIN workspace_threads wt ON wt.id=t.thread_id \
          LEFT JOIN projects p ON p.id=t.project_id LEFT JOIN users u ON u.id=t.actor_id \
@@ -167,6 +173,7 @@ async fn handler(
             member: (row.get("actor_id"), row.get("member")),
             tokens: row.get("tokens"),
             seconds: row.get("seconds"),
+            running: row.get("running"),
         })
         .collect();
     let mut report = report(&month, &uses);
@@ -209,6 +216,7 @@ mod tests {
             member: (member, if member == ada { "Ada" } else { "Bo" }.into()),
             tokens,
             seconds: hours * 3600.0,
+            running: title == "dear",
         };
         let report = report(
             "2026-11",
@@ -235,5 +243,8 @@ mod tests {
             .collect();
         assert_eq!(titles, [json!("dear"), json!("mid"), json!("cheap")]);
         assert_eq!(report["threads"][0]["memberName"], "Bo");
+        assert_eq!(report["threads"][0]["running"], true);
+        assert_eq!(report["threads"][1]["running"], false);
+        assert_eq!(report["threadCount"], 3);
     }
 }
