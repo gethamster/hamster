@@ -129,14 +129,41 @@ rule, so fewer than three fit; and a call of 16,128 tokens or more, including on
 the 32,768 maximum or one that requests 0 tokens, reserves the whole 1 MiB and holds it
 until it completes or its 30-minute deadline passes, for OpenRouter and Vertex alike.
 
-The agent asks for 16,384 output tokens when a model request names no limit
-(`DEFAULT_OUTPUT_TOKENS` in `apps/agent/src/model_broker.rs`), and Studio grants at most
-the policy's `max_output_tokens`. A reasoning model spends the allowance on its reasoning
-first: with a 4,096-token allowance, a call that reasoned at length ended with finish
-reason `length` before its answer or tool call, and the turn failed on an empty reply.
-Three default calls fit at once when `max_output_bytes` is at least 3,194,880
-(3 × (16,384 + 16,384 × 64)); in the 1 MiB example above, one default call holds the
-whole window. A policy whose `max_output_tokens` is 4,096 still ends such calls early.
+### Reasoning level and output
+
+A reasoning model counts its reasoning as output. With a 4,096-token allowance, a call
+that reasoned at length ended with finish reason `length` before its answer or tool call,
+and the turn failed on an empty reply. So the output a call asks for follows how much the
+model reasons.
+
+Settings > Models > Discovery has a Reasoning level, for a person or for the instance
+(`provider_model_reasoning`; a person's own level wins where their own model choice
+does). Discovery is Chief. A thread's delivery agent asks for `medium` and has no setting.
+The levels on offer are the ones the selected model advertises in OpenRouter's model
+index (`reasoning.supported_efforts`), and "Model default" names the index's
+`default_effort`. A level is sent with a call only when the model advertises it; a level
+saved for an earlier model is kept and not sent.
+
+With each model selection (`model.selection`), Studio gives the agent the level to send
+(`reasoningEffort`) and the output to ask for (`maxOutputTokens`), sized for the level in
+effect: the one sent, else the model's own default, else `medium`.
+
+| Level | Output tokens asked for |
+| --- | --- |
+| `none`, `minimal` | 8,192 |
+| `low` | 12,288 |
+| `medium` | 16,384 |
+| `high` | 32,768 |
+| `xhigh` | 49,152 |
+| `max` | 64,000 |
+
+Studio grants at most the policy's `max_output_tokens`, so a policy that allows 4,096
+still ends long reasoning early. An agent that receives neither field (an older Studio,
+or the installation default, which is not a Settings choice) asks for 16,384
+(`DEFAULT_OUTPUT_TOKENS` in `apps/agent/src/model_broker.rs`) and names no level. Three
+16,384-token calls fit at once when `max_output_bytes` is at least 3,194,880
+(3 × (16,384 + 16,384 × 64)); in the 1 MiB example above, one such call holds the whole
+window.
 
 ### Coding budget class
 

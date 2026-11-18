@@ -110,7 +110,7 @@ pub(crate) struct ServerState {
     lookups_undecided: Arc<AtomicUsize>,
     lookups: Arc<AtomicUsize>,
     calls: Arc<AtomicUsize>,
-    jwk: jsonwebtoken::jwk::Jwk,
+    pub(crate) jwk: jsonwebtoken::jwk::Jwk,
     key: Arc<jsonwebtoken::EncodingKey>,
     issuer: String,
     input_closed: Arc<AtomicBool>,

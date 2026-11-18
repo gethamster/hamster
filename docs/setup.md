@@ -159,8 +159,14 @@ its workspace and prevents further execution. Customer project Discovery reads
 only that project's Product telemetry. Provider diagnostics use the explicit
 private Platform Operations connection.
 
-Ordinary project Chief workspaces are always on by default. An explicitly configured
-`STUDIO_WORKSPACE_IDLE_SECONDS` (at least 5 seconds) enables idle sleep. Sleeping
+Ordinary project Chief workspaces are always on by default where the installation
+sets no thread sandbox budget. Where it sets one (`STUDIO_THREAD_SANDBOX_CONCURRENCY`
+and `STUDIO_THREAD_SANDBOX_LIMIT`), a workspace with no Chief traffic for 30 minutes
+sleeps, so its sandbox's room goes back to the threads; the next message wakes it.
+The workspace used most recently stays on, so an installation with one project is
+unchanged.
+`STUDIO_WORKSPACE_IDLE_SECONDS` sets the period for every workspace (at least 5
+seconds), and `0` keeps workspaces always on. Sleeping
 retains sandbox files and stored conversation history. Telemetry ingestion and
 diagnostic visibility run independently of Chief compute.
 

@@ -2,6 +2,7 @@
 pub(crate) mod budgets;
 mod catalog;
 pub(crate) mod credentials;
+mod reasoning;
 mod selection;
 mod settings;
 use crate::{

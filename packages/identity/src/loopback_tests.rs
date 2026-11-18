@@ -89,6 +89,51 @@ async fn an_origin_given_at_load_serves_a_configuration_that_names_none() {
     assert!(unused.received_requests().await.unwrap().is_empty());
 }
 
+/// A deployment names the origin in its environment. An earlier release ignores the
+/// variable, where it would refuse the same setting as a key of the identity file.
+#[tokio::test]
+async fn a_deployment_setting_names_the_origin_for_a_configuration_that_names_none() {
+    let local = MockServer::start().await;
+    public_request("GET", "/.well-known/openid-configuration")
+        .respond_with(ResponseTemplate::new(200).set_body_json(discovery()))
+        .expect(1)
+        .mount(&local)
+        .await;
+    public_request("GET", "/keys")
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"keys": []})))
+        .expect(1)
+        .mount(&local)
+        .await;
+    let (directory, _) = service_with(None, None).unwrap();
+    let config = directory.path().join("identity.json");
+    let settings = |origin: &'static str, ca: &'static str| {
+        let origin = origin.replace("{local}", &local.uri());
+        move |name: &str| match name {
+            crate::ISSUER_TRANSPORT_ORIGIN => Some(origin.clone().into()),
+            crate::ISSUER_TRANSPORT_CA_FILE => Some(ca.into()),
+            _ => None,
+        }
+    };
+    let identity = ServiceClient::load_with_settings(&config, settings("{local}", "")).unwrap();
+    assert_eq!(
+        identity.issuer_transport_origin(),
+        Some(format!("{}/", local.uri()).as_str())
+    );
+    assert_eq!(
+        identity.verify_peer("not-a-token").await.err(),
+        Some(Error::InvalidToken)
+    );
+    local.verify().await;
+
+    // No origin: the public address, and a CA file alone changes nothing.
+    let public = ServiceClient::load_with_settings(&config, settings("", "/missing/ca.crt"));
+    assert_eq!(public.unwrap().issuer_transport_origin(), None);
+    // The rule for an origin holds here too.
+    assert!(
+        ServiceClient::load_with_settings(&config, settings("http://10.0.0.1:8081", "")).is_err()
+    );
+}
+
 fn public_request(verb: &str, route: &str) -> wiremock::MockBuilder {
     Mock::given(method(verb))
         .and(path(route))
