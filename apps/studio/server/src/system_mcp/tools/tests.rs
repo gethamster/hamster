@@ -366,6 +366,10 @@ fn effect(operation: &str) -> Effect {
         | "webhook.save"
         | "webhook.remove"
         | "source.select"
+        // Create a repository in Our Git; check an export address; remove an export.
+        | "source.our_git.create"
+        | "source.export.connect"
+        | "source.export.remove"
         | "github.connect"
         | "providers.subscription.start"
         | "providers.subscription.code"
@@ -472,6 +476,7 @@ fn search_and_read_split_queries_from_lookups() {
             crate::system_mcp::feedback::TOOLS_OPERATION,
             crate::system_mcp::feedback::PROJECT_OPERATION,
             "knowledge.create",
+            "source.our_git.create",
             "projects.create",
             "memory.remember",
             "signals.start"
@@ -492,6 +497,8 @@ fn search_and_read_split_queries_from_lookups() {
             "changes.submit",
             "changes.approve",
             "changes.reject",
+            "source.export.connect",
+            "source.export.remove",
             "source.select",
             "github.connect",
             "providers.subscription.start",
@@ -1344,6 +1351,34 @@ fn each_path_and_verb_runs_its_studio_operation() {
             "projects.create",
             json!({"body":"Home"}),
         ),
+        (
+            Verb::Create,
+            "source/our-git/repositories?key=repo-1".into(),
+            Some("Acme"),
+            "source.our_git.create",
+            json!({"operationId":"repo-1","body":"Acme"}),
+        ),
+        (
+            Verb::Update,
+            "source/export?kind=gitlab&remote=https://gitlab.com/team/app.git".into(),
+            None,
+            "source.export.connect",
+            json!({"kind":"gitlab","remote":"https://gitlab.com/team/app.git"}),
+        ),
+        (
+            Verb::Update,
+            "source/export/removal".into(),
+            None,
+            "source.export.remove",
+            json!({}),
+        ),
+        (
+            Verb::Read,
+            "source?wait=export&remote=https://gitlab.com/team/app.git".into(),
+            None,
+            "source.get",
+            json!({"wait":"export","remote":"https://gitlab.com/team/app.git"}),
+        ),
         (Verb::Read, "webhook".into(), None, "webhook.get", json!({})),
         (
             Verb::Update,
@@ -1762,6 +1797,27 @@ fn calls_that_moved_to_another_verb_name_it() {
             None,
             "update",
             "update with path discovery/<invocationId>/cancellation",
+        ),
+        (
+            Verb::Create,
+            "source/export?kind=gitlab".to_owned(),
+            None,
+            "update",
+            "update with path source/export?kind=",
+        ),
+        (
+            Verb::Update,
+            "source/our-git/repositories".to_owned(),
+            Some("Acme"),
+            "create",
+            "create with path source/our-git/repositories?key=<key>",
+        ),
+        (
+            Verb::Delete,
+            "source/export".to_owned(),
+            None,
+            "update",
+            "update with path source/export/removal",
         ),
     ] {
         let error = refused(verb, &path, body);

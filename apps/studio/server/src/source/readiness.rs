@@ -512,7 +512,7 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
     if readiness["sourceReady"] == false {
         next.push_str(" Recommend connecting code because it lets Supabuild inspect the real project and make changes that fit it. First inspect repository connections available in this chat, project context and the configured project source. Reuse the known host, and keep a repository the person already named as their choice; then obtain any required Supabuild authorization. Ask which host holds their code only when those sources leave it unclear. Do not ask which repository before GitHub connects: the person picks the account and repositories on GitHub's install page. Accept the host they name without listing every provider. An empty project reporting provider github does not establish that the person uses GitHub. For another host, read ontology/source and the available source settings before describing support.");
         if super::create::available() {
-            next.push_str(&without_github(url));
+            next.push_str(&without_github(url, admin));
         }
         next.push_str(" Do not start GitHub authorization unless GitHub is the requested source. These connections make the shared workspace more useful, but knowledge, planning and repository-free work can continue while setup waits. If the person chooses to connect the configured repository source, ");
         next.push_str(&source_next(readiness, admin, url, hosted));
@@ -535,10 +535,17 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
 /// The coding subscription connects beside the code, in parallel, not after it.
 const SUBSCRIPTION_WHEN_NEEDED: &str = " Connect the coding subscription in the same step as the code, not after it. Start the subscription sign-in now and tell the person once that they can finish both browser sign-ins while each one waits. Reuse an existing connection.";
 
-/// GitHub is one way to connect code, not a requirement: what a team without it does.
-fn without_github(url: &str) -> String {
+/// GitHub is one way to connect code, not a requirement: what a team without it does. An
+/// organization admin's agent can create the repository itself; importing one stays in
+/// Settings, where the person enters the access token.
+fn without_github(url: &str, admin: bool) -> String {
+    if admin {
+        return format!(
+            " A team that does not use GitHub, or has no code yet, needs no GitHub connection and no GitHub account. Offer to create a repository in Our Git: ask for a name, then call create source/our-git/repositories?key=<key> with the name as body. It adds a first commit and selects the repository, then read source. Afterwards the person can keep a copy on GitHub, GitLab, Bitbucket or Gitea: read ontology/source, then update source/export. To import an existing repository from GitLab, Bitbucket, Gitea or another Git host instead, the person uses Supabuild at {url} with its HTTPS address and an access token. Never ask for that token in chat, and never tell a person to create a GitHub account for this."
+        );
+    }
     format!(
-        " A team that does not use GitHub, or has no code yet, needs no GitHub connection and no GitHub account: in Supabuild at {url} they can create a repository in Our Git, or import one from GitLab, Bitbucket, Gitea or another Git host with its HTTPS address and an access token. Never ask for that token in chat, and never tell a person to create a GitHub account for this."
+        " A team that does not use GitHub, or has no code yet, needs no GitHub connection and no GitHub account: an organization admin can create a repository in Our Git, or import one from GitLab, Bitbucket, Gitea or another Git host with its HTTPS address and an access token, in Supabuild at {url}. Never ask for that token in chat, and never tell a person to create a GitHub account for this."
     )
 }
 

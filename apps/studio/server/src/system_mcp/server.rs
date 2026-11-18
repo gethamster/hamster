@@ -3,7 +3,8 @@
 //! operation, and the ontology is also a resource. Card hosts also get the card tools and
 //! their view (`mcp_apps.rs`).
 use super::{
-    Access, feedback, links, mcp_apps, models, people, prompts, setup, signals, source, tools,
+    Access, feedback, links, mcp_apps, models, people, prompts, setup, signals, source,
+    source_export, tools,
 };
 use crate::{
     AppState,
@@ -611,7 +612,8 @@ impl SystemMcp {
                     setup::PROJECT_CREATE,
                 ]
                 .contains(&call.operation())
-                    || models::OPERATIONS.contains(&call.operation()) =>
+                    || models::OPERATIONS.contains(&call.operation())
+                    || source_export::OPERATIONS.contains(&call.operation()) =>
             {
                 tools::outcome(&call, self.setup(&call, access).await?)
             }
@@ -1201,6 +1203,9 @@ impl SystemMcp {
             .unwrap_or(&change_id)
             .to_owned();
         linked(&mut receipt, &changed);
+        if call.operation() == tools::CHANGES_SUBMIT {
+            source_export::with_export_offer(&self.state, grant, &mut receipt).await;
+        }
         Ok(receipt)
     }
 

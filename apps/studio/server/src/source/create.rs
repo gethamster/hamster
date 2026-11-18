@@ -410,6 +410,29 @@ pub(super) async fn create(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Creation>,
 ) -> AppResult<Json<Value>> {
+    create_in(&state, user, org, project, input).await
+}
+
+impl Creation {
+    /// A new repository with a first commit on `main`.
+    pub(super) fn named(operation_id: Uuid, name: &str) -> Self {
+        Self {
+            operation_id,
+            name: name.to_owned(),
+            base_branch: default_branch(),
+            from: None,
+        }
+    }
+}
+
+/// What the HTTP handler runs; the System MCP runs it too, under the member's own authority.
+pub(super) async fn create_in(
+    state: &AppState,
+    user: CurrentUser,
+    org: Uuid,
+    project: Uuid,
+    input: Creation,
+) -> AppResult<Json<Value>> {
     state
         .authz
         .check(user.user_id, org, org, "manage_org")
@@ -424,7 +447,7 @@ pub(super) async fn create(
         ));
     }
     let import = match &input.from {
-        Some(from) => Some(from.check(&state, &input.base_branch).await?),
+        Some(from) => Some(from.check(state, &input.base_branch).await?),
         None => None,
     };
     let full_name = format!(
@@ -440,7 +463,7 @@ pub(super) async fn create(
         token: credential("STUDIO_OUR_GIT_DELIVERY_TOKEN")?,
     };
     let prepared = our_git::reserve(
-        &state,
+        state,
         user,
         org,
         project,
@@ -455,7 +478,7 @@ pub(super) async fn create(
             .fetch_one(&state.pool)
             .await?;
     if active {
-        return our_git::activate(&state, user, org, project, enrollment, prepared).await;
+        return our_git::activate(state, user, org, project, enrollment, prepared).await;
     }
     let remote = prepared.public.get("remote").expect("validated remote");
     let host = Host::new()?;
@@ -544,7 +567,7 @@ pub(super) async fn create(
             }
         }
     }
-    our_git::activate(&state, user, org, project, enrollment, prepared).await
+    our_git::activate(state, user, org, project, enrollment, prepared).await
 }
 
 #[cfg(test)]

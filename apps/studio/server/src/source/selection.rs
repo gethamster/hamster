@@ -37,11 +37,29 @@ pub(super) struct ReplaceSelection {
     repository_ids: Vec<Uuid>,
 }
 
+impl Selection {
+    /// Add one repository to the project's selection.
+    pub(super) fn add(repository_id: Uuid) -> Self {
+        Self::Add(AddSelection { repository_id })
+    }
+}
+
 pub(super) async fn select(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Selection>,
+) -> AppResult<Json<Value>> {
+    select_in(&state, user, org, project, input).await
+}
+
+/// What the HTTP handler runs; the System MCP runs it too, under the member's own authority.
+pub(super) async fn select_in(
+    state: &AppState,
+    user: CurrentUser,
+    org: Uuid,
+    project: Uuid,
+    input: Selection,
 ) -> AppResult<Json<Value>> {
     let mut tx = state.pool.begin().await?;
     state

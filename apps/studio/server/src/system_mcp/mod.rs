@@ -42,6 +42,7 @@ mod server;
 pub(crate) mod setup;
 mod signals;
 mod source;
+mod source_export;
 pub(crate) mod telemetry;
 mod tools;
 #[cfg(test)]

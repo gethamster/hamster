@@ -77,13 +77,13 @@ export function canonicalSettingsPage(page: SettingsPage): SettingsPage {
 // Returns null when the hash is not a settings link,
 // "" for the default page. Unknown or hidden pages fall back to Appearance in the panel.
 export function settingsPageFromHash(hash = window.location.hash): SettingsPage | "" | null {
-  const project = /^#settings\/projects\/([^/]+)\/(source|dependencies|variables|telemetry)$/.exec(hash);
+  const project = /^#settings\/projects\/([^/]+)\/(source|dependencies|variables|telemetry)(?:\?.*)?$/.exec(hash);
   if (project) return settingsProjectFromHash(hash) ? project[2] as SettingsPage : null;
   const match = /^#settings(?:\/([\w-]+))?$/.exec(hash);
   return match ? (match[1] ? canonicalSettingsPage(match[1] as SettingsPage) : "") : null;
 }
 export function settingsProjectFromHash(hash = window.location.hash): string | null {
-  const match = /^#settings\/projects\/([^/]+)\/(source|dependencies|variables|telemetry)$/.exec(hash);
+  const match = /^#settings\/projects\/([^/]+)\/(source|dependencies|variables|telemetry)(?:\?.*)?$/.exec(hash);
   try { return match ? decodeURIComponent(match[1]) : null; } catch { return null; }
 }
 // replaceState fires no hashchange, so the page under the modal keeps its own hash route.

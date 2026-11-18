@@ -62,11 +62,11 @@ impl Verb {
                 r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in Supabuild by path: delivery threads, outstanding decisions and questions, Discovery asks, published knowledge, the team's vocabulary, your own private memory, members, messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a Supabuild link where the item has one."#
             }
             Verb::Create => {
-                "Save useful project context as shared knowledge. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people when authorized. Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, start a thread Signals suggested, create a project (source/project), invite a person (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback with this project (feedback, with the report as body), report a problem with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
+                "Save useful project context as shared knowledge. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people when authorized. Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback with this project (feedback, with the report as body), report a problem with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
             }
             Verb::Update => concat!(
                 "Move shared work forward by recording the person's decisions and answering outstanding questions. Read the current item first and preserve its context. ",
-                "Change something that exists in Supabuild by path, with the change as body: answer a delivery thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close an incident (incidents/<incidentId>/closure), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, invitations/<invitationId>/revocation, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, providers/subscription), choose or clear the model a job runs on (models/defaults/<job>?scope=personal|instance), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
+                "Change something that exists in Supabuild by path, with the change as body: answer a delivery thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close an incident (incidents/<incidentId>/closure), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, invitations/<invitationId>/revocation, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, providers/subscription), start an export of an Our Git repository to GitHub, GitLab, Bitbucket or Gitea (source/export?kind=<host>&remote=<HTTPS address>, no body, never an access token) or remove it (source/export/removal), choose or clear the model a job runs on (models/defaults/<job>?scope=personal|instance), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
                 "Use this when the person answers a question, decides on a proposal or corrects a record. ",
                 people_decide!(),
                 ". Returns the result as JSON, with a Supabuild link where the item has one."
@@ -484,7 +484,28 @@ fn schemas() -> Vec<(&'static str, Value)> {
         ),
         (
             "source.get",
-            object(json!({"wait":{"type":"string","enum":["github"]}}), &[]),
+            object(
+                json!({"wait":{"type":"string","enum":["github","export"]},"remote":text()}),
+                &[],
+            ),
+        ),
+        (
+            crate::system_mcp::source_export::OUR_GIT_CREATE,
+            object(
+                json!({"operationId":key(),"body":text()}),
+                &["operationId", "body"],
+            ),
+        ),
+        (
+            crate::system_mcp::source_export::EXPORT_CONNECT,
+            object(
+                json!({"kind":{"type":"string","minLength":1},"remote":text(),"body":{"type":"string"}}),
+                &["kind", "remote"],
+            ),
+        ),
+        (
+            crate::system_mcp::source_export::EXPORT_REMOVE,
+            object(json!({}), &[]),
         ),
         (
             crate::system_mcp::source::LIST_OPERATION,

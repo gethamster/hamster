@@ -51,6 +51,9 @@ pub(super) async fn execute(
         op if super::models::OPERATIONS.contains(&op) => {
             super::models::execute(state, grant, op, args).await
         }
+        op if super::source_export::OPERATIONS.contains(&op) => {
+            super::source_export::execute(state, grant, op, args).await
+        }
         _ => Err(AppError::Invalid("Unsupported setup operation.".into())),
     }
 }

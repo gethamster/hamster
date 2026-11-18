@@ -16,7 +16,7 @@ pub const CHANGES_SUBMIT: &str = "changes.submit";
 pub const CHANGES_APPROVE: &str = "changes.approve";
 pub const CHANGES_REJECT: &str = "changes.reject";
 
-pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 12] = [
+pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 16] = [
     // `delete` is no longer a listed tool: ending a thing is an update to its end state.
     (
         Verb::Delete,
@@ -89,6 +89,34 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 12] = [
         &[Seg::Lit("discovery"), INVOCATION],
         Some("state"),
         "update with path discovery/<invocationId>/cancellation to cancel the ask",
+    ),
+    (
+        Verb::Create,
+        &[Seg::Lit("source"), Seg::Lit("export")],
+        None,
+        "update with path source/export?kind=<github|gitlab|bitbucket|gitea>&remote=<HTTPS address> and no body; the person enters the access token in Supabuild",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("source"), Seg::Lit("export")],
+        None,
+        "update with path source/export/removal",
+    ),
+    (
+        Verb::Read,
+        &[Seg::Lit("source"), Seg::Lit("export")],
+        None,
+        "read with path source (its exports lists each export and its state), or source?wait=export&remote=<HTTPS address> after the person saves the token",
+    ),
+    (
+        Verb::Update,
+        &[
+            Seg::Lit("source"),
+            Seg::Lit("our-git"),
+            Seg::Lit("repositories"),
+        ],
+        None,
+        "create with path source/our-git/repositories?key=<key> and the repository name as body",
     ),
 ];
 
@@ -254,7 +282,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 87] = [
+pub(super) static ROUTES: [Route; 90] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -606,10 +634,45 @@ pub(super) static ROUTES: [Route; 87] = [
         )
     },
     // Whether the project can start delivery, and what a person still has to connect.
-    // `?wait=github` holds the read while the member's GitHub device code is pending.
+    // `?wait=github` holds the read while the member's GitHub device code is pending;
+    // `?wait=export&remote=<address>` holds it while the export to that address is pending.
     Route {
-        query: &[Query::Text("wait", "wait")],
+        query: &[Query::Text("wait", "wait"), Query::Text("remote", "remote")],
         ..base(&[Seg::Lit("source")], "source.get")
+    },
+    // Our Git: the repository's name is the body, and the key names the creation so a retry
+    // applies once.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        ..base(
+            &[
+                Seg::Lit("source"),
+                Seg::Lit("our-git"),
+                Seg::Lit("repositories"),
+            ],
+            crate::system_mcp::source_export::OUR_GIT_CREATE,
+        )
+    },
+    // Checks the address and sends the person to Supabuild to enter the access token. It
+    // stores nothing and takes no body, so a repeat changes nothing.
+    Route {
+        verb: Verb::Update,
+        body: Body::Optional("body"),
+        query: &[Query::Text("kind", "kind"), Query::Text("remote", "remote")],
+        requires: Some("kind"),
+        ..base(
+            &[Seg::Lit("source"), Seg::Lit("export")],
+            crate::system_mcp::source_export::EXPORT_CONNECT,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[Seg::Lit("source"), Seg::Lit("export"), Seg::Lit("removal")],
+            crate::system_mcp::source_export::EXPORT_REMOVE,
+        )
     },
     // The person picks the project's repositories and base branches; replacing a selection
     // with the same body changes nothing more, so it needs no key.

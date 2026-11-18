@@ -905,7 +905,11 @@ pub(crate) async fn submit_as_member(
         input,
     )
     .await?;
-    Ok(receipt(&change))
+    // The repository lets the agent's host offer a copy of an Our Git repository elsewhere.
+    let mut receipt = receipt(&change);
+    receipt["provider"] = json!(change.provider);
+    receipt["repositoryId"] = json!(change.repository_id);
+    Ok(receipt)
 }
 
 /// A member's approval from their agent host, on their own policy, at the exact submitted

@@ -9,6 +9,7 @@ import {ConfirmInline} from './components/ConfirmInline';
 import {DetailRow} from './components/DetailRow';
 import {DividedList} from './components/DividedList';
 import {runAction} from './run-action';
+import {exportHost,exportPrefill} from './source-export-prefill.mjs';
 
 export type ExportKind = 'github'|'gitlab'|'bitbucket'|'gitea';
 export type SourceExportState = {repositoryId:string;kind:ExportKind;remote:string;state:'pending'|'current'|'failed'|'diverged';detail:string|null;pullRequestDetail?:string|null;pushedSha:string|null;updatedAt:string};
@@ -25,16 +26,18 @@ export function SourceExports({base,repositories,available,exports,refresh}:{bas
  // `refresh` is a new function on each render; the ref keeps one timer running across renders.
  const latest=useRef(refresh);latest.current=refresh;
  useEffect(()=>{if(!pending)return;const timer=setInterval(()=>void latest.current(),POLL_MS);return()=>clearInterval(timer)},[pending]);
+ // A link from an agent fills the form for the first repository; the person still enters the token and saves.
+ const [prefill]=useState(()=>exportPrefill(window.location.hash) as {kind:ExportKind;remote:string}|null);
  if(!repositories.length)return null;
  if(!available)return <p className="text-sm text-muted-foreground">Export to another Git host is not available on this installation.</p>;
  return <section className="grid gap-2" aria-label="Export to another Git host"><h3 className="text-sm font-medium">Export to another Git host</h3>
-  <DividedList card>{repositories.map(repo=><ExportRow key={repo.repositoryId} path={`${base}/our-git/repositories/${repo.repositoryId}/export`} name={repo.fullName} current={exports.find(item=>item.repositoryId===repo.repositoryId)} refresh={refresh}/>)}</DividedList>
+  <DividedList card>{repositories.map(repo=><ExportRow key={repo.repositoryId} path={`${base}/our-git/repositories/${repo.repositoryId}/export`} name={repo.fullName} current={exports.find(item=>item.repositoryId===repo.repositoryId)} prefill={repo.repositoryId===repositories[0].repositoryId?prefill:null} refresh={refresh}/>)}</DividedList>
  </section>;
 }
 
-function ExportRow({path,name,current,refresh}:{path:string;name:string;current?:SourceExportState;refresh:Refresh}) {
- const [form,setForm]=useState(false);const [removing,setRemoving]=useState(false);const [busy,setBusy]=useState(false);const [error,setError]=useState('');
- const [kind,setKind]=useState<ExportKind>(current?.kind??'github');const [remote,setRemote]=useState(current?.remote??'');const [token,setToken]=useState('');
+function ExportRow({path,name,current,prefill,refresh}:{path:string;name:string;current?:SourceExportState;prefill:{kind:ExportKind;remote:string}|null;refresh:Refresh}) {
+ const [form,setForm]=useState(!!prefill);const [removing,setRemoving]=useState(false);const [busy,setBusy]=useState(false);const [error,setError]=useState('');
+ const [kind,setKind]=useState<ExportKind>(prefill?.kind??current?.kind??'github');const [remote,setRemote]=useState(prefill?.remote??current?.remote??'');const [token,setToken]=useState('');
  const errorId=useId();
  const showForm=form||!current;
  async function connect(){
@@ -63,6 +66,7 @@ function ExportRow({path,name,current,refresh}:{path:string;name:string;current?
    <Field label="Host"><PillPicker variant="field" ariaLabel="Git host" value={kind} onChange={value=>setKind(value as ExportKind)} options={kinds.map(value=>({value,label:kindLabel[value]}))}/></Field>
    <Field label="Repository address"><Input required type="url" autoComplete="off" placeholder="https://gitlab.com/team/app.git" value={remote} onChange={e=>setRemote(e.target.value)} disabled={busy} aria-describedby={error?errorId:undefined}/></Field>
    <Field label="Access token"><Input required type="password" autoComplete="off" value={token} onChange={e=>setToken(e.target.value)} disabled={busy} aria-describedby={error?errorId:undefined}/></Field>
+   {exportHost(remote)&&<p className="text-sm">Supabuild sends this token to <strong>{exportHost(remote)}</strong>. Check that this is the host you expect. The repository there must be empty, with no README. The token needs to write repository contents and pull requests.</p>}
    <p className="text-sm text-muted-foreground">Our Git keeps the base branch. Studio pushes it to this repository after each merge and never reads changes back. Protect the branch there so only this token can write.</p>
    {error&&<p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
    <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>{current?'Replace export':'Connect'}</Button>{current&&<Button variant="ghost" size="sm" type="button" disabled={busy} onClick={()=>{setForm(false);setError('');setToken('')}}>Cancel</Button>}</div>

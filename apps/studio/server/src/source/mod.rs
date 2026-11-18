@@ -1,5 +1,6 @@
 //! Source owns project repositories and source finalization. Repository access
 //! does not depend on enabling managed builds, publication, or deployment.
+pub(crate) mod agent;
 mod config;
 mod create;
 mod export;

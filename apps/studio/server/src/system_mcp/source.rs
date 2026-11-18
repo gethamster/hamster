@@ -102,6 +102,10 @@ async fn execute_with(
         if args["wait"] == "github" {
             crate::github::device::until_settled(state, grant.org_id, grant.actor_id).await?;
         }
+        // Only an administrator can read exports, so only an administrator can wait for one.
+        if args["wait"] == "export" && admin {
+            super::source_export::wait(state, grant, args).await?;
+        }
         return readiness_as(state, grant, admin, &app, None).await;
     }
     if !admin {
@@ -288,6 +292,10 @@ async fn readiness_as(
         app,
     )
     .await?;
+    // The routes an agent offers must work here: creating in Our Git needs its setup, and a
+    // copy on another Git host needs a place to keep the access token.
+    result["ourGitCreationAvailable"] = json!(crate::source::agent::creation_available());
+    result["exportAvailable"] = json!(crate::variables::secret_store::available());
     if !admin {
         let mut tx = state.pool.begin().await?;
         let mut repositories = Vec::new();

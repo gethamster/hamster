@@ -323,6 +323,23 @@ which reports `failed`. `DELETE` on the same
 path removes the copy's connection and revokes the stored token; the repository
 on the other host is not changed.
 
+An organization administrator's agent can set up the same flow through the System
+MCP, and the access token never passes through chat or the MCP.
+`create source/our-git/repositories?key=<key>` creates a repository in Our Git
+with a first commit, enrolls it and selects it, as the Source settings "Create
+repository" flow does. `update source/export?kind=<host>&remote=<address>` takes
+no body and no token. It checks the host kind and the address with the same rules
+as the request above, but without a token and without contacting the other host.
+It stores nothing, and returns `connectUrl`: the Source settings page with the
+export form filled in (`#settings/projects/{project}/source?export=<kind>&remote=<address>`).
+The person checks the host shown, pastes the token and saves; the form never
+submits itself. The agent then waits with `read source?wait=export&remote=<address>`,
+which holds up to 45 seconds until the copy is `current`, `failed` or `diverged`.
+`update source/export/removal` removes the connection as `DELETE` does. After an
+agent submits a change in an Our Git repository with no copy, the result carries
+an `exportOffer`; a change submitted before the copy is connected gets its pull
+request once the copy exists.
+
 The token is kept in the project secret store, never in PostgreSQL. An
 operator's installation sets `STUDIO_PROJECT_SECRETS_GCLOUD` and
 `STUDIO_PROJECT_SECRETS_PROJECT`. A hosted tenant gets

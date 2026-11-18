@@ -47,7 +47,7 @@ pub(super) enum Kind {
 }
 
 impl Kind {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Github => "github",
             Self::Gitlab => "gitlab",
@@ -110,6 +110,12 @@ pub(super) fn parse_remote(remote: &str, development: bool) -> AppResult<url::Ur
         return Err(invalid());
     }
     let url = url::Url::parse(remote).map_err(|_| invalid())?;
+    if url.scheme().starts_with("http") && (!url.username().is_empty() || url.password().is_some())
+    {
+        return Err(AppError::Invalid(
+            "The address has a user name or password. Remove it and enter only the repository's HTTPS address, for example https://gitlab.com/team/app.git. Enter the access token in Supabuild, not in the address.".into(),
+        ));
+    }
     let scheme =
         url.scheme() == "https" || (development && url.scheme() == "http" && loopback_host(&url));
     if !scheme
@@ -124,6 +130,22 @@ pub(super) fn parse_remote(remote: &str, development: bool) -> AppResult<url::Ur
         return Err(invalid());
     }
     Ok(url)
+}
+
+/// The checks on an address that need no network: a literal address must be public, and a
+/// host name must have a domain. A host name's addresses are checked by `vetted` when the
+/// access token is saved.
+pub(super) fn public_host(url: &url::Url, development: bool) -> AppResult<()> {
+    let refused =
+        || AppError::Invalid("Supabuild cannot reach this address. Use a public Git host.".into());
+    let public = match url.host().ok_or_else(refused)? {
+        url::Host::Domain(host) => {
+            development || (!host.eq_ignore_ascii_case("localhost") && host.contains('.'))
+        }
+        url::Host::Ipv4(ip) => allowed(ip.into(), development),
+        url::Host::Ipv6(ip) => allowed(ip.into(), development),
+    };
+    public.then_some(()).ok_or_else(refused)
 }
 
 fn allowed(ip: IpAddr, development: bool) -> bool {
@@ -512,6 +534,19 @@ pub(super) async fn remove(
     user: CurrentUser,
     Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
 ) -> AppResult<StatusCode> {
+    remove_in(&state, user, org, project, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Remove the repository's export target and revoke its token. The repository on the
+/// other host is not changed.
+pub(super) async fn remove_in(
+    state: &AppState,
+    user: CurrentUser,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> AppResult<()> {
     let mut tx = state.pool.begin().await?;
     state
         .authz
@@ -541,7 +576,7 @@ pub(super) async fn remove(
     if let Err(error) = secret_store::revoke(project, &reference).await {
         tracing::warn!(%error, "a removed source export token was not revoked");
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 /// Every 15 seconds, push one repository whose newest merge the other host does not have.
