@@ -33,10 +33,11 @@ impl Budget {
     }
 }
 
-/// Project workspaces whose sandbox runs or was asked to start, and those that keep a
-/// sandbox, running or stopped.
+/// Project workspaces whose sandbox runs or was asked to start or wake (as
+/// `workspace::desired` asks the owner), and those that keep a sandbox, running or
+/// stopped. A workspace that waits to wake holds its slot, so no new thread takes it.
 async fn workspaces(executor: impl sqlx::PgExecutor<'_>) -> AppResult<(usize, usize)> {
-    const RUNS: &str = "(w.phase IN ('starting','active','idle','stopping','lost') OR (w.phase='requested' AND p.archived_at IS NULL))";
+    const RUNS: &str = "(w.phase IN ('starting','active','idle','stopping','lost') OR (p.archived_at IS NULL AND (w.phase='requested' OR (w.phase='suspended' AND w.wake_requested_at IS NOT NULL))))";
     let (running, kept): (i64, i64) = sqlx::query_as(&format!(
         "SELECT count(*) FILTER (WHERE {RUNS}), count(*) FILTER (WHERE {RUNS} OR w.sandbox_id IS NOT NULL)
          FROM team_workspaces w JOIN projects p ON p.id=w.project_id"

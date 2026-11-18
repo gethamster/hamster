@@ -20,13 +20,19 @@ const RECOVERING: &str =
 pub(crate) const REQUESTED: &str =
     "Chief's workspace is waiting for a start attempt. It has not started yet.";
 
-/// A workspace or agent session that is still starting or waking: background
+/// A background copy or an event stream found the workspace asleep and left it asleep.
+const SLEEPING: &str = "Chief's workspace is asleep. Send Chief a message to wake it.";
+
+/// A workspace or agent session that is still starting, waking or asleep: background
 /// loops retry it, so it is not a platform failure. Other `Unavailable` errors are.
 pub fn is_starting(error: &AppError) -> bool {
     match error {
         AppError::AgentSessionStarting => true,
         AppError::Unavailable(message) => {
-            matches!(message.as_str(), WAKING | STARTING | RECOVERING | REQUESTED)
+            matches!(
+                message.as_str(),
+                WAKING | STARTING | RECOVERING | REQUESTED | SLEEPING
+            )
         }
         _ => false,
     }
@@ -114,7 +120,9 @@ pub(crate) async fn read_route(
     routed(state, conversation, true).await
 }
 
-/// Background copies and event streams preserve an active workspace's quiet clock.
+/// Background copies and event streams preserve an active workspace's quiet clock and
+/// never wake a sleeping workspace: only a message or a required read does. Without
+/// this, an open browser tab keeps every project's sandbox on.
 pub(crate) async fn route_without_activity(
     state: &AppState,
     conversation: Uuid,
@@ -146,7 +154,7 @@ async fn routed(
     if failure.is_some() || (phase == "lost" && !attempting) {
         // This ask is the person's retry: the owner starts a parked workspace again
         // when `resumeRequestedAt` in `desired` appears (see `minion::request_resume`).
-        if matches!(phase.as_str(), "requested" | "lost") {
+        if activity && matches!(phase.as_str(), "requested" | "lost") {
             sqlx::query("UPDATE team_workspaces SET wake_requested_at=COALESCE(wake_requested_at,now()) WHERE project_id=$1")
                 .bind(project)
                 .execute(&mut *tx)
@@ -168,6 +176,10 @@ async fn routed(
         return Err(AppError::Unavailable(REQUESTED.into()));
     }
     match phase.as_str() {
+        "idle" | "suspended" | "stopping" if !activity => {
+            tx.commit().await?;
+            return Err(AppError::Unavailable(SLEEPING.into()));
+        }
         "idle" => {
             sqlx::query("UPDATE team_workspaces SET phase='active',last_activity_at=now(),updated_at=now() WHERE project_id=$1")
                 .bind(project).execute(&mut *tx).await?;

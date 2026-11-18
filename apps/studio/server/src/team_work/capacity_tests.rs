@@ -380,6 +380,15 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     assert_eq!(want(&state, second).await?, "run");
+    // A sleeping workspace that was asked to wake holds its slot again.
+    sqlx::query("UPDATE team_workspaces SET wake_requested_at=now() WHERE phase='suspended'")
+        .execute(&pool)
+        .await?;
+    assert_eq!(want(&state, second).await?, "stop");
+    sqlx::query("UPDATE team_workspaces SET wake_requested_at=NULL WHERE phase='suspended'")
+        .execute(&pool)
+        .await?;
+    assert_eq!(want(&state, second).await?, "run");
 
     // A deployment that declares no budget admits every start.
     unsafe {
