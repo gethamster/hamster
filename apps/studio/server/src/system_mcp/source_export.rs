@@ -286,6 +286,57 @@ mod tests {
         );
     }
 
+    /// Only an organization administrator is offered the export, and only for an Our Git
+    /// repository that has none.
+    #[tokio::test]
+    #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+    async fn the_offer_goes_to_an_admin_and_not_to_another_member() -> anyhow::Result<()> {
+        use super::super::events::tests::{member, state_for};
+        use uuid::Uuid;
+        studio_db::test_util::isolated("mcp_export_offer", |pool| async move {
+            // Each database test runs alone in its process, so setting the environment is safe.
+            unsafe {
+                std::env::set_var(
+                    "STUDIO_PROJECT_SECRETS_SECRET",
+                    "projects/test-project/secrets/tenant-test-credentials",
+                )
+            };
+            let state = state_for(pool.clone()).await?;
+            let admin = member(&state, "Admin").await?;
+            let repository = Uuid::new_v4();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'test','our-git','token','export-offer','organization',$2,'export-offer','export-offer','export-offer','active')")
+                .bind(repository).bind(admin.org_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'acme/export-offer','main',true)")
+                .bind(repository).bind(admin.project_id).execute(&pool).await?;
+            let other = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Plain member')")
+                .bind(other).execute(&pool).await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+                .bind(admin.org_id).bind(other).execute(&pool).await?;
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Editor'")
+                .bind(Uuid::new_v4()).bind(admin.org_id).bind(other).execute(&pool).await?;
+            let plain = Grant { actor_id: other, ..admin.clone() };
+
+            let offered = |grant: &Grant, provider: &str| {
+                let state = state.clone();
+                let grant = grant.clone();
+                let mut receipt = json!({"provider": provider, "repositoryId": repository.to_string()});
+                async move {
+                    with_export_offer(&state, &grant, &mut receipt).await;
+                    receipt.get("exportOffer").is_some()
+                }
+            };
+            assert!(offered(&admin, "our_git").await, "an administrator gets the offer");
+            assert!(!offered(&plain, "our_git").await, "a plain member gets no offer");
+            assert!(!offered(&admin, "github").await, "a GitHub change gets no offer");
+            sqlx::query("INSERT INTO source_export_targets(repository_id,project_id,kind,remote,secret_reference,created_by) VALUES($1,$2,'github','https://github.com/acme/copy','secret-ref',$3)")
+                .bind(repository).bind(admin.project_id).bind(admin.actor_id).execute(&pool).await?;
+            assert!(!offered(&admin, "our_git").await, "a repository with an export gets no offer");
+            Ok(())
+        })
+        .await
+    }
+
     #[test]
     fn the_offer_is_asked_once_and_names_the_route() {
         let offer = export_offer();
