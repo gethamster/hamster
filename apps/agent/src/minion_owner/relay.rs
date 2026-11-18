@@ -79,6 +79,40 @@ pub(super) fn authority_unanswered(error: &anyhow::Error) -> bool {
     })
 }
 
+/// The reply for a callback Studio received but did not answer. Studio may have acted,
+/// so the reply has no `code`: the agent's client does not send it again by itself.
+/// The binding's credential was already issued, so this is not an authorization failure.
+fn unanswered_reply(timed_out: bool) -> crate::system_relay::Reply {
+    let what = if timed_out {
+        format!(
+            "Studio did not answer this call in {} seconds.",
+            super::ingress::STUDIO_WAIT.as_secs()
+        )
+    } else {
+        "Studio did not answer this call.".to_owned()
+    };
+    crate::system_relay::Reply {
+        status: 503,
+        body: serde_json::json!({
+            "error": format!(
+                "{what} The call may have taken effect, so check its result before you send it again."
+            ),
+        })
+        .to_string(),
+    }
+}
+
+/// The capability a callback names, for the owner's log only. A guest writes the body, so
+/// the name is cut short and logged quoted.
+fn capability_of(body: &str) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Named {
+        capability: Option<String>,
+    }
+    let name = serde_json::from_str::<Named>(body).ok()?.capability?;
+    Some(name.chars().take(64).collect())
+}
+
 /// Callbacks the host dispatches at once for one sandbox. The guest relay answers
 /// each queued callback 504 after 40 seconds, so one slow System operation must not
 /// hold the others: the agent sends tool calls, budget checks and usage receipts in
@@ -179,9 +213,12 @@ impl Callbacks {
         }
         let started = std::time::Instant::now();
         let path = request.path.clone();
+        let capability = capability_of(&request.body);
         // Set when Studio cannot have received the callback: its credential was not
         // issued, or no connection to Studio was made.
         let mut unreached = false;
+        // Set when Studio received the callback but did not answer in `STUDIO_WAIT`.
+        let mut timed_out = false;
         let outcome = match self.token().await {
             Ok(token) => {
                 let credential_ms = started.elapsed().as_millis();
@@ -192,16 +229,19 @@ impl Callbacks {
                 {
                     Ok(response) => Some(response),
                     Err(error) => {
-                        unreached = error.chain().any(|cause| {
-                            cause
-                                .downcast_ref::<reqwest::Error>()
-                                .is_some_and(reqwest::Error::is_connect)
-                        });
+                        let caused_by = |test: fn(&reqwest::Error) -> bool| {
+                            error.chain().any(|cause| {
+                                cause.downcast_ref::<reqwest::Error>().is_some_and(test)
+                            })
+                        };
+                        unreached = caused_by(reqwest::Error::is_connect);
+                        timed_out = caused_by(reqwest::Error::is_timeout);
                         // The caller only learns that nothing answered. This names the
                         // step and its time, so a stall can be told from an outage.
                         tracing::warn!(
                             error = %format!("{error:#}"),
                             path,
+                            ?capability,
                             credential_ms,
                             elapsed_ms = started.elapsed().as_millis(),
                             "forwarded sandbox callback got no answer"
@@ -249,10 +289,7 @@ impl Callbacks {
                 if unreached {
                     crate::system_relay::unreached_reply()
                 } else {
-                    crate::system_relay::Reply {
-                        status: 503,
-                        body: "{\"error\":\"System authorization unavailable\"}".into(),
-                    }
+                    unanswered_reply(timed_out)
                 }
             }
         };
@@ -638,6 +675,68 @@ mod tests {
                 .await;
             assert_eq!(reply.status, expected, "{case}");
         }
+    }
+
+    /// A Studio that does not answer a forwarded callback in time is a 503 that says so.
+    /// It is not an authorization failure: the binding's credential was already issued.
+    #[tokio::test]
+    async fn a_studio_that_does_not_answer_in_time_is_not_an_authorization_failure() {
+        let studio = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({}))
+                    .set_delay(Duration::from_secs(5)),
+            )
+            .mount(&studio)
+            .await;
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let vaults = tempfile::tempdir().unwrap();
+        let callbacks = Callbacks {
+            http: reqwest::Client::new(),
+            base: String::new(),
+            ingress: Arc::new(
+                Ingress::with_wait(
+                    studio.uri(),
+                    vaults.path().join("vault"),
+                    Duration::from_millis(200),
+                )
+                .unwrap(),
+            ),
+            system_url: studio.uri(),
+            identity: system_identity::ServiceClient::load(&identity.path).unwrap(),
+            binding: uuid::Uuid::new_v4(),
+            generation: 1,
+            cached: tokio::sync::Mutex::new(Some(Credential {
+                access_token: "synthetic-callback-token".into(),
+                expires_at: 4_000_000_000,
+                principal: system_identity::Principal::new("synthetic-issuer", "synthetic")
+                    .unwrap(),
+                binding_id: uuid::Uuid::nil(),
+                generation: 1,
+            })),
+        };
+        let reply = callbacks
+            .dispatch(crate::system_relay::Request {
+                id: uuid::Uuid::new_v4(),
+                path: format!("/internal/agent/conversations/{CONVERSATION}/operations"),
+                assertion: None,
+                body: r#"{"capability":"team.progress","arguments":{}}"#.into(),
+            })
+            .await;
+        assert_eq!(reply.status, 503);
+        let body: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+        let message = body["error"].as_str().unwrap();
+        assert!(
+            !message.contains("authorization"),
+            "a Studio timeout reads as an authorization failure: {message}"
+        );
+        assert!(
+            message.contains("did not answer"),
+            "the message does not say Studio did not answer: {message}"
+        );
+        // Studio may have acted, so the reply is not marked as a call it never received.
+        assert!(body.get("code").is_none(), "{body}");
     }
 
     /// The owner's own refusal of a callback it will not forward is final, so the caller

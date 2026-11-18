@@ -6,6 +6,8 @@ use http_body_util::{BodyExt, Full};
 use hyper::{Response, StatusCode, header};
 use std::{sync::Arc, time::Duration};
 const LIMIT: usize = 2 * 1024 * 1024;
+/// How long the owner waits for Studio to answer a forwarded callback.
+pub(super) const STUDIO_WAIT: Duration = Duration::from_secs(30);
 const BINDING: &str = "x-system-minion-binding";
 const VAULT_PATH: &str = "/internal/agent/oauth/vault";
 const AUTHORIZE_PATH: &str = "/internal/agent/oauth/authorize";
@@ -102,13 +104,28 @@ pub(super) struct Ingress {
 
 impl Ingress {
     pub(super) fn new(upstream: String, vault_dir: std::path::PathBuf) -> Result<Self> {
+        Self::waiting(upstream, vault_dir, STUDIO_WAIT)
+    }
+
+    /// The same ingress with a shorter wait for Studio, so a test of a Studio that does
+    /// not answer in time does not take 30 seconds.
+    #[cfg(test)]
+    pub(super) fn with_wait(
+        upstream: String,
+        vault_dir: std::path::PathBuf,
+        wait: Duration,
+    ) -> Result<Self> {
+        Self::waiting(upstream, vault_dir, wait)
+    }
+
+    fn waiting(upstream: String, vault_dir: std::path::PathBuf, wait: Duration) -> Result<Self> {
         Ok(Self {
             upstream: upstream.trim_end_matches('/').into(),
             vaults: Arc::new(Vaults::new(vault_dir)?),
             http: reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(30))
+                .timeout(wait)
                 .build()?,
         })
     }
