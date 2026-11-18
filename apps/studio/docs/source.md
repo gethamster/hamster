@@ -323,8 +323,11 @@ which reports `failed`. `DELETE` on the same
 path removes the copy's connection and revokes the stored token; the repository
 on the other host is not changed.
 
-The token is kept in the project secret store (`STUDIO_PROJECT_SECRETS_GCLOUD`
-and `STUDIO_PROJECT_SECRETS_PROJECT`), never in PostgreSQL. An installation
+The token is kept in the project secret store, never in PostgreSQL. An
+operator's installation sets `STUDIO_PROJECT_SECRETS_GCLOUD` and
+`STUDIO_PROJECT_SECRETS_PROJECT`. A hosted tenant gets
+`STUDIO_PROJECT_SECRETS_SECRET` instead, as
+[Build variables and secrets](managed-releases.md#build-variables-and-secrets) describes. An installation
 without that store reports `exportAvailable: false` in the Source status and
 refuses the request. Studio accepts only a host whose every address is public,
 and connects Git to the address it checked. Only the selected repository of a

@@ -116,7 +116,12 @@ An installation can enable generic build secrets with
 `STUDIO_PROJECT_SECRETS_PROJECT` (the dedicated credential-storage project).
 Studio sends secret bytes to Google Secret Manager through stdin and stores only
 opaque references in PostgreSQL. The operator's CLI identity requires permission
-to create, access, and disable secret versions in that project. Without these
+to create, access, and disable secret versions in that project. A hosted tenant
+sets `STUDIO_PROJECT_SECRETS_SECRET` (`projects/<project>/secrets/<secret>`)
+instead: the tenant's own secret, which only that tenant's Studio can use. Studio
+calls Secret Manager with the pod's identity, needs no CLI, and keeps each
+credential as one version of that secret. Revoking a credential disables its
+version. Without one of these
 settings, secret creation controls remain unavailable. Build, publication, and deployment consumers receive independent bindings.
 
 A live, currently authorized release build lease is required to resolve the
