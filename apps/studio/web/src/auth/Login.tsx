@@ -69,16 +69,16 @@ function recoveryFragment(): RecoveryLink {
 }
 /** The server's codes for a link whose code the identity service will not take. */
 const DEAD_LINK_CODES: Record<string, true> = { code_invalid_or_expired: true, invitation_link_dead: true };
-/** A `#join=<user>:<code>` link: an invitation to an account that already exists. Its code is
+/** A `#join=<user>:<token>` link: an invitation to an account that already exists. Its token is
  * held for the next sign-in from this browser, which joins only as that account. */
 type Join = { subject: string; code: string };
-/** The join link in the address: its code, `invalid` when it does not parse, or null. */
+/** The join link in the address: its token, `invalid` when it does not parse, or null. */
 function joinFragment(): Join | 'invalid' | null {
   const keys = new URLSearchParams(window.location.hash.slice(1));
   if (!keys.has('join')) return null;
   return subjectAndCode(keys.get('join')) ?? 'invalid';
 }
-/** The server's codes that end a held join code: the next sign-in is an ordinary one. */
+/** The server's codes that end a held join link: the next sign-in is an ordinary one. */
 const JOIN_ENDED_CODES: Record<string, true> = { invitation_link_dead: true, invitation_other_account: true };
 function clearFragment() {
   const url = new URL(window.location.href); url.hash = ''; window.history.replaceState(null, '', url);
@@ -172,7 +172,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     const value = await loadConfiguration();
     if (alive.current) setConfig(value);
     if (expected && value.loginToken !== expected) { restart(); throw new Error('Verification expired. Sign in again to restart.'); }
-    // Each sign-in carries the held join code under its own binding.
+    // Each sign-in carries the held join token under its own binding.
     if (joinCode.current) await send('/auth/join', { ...joinCode.current, loginToken: value.loginToken });
     return value;
   }

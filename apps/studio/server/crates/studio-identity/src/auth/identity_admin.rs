@@ -344,7 +344,7 @@ async fn invite_subject(
         &i.name,
         i.email.as_deref(),
         INVITATION_LIFETIME,
-        false,
+        None,
     )
     .await?;
     let sign_in = {
@@ -402,9 +402,9 @@ pub async fn invite_by_email_as(
 ///
 /// An identity that cannot sign in yet gets an invite code, and whoever holds it sets the
 /// password and is admitted. An identity that already can (a password, passkey or provider
-/// link) gets an email verification code instead, and its invitation is `proof_required`:
-/// holding an address proves nothing about its mailbox (open sign-up never checks it), so it
-/// admits only a sign-in as that identity carrying the mailed code (`identity::join`). When the
+/// link) gets a join link instead, and its invitation is `proof_required`: holding an address
+/// proves nothing about its mailbox (open sign-up never checks it), so it admits only a
+/// sign-in as that identity carrying the link's token (`identity::join`). When the
 /// address is someone else's login name, creating the user is refused by the identity
 /// service, whose usernames are unique.
 async fn invite_by_email(
@@ -454,7 +454,7 @@ async fn invite_by_email(
         name,
         Some(email),
         lifetime,
-        false,
+        None,
     )
     .await?;
     z.email_invite_code(&subject, &s.config.public_origin)
@@ -462,8 +462,9 @@ async fn invite_by_email(
     Ok(json!({"invitationId": id, "sent": true, "email": email}))
 }
 /// An emailed invitation to `subject`, an identity that can already sign in and holds `email`.
-/// The identity service mails an email verification code to the address, linked to this
-/// instance's join page. The invitation expires when the code does (one hour by default).
+/// Studio mints a join token for this invitation and keeps only its hash; the identity service
+/// mails the address a link to this instance's join page that carries the token. A renewal
+/// mints a new token, so an earlier link stops working.
 async fn invite_ready_identity(
     s: &AppState,
     z: &ZitadelClient,
@@ -473,7 +474,8 @@ async fn invite_ready_identity(
     email: &str,
     name: &str,
 ) -> AppResult<Value> {
-    let lifetime = z.email_code_lifetime().await?.min(INVITATION_LIFETIME);
+    let token = random()?;
+    let token_hash = hash(&token);
     let id = store_invitation(
         s,
         actor,
@@ -482,11 +484,12 @@ async fn invite_ready_identity(
         subject,
         name,
         Some(email),
-        lifetime,
-        true,
+        INVITATION_LIFETIME,
+        Some(&token_hash),
     )
     .await?;
-    z.email_join_code(subject, &s.config.public_origin).await?;
+    z.email_join_link(subject, &s.config.public_origin, &token)
+        .await?;
     Ok(json!({"invitationId": id, "sent": true, "email": email, "existingAccount": true}))
 }
 /// Who holds an address in this installation's identity organization.
@@ -542,7 +545,7 @@ pub async fn invite_existing_as(
         name,
         None,
         INVITATION_LIFETIME,
-        false,
+        None,
     )
     .await?;
     Ok(json!({"invitationId":id,"signInUrl":s.config.public_origin}))
@@ -550,8 +553,8 @@ pub async fn invite_existing_as(
 /// Seven days, in seconds: how long an invitation without an emailed code stays pending.
 const INVITATION_LIFETIME: i64 = 7 * 24 * 60 * 60;
 /// Record an invitation, or renew the pending one for the same identity, for `lifetime`
-/// seconds. A renewal takes the new invitation's terms whole: whether it needs a mailed code
-/// (`proof_required`), the address it went to, and no failed codes yet.
+/// seconds. A renewal takes the new invitation's terms whole: whether it needs a mailed link
+/// (`proof_required`, with the hash of its join token) and the address it went to.
 #[allow(clippy::too_many_arguments)]
 async fn store_invitation(
     s: &AppState,
@@ -562,18 +565,18 @@ async fn store_invitation(
     name: &str,
     email: Option<&str>,
     lifetime: i64,
-    proof_required: bool,
+    join_token_hash: Option<&str>,
 ) -> AppResult<Uuid> {
     let mut tx = s.pool.begin().await?;
     s.authz
         .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
     let store = "INSERT INTO identity_invitations\
-        (id,org_id,issuer,subject,invited_by,expires_at,proof_required,email) \
-        VALUES($1,$2,$3,$4,$5,now()+make_interval(secs=>$6),$7,$8) \
+        (id,org_id,issuer,subject,invited_by,expires_at,proof_required,email,join_token_hash) \
+        VALUES($1,$2,$3,$4,$5,now()+make_interval(secs=>$6),$7,$8,$9) \
         ON CONFLICT(org_id,issuer,subject) DO UPDATE SET invited_by=excluded.invited_by,\
         expires_at=excluded.expires_at,revoked_at=NULL,proof_required=excluded.proof_required,\
-        email=excluded.email,proof_failures=0 RETURNING id";
+        email=excluded.email,join_token_hash=excluded.join_token_hash RETURNING id";
     let id: Uuid = sqlx::query_scalar(store)
         .bind(Uuid::new_v4())
         .bind(org)
@@ -581,8 +584,9 @@ async fn store_invitation(
         .bind(subject)
         .bind(actor)
         .bind(lifetime as f64)
-        .bind(proof_required)
+        .bind(join_token_hash.is_some())
         .bind(email)
+        .bind(join_token_hash)
         .fetch_one(&mut *tx)
         .await?;
     crate::authz::Authorization::bump_in_tx(

@@ -189,8 +189,6 @@ enum IdentityRequestKind {
     PasswordReset,
     /// An emailed invitation's code being verified.
     InviteCode,
-    /// A mailed join code: an email verification code sent to an account that can sign in.
-    EmailCode,
 }
 
 /// The identity service's answer when no email provider is active. A caller without
@@ -230,10 +228,6 @@ fn names_dead_reset_code(bytes: &[u8]) -> bool {
 /// or expired (`VerifyInviteCodeSetPassword`).
 const DEAD_INVITE_CODE: &str = "COMMAND-Wgn4q";
 
-/// The identity service's one id for an email verification code it will not take, whether
-/// wrong, spent, expired or never issued (`UserEmailEvents.VerifyCode`).
-const DEAD_EMAIL_CODE: &str = "COMMAND-eis9R";
-
 fn signup_rejection(bytes: &[u8]) -> String {
     let reason = password_rejection(bytes);
     if reason.starts_with("The new password ") {
@@ -271,13 +265,6 @@ fn identity_failure(kind: IdentityRequestKind, status: u16, bytes: &[u8]) -> App
             if error_detail_ids(bytes)
                 .iter()
                 .any(|id| id == DEAD_INVITE_CODE) =>
-        {
-            AppError::InvitationLinkDead
-        }
-        (Kind::EmailCode, 400 | 409)
-            if error_detail_ids(bytes)
-                .iter()
-                .any(|id| id == DEAD_EMAIL_CODE) =>
         {
             AppError::InvitationLinkDead
         }
@@ -394,20 +381,8 @@ impl ZitadelClient {
     /// How long the identity service's invite codes live, in seconds: a mailed invitation
     /// expires when its code does. A failed or unreadable answer is the request's failure.
     pub async fn invite_code_lifetime(&self) -> AppResult<i64> {
-        self.code_lifetime("SECRET_GENERATOR_TYPE_INVITE_CODE")
-            .await
-    }
-
-    /// How long the identity service's email verification codes live, in seconds: a mailed
-    /// join code is one, so its invitation expires when the code does (one hour by default).
-    pub async fn email_code_lifetime(&self) -> AppResult<i64> {
-        self.code_lifetime("SECRET_GENERATOR_TYPE_VERIFY_EMAIL_CODE")
-            .await
-    }
-
-    async fn code_lifetime(&self, generator: &str) -> AppResult<i64> {
-        let path = format!("/admin/v1/secretgenerators/{generator}");
-        let generator = self.request(HttpMethod::GET, &path, None).await?;
+        let path = "/admin/v1/secretgenerators/SECRET_GENERATOR_TYPE_INVITE_CODE";
+        let generator = self.request(HttpMethod::GET, path, None).await?;
         generator["secretGenerator"]["expiry"]
             .as_str()
             .and_then(|expiry| expiry.strip_suffix('s'))
@@ -793,28 +768,21 @@ impl ZitadelClient {
         .await?;
         Ok(())
     }
-    /// Have the identity service email `subject` a fresh email verification code at the
-    /// address it holds, linked as `/#join=<user>:<code>` on this instance. Only the
-    /// mailbox receives the code. Issuing a code leaves a verified address verified.
-    pub async fn email_join_code(&self, subject: &str, public_origin: &str) -> AppResult<()> {
-        let link = format!("{public_origin}/#join={{{{.UserID}}}}:{{{{.Code}}}}");
+    /// Have the identity service email `subject`, at the address it holds, a link to this
+    /// instance's join page that carries `token`: `/#join=<user>:<token>`. The identity service
+    /// sends it as an email verification message; its own code is not part of the link and
+    /// Studio never uses it. Only the mailbox receives the token.
+    pub async fn email_join_link(
+        &self,
+        subject: &str,
+        public_origin: &str,
+        token: &str,
+    ) -> AppResult<()> {
+        let link = format!("{public_origin}/#join={{{{.UserID}}}}:{token}");
         self.request(
             HttpMethod::POST,
             &format!("/v2/users/{}/email/send", segment(subject)?),
             Some(json!({"sendCode": {"urlTemplate": link}})),
-        )
-        .await?;
-        Ok(())
-    }
-    /// Spend a mailed join code for `subject`. A code the identity service will not take is
-    /// [`AppError::InvitationLinkDead`].
-    pub(super) async fn verify_join_code(&self, subject: &str, code: &str) -> AppResult<()> {
-        self.send_typed(
-            HttpMethod::POST,
-            &format!("/v2/users/{}/email/verify", segment(subject)?),
-            Some(json!({"verificationCode": code})),
-            true,
-            IdentityRequestKind::EmailCode,
         )
         .await?;
         Ok(())
@@ -1645,10 +1613,10 @@ pub(super) async fn ensure_identity(
     sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject,recovery) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(id).bind(issuer).bind(subject).bind(recovery).execute(&mut *conn).await?;
     Ok(id)
 }
-/// The live invitations a sign-in as `$2` admits: every one that needs no mailed code, and
-/// the proof-required ones (`$3`) this sign-in proved with one.
+/// The live invitations a sign-in as `$2` admits: every one that needs no mailed link, and
+/// the proof-required one minted with the join token whose hash (`$3`) this sign-in carries.
 const ADMITTING: &str = "issuer=$1 AND subject=$2 AND revoked_at IS NULL \
-    AND (expires_at IS NULL OR expires_at>now()) AND (NOT proof_required OR id=ANY($3))";
+    AND (expires_at IS NULL OR expires_at>now()) AND (NOT proof_required OR join_token_hash=$3)";
 pub(super) async fn complete(
     s: &AppState,
     z: &ZitadelClient,
@@ -1763,10 +1731,9 @@ async fn complete_at(
         }
     }
     let tenant_role = super::tenant_roles::current(z, sub).await?;
-    // Spent with the identity service before the transaction: a proof-required invitation
-    // admits only with the mailed code this browser holds for this account.
-    let email_now = u.pointer("/user/human/email/email").and_then(Value::as_str);
-    let proven = join::proven_invitations(s, z, login_token, sub, email_now).await?;
+    // A proof-required invitation admits only with the mailed join token this browser holds
+    // for this account. The transaction below matches it again and deletes what it admits.
+    let carried = join::carried_token(s, z, login_token, sub).await?;
 
     let mut tx = s.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(170329416)")
@@ -1785,7 +1752,7 @@ async fn complete_at(
     let invitations = sqlx::query(&invitations)
         .bind(&z.config.issuer)
         .bind(sub)
-        .bind(&proven)
+        .bind(&carried)
         .fetch_all(&mut *tx)
         .await?;
     let new_local_account = !z.config.hosted
@@ -1850,7 +1817,7 @@ async fn complete_at(
     ))
     .bind(&z.config.issuer)
     .bind(sub)
-    .bind(&proven)
+    .bind(&carried)
     .execute(&mut *tx)
     .await?;
     let active: bool =

@@ -421,8 +421,6 @@ async fn postgres_standalone_first_owner_refuses_ineligible_installations() -> a
 
 const PRIVATE_INVITATION_CHILD: &str = "STUDIO_TEST_PRIVATE_INVITATION_CHILD";
 const PRIVATE_INVITATION_BINDING: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-/// The email verification code the fixture mails (`sendCode`): only the mailbox reads it.
-const FIXTURE_MAILED_EMAIL_CODE: &str = "MAILED7";
 
 /// Studio's public address in every invitation child.
 const INSTANCE_ORIGIN: &str = "http://localhost:18410";
@@ -2106,7 +2104,7 @@ async fn postgres_dead_reset_link_says_so() -> anyhow::Result<()> {
 
 /// An address held by an identity that can already sign in (a password, passkey or provider
 /// link) gets no new identity and no invite code: holding an address is no mailbox proof. The
-/// invitation is stored as proof-required and the identity service mails a join code to the
+/// invitation is stored as proof-required and the identity service mails a join link to the
 /// address. A plain sign-in by that identity is still refused access.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
@@ -2152,8 +2150,7 @@ async fn postgres_ready_address_refused() -> anyhow::Result<()> {
             assert_eq!(sent["existingAccount"], true, "{email}");
             assert_eq!(sent["email"], email, "{email}");
             assert!(sent.get("signInUrl").is_none(), "no link to the caller");
-            join_tests::assert_join_code_mailed(&identity, existing["userId"].as_str().unwrap())
-                .await?;
+            join_tests::mailed_join_token(&identity, existing["userId"].as_str().unwrap()).await?;
         }
         let unproven: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM identity_invitations WHERE org_id=$1 AND proof_required",
@@ -2163,7 +2160,7 @@ async fn postgres_ready_address_refused() -> anyhow::Result<()> {
         .await?;
         assert_eq!(
             unproven, 3,
-            "each invitation waits for the mailed code, never a plain sign-in"
+            "each invitation waits for the mailed link, never a plain sign-in"
         );
         let signed_in = join_tests::password_sign_in(&state, "password@example.test").await?;
         assert_eq!(signed_in.status(), StatusCode::FORBIDDEN, "no access yet");
@@ -2184,8 +2181,8 @@ async fn postgres_ready_address_refused() -> anyhow::Result<()> {
 }
 
 /// Open sign-up never checks a mailbox, so someone can register under a teammate's address.
-/// The owner's invitation for that address must not admit that account: the join code goes
-/// to the mailbox, and neither a plain sign-in nor a guessed code admits the account.
+/// The owner's invitation for that address must not admit that account: the join link goes
+/// to the mailbox, and neither a plain sign-in nor a guessed token admits the account.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
 async fn postgres_registered_address_refused() -> anyhow::Result<()> {
@@ -2222,10 +2219,9 @@ async fn postgres_registered_address_refused() -> anyhow::Result<()> {
         .bind(org)
         .fetch_one(&pool)
         .await?;
-        // The real code goes to the mailbox, which the account holder does not read.
-        join_tests::assert_join_code_mailed(&identity, &impostor).await?;
-        join_tests::hold(&state, &impostor, "GUESSED").await?;
-        let guessed = join_tests::password_sign_in(&state, teammate).await?;
+        // The link goes to the mailbox, which the account holder does not read.
+        join_tests::mailed_join_token(&identity, &impostor).await?;
+        let guessed = join_tests::hold_response(&state, &impostor, "GUESSED").await?;
         assert_eq!(guessed.status(), StatusCode::BAD_REQUEST);
         assert_eq!(
             private_invitation_json(guessed).await?,
@@ -2247,16 +2243,15 @@ async fn postgres_registered_address_refused() -> anyhow::Result<()> {
             .bind(teammate)
             .fetch_optional(&pool)
             .await?;
-        let pending: Vec<(bool, i64)> = sqlx::query_as(
-            "SELECT proof_required,proof_failures FROM identity_invitations WHERE org_id=$1",
-        )
-        .bind(org)
-        .fetch_all(&pool)
-        .await?;
+        let pending: Vec<(bool,)> =
+            sqlx::query_as("SELECT proof_required FROM identity_invitations WHERE org_id=$1")
+                .bind(org)
+                .fetch_all(&pool)
+                .await?;
         assert_eq!(
             pending,
-            vec![(true, 1)],
-            "one invitation that only the mailed code admits, one wrong code counted"
+            vec![(true,)],
+            "one invitation that only the mailed link admits"
         );
         let member: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM memberships WHERE org_id=$1 AND user_id=$2)",
@@ -2779,26 +2774,6 @@ async fn signup_fixture_with_policy(
                         }
                         json!({"secretGenerator":{"generatorType":"SECRET_GENERATOR_TYPE_INVITE_CODE","length":6,"expiry":"259200s"}})
                     }
-                    // The identity service's default email verification code lifetime (1 hour).
-                    ("GET", "/admin/v1/secretgenerators/SECRET_GENERATOR_TYPE_VERIFY_EMAIL_CODE") => {
-                        let status = *generator_status.lock().await;
-                        if !status.is_success() {
-                            return (status, Json(json!({"message":"fixture generator unavailable"})));
-                        }
-                        json!({"secretGenerator":{"generatorType":"SECRET_GENERATOR_TYPE_VERIFY_EMAIL_CODE","length":6,"expiry":"3600s"}})
-                    }
-                    ("POST", "/fixture/expire-email-codes") => {
-                        for user in users.iter_mut() { user["emailCode"] = Value::Null; }
-                        json!({})
-                    }
-                    // As the identity service does: a new address clears any email code.
-                    ("POST", "/fixture/change-email") => {
-                        let user = users.iter_mut().find(|user| user["id"] == body["userId"]).unwrap();
-                        user["email"] = body["email"].clone();
-                        user["emailVerified"] = json!(false);
-                        user["emailCode"] = Value::Null;
-                        json!({})
-                    }
                     ("POST", "/fixture/fail-next-password-write") => {
                         fail_next_password.store(true, std::sync::atomic::Ordering::SeqCst);
                         json!({})
@@ -2872,14 +2847,9 @@ async fn signup_fixture_with_policy(
                         reset_response(body)
                     }
                     _ if method == axum::http::Method::POST && path.ends_with("/email/verify") => {
+                        assert_eq!(body["verificationCode"], "fixture-email-code");
                         let id = path.trim_start_matches("/v2/users/").trim_end_matches("/email/verify");
                         if let Some(user) = users.iter_mut().find(|user| user["id"] == id) {
-                            // As the identity service does: one id for a code that is wrong,
-                            // spent, expired or never issued (`COMMAND-eis9R`).
-                            if user["emailCode"].is_null() || user["emailCode"] != body["verificationCode"] {
-                                let detail = json!({"@type":"type.googleapis.com/zitadel.v1.ErrorDetail","id":"COMMAND-eis9R"});
-                                return (StatusCode::BAD_REQUEST, Json(json!({"code":3,"message":"Code is invalid (COMMAND-eis9R)","details":[detail]})));
-                            }
                             user["emailVerified"] = json!(true);
                             user["emailCode"] = Value::Null;
                         }
@@ -2903,7 +2873,7 @@ async fn signup_fixture_with_policy(
                         // none; only `returnCode` hands it to the caller. Either replaces the
                         // earlier code and leaves a verified address verified.
                         if body.get("sendCode").is_some() {
-                            user["emailCode"] = json!(FIXTURE_MAILED_EMAIL_CODE);
+                            user["emailCode"] = json!("fixture-mailed-email-code");
                             json!({"details":{}})
                         } else {
                             user["emailCode"] = json!("fixture-email-code");

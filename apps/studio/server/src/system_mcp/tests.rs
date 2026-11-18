@@ -948,9 +948,6 @@ fn mailing_identity_answer(
         ("GET", "/admin/v1/secretgenerators/SECRET_GENERATOR_TYPE_INVITE_CODE") => {
             json!({"secretGenerator":{"expiry":"259200s"}})
         }
-        ("GET", "/admin/v1/secretgenerators/SECRET_GENERATOR_TYPE_VERIFY_EMAIL_CODE") => {
-            json!({"secretGenerator":{"expiry":"3600s"}})
-        }
         // A user created with a password can sign in on its own.
         ("GET", _) if path.ends_with("/authentication_methods") => {
             let id = path
@@ -1213,7 +1210,7 @@ impl MailingTenant {
 }
 
 /// An address whose account can already sign in is invited by email too: the identity
-/// service mails a join code to the address, the result says `sent` and `existingAccount`
+/// service mails a join link to the address, the result says `sent` and `existingAccount`
 /// and carries no code or link, and no invite code or new identity is made.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
@@ -1264,9 +1261,18 @@ async fn postgres_agent_invites_an_existing_account_by_email() -> anyhow::Result
             .collect();
         assert_eq!(sent.len(), 1, "{after:?}");
         let template = sent[0]["body"]["sendCode"]["urlTemplate"].as_str().unwrap();
+        let token = template
+            .rsplit_once("/#join={{.UserID}}:")
+            .map(|(_, token)| token)
+            .unwrap_or_default();
+        assert_eq!(
+            token.len(),
+            43,
+            "a Studio join token, not the code: {template}"
+        );
         assert!(
-            template.ends_with("/#join={{.UserID}}:{{.Code}}"),
-            "{template}"
+            !text.contains(token),
+            "the token only goes to the mailbox: {invited}"
         );
         assert!(sent[0]["body"].get("returnCode").is_none(), "{after:?}");
         for made in ["/invite_code", "/v2/users/human"] {

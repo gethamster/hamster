@@ -1149,7 +1149,7 @@ CREATE TABLE public.identity_invitations (
     revoked_at timestamp with time zone,
     proof_required boolean DEFAULT false NOT NULL,
     email text,
-    proof_failures bigint DEFAULT 0 NOT NULL
+    join_token_hash text
 );
 
 --
@@ -1160,7 +1160,7 @@ CREATE TABLE public.identity_join_requests (
     binding_hash text NOT NULL,
     issuer text NOT NULL,
     subject text NOT NULL,
-    code text NOT NULL,
+    token_hash text NOT NULL,
     expires_at timestamp with time zone DEFAULT (now() + '00:10:00'::interval) NOT NULL
 );
 

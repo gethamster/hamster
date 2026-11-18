@@ -99,7 +99,7 @@ pub(super) async fn execute(
             if let Some(email) = email {
                 // The identity service mails the code; the result carries no code or link.
                 // An address whose account can already sign in is invited too
-                // (`existingAccount`): that account joins only with the mailed code.
+                // (`existingAccount`): that account joins only with the mailed link.
                 return crate::auth::identity_admin::invite_by_email_as(
                     state, actor, org, email, name,
                 )
