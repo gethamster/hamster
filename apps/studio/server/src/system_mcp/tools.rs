@@ -59,7 +59,7 @@ impl Verb {
                 "Search Supabuild by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), the team's terms a text names (vocabulary?q=…), or your own private facts by words (memory?q=…). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON."
             }
             Verb::Read => {
-                r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in Supabuild by path: delivery threads, outstanding decisions and questions, Discovery asks, published knowledge, the team's vocabulary, your own private memory, members, messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a Supabuild link where the item has one."#
+                r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in Supabuild by path: delivery threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members, messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), and how this connection hears about work. Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a Supabuild link where the item has one."#
             }
             Verb::Create => {
                 "Save useful project context as shared knowledge. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people when authorized. Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body), retry a delivery, start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback with this project (feedback, with the report as body), report a problem with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask usually returns its answer in the same call."
@@ -289,8 +289,20 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             super::feedback::PROJECT_OPERATION,
             object(
-                json!({"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":4000},"traceId":{"type":"string","pattern":"^[A-Fa-f0-9]{32}$"}}),
+                json!({"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":4000},"traceId":{"type":"string","pattern":"^[A-Fa-f0-9]{32}$"},"category":{"type":"string","enum":["studio","delivery","agents","docs","other"]},"priority":{"type":"string","enum":["low","normal","high","urgent"]}}),
                 &["operationId", "body"],
+            ),
+        ),
+        (super::feedback::LIST_OPERATION, object(json!({}), &[])),
+        (
+            super::feedback::GET_OPERATION,
+            object(json!({"feedbackId":uuid()}), &["feedbackId"]),
+        ),
+        (
+            super::feedback::ENTRY_OPERATION,
+            object(
+                json!({"feedbackId":uuid(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":4000},"type":{"type":"string","enum":["evidence","revision","status change","resolution","withdrawal","regroup","duplicate"]},"category":{"type":"string","enum":["studio","delivery","agents","docs","other","unclassified"]},"priority":{"type":"string","enum":["low","normal","high","urgent"]},"status":{"type":"string","enum":["new","triaged","in thread","resolved","withdrawn"]},"duplicateOf":uuid()}),
+                &["feedbackId", "operationId", "type"],
             ),
         ),
         (

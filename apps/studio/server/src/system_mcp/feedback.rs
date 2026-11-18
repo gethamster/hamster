@@ -25,7 +25,12 @@ use uuid::Uuid;
 
 mod project;
 
-pub(super) use project::record as record_project;
+pub(super) use project::{
+    append as append_project, read as read_project, record as record_project,
+};
+pub(super) const LIST_OPERATION: &str = "feedback.project.list";
+pub(super) const GET_OPERATION: &str = "feedback.project.get";
+pub(super) const ENTRY_OPERATION: &str = "feedback.project.entry";
 pub(super) const PROJECT_OPERATION: &str = "feedback.project.submit";
 /// `create feedback/tools`: the same report as `submit_feedback`, by path. `submit_feedback`
 /// is no longer listed; a client that still calls it is served for now.
