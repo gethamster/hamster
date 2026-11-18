@@ -74,6 +74,11 @@ fn budget() -> anyhow::Result<Option<Budget>> {
     }
 }
 
+/// Whether this installation bounds its sandboxes.
+pub(super) fn budgeted() -> bool {
+    matches!(budget(), Ok(Some(_)))
+}
+
 /// Checked at startup.
 pub fn require() -> anyhow::Result<()> {
     budget().map(|_| ())
