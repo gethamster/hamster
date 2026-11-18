@@ -2256,7 +2256,7 @@ async fn recovery_start(
         .await?;
     Ok(response(
         StatusCode::OK,
-        json!({"message":"If the account exists, a recovery link has been sent."}),
+        json!({"message":"Check your email."}),
     ))
 }
 #[derive(Deserialize)]

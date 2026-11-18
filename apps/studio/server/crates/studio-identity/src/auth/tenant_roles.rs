@@ -199,7 +199,9 @@ mod tests {
     fn a_reused_role_leaves_its_request_time_before_the_bound() {
         let now = Instant::now();
         assert!(reusable(now - (AGENT_RECHECK / 2 - Duration::from_secs(1))));
-        assert!(!reusable(now - (AGENT_RECHECK / 2 + Duration::from_secs(1))));
+        assert!(!reusable(
+            now - (AGENT_RECHECK / 2 + Duration::from_secs(1))
+        ));
     }
     #[test]
     fn strongest_role_wins_and_none_is_absent() {

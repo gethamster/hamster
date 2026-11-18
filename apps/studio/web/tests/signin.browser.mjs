@@ -37,6 +37,7 @@ async function fixture(conditional = false, hosted = false, options = {}) {
       : path === '/auth/password' ? { mfaRequired: true, flowId: 'mfa-flow', expiresIn: 300 }
       : path === '/auth/mfa/finish' ? { redirectUrl: origin + '/password-complete' }
       : path === '/auth/providers/upstream' ? { redirectUrl: origin + '/provider-complete' }
+      : path === '/auth/recovery/start' ? options.recoveryResponse
       : {};
     await route.fulfill({ status: path === '/auth/session' ? 401 : path === '/auth/password' && hosted ? 400 : 200, contentType: 'application/json', body: JSON.stringify(response) });
   });
@@ -295,6 +296,22 @@ try {
     const { context, page } = await fixture(false, true, { path: `/?identityError=${code}` });
     await page.getByRole('alert').filter({ hasText: message }).waitFor();
     assert.equal(await page.getByLabel('Email', { exact: true }).count(), 1);
+    await context.close();
+  }
+  for (const recoveryResponse of [{}, { message: 'Check your email.' }]) {
+    const { context, page, requests } = await fixture(false, false, { recoveryResponse });
+    await page.getByRole('button', { name: 'Forgot password?', exact: true }).click();
+    await page.getByRole('heading', { name: 'Recover your account', exact: true }).waitFor();
+    await page.getByLabel('Email', { exact: true }).fill('owner@example.test');
+    await page.getByRole('button', { name: 'Send recovery link', exact: true }).click();
+    await page.getByText('Check your email.', { exact: true }).waitFor();
+    assert.deepEqual(requests.find(request => request.path === '/auth/recovery/start').body,
+      { loginName: 'owner@example.test', loginToken: 'binding' });
+    const email = page.getByLabel('Email', { exact: true });
+    assert.equal(await email.inputValue(), 'owner@example.test');
+    if (process.env.STUDIO_SIGNIN_SCREENSHOT_DIR) {
+      await page.screenshot({ path: `${process.env.STUDIO_SIGNIN_SCREENSHOT_DIR}/tenant-recovery.png` });
+    }
     await context.close();
   }
   assert.deepEqual(errors, []);

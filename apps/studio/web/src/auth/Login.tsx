@@ -138,7 +138,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
         await finish(await send('/auth/recovery/finish', { ...recovery, password, loginToken: binding.loginToken }), binding);
       } else if (screen === 'recover') {
         const value = await send('/auth/recovery/start', { loginName, loginToken: binding.loginToken });
-        if (alive.current) setNotice(value.message || 'If this account can recover its password, a recovery link will be sent.');
+        if (alive.current) setNotice(value.message || 'Check your email.');
       } else {
         await finish(await send(screen === 'setup' ? '/auth/signup' : '/auth/password', screen === 'setup'
           ? { email: loginName, password, setupToken: setupToken || undefined, loginToken: binding.loginToken }

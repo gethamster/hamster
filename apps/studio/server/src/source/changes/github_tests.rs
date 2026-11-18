@@ -590,11 +590,13 @@ async fn thread_gone(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let acme_two = (9, 2, "acme/two");
     let (state, actor, org, project) = github_project(&pool, acme_two).await?;
     // The binder's linked account: the fake's `writer`, who pushes everywhere.
-    sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login) VALUES($1,$2,'writer')")
-        .bind(actor)
-        .bind(fake::USER_ID as i64)
-        .execute(&pool)
-        .await?;
+    sqlx::query(
+        "INSERT INTO member_github_accounts(user_id,github_user_id,login) VALUES($1,$2,'writer')",
+    )
+    .bind(actor)
+    .bind(fake::USER_ID as i64)
+    .execute(&pool)
+    .await?;
     let thread = github_thread(&pool, actor, org, project, acme_two).await?;
     let linked = "https://github.com/acme/two/pull/7";
     let reader = add_member(&pool, org, "Reader", &["read"]).await?;
