@@ -135,7 +135,7 @@ async fn overview(
     })))
 }
 /// Pending invitations with the Studio user each identity already belongs to, if any.
-const PENDING_INVITATIONS: &str = "SELECT i.id,i.issuer,i.subject,i.expires_at,u.name,u.email \
+const PENDING_INVITATIONS: &str = "SELECT i.id,i.issuer,i.subject,i.expires_at,i.proof_required,u.name,u.email \
     FROM identity_invitations i \
     LEFT JOIN external_identities e ON e.issuer=i.issuer AND e.subject=i.subject \
     LEFT JOIN users u ON u.id=e.user_id \
@@ -176,8 +176,10 @@ async fn pending_invitations(s: &AppState, z: &ZitadelClient, org: Uuid) -> AppR
         };
         let id: Uuid = r.get("id");
         let expires_at = r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("expires_at");
+        let existing_account: bool = r.get("proof_required");
         json!({
             "id": id, "subject": subject, "name": name, "email": email, "expiresAt": expires_at,
+            "existingAccount": existing_account,
         })
     });
     Ok(pending.collect())
@@ -342,6 +344,7 @@ async fn invite_subject(
         &i.name,
         i.email.as_deref(),
         INVITATION_LIFETIME,
+        false,
     )
     .await?;
     let sign_in = {
@@ -392,16 +395,18 @@ pub async fn invite_by_email_as(
     let email = invited_address(Some(email))?;
     invite_by_email(s, &z, actor, org, email, name).await
 }
-/// The emailed invitation itself: the identity service sends the invite code and Studio never
-/// sees it. The invitee is the identity whose email is
-/// the address, never one whose login name merely equals it. The invitation is recorded before
-/// the code is sent, so anyone holding a mailed code is admitted; a failed send leaves it
-/// pending, and since the identity still has no password, passkey or provider link, the next
-/// attempt renews it and sends a fresh code. An identity that already has one of those is
-/// refused: holding an address proves nothing about its mailbox (open sign-up never checks
-/// it), so only the emailed code may admit someone here. An administrator who means that
-/// account invites it by its identity user ID. When the address is someone else's login
-/// name, creating the user is refused by the identity service, whose usernames are unique.
+/// The emailed invitation itself: the identity service sends the code and Studio never sees
+/// it. The invitee is the identity whose email is the address, never one whose login name
+/// merely equals it. The invitation is recorded before the code is sent; a failed send leaves
+/// it pending, and the next attempt renews it and sends a fresh code.
+///
+/// An identity that cannot sign in yet gets an invite code, and whoever holds it sets the
+/// password and is admitted. An identity that already can (a password, passkey or provider
+/// link) gets an email verification code instead, and its invitation is `proof_required`:
+/// holding an address proves nothing about its mailbox (open sign-up never checks it), so it
+/// admits only a sign-in as that identity carrying the mailed code (`identity::join`). When the
+/// address is someone else's login name, creating the user is refused by the identity
+/// service, whose usernames are unique.
 async fn invite_by_email(
     s: &AppState,
     z: &ZitadelClient,
@@ -410,10 +415,17 @@ async fn invite_by_email(
     email: &str,
     name: &str,
 ) -> AppResult<Value> {
+    let holder = match address_holder(z, email).await? {
+        Holder::Ready(subject) => {
+            return invite_ready_identity(s, z, actor, org, &subject, email, name).await;
+        }
+        Holder::Unfinished(subject) => Some(subject),
+        Holder::Nobody => None,
+    };
     // The invitation expires when its code does, at most seven days; with no answer nothing
     // is created.
     let lifetime = z.invite_code_lifetime().await?.min(INVITATION_LIFETIME);
-    let subject = match unfinished_identity(z, email).await? {
+    let subject = match holder {
         Some(unfinished) => unfinished,
         None => {
             // `isVerified: false` asks for no email-verification code, so the identity service
@@ -442,20 +454,64 @@ async fn invite_by_email(
         name,
         Some(email),
         lifetime,
+        false,
     )
     .await?;
     z.email_invite_code(&subject, &s.config.public_origin)
         .await?;
     Ok(json!({"invitationId": id, "sent": true, "email": email}))
 }
+/// An emailed invitation to `subject`, an identity that can already sign in and holds `email`.
+/// The identity service mails an email verification code to the address, linked to this
+/// instance's join page. The invitation expires when the code does (one hour by default).
+async fn invite_ready_identity(
+    s: &AppState,
+    z: &ZitadelClient,
+    actor: Uuid,
+    org: Uuid,
+    subject: &str,
+    email: &str,
+    name: &str,
+) -> AppResult<Value> {
+    let lifetime = z.email_code_lifetime().await?.min(INVITATION_LIFETIME);
+    let id = store_invitation(
+        s,
+        actor,
+        org,
+        &z.config.issuer,
+        subject,
+        name,
+        Some(email),
+        lifetime,
+        true,
+    )
+    .await?;
+    z.email_join_code(subject, &s.config.public_origin).await?;
+    Ok(json!({"invitationId": id, "sent": true, "email": email, "existingAccount": true}))
+}
+/// Who holds an address in this installation's identity organization.
+enum Holder {
+    Nobody,
+    /// An identity with no password, passkey or provider link yet.
+    Unfinished(String),
+    /// An identity that can sign in on its own.
+    Ready(String),
+}
+async fn address_holder(z: &ZitadelClient, email: &str) -> AppResult<Holder> {
+    Ok(match z.find_by_email(email).await? {
+        None => Holder::Nobody,
+        Some(found) if z.has_primary_sign_in_method(&found).await? => Holder::Ready(found),
+        Some(found) => Holder::Unfinished(found),
+    })
+}
 /// The identity holding `email` that cannot sign in yet, if any. An identity that already
-/// can is refused as [`AppError::ExistingAccount`]: a new-identity invitation must not reach it.
+/// can is refused as [`AppError::ExistingAccount`]: a private link creates a new identity and
+/// must not reach it.
 async fn unfinished_identity(z: &ZitadelClient, email: &str) -> AppResult<Option<String>> {
-    match z.find_by_email(email).await? {
-        Some(existing) if z.has_primary_sign_in_method(&existing).await? => {
-            Err(AppError::ExistingAccount)
-        }
-        found => Ok(found),
+    match address_holder(z, email).await? {
+        Holder::Nobody => Ok(None),
+        Holder::Unfinished(found) => Ok(Some(found)),
+        Holder::Ready(_) => Err(AppError::ExistingAccount),
     }
 }
 /// Invite an existing identity account of this installation's identity service, as `actor`,
@@ -486,6 +542,7 @@ pub async fn invite_existing_as(
         name,
         None,
         INVITATION_LIFETIME,
+        false,
     )
     .await?;
     Ok(json!({"invitationId":id,"signInUrl":s.config.public_origin}))
@@ -493,7 +550,8 @@ pub async fn invite_existing_as(
 /// Seven days, in seconds: how long an invitation without an emailed code stays pending.
 const INVITATION_LIFETIME: i64 = 7 * 24 * 60 * 60;
 /// Record an invitation, or renew the pending one for the same identity, for `lifetime`
-/// seconds.
+/// seconds. A renewal takes the new invitation's terms whole: whether it needs a mailed code
+/// (`proof_required`), the address it went to, and no failed codes yet.
 #[allow(clippy::too_many_arguments)]
 async fn store_invitation(
     s: &AppState,
@@ -504,15 +562,18 @@ async fn store_invitation(
     name: &str,
     email: Option<&str>,
     lifetime: i64,
+    proof_required: bool,
 ) -> AppResult<Uuid> {
     let mut tx = s.pool.begin().await?;
     s.authz
         .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
-    let store = "INSERT INTO identity_invitations(id,org_id,issuer,subject,invited_by,expires_at) \
-        VALUES($1,$2,$3,$4,$5,now()+make_interval(secs=>$6)) ON CONFLICT(org_id,issuer,subject) \
-        DO UPDATE SET invited_by=excluded.invited_by,expires_at=excluded.expires_at,revoked_at=NULL \
-        RETURNING id";
+    let store = "INSERT INTO identity_invitations\
+        (id,org_id,issuer,subject,invited_by,expires_at,proof_required,email) \
+        VALUES($1,$2,$3,$4,$5,now()+make_interval(secs=>$6),$7,$8) \
+        ON CONFLICT(org_id,issuer,subject) DO UPDATE SET invited_by=excluded.invited_by,\
+        expires_at=excluded.expires_at,revoked_at=NULL,proof_required=excluded.proof_required,\
+        email=excluded.email,proof_failures=0 RETURNING id";
     let id: Uuid = sqlx::query_scalar(store)
         .bind(Uuid::new_v4())
         .bind(org)
@@ -520,6 +581,8 @@ async fn store_invitation(
         .bind(subject)
         .bind(actor)
         .bind(lifetime as f64)
+        .bind(proof_required)
+        .bind(email)
         .fetch_one(&mut *tx)
         .await?;
     crate::authz::Authorization::bump_in_tx(

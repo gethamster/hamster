@@ -948,6 +948,24 @@ fn mailing_identity_answer(
         ("GET", "/admin/v1/secretgenerators/SECRET_GENERATOR_TYPE_INVITE_CODE") => {
             json!({"secretGenerator":{"expiry":"259200s"}})
         }
+        ("GET", "/admin/v1/secretgenerators/SECRET_GENERATOR_TYPE_VERIFY_EMAIL_CODE") => {
+            json!({"secretGenerator":{"expiry":"3600s"}})
+        }
+        // A user created with a password can sign in on its own.
+        ("GET", _) if path.ends_with("/authentication_methods") => {
+            let id = path
+                .trim_start_matches("/v2/users/")
+                .trim_end_matches("/authentication_methods");
+            let ready = users
+                .iter()
+                .any(|user| user["userId"] == id && user["password"] == true);
+            let methods: &[&str] = if ready {
+                &["AUTHENTICATION_METHOD_TYPE_PASSWORD"]
+            } else {
+                &[]
+            };
+            json!({"authMethodTypes": methods})
+        }
         ("GET", "/v2/users/existing-account") => {
             json!({"user":{"details":{"resourceOwner":"fixture-org"}}})
         }
@@ -958,7 +976,10 @@ fn mailing_identity_answer(
         }
         ("POST", "/v2/users/human") => {
             let id = uuid::Uuid::new_v4().to_string();
-            users.push(json!({"userId": id, "human": {"email": body["email"]}}));
+            let password = body.get("password").is_some();
+            users.push(
+                json!({"userId": id, "human": {"email": body["email"]}, "password": password}),
+            );
             json!({"userId": id})
         }
         _ => json!({}),
@@ -1189,6 +1210,79 @@ impl MailingTenant {
             .await?;
         Ok(())
     }
+}
+
+/// An address whose account can already sign in is invited by email too: the identity
+/// service mails a join code to the address, the result says `sent` and `existingAccount`
+/// and carries no code or link, and no invite code or new identity is made.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_agent_invites_an_existing_account_by_email() -> anyhow::Result<()> {
+    const TEST: &str = "system_mcp::tests::postgres_agent_invites_an_existing_account_by_email";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_existing_account_invitation", |pool| async move {
+        let tenant = MailingTenant::new(pool.clone()).await?;
+        let api = std::env::var("STUDIO_ZITADEL_API_URL")?;
+        let http = reqwest::Client::new();
+        let account = json!({"email": {"email": "ready@example.test"},
+            "password": {"password": "fixture-password"}});
+        let created: Value = http
+            .post(format!("{api}/v2/users/human"))
+            .json(&account)
+            .send()
+            .await?
+            .json()
+            .await?;
+        let subject = created["userId"].as_str().unwrap().to_owned();
+        let calls = || async {
+            let log: Value = reqwest::get(format!("{api}/fixture/calls"))
+                .await?
+                .json()
+                .await?;
+            anyhow::Ok(log["calls"].as_array().cloned().unwrap_or_default())
+        };
+        let before = calls().await?.len();
+
+        let invite = json!({"path":"invitations?email=ready@example.test","body":"Ready"});
+        let invited = tenant.call("create", invite).await?;
+        let result = &invited["structuredContent"];
+        assert_eq!(invited["isError"], false, "{invited}");
+        assert_eq!(result["sent"], true, "{invited}");
+        assert_eq!(result["existingAccount"], true, "{invited}");
+        assert_eq!(result["email"], "ready@example.test", "{invited}");
+        let text = invited.to_string();
+        for secret in ["#join=", "#invite=", "signInUrl", "verificationCode"] {
+            assert!(!text.contains(secret), "no code or link: {invited}");
+        }
+        let calls = calls().await?;
+        let after = &calls[before..];
+        let sent: Vec<&Value> = after
+            .iter()
+            .filter(|call| call["path"] == format!("/v2/users/{subject}/email/send"))
+            .collect();
+        assert_eq!(sent.len(), 1, "{after:?}");
+        let template = sent[0]["body"]["sendCode"]["urlTemplate"].as_str().unwrap();
+        assert!(
+            template.ends_with("/#join={{.UserID}}:{{.Code}}"),
+            "{template}"
+        );
+        assert!(sent[0]["body"].get("returnCode").is_none(), "{after:?}");
+        for made in ["/invite_code", "/v2/users/human"] {
+            let found = after
+                .iter()
+                .any(|call| call["path"].as_str().is_some_and(|p| p.ends_with(made)));
+            assert!(!found, "{made}: {after:?}");
+        }
+
+        let listed = tenant.call("read", json!({"path":"members"})).await?;
+        let pending = &listed["structuredContent"]["invitations"];
+        assert_eq!(pending[0]["subject"], subject, "{listed}");
+        assert_eq!(pending[0]["existingAccount"], true, "{listed}");
+        Ok(())
+    })
+    .await
 }
 
 /// Studio's own stored invitations never depend on the mail check: with the mail-provider

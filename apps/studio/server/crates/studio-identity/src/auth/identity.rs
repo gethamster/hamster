@@ -1,5 +1,7 @@
 //! Headless identity-provider transport and provider-independent session authority.
 use super::*;
+#[path = "identity_join.rs"]
+mod join;
 #[path = "identity_signin.rs"]
 mod signin;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
@@ -187,6 +189,8 @@ enum IdentityRequestKind {
     PasswordReset,
     /// An emailed invitation's code being verified.
     InviteCode,
+    /// A mailed join code: an email verification code sent to an account that can sign in.
+    EmailCode,
 }
 
 /// The identity service's answer when no email provider is active. A caller without
@@ -226,6 +230,10 @@ fn names_dead_reset_code(bytes: &[u8]) -> bool {
 /// or expired (`VerifyInviteCodeSetPassword`).
 const DEAD_INVITE_CODE: &str = "COMMAND-Wgn4q";
 
+/// The identity service's one id for an email verification code it will not take, whether
+/// wrong, spent, expired or never issued (`UserEmailEvents.VerifyCode`).
+const DEAD_EMAIL_CODE: &str = "COMMAND-eis9R";
+
 fn signup_rejection(bytes: &[u8]) -> String {
     let reason = password_rejection(bytes);
     if reason.starts_with("The new password ") {
@@ -263,6 +271,13 @@ fn identity_failure(kind: IdentityRequestKind, status: u16, bytes: &[u8]) -> App
             if error_detail_ids(bytes)
                 .iter()
                 .any(|id| id == DEAD_INVITE_CODE) =>
+        {
+            AppError::InvitationLinkDead
+        }
+        (Kind::EmailCode, 400 | 409)
+            if error_detail_ids(bytes)
+                .iter()
+                .any(|id| id == DEAD_EMAIL_CODE) =>
         {
             AppError::InvitationLinkDead
         }
@@ -379,8 +394,20 @@ impl ZitadelClient {
     /// How long the identity service's invite codes live, in seconds: a mailed invitation
     /// expires when its code does. A failed or unreadable answer is the request's failure.
     pub async fn invite_code_lifetime(&self) -> AppResult<i64> {
-        let path = "/admin/v1/secretgenerators/SECRET_GENERATOR_TYPE_INVITE_CODE";
-        let generator = self.request(HttpMethod::GET, path, None).await?;
+        self.code_lifetime("SECRET_GENERATOR_TYPE_INVITE_CODE")
+            .await
+    }
+
+    /// How long the identity service's email verification codes live, in seconds: a mailed
+    /// join code is one, so its invitation expires when the code does (one hour by default).
+    pub async fn email_code_lifetime(&self) -> AppResult<i64> {
+        self.code_lifetime("SECRET_GENERATOR_TYPE_VERIFY_EMAIL_CODE")
+            .await
+    }
+
+    async fn code_lifetime(&self, generator: &str) -> AppResult<i64> {
+        let path = format!("/admin/v1/secretgenerators/{generator}");
+        let generator = self.request(HttpMethod::GET, &path, None).await?;
         generator["secretGenerator"]["expiry"]
             .as_str()
             .and_then(|expiry| expiry.strip_suffix('s'))
@@ -762,6 +789,32 @@ impl ZitadelClient {
             HttpMethod::POST,
             &format!("/v2/users/{}/invite_code", segment(subject)?),
             Some(json!({ "sendCode": send })),
+        )
+        .await?;
+        Ok(())
+    }
+    /// Have the identity service email `subject` a fresh email verification code at the
+    /// address it holds, linked as `/#join=<user>:<code>` on this instance. Only the
+    /// mailbox receives the code. Issuing a code leaves a verified address verified.
+    pub async fn email_join_code(&self, subject: &str, public_origin: &str) -> AppResult<()> {
+        let link = format!("{public_origin}/#join={{{{.UserID}}}}:{{{{.Code}}}}");
+        self.request(
+            HttpMethod::POST,
+            &format!("/v2/users/{}/email/send", segment(subject)?),
+            Some(json!({"sendCode": {"urlTemplate": link}})),
+        )
+        .await?;
+        Ok(())
+    }
+    /// Spend a mailed join code for `subject`. A code the identity service will not take is
+    /// [`AppError::InvitationLinkDead`].
+    pub(super) async fn verify_join_code(&self, subject: &str, code: &str) -> AppResult<()> {
+        self.send_typed(
+            HttpMethod::POST,
+            &format!("/v2/users/{}/email/verify", segment(subject)?),
+            Some(json!({"verificationCode": code})),
+            true,
+            IdentityRequestKind::EmailCode,
         )
         .await?;
         Ok(())
@@ -1272,6 +1325,7 @@ pub fn router() -> Router<AppState> {
         .route("/auth/mfa/enroll", post(mfa_enroll))
         .route("/auth/recovery/start", post(recovery_start))
         .route("/auth/recovery/finish", post(recovery_finish))
+        .route("/auth/join", post(join::hold))
         .route("/auth/providers/{id}", post(provider_begin))
         .route("/auth/providers/callback", get(provider_callback))
 }
@@ -1591,6 +1645,10 @@ pub(super) async fn ensure_identity(
     sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject,recovery) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(id).bind(issuer).bind(subject).bind(recovery).execute(&mut *conn).await?;
     Ok(id)
 }
+/// The live invitations a sign-in as `$2` admits: every one that needs no mailed code, and
+/// the proof-required ones (`$3`) this sign-in proved with one.
+const ADMITTING: &str = "issuer=$1 AND subject=$2 AND revoked_at IS NULL \
+    AND (expires_at IS NULL OR expires_at>now()) AND (NOT proof_required OR id=ANY($3))";
 pub(super) async fn complete(
     s: &AppState,
     z: &ZitadelClient,
@@ -1705,6 +1763,10 @@ async fn complete_at(
         }
     }
     let tenant_role = super::tenant_roles::current(z, sub).await?;
+    // Spent with the identity service before the transaction: a proof-required invitation
+    // admits only with the mailed code this browser holds for this account.
+    let email_now = u.pointer("/user/human/email/email").and_then(Value::as_str);
+    let proven = join::proven_invitations(s, z, login_token, sub, email_now).await?;
 
     let mut tx = s.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(170329416)")
@@ -1719,7 +1781,13 @@ async fn complete_at(
     .await?;
     let recovery = known.as_ref().is_some_and(|r| r.get::<bool, _>("recovery"));
     let bootstrap = z.config.bootstrap_subject.as_deref() == Some(sub);
-    let invitations=sqlx::query("SELECT org_id FROM identity_invitations WHERE issuer=$1 AND subject=$2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())").bind(&z.config.issuer).bind(sub).fetch_all(&mut *tx).await?;
+    let invitations = format!("SELECT org_id FROM identity_invitations WHERE {ADMITTING}");
+    let invitations = sqlx::query(&invitations)
+        .bind(&z.config.issuer)
+        .bind(sub)
+        .bind(&proven)
+        .fetch_all(&mut *tx)
+        .await?;
     let new_local_account = !z.config.hosted
         && known.is_none()
         && !bootstrap
@@ -1777,7 +1845,14 @@ async fn complete_at(
             .grant_invited_member_in_tx(&mut tx, org, user)
             .await?;
     }
-    sqlx::query("DELETE FROM identity_invitations WHERE issuer=$1 AND subject=$2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())").bind(&z.config.issuer).bind(sub).execute(&mut *tx).await?;
+    sqlx::query(&format!(
+        "DELETE FROM identity_invitations WHERE {ADMITTING}"
+    ))
+    .bind(&z.config.issuer)
+    .bind(sub)
+    .bind(&proven)
+    .execute(&mut *tx)
+    .await?;
     let active: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memberships WHERE user_id=$1 AND active)")
             .bind(user)
@@ -2580,7 +2655,8 @@ async fn recovery_finish(
         // is revoked, expired or consumed, its code admits nobody.
         let pending: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM identity_invitations WHERE issuer=$1 AND subject=$2 \
-             AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now()))",
+             AND NOT proof_required AND revoked_at IS NULL \
+             AND (expires_at IS NULL OR expires_at>now()))",
         )
         .bind(&z.config.issuer)
         .bind(&i.subject)

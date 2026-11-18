@@ -41,7 +41,7 @@ pub(super) fn return_path(path: Option<&str>) -> AppResult<Option<&str>> {
     })?;
     let credentials = target.fragment().is_some_and(|fragment| {
         url::form_urlencoded::parse(fragment.as_bytes())
-            .any(|(name, _)| matches!(name.as_ref(), "invite" | "reset" | "setup"))
+            .any(|(name, _)| matches!(name.as_ref(), "invite" | "reset" | "setup" | "join"))
     });
     let continuation = target.path() == "/auth/continue"
         && target.query_pairs().count() == 1
@@ -66,6 +66,8 @@ pub(super) fn error_code(error: &AppError) -> &'static str {
         AppError::LoginExpired => "expired",
         AppError::Unavailable(_) => "unavailable",
         AppError::Conflict(_) => "existingAccount",
+        AppError::InvitationLinkDead => "invitationLinkDead",
+        AppError::InvitationOtherAccount => "invitationOtherAccount",
         _ => "providerSignIn",
     }
 }

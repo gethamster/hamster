@@ -112,6 +112,8 @@ pub(super) fn invitation_handoff(config: &crate::config::Config, offer: &Invitat
                 open_people(),
                 "The administrator enters the teammate's name and email.",
                 accepts,
+                "If the address already has an account, the email has a join link instead. \
+                 The teammate opens it within one hour and signs in with that account.",
             ],
         }),
         InvitationOffer::PrivateLink => serde_json::json!({

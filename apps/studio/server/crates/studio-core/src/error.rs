@@ -87,6 +87,11 @@ pub enum AppError {
     /// expired, which it does not tell apart.
     #[error("{}", INVITATION_LINK_DEAD)]
     InvitationLinkDead,
+    /// A mailed join link opened by a sign-in as an account other than the invited one.
+    #[error(
+        "This invitation is for another account. Sign in with the account that uses the invited email address."
+    )]
+    InvitationOtherAccount,
     /// A model refusal a person can act on: HTTP 409 with its code and sentence.
     #[error("{0}")]
     ModelRefusal(ModelRefusal),
@@ -293,6 +298,7 @@ impl AppError {
                 (StatusCode::BAD_REQUEST, self.to_string())
             }
             Self::ExistingAccount => (StatusCode::CONFLICT, self.to_string()),
+            Self::InvitationOtherAccount => (StatusCode::FORBIDDEN, self.to_string()),
             Self::Conflict(message) | Self::ConflictWithRecovery { message, .. } => {
                 (StatusCode::CONFLICT, message.clone())
             }
@@ -363,6 +369,9 @@ impl AppError {
         }
         if matches!(self, Self::InvitationLinkDead) {
             body["code"] = json!("invitation_link_dead");
+        }
+        if matches!(self, Self::InvitationOtherAccount) {
+            body["code"] = json!("invitation_other_account");
         }
         (status, body)
     }

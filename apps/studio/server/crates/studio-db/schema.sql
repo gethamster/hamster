@@ -1146,7 +1146,22 @@ CREATE TABLE public.identity_invitations (
     subject text NOT NULL,
     invited_by uuid NOT NULL,
     expires_at timestamp with time zone,
-    revoked_at timestamp with time zone
+    revoked_at timestamp with time zone,
+    proof_required boolean DEFAULT false NOT NULL,
+    email text,
+    proof_failures bigint DEFAULT 0 NOT NULL
+);
+
+--
+-- Name: identity_join_requests; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.identity_join_requests (
+    binding_hash text NOT NULL,
+    issuer text NOT NULL,
+    subject text NOT NULL,
+    code text NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '00:10:00'::interval) NOT NULL
 );
 
 --
@@ -3914,6 +3929,13 @@ ALTER TABLE ONLY public.identity_invitations
 
 ALTER TABLE ONLY public.identity_invitations
     ADD CONSTRAINT identity_invitations_pkey PRIMARY KEY (id);
+
+--
+-- Name: identity_join_requests identity_join_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_join_requests
+    ADD CONSTRAINT identity_join_requests_pkey PRIMARY KEY (binding_hash);
 
 --
 -- Name: identity_login_flows identity_login_flows_pkey; Type: CONSTRAINT; Schema: public; Owner: -
