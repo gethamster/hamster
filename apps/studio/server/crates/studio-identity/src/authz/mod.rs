@@ -2,6 +2,9 @@
 mod admin;
 mod admin_policy;
 mod identity_roles;
+mod people_access;
+#[cfg(any(test, feature = "test-util"))]
+pub mod test_roles;
 mod tier_guard;
 mod tiers;
 use crate::error::{AppError, AppResult};
@@ -11,6 +14,7 @@ pub use admin::{
     change_membership_as, create_grant_as, create_project_in_tx, create_unit_in_tx,
     remove_grant_as, rename_in_tx,
 };
+pub use people_access::{MEMBER_ACCESS, tiers as tier_role_list};
 pub use tiers::{
     ADMIN_TIER, CONTRIBUTOR_TIER, READ_ONLY_TIER, TIER_SOURCE, converge_tier_roles,
     delegated_actions, tier_roles,
@@ -742,11 +746,16 @@ impl Authorization {
         if !active {
             return Ok(());
         }
-        for role in INVITED_MEMBER_ROLES {
-            self.internal_grant(conn, org, org, user, role, "invitation", false)
-                .await?;
-        }
-        Ok(())
+        self.internal_tier_grant(
+            conn,
+            org,
+            org,
+            user,
+            INVITED_MEMBER_TIER,
+            "invitation",
+            false,
+        )
+        .await
     }
     pub async fn grant_owner_in_tx(
         &self,
@@ -757,15 +766,7 @@ impl Authorization {
     ) -> AppResult<()> {
         if resource == org {
             return self
-                .internal_grant(
-                    conn,
-                    org,
-                    resource,
-                    creator,
-                    "Content steward",
-                    "owner",
-                    true,
-                )
+                .internal_tier_grant(conn, org, resource, creator, ADMIN_TIER, "owner", true)
                 .await;
         }
         let parent: Option<Uuid> =
@@ -853,6 +854,8 @@ impl Authorization {
         )
         .await
     }
+    /// Give a thread participant the Contributor tier on `resource`. The actor must be able
+    /// to delegate each of its actions there.
     pub async fn grant_participant_role_in_tx(
         &self,
         conn: &mut PgConnection,
@@ -860,19 +863,10 @@ impl Authorization {
         resource: Uuid,
         actor: Uuid,
         target: Uuid,
-        role: &str,
     ) -> AppResult<()> {
-        if !["Editor", "Reviewer"].contains(&role) {
-            return Err(AppError::Invalid(
-                "Select a supported participant role.".into(),
-            ));
-        }
-        let actions: Vec<String> =
-            sqlx::query_scalar("SELECT actions FROM authz_roles WHERE org_id=$1 AND name=$2")
-                .bind(org)
-                .bind(role)
-                .fetch_one(&mut *conn)
-                .await?;
+        let (role_id, actions) = tier_role(conn, org, PARTICIPANT_TIER).await?;
+        // manage_org exists only at the organization; a participant tier is below it.
+        let actions = delegated_actions(actions, Some(PARTICIPANT_TIER), resource == org);
         self.require_delegation_in_tx(conn, actor, org, resource, &actions)
             .await?;
         let valid: bool = sqlx::query_scalar("SELECT authz_member_valid($1,$2)")
@@ -883,8 +877,8 @@ impl Authorization {
         if !valid {
             return Err(AppError::Forbidden);
         }
-        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','participant' FROM authz_roles WHERE org_id=$2 AND name=$5 ON CONFLICT DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(resource).bind(target).bind(role).execute(&mut *conn).await?;
-        let id:Uuid=sqlx::query_scalar("SELECT g.id FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id AND r.org_id=g.org_id WHERE g.org_id=$1 AND g.resource_id=$2 AND g.subject_type='user' AND g.subject_id=$3 AND r.name=$4 AND g.source='participant'").bind(org).bind(resource).bind(target).bind(role).fetch_one(&mut *conn).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$3,'user',$4,$5,'allow','participant') ON CONFLICT DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(resource).bind(target).bind(role_id).execute(&mut *conn).await?;
+        let id:Uuid=sqlx::query_scalar("SELECT id FROM authz_grants WHERE org_id=$1 AND resource_id=$2 AND subject_type='user' AND subject_id=$3 AND role_id=$4 AND effect='allow' AND source='participant'").bind(org).bind(resource).bind(target).bind(role_id).fetch_one(&mut *conn).await?;
         let mut requirements = actions;
         requirements.push("delegate".into());
         sqlx::query("INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions) VALUES($1,$2,$3,$4,$5) ON CONFLICT(grant_id) DO UPDATE SET issuer_id=excluded.issuer_id,authority_resource_id=excluded.authority_resource_id,required_actions=excluded.required_actions").bind(id).bind(org).bind(actor).bind(resource).bind(requirements).execute(&mut *conn).await?;
@@ -894,11 +888,29 @@ impl Authorization {
             actor,
             resource,
             "access.participant",
-            json!({"subjectId":target,"role":role}),
+            json!({"subjectId":target,"tier":PARTICIPANT_TIER}),
         )
         .await?;
         Ok(())
     }
+    /// Grant the organization's tier role `tier`, as `internal_grant` does.
+    #[allow(clippy::too_many_arguments)]
+    async fn internal_tier_grant(
+        &self,
+        conn: &mut PgConnection,
+        org: Uuid,
+        resource: Uuid,
+        user: Uuid,
+        tier: i16,
+        source: &str,
+        delegable: bool,
+    ) -> AppResult<()> {
+        let (role_id, _) = tier_role(conn, org, tier).await?;
+        self.grant_role_id(conn, org, resource, user, role_id, source, delegable)
+            .await
+    }
+    /// Grant the role named `role`; a missing role is refused, never skipped.
+    #[allow(clippy::too_many_arguments)]
     async fn internal_grant(
         &self,
         conn: &mut PgConnection,
@@ -906,6 +918,27 @@ impl Authorization {
         resource: Uuid,
         user: Uuid,
         role: &str,
+        source: &str,
+        delegable: bool,
+    ) -> AppResult<()> {
+        let role_id: Uuid =
+            sqlx::query_scalar("SELECT id FROM authz_roles WHERE org_id=$1 AND name=$2")
+                .bind(org)
+                .bind(role)
+                .fetch_optional(&mut *conn)
+                .await?
+                .ok_or(AppError::NotFound)?;
+        self.grant_role_id(conn, org, resource, user, role_id, source, delegable)
+            .await
+    }
+    #[allow(clippy::too_many_arguments)]
+    async fn grant_role_id(
+        &self,
+        conn: &mut PgConnection,
+        org: Uuid,
+        resource: Uuid,
+        user: Uuid,
+        role_id: Uuid,
         source: &str,
         delegable: bool,
     ) -> AppResult<()> {
@@ -919,7 +952,7 @@ impl Authorization {
         if !active {
             return Err(AppError::Forbidden);
         }
-        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source) SELECT $1,$2,$3,'user',$4,id,'allow',$6,$7 FROM authz_roles WHERE org_id=$2 AND name=$5 ON CONFLICT DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(resource).bind(user).bind(role).bind(delegable).bind(source).execute(&mut *conn).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source) VALUES($1,$2,$3,'user',$4,$5,'allow',$6,$7) ON CONFLICT DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(resource).bind(user).bind(role_id).bind(delegable).bind(source).execute(&mut *conn).await?;
         Self::bump_in_tx(
             conn,
             org,
@@ -980,7 +1013,7 @@ impl Authorization {
             self.remove_participant_in_tx(tx, org, resource, target, actor)
                 .await
         } else {
-            self.grant_participant_role_in_tx(tx, org, resource, actor, target, "Editor")
+            self.grant_participant_role_in_tx(tx, org, resource, actor, target)
                 .await
         }
     }
@@ -1039,27 +1072,10 @@ impl Authorization {
     ) -> AppResult<()> {
         sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT(org_id,user_id) DO NOTHING").bind(org).bind(user).execute(&mut *conn).await?;
         sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2) ON CONFLICT DO NOTHING").bind(org).bind(user).execute(&mut *conn).await?;
-        seed_roles(&mut *conn, org).await?;
-        self.internal_grant(
-            &mut *conn,
-            org,
-            org,
-            user,
-            "Organization administrator",
-            "bootstrap",
-            true,
-        )
-        .await?;
-        self.internal_grant(
-            &mut *conn,
-            org,
-            org,
-            user,
-            "Content steward",
-            "bootstrap",
-            true,
-        )
-        .await?;
+        tiers::seed_tier_roles_in_tx(conn, org).await?;
+        // The founder is the organization's first Admin.
+        self.internal_tier_grant(&mut *conn, org, org, user, ADMIN_TIER, "bootstrap", true)
+            .await?;
         Ok(())
     }
     pub async fn accessible_organizations(&self, user: Uuid) -> AppResult<Vec<Value>> {
@@ -1108,54 +1124,28 @@ fn bootstrap_organization_id(existing: Option<Uuid>, configured: Option<&str>) -
     }
 }
 
-/// Built-in roles an accepted invitation grants at the organization: read, comment,
-/// create and edit work, and run agents and builds.
-const INVITED_MEMBER_ROLES: [&str; 2] = ["Editor", "Executor"];
+/// The tier an accepted invitation grants at the organization.
+const INVITED_MEMBER_TIER: i16 = CONTRIBUTOR_TIER;
+/// The tier a thread participant holds on the thread.
+const PARTICIPANT_TIER: i16 = CONTRIBUTOR_TIER;
 
-/// User-facing seeded templates, excluding synthetic ownership and cutover roles.
-pub const SEEDED_ROLE_NAMES: [&str; 8] = [
-    "Organization administrator",
-    "Content steward",
-    "Viewer",
-    "Commenter",
-    "Editor",
-    "Reviewer",
-    "Executor",
-    "Release manager",
-];
-
-async fn seed_roles(conn: &mut PgConnection, org: Uuid) -> AppResult<()> {
-    let [
-        administrator,
-        steward,
-        viewer,
-        commenter,
-        editor,
-        reviewer,
-        executor,
-        release_manager,
-    ] = SEEDED_ROLE_NAMES;
-    let templates: Vec<(&str, Vec<&str>)> = vec![
-        (administrator, vec!["manage_org"]),
-        (
-            steward,
-            ACTIONS
-                .iter()
-                .copied()
-                .filter(|a| *a != "manage_org")
-                .collect(),
-        ),
-        (viewer, vec!["read"]),
-        (commenter, vec!["read", "comment"]),
-        (editor, vec!["read", "comment", "edit", "create"]),
-        (reviewer, vec!["read", "comment", "review", "approve"]),
-        (executor, vec!["read", "execute"]),
-        (release_manager, vec!["read", "release"]),
-    ];
-    for (name, actions) in templates {
-        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions,builtin) VALUES($1,$2,$3,$4,true) ON CONFLICT(org_id,name) DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(name).bind(actions).execute(&mut *conn).await?;
-    }
-    tiers::seed_tier_roles_in_tx(conn, org).await
+/// The id and actions of the organization's tier role `tier`.
+pub(crate) async fn tier_role(
+    conn: &mut PgConnection,
+    org: Uuid,
+    tier: i16,
+) -> AppResult<(Uuid, Vec<String>)> {
+    sqlx::query_as("SELECT id,actions FROM authz_roles WHERE org_id=$1 AND tier=$2")
+        .bind(org)
+        .bind(tier)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or_else(|| {
+            AppError::Unavailable(
+                "This organization has no access tier roles yet. Restart Studio to add them."
+                    .into(),
+            )
+        })
 }
 
 #[cfg(test)]

@@ -120,7 +120,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   Supabuild, and nothing stops you approving a change your own work produced. Read the change
   first and pass the exact `headSha` you read. A merge cannot be undone here.
 - **Do not route around a missing edit right.** Chief changes knowledge as the person, so without their edit
-  permission do not ask Chief: say they cannot edit knowledge here; in an active project an Editor or a Content steward can.
+  permission do not ask Chief: say they cannot edit knowledge here; in an active project a Contributor or an Admin can.
 - **Offer a way to get missing access.** Approval uses the person's own live permissions, not a separate bot scope.
   A card's `canDecide: false` can mean its host cannot show trusted buttons; it is not proof of missing rights.
   Check `read decisions`, a Source change's `access.approve`, or the action's `forbidden` result.
@@ -413,7 +413,7 @@ guidance, `proposed` awaits a person's decision, `historical` is rejected or sup
 `reference` is background. Every read is at one published `revision`; omit `?revision=` for
 the current one. Add a new document with `create knowledge/<document path>`: its exact
 content is published as written, as a proposal when it is a decision. A rule or decision the person dictates whole is saved this way, without Chief; when they also say to accept it and may approve, accept it in the same turn with `update knowledge/<documentId>/decision`. Change or remove an
-existing document with `create discovery`. Chief changes it as the person, under their own edit permission, so a person who cannot edit this project's knowledge cannot change or propose it through Chief either. When they cannot, do not ask Chief: tell them they cannot edit knowledge here, and that in an active project an Editor or a Content steward can. A person's accept, reject or retire decision on a knowledge document is recorded with update knowledge/<documentId>/decision?key=<key>&revision=<revision> and the decision as body: it runs under their own approve permission and adapts to the document's standing.
+existing document with `create discovery`. Chief changes it as the person, under their own edit permission, so a person who cannot edit this project's knowledge cannot change or propose it through Chief either. When they cannot, do not ask Chief: tell them they cannot edit knowledge here, and that in an active project a Contributor or an Admin can. A person's accept, reject or retire decision on a knowledge document is recorded with update knowledge/<documentId>/decision?key=<key>&revision=<revision> and the decision as body: it runs under their own approve permission and adapts to the document's standing.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
@@ -470,7 +470,7 @@ that belongs to one project.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `teammates[?grantors=approve\|git_merge]` | none | Lists messageable members with `memberId`, `name`, `connected`, `notified` and delivery guidance. `grantors` searches all readable teammates before limiting eligible results to 200. Each adds `grant: { role: { id, name }, resource: { id, kind, name } }`. If you can delegate, top-level `you.grant` gives your eligible role with `actions` and the project resource. Choose fewest actions, ties by role name then id; never Owner, cutover or custom roles. Other actions are refused; an empty list is normal, and without `you` it carries `guidance` with the next step: show it. Use `<sentIn.path>teammates?grantors=<action>` for a message's project; a project this connection does not cover, or one you cannot read, is refused. |
+| read | `teammates[?grantors=approve\|git_merge]` | none | Lists messageable members with `memberId`, `name`, `connected`, `notified` and delivery guidance. `grantors` searches all readable teammates before limiting eligible results to 200. Each adds `grant: { role: { id, name }, resource: { id, kind, name } }`. If you can delegate, top-level `you.grant` gives your eligible role with `actions` and the project resource. Choose fewest actions, ties by role name then id; only the Contributor and Admin roles qualify, never Owner, cutover or custom roles. Other actions are refused; an empty list is normal, and without `you` it carries `guidance` with the next step: show it. Use `<sentIn.path>teammates?grantors=<action>` for a message's project; a project this connection does not cover, or one you cannot read, is refused. |
 | message | `teammates/<memberId>?key=<key>` | required: the message, up to 4,000 characters | Sends the message to that teammate. |
 | message | `teammates?key=<key>&to=<memberId>,<memberId>` | required: the message, up to 4,000 characters | Sends one message to 1 to 20 teammates. If one is not a member of this project, nothing is sent. |
 
@@ -622,7 +622,7 @@ Settings > Access show them. Organization admins only.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `members` | none | Lists the organization's members, each with `memberId`, `name`, `email`, `kind` (`member` or `guest`), `active`, `groups` and `grants`: the roles that reach them, each with `grantId`, `role`, `roleId`, `effect`, `expiresAt`, `resource` (`id`, `kind`, `name`) and `via`, the group it comes through, or null. It lists only grants on resources whose access the person manages. Also `roles` (`roleId`, `name`, `actions`), `groups` (`groupId`, `name`, `grants`), `organizationId`, `projectId`, and `invitations` pending (`invitationId`, `subject`, `expiresAt`, `existingAccount`). |
+| read | `members` | none | Lists the organization's members, each with `memberId`, `name`, `email`, `kind` (`member` or `guest`), `active`, `access`, `groups` and `grants`. `access` has `tier`, the member's role across the organization (`roleId`, `name`, `tier`, `grantId`, `source`: `role` when set in Studio), `accountSite` (`admin` or `member` when the hosted account site sets the base role, else null), `projects` (per-project roles that override it) and `customRoles` (custom role grants that add to it). `grants` lists the roles that reach them, each with `grantId`, `role`, `roleId`, `effect`, `expiresAt`, `resource` (`id`, `kind`, `name`) and `via`, the group it comes through, or null. It lists only grants on resources whose access the person manages. Also `tiers`, the three roles: Admin, Contributor and Read only (`roleId`, `name`, `tier`, `actions`); `roles`, the custom roles (`roleId`, `name`, `actions`); `groups` (`groupId`, `name`, `grants`), `organizationId`, `projectId`, and `invitations` pending (`invitationId`, `subject`, `expiresAt`, `existingAccount`). |
 | update | `members/<memberId>/suspension` | none | Organization admins only. Confirm with the person first. |
 | update | `members/<memberId>/restoration` | none | Organization admins only. |
 | create | `members/<memberId>/groups?group=<groupId>` | none | Organization admins only. |
@@ -630,14 +630,18 @@ Settings > Access show them. Organization admins only.
 
 ## grants
 
-A member's working access is a role granted on a resource (the organization, a project or a
-piece of work), to the member or to a group they belong to. There is no single role per
-member: to change what a member can do, grant the role they need and remove the grant they
-no longer need.
+Each member has one role across the organization: Admin, Contributor or Read only (`tiers`
+from `read members`). A role granted on a project replaces it on that project, higher or
+lower. Read only can read, comment and read Git. Contributor can do everything except manage
+access, manage the organization and delegate. Admin can do everything. Custom roles add
+actions on top and never include admin rights. To change a member's role, grant the new tier;
+it replaces the earlier one on that resource. On a hosted instance the account site sets the
+highest role: Studio can lower a member, on the organization or a project, but not raise them
+above it.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| create | `grants?role=<roleId>[&member=<memberId>][&group=<groupId>][&resource=<resourceId>]` | none | Give exactly one of `member` and `group`. Grants the role on the resource to that member or group, as Settings > Access does. `resource` is this project when not given; `organizationId` from `read members` grants it across the organization. The person must manage access there and be able to delegate each of the role's actions. A guest receives roles on work items only. The same grant again returns the one that exists (`created` false). Returns `grantId`. |
+| create | `grants?role=<roleId>[&member=<memberId>][&group=<groupId>][&resource=<resourceId>]` | none | Give exactly one of `member` and `group`. Grants the role on the resource to that member or group, as Settings > Access does. `resource` is this project when not given; `organizationId` from `read members` grants it across the organization. The person must manage access there and be able to delegate each of the role's actions. A tier (`tiers`) is granted only on the organization or a project, never denied, and replaces the subject's earlier tier there. A guest receives roles on work items only. The same grant again returns the one that exists (`created` false). Returns `grantId`. |
 | update | `grants/<grantId>/removal` | none | Removes the grant, as Settings > Access does. The member loses what only that grant gave them at once. Confirm with the person first. |
 
 ## help

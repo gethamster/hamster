@@ -1342,3 +1342,9 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// The roles these smoke tests grant: the three tiers and the narrow test roles.
+async fn seed_roles(conn: &mut PgConnection, org: Uuid) -> AppResult<()> {
+    tiers::seed_tier_roles_in_tx(conn, org).await?;
+    test_roles::seed_test_roles(conn, org).await
+}

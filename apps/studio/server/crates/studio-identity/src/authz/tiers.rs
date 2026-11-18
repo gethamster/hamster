@@ -17,7 +17,7 @@ pub const READ_ONLY_TIER: i16 = 1;
 pub const CONTRIBUTOR_TIER: i16 = 2;
 pub const ADMIN_TIER: i16 = 3;
 /// Actions a Contributor does not hold.
-const ADMIN_ONLY_ACTIONS: [&str; 3] = ["manage_access", "manage_org", "delegate"];
+pub(crate) const ADMIN_ONLY_ACTIONS: [&str; 3] = ["manage_access", "manage_org", "delegate"];
 const READ_ONLY_ACTIONS: [&str; 3] = ["read", "comment", "git_read"];
 
 /// Each tier's name, number and actions.

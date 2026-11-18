@@ -7,7 +7,7 @@ mod structure;
 use super::{
     ACTIONS, Authorization, TIER_SOURCE,
     tier_guard::{TierChange, ensure_admin_remains, has_admin, require_masked_authority},
-    tiers::{delegated_actions, is_tier_name},
+    tiers::{ADMIN_ONLY_ACTIONS, delegated_actions, is_tier_name},
 };
 use crate::{
     AppState,
@@ -202,6 +202,12 @@ pub async fn change_group_membership_as(
             .require_delegation_in_tx(&mut tx, actor, org, resource, &actions)
             .await?;
     }
+    if !remove {
+        // A tier the group holds reaches the new member, so it may not raise a hosted member
+        // above their account-site role.
+        let group_tier: Option<i16> = sqlx::query_scalar("SELECT max(r.tier) FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.subject_type='group' AND g.subject_id=$2 AND g.effect='allow'").bind(org).bind(group).fetch_one(&mut *tx).await?;
+        ensure_within_account_site(&mut tx, org, ("user", user), group_tier).await?;
+    }
     let guest = "SELECT COALESCE((SELECT kind='guest' FROM memberships \
         WHERE org_id=$1 AND user_id=$2),false)";
     let guest: bool = sqlx::query_scalar(guest)
@@ -271,12 +277,9 @@ struct RoleInput {
     name: String,
     actions: Vec<String>,
 }
-async fn create_role(
-    State(s): State<AppState>,
-    u: CurrentUser,
-    Path(org): Path<Uuid>,
-    Json(input): Json<RoleInput>,
-) -> AppResult<Json<Value>> {
+/// A custom role's name and actions. Admin rights come only from the Admin tier, so a custom
+/// role cannot hold manage_access, manage_org or delegate.
+fn check_role_input(input: &RoleInput) -> AppResult<()> {
     if input.name.trim().starts_with("Owner: ") || is_tier_name(input.name.trim()) {
         return Err(AppError::Invalid("This role name is reserved.".into()));
     }
@@ -286,6 +289,25 @@ async fn create_role(
     {
         return Err(AppError::Invalid("Select supported permissions.".into()));
     }
+    if input
+        .actions
+        .iter()
+        .any(|a| ADMIN_ONLY_ACTIONS.contains(&a.as_str()))
+    {
+        return Err(AppError::Invalid(
+            "A custom role cannot include Manage access, Manage organization or Delegate permissions. Make the person an Admin instead."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+async fn create_role(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(org): Path<Uuid>,
+    Json(input): Json<RoleInput>,
+) -> AppResult<Json<Value>> {
+    check_role_input(&input)?;
     let mut tx = s.pool.begin().await?;
     lock_org(&mut tx, org).await?;
     s.authz
@@ -369,8 +391,15 @@ pub async fn create_grant_as(
     s.authz
         .require_delegation_in_tx(&mut tx, actor, org, input.resource_id, &actions)
         .await?;
-    if tier.is_some() {
+    if let Some(tier) = tier {
         ensure_tier_target(&mut tx, org, &input).await?;
+        ensure_within_account_site(
+            &mut tx,
+            org,
+            (&input.subject_type, input.subject_id),
+            Some(tier),
+        )
+        .await?;
     }
     let valid: bool = if input.subject_type == "user" {
         sqlx::query_scalar("SELECT authz_member_valid($1,$2)")
@@ -496,6 +525,36 @@ async fn ensure_tier_target(
             "Give an access tier on the organization or a project.".into(),
         )),
         None => Err(AppError::NotFound),
+    }
+}
+/// On a hosted instance the account site sets a member's base tier (its `tenant_identity`
+/// grant). Studio may lower a member there, on the organization or on a project, but never
+/// raise them above it. A group tier reaches every member of the group, so it stays at or
+/// below the lowest base tier among them, and a group holding a tier takes in only members
+/// whose base tier is at least that tier.
+async fn ensure_within_account_site(
+    conn: &mut PgConnection,
+    org: Uuid,
+    subject: (&str, Uuid),
+    tier: Option<i16>,
+) -> AppResult<()> {
+    let (subject_type, subject_id) = subject;
+    let base: Option<i16> = sqlx::query_scalar(
+        "SELECT min(r.tier) FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id \
+         WHERE g.org_id=$1 AND g.resource_id=$1 AND g.subject_type='user' AND g.source='tenant_identity' AND g.effect='allow' AND r.tier IS NOT NULL \
+         AND (($2='user' AND g.subject_id=$3) OR ($2='group' AND g.subject_id IN (SELECT user_id FROM authz_group_members WHERE org_id=$1 AND group_id=$3)))",
+    )
+    .bind(org)
+    .bind(subject_type)
+    .bind(subject_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    match (base, tier) {
+        (Some(base), Some(tier)) if tier > base => Err(AppError::Invalid(
+            "The account site sets this person's highest role. Studio can only lower it. Change the role on the account site to raise it."
+                .into(),
+        )),
+        _ => Ok(()),
     }
 }
 /// A subject holds one tier on a resource: the new tier replaces the earlier one.
@@ -818,15 +877,7 @@ async fn update_role(
     Path((org, role)): Path<(Uuid, Uuid)>,
     Json(input): Json<RoleInput>,
 ) -> AppResult<Json<Value>> {
-    if input.name.trim().starts_with("Owner: ") || is_tier_name(input.name.trim()) {
-        return Err(AppError::Invalid("This role name is reserved.".into()));
-    }
-    if input.actions.is_empty()
-        || input.actions.len() > ACTIONS.len()
-        || input.actions.iter().any(|a| !ACTIONS.contains(&a.as_str()))
-    {
-        return Err(AppError::Invalid("Select supported permissions.".into()));
-    }
+    check_role_input(&input)?;
     let mut tx = s.pool.begin().await?;
     lock_org(&mut tx, org).await?;
     s.authz
