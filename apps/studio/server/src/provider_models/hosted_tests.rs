@@ -812,3 +812,290 @@ async fn reserve_and_claim(
         .ok_or_else(|| anyhow::anyhow!("reservation without outputBytes"))?;
     Ok((call, lease, output))
 }
+
+/// One personal OpenRouter conversation whose claims run for real: the credential export
+/// answers from a fixture in place of the operator's credential service.
+struct Claims {
+    state: AppState,
+    app: axum::Router,
+    pool: sqlx::PgPool,
+    tenant: String,
+    scope: Value,
+    provider: Uuid,
+    name: String,
+}
+impl Claims {
+    async fn new(pool: sqlx::PgPool) -> anyhow::Result<Self> {
+        studio_db::migrate(&pool).await?;
+        let mut cfg = crate::model_access::smoke::config();
+        // Room for a claimed call and a reservation beside it.
+        cfg.policy.max_output_bytes = 65_536;
+        cfg.policy.aggregate.max_output_bytes = 131_072;
+        let registry_tenant = "provider-registry-fixture";
+        hosted_openrouter_env(&cfg, registry_tenant)?;
+        let (state, app, _, session) = seed(pool.clone()).await?;
+        let app = app.merge(router().with_state(state.clone()));
+        let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+        let (provider, name) = personal_openrouter(&pool, registry_tenant, actor).await?;
+        let scope = conversation(&state, actor, org).await?;
+        sqlx::query("UPDATE agent_conversations SET thread_id=NULL WHERE id=$1")
+            .bind(serde_json::from_value::<Uuid>(
+                scope["conversationId"].clone(),
+            )?)
+            .execute(&pool)
+            .await?;
+        let claims = Self {
+            state,
+            app,
+            pool,
+            tenant: cfg.tenant,
+            scope,
+            provider,
+            name,
+        };
+        claims.export(false);
+        Ok(claims)
+    }
+    /// The credential service the next claims export from: one that answers at once, or
+    /// one that takes longer than the export allows (`slow`).
+    fn export(&self, slow: bool) {
+        let source: std::sync::Arc<dyn Source> = std::sync::Arc::new(Credentials {
+            tenant: "provider-registry-fixture".into(),
+            name: self.name.clone(),
+            calls: AtomicUsize::new(0),
+            revoke: None,
+            delay: slow,
+        });
+        *credentials::TEST_SOURCE.lock().unwrap() = Some(source);
+    }
+    /// Reserves the conversation's one request, as each attempt of the agent's wait does:
+    /// the same request hash with a new call id.
+    async fn reserve(&self) -> anyhow::Result<Value> {
+        self.reserve_request('a').await
+    }
+    /// Reserves the request whose hash repeats `hash`: another request of the conversation.
+    async fn reserve_request(&self, hash: char) -> anyhow::Result<Value> {
+        let request = json!({"scope":self.scope,"hostedBroker":true,"callId":Uuid::new_v4(),
+            "requestHash":hash.to_string().repeat(64),"provider":"openrouter.chat","modelId":"particle-ai/particle-1",
+            "inputBytes":500,"requestedOutputTokens":100});
+        Ok(
+            budgets::try_execute(&self.state, "budget.reserve", &request)
+                .await?
+                .unwrap(),
+        )
+    }
+    /// The broker's claim of a reservation: the status and the body Studio answers.
+    async fn claim(&self, receipt: &Value) -> (axum::http::StatusCode, Value) {
+        let claim = json!({"tenant_id":self.tenant,"permit":receipt["callPermit"],"route":"openrouter.chat",
+            "model_id":"particle-ai/particle-1","wire_sha256":"b".repeat(64),"input_bytes":600,"max_output_tokens":100});
+        let response = http(
+            &self.app,
+            "/internal/models/claim",
+            claim,
+            Some(BROKER_AUTHORITY),
+            "",
+            "",
+        )
+        .await;
+        (response.status(), body(response).await)
+    }
+    async fn claimed(&self, receipt: &Value) -> anyhow::Result<bool> {
+        let lease: Option<Uuid> =
+            sqlx::query_scalar("SELECT lease_id FROM model_call_permits WHERE call_id=$1")
+                .bind(serde_json::from_value::<Uuid>(receipt["callId"].clone())?)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(lease.is_some())
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_a_call_whose_first_claim_ran_out_of_export_time_is_claimed_on_its_retry()
+-> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("claim_after_slow_export", 8).await?;
+    let result = claim_after_slow_export(scratch.pool()).await;
+    scratch.drop().await?;
+    result
+}
+
+// Foundry, 18 November 2026: Studio answered a claim 503 after 3 s (the credential export
+// ran out of time), the agent reserved the same request again 250 ms later, and the broker
+// refused that second call with 403. Studio does not refuse it: the retry replaces the
+// unclaimed reservation and its claim gets a lease.
+async fn claim_after_slow_export(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use axum::http::StatusCode;
+    let claims = Claims::new(pool.clone()).await?;
+    claims.export(true);
+    let first = claims.reserve().await?;
+    assert_eq!(
+        claims.claim(&first).await.0,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "a slow export leaves the permit unclaimed"
+    );
+    claims.export(false);
+    let retry = claims.reserve().await?;
+    let (status, lease) = claims.claim(&retry).await;
+    assert_eq!(status, StatusCode::OK, "{lease}");
+    assert_eq!(lease["call_id"], retry["callId"]);
+    assert_eq!(lease["provider_credential"], "fixture-key");
+    // The same when the export was dropped part way: its 3 s ran out while a read of the
+    // provider's row waited for a lock, as on a busy database.
+    let held = claims.reserve().await?;
+    let mut blocker = pool.begin().await?;
+    sqlx::query("SELECT 1 FROM provider_connections WHERE id=$1 FOR UPDATE")
+        .bind(claims.provider)
+        .execute(&mut *blocker)
+        .await?;
+    let started = std::time::Instant::now();
+    assert_eq!(claims.claim(&held).await.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(started.elapsed() >= std::time::Duration::from_secs(3));
+    blocker.commit().await?;
+    let retry = claims.reserve().await?;
+    let (status, lease) = claims.claim(&retry).await;
+    assert_eq!(status, StatusCode::OK, "{lease}");
+    assert_eq!(lease["call_id"], retry["callId"]);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_a_claim_that_cannot_finish_before_the_broker_gives_up_is_not_taken()
+-> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("claim_deadline", 8).await?;
+    let result = claim_deadline(scratch.pool()).await;
+    scratch.drop().await?;
+    result
+}
+
+// The broker waits 5 s for a claim and then refuses the call with its own 403, which the
+// agent does not wait out. A claim that waits longer than that for a budget row (here the
+// instance window's, held as another call's slow reservation holds it) must answer 503 in
+// time and leave the permit unclaimed, so the agent's wait reserves and claims again.
+async fn claim_deadline(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use axum::http::StatusCode;
+    let logs = Logged::default();
+    let writer = logs.clone();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let claims = Claims::new(pool.clone()).await?;
+    let first = claims.reserve().await?;
+    let mut blocker = pool.begin().await?;
+    sqlx::query("SELECT id FROM model_aggregate_budgets FOR UPDATE")
+        .execute(&mut *blocker)
+        .await?;
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+        blocker.commit().await
+    });
+    let started = std::time::Instant::now();
+    let (status, answer) = claims.claim(&first).await;
+    let waited = started.elapsed();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert!(
+        waited < std::time::Duration::from_secs(5),
+        "Studio answered after {waited:?}, when the broker had already refused the call"
+    );
+    release.await??;
+    assert!(
+        !claims.claimed(&first).await?,
+        "a claim Studio answered 503 never takes its lease afterwards"
+    );
+    // Studio's request log says nothing for a 503 it chose or for a 4xx, and the broker
+    // answers a refusal with its own 403, so each gets one line that names where it stopped.
+    let gave_up = logs.lines("hosted model claim not taken in time");
+    assert_eq!(gave_up.len(), 1, "{gave_up:#?}");
+    assert!(
+        gave_up[0].contains(" WARN ") && gave_up[0].contains("lock the budget windows"),
+        "{gave_up:#?}"
+    );
+    let retry = claims.reserve().await?;
+    let (status, lease) = claims.claim(&retry).await;
+    assert_eq!(status, StatusCode::OK, "{lease}");
+    assert_eq!(lease["call_id"], retry["callId"]);
+    assert!(logs.lines("hosted model claim refused").is_empty());
+    assert_eq!(claims.claim(&retry).await.0, StatusCode::FORBIDDEN);
+    let refused = logs.lines("hosted model claim refused");
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert!(
+        refused[0].contains(" WARN ") && refused[0].contains("permit already claimed"),
+        "{refused:#?}"
+    );
+    Ok(())
+}
+
+/// What Studio logged on this thread.
+#[derive(Clone, Default)]
+struct Logged(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl Logged {
+    fn lines(&self, message: &str) -> Vec<String> {
+        String::from_utf8_lossy(&self.0.lock().unwrap())
+            .lines()
+            .filter(|line| line.contains(message))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_a_reservation_and_a_claim_wait_for_no_second_connection() -> anyhow::Result<()> {
+    // A pool of one connection: a request that opens its transaction and then reads through
+    // the pool waits for a connection that only its own transaction can give back.
+    let scratch = studio_db::test_util::TestSchema::create("admission_one_connection", 1).await?;
+    let result = one_connection(scratch.pool()).await;
+    scratch.drop().await?;
+    result
+}
+
+// Foundry, 18 November 2026: `budget.reserve` took 5-7 s and Studio's database had sessions
+// `idle in transaction`. A reservation and a claim held the organization row and the budget
+// rows while they read the model selection through other connections of the pool, so under
+// a few calls at once each held a connection, and the rows every other call needs, while it
+// waited for another connection.
+async fn one_connection(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use axum::http::StatusCode;
+    let claims = Claims::new(pool).await?;
+    let limit = std::time::Duration::from_secs(10);
+    let waited = |what: &'static str| {
+        move |_| anyhow::anyhow!("{what} held its connection and waited for a second one")
+    };
+    // Three calls of one conversation at once, as a turn and its specialists make them.
+    let reserved = tokio::time::timeout(limit, async {
+        tokio::try_join!(
+            claims.reserve_request('a'),
+            claims.reserve_request('b'),
+            claims.reserve_request('c'),
+        )
+    })
+    .await
+    .map_err(waited("a reservation"))??;
+    let (first, second, third) = (&reserved.0, &reserved.1, &reserved.2);
+    let leases = tokio::time::timeout(limit, async {
+        tokio::join!(
+            claims.claim(first),
+            claims.claim(second),
+            claims.claim(third)
+        )
+    })
+    .await
+    .map_err(waited("a claim"))?;
+    for (status, lease) in [leases.0, leases.1, leases.2] {
+        assert_eq!(status, StatusCode::OK, "{lease}");
+    }
+    Ok(())
+}

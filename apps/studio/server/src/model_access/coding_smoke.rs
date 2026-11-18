@@ -145,6 +145,10 @@ async fn postgres_coding_class_paths() -> anyhow::Result<()> {
             context_window_tokens: None,
             connection_id: Uuid::new_v4(),
             connection_revision: 1,
+            work: "delivery",
+            personal: true,
+            reasoning_effort: None,
+            max_output_tokens: None,
         };
         let mut selected = request(&thread, Some("coding"));
         selected["provider"] = json!("openrouter.chat");

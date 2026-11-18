@@ -76,6 +76,18 @@ def canonical_origin(text: str) -> urllib.parse.ParseResult:
     return origin
 
 
+def service_transport_origin(native: bool, issuer: urllib.parse.ParseResult, port: int) -> str | None:
+    """Where this host's services reach the identity service, when not at the issuer.
+
+    A native identity service listens only on this host's loopback, and the services
+    that read its identity files run on the same host. With a public HTTPS issuer their
+    requests would otherwise leave the host and return through the public route. A
+    loopback issuer is already the direct route, and a container installation's
+    services may not share this host's loopback, so both keep the issuer address.
+    """
+    return f"http://127.0.0.1:{port}" if native and issuer.scheme == "https" else None
+
+
 def action_manifest(args) -> dict:
     return {"status": "planned", "runtime": "native" if args.native_binary else "docker",
         "state_dir": str(args.state_dir.expanduser().absolute()), "issuer": args.issuer or f"http://localhost:{args.port}",
@@ -376,7 +388,8 @@ def main() -> None:
     authorization.ed25519(state, authorized_request, private_write, private_file)
     service_authorization = authorization.reconcile(
         state, issuer, org, project_id, authorized_request, private_write, private_file,
-        args.issuer_ca_file.resolve() if args.issuer_ca_file else None)
+        args.issuer_ca_file.resolve() if args.issuer_ca_file else None,
+        service_transport_origin(bool(args.native_binary), issuer_origin, args.port))
     apps = json_request(issuer, f"/management/v1/projects/{project_id}/apps/_search", token, {"query": {"limit": 100}}).get("result", [])
     app = next((a for a in apps if a["name"] == "Studio browser"), None)
     if app:

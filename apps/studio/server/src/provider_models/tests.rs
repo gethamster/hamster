@@ -50,24 +50,39 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         std::env::remove_var("STUDIO_SANDBOX_ACCESS_TENANT");
     }
     assert!(
-        selection::for_scope(&state, &default_context, true, "system")
-            .await
-            .is_err(),
+        selection::for_scope(
+            &mut *state.pool.acquire().await?,
+            &default_context,
+            true,
+            "system"
+        )
+        .await
+        .is_err(),
         "an existing model choice must fail closed when installation placement is missing"
     );
     unsafe {
         std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "model-settings-test");
     }
     assert!(
-        selection::for_scope(&state, &default_context, false, "system")
-            .await?
-            .is_none()
+        selection::for_scope(
+            &mut *state.pool.acquire().await?,
+            &default_context,
+            false,
+            "system"
+        )
+        .await?
+        .is_none()
     );
     assert_eq!(
-        selection::for_scope(&state, &default_context, true, "discovery")
-            .await?
-            .unwrap()
-            .connection_id,
+        selection::for_scope(
+            &mut *state.pool.acquire().await?,
+            &default_context,
+            true,
+            "discovery"
+        )
+        .await?
+        .unwrap()
+        .connection_id,
         personal
     );
     // Without the hosted transport, the owner's own Chief conversation runs in the shared
@@ -143,14 +158,24 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         capabilities: vec![],
     };
     assert!(
-        selection::for_scope(&state, &context, false, "delivery")
-            .await?
-            .is_none(),
+        selection::for_scope(
+            &mut *state.pool.acquire().await?,
+            &context,
+            false,
+            "delivery"
+        )
+        .await?
+        .is_none(),
         "personal provider must not enter shared workspace"
     );
-    let selected = selection::for_scope(&state, &context, true, "delivery")
-        .await?
-        .unwrap();
+    let selected = selection::for_scope(
+        &mut *state.pool.acquire().await?,
+        &context,
+        true,
+        "delivery",
+    )
+    .await?
+    .unwrap();
     assert_eq!(selected.connection_id, personal);
     assert_eq!(selected.model_id, "openai/test-model:free");
     let other = Uuid::new_v4();
@@ -168,18 +193,28 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         ..context.clone()
     };
     assert!(
-        selection::for_scope(&state, &other_context, true, "delivery")
-            .await?
-            .is_none()
+        selection::for_scope(
+            &mut *state.pool.acquire().await?,
+            &other_context,
+            true,
+            "delivery"
+        )
+        .await?
+        .is_none()
     );
     sqlx::query("UPDATE provider_connections SET state='revoked',selected=false WHERE id=$1")
         .bind(personal)
         .execute(&pool)
         .await?;
     assert!(
-        selection::for_scope(&state, &context, true, "delivery")
-            .await
-            .is_err(),
+        selection::for_scope(
+            &mut *state.pool.acquire().await?,
+            &context,
+            true,
+            "delivery"
+        )
+        .await
+        .is_err(),
         "explicit disconnected choice must not silently fall back"
     );
     let cleared = json!({"scope":"personal","role":"delivery","connectionId":null,"modelId":null});
@@ -197,15 +232,20 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         StatusCode::OK
     );
     assert!(
-        selection::for_scope(&state, &context, true, "delivery")
-            .await?
-            .is_none()
+        selection::for_scope(
+            &mut *state.pool.acquire().await?,
+            &context,
+            true,
+            "delivery"
+        )
+        .await?
+        .is_none()
     );
     unsafe {
         std::env::remove_var("STUDIO_SANDBOX_ACCESS_TENANT");
     }
     assert!(
-        selection::for_scope(&state, &context, true, "system")
+        selection::for_scope(&mut *state.pool.acquire().await?, &context, true, "system")
             .await?
             .is_none(),
         "installations without provider choices retain their existing model transport"
@@ -356,6 +396,81 @@ async fn with_roles(
     let result = async { case(&Roles::create(scratch.pool()).await?).await }.await;
     scratch.drop().await?;
     result
+}
+
+/// What Studio hands the agent with the model it selected for `context`.
+async fn handed(roles: &Roles, context: &ExecutionContext) -> anyhow::Result<Value> {
+    Ok(selection::native(&roles.state, context, &json!({"role":"system"}), None).await?["selection"].clone())
+}
+
+async fn set_reasoning(
+    roles: &Roles,
+    admin: bool,
+    role: &str,
+    effort: Option<&str>,
+) -> AppResult<()> {
+    settings::save_reasoning(
+        &roles.state,
+        roles.actor,
+        admin,
+        settings::SaveReasoning {
+            scope: "instance".into(),
+            role: role.into(),
+            effort: effort.map(str::to_owned),
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium()
+-> anyhow::Result<()> {
+    with_roles("chief_reasoning", async |roles| {
+        catalog::set_for_test(json!([{"id":"particle-ai/particle-1","context_length":1_048_576,
+            "reasoning":{"supported_efforts":["high","medium","low","max"],"default_effort":"high"}}]))
+        .await;
+        let openrouter = Uuid::new_v4();
+        let name = openrouter.simple().to_string();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'model-settings-test','openrouter','api-key','openrouter','instance',$2,'OpenRouter',$3,$4,'active',true)")
+            .bind(openrouter).bind(roles.actor).bind(system_provider_library::connection_name(&name)).bind(system_provider_library::profile_name(&name)).execute(&roles.state.pool).await?;
+        roles.save_on("system", openrouter, "particle-ai/particle-1").await?;
+
+        // No setting: the model reasons at its own default, and the call gets room for it.
+        let chief = handed(roles, &roles.chief).await?;
+        assert_eq!(chief["modelId"], "particle-ai/particle-1");
+        assert!(chief.get("reasoningEffort").is_none(), "{chief}");
+        assert_eq!(chief["maxOutputTokens"], 32_768);
+
+        set_reasoning(roles, true, "discovery", Some("low")).await?;
+        let chief = handed(roles, &roles.chief).await?;
+        assert_eq!(chief["reasoningEffort"], "low");
+        assert_eq!(chief["maxOutputTokens"], 12_288);
+        // A thread's delivery agent does not follow the Discovery setting.
+        let delivery = handed(roles, &roles.delivery).await?;
+        assert_eq!(delivery["reasoningEffort"], "medium");
+        assert_eq!(delivery["maxOutputTokens"], 16_384);
+
+        // A level this model does not offer is kept and not sent.
+        set_reasoning(roles, true, "discovery", Some("xhigh")).await?;
+        let chief = handed(roles, &roles.chief).await?;
+        assert!(chief.get("reasoningEffort").is_none(), "{chief}");
+        assert_eq!(chief["maxOutputTokens"], 32_768);
+        let shown = settings::settings_for(&roles.state, roles.actor, true).await?;
+        assert_eq!(shown["reasoning"], json!([{"scope":"instance","role":"discovery","effort":"xhigh"}]));
+        assert_eq!(
+            shown["reasoningOptions"]["instance"],
+            json!({"supported":["low","medium","high","max"],"default":"high","adjustable":true})
+        );
+
+        set_reasoning(roles, true, "discovery", None).await?;
+        assert_eq!(settings::settings_for(&roles.state, roles.actor, true).await?["reasoning"], json!([]));
+        assert!(matches!(set_reasoning(roles, false, "discovery", Some("low")).await, Err(AppError::Forbidden)));
+        assert!(matches!(set_reasoning(roles, true, "discovery", Some("turbo")).await, Err(AppError::Invalid(_))));
+        assert!(matches!(set_reasoning(roles, true, "delivery", Some("low")).await, Err(AppError::Invalid(_))));
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
@@ -621,7 +736,7 @@ async fn hosted_runtime_conflict(library: &str, model: &str, code: &str) -> anyh
             sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,owner_user_id,role,connection_id,model_id,updated_by) VALUES('hosted-eligibility-test',$1,$2,'system',$3,$4,$5)")
                 .bind(scope).bind((scope == "personal").then_some(actor))
                 .bind(connection).bind(model).bind(actor).execute(&pool).await?;
-            let error = match selection::for_scope(&state, &context, scope == "personal", "system").await {
+            let error = match selection::for_scope(&mut *state.pool.acquire().await?, &context, scope == "personal", "system").await {
                 Err(error) => error,
                 Ok(_) => panic!("hosted selection must reject unusable {scope} provider"),
             };

@@ -79,7 +79,7 @@ pub(super) async fn reserve(state: &AppState, cfg: &Config, args: &Value) -> App
     let claim = json!({"tenant_id":cfg.admission.tenant,"permit":permit["callPermit"],"route":PROVIDER,
         "model_id":cfg.binding.model_id,"wire_sha256":args["requestHash"],"input_bytes":args["inputBytes"],
         "max_output_tokens":permit["outputTokens"]});
-    permits::claim(state, &cfg.admission, &claim).await?;
+    permits::claim_native(state, &cfg.admission, &claim).await?;
     Ok(
         json!({"callId":permit["callId"],"outputTokens":permit["outputTokens"],
         "outputBytes":permit["outputBytes"],"policy":policy}),

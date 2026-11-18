@@ -10,6 +10,10 @@ use serde::Deserialize;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/models/settings", get(list).post(save))
+        .route(
+            "/api/v1/models/reasoning",
+            axum::routing::post(save_reasoning_route),
+        )
         .route("/api/v1/models/catalog", get(models))
 }
 fn response(value: Value) -> Response {
@@ -62,9 +66,98 @@ pub(crate) async fn settings_for(
     let rows=sqlx::query("SELECT role,scope,connection_id,model_id FROM provider_model_defaults WHERE tenant_id=$1 AND (scope='instance' OR owner_user_id=$2)")
         .bind(tenant()?).bind(user).fetch_all(&state.pool).await?;
     let defaults:Vec<_>=rows.iter().map(|row|json!({"role":row.get::<String,_>("role"),"scope":row.get::<String,_>("scope"),"connectionId":row.get::<Uuid,_>("connection_id"),"modelId":row.get::<String,_>("model_id")})).collect();
+    let reasoning: Vec<Value> = sqlx::query("SELECT scope,role,effort FROM provider_model_reasoning WHERE tenant_id=$1 AND (scope='instance' OR owner_user_id=$2)")
+        .bind(tenant()?).bind(user).fetch_all(&state.pool).await?
+        .iter().map(|row| json!({"scope":row.get::<String,_>("scope"),"role":row.get::<String,_>("role"),"effort":row.get::<String,_>("effort")})).collect();
+    let mut reasoning_options = json!({});
+    for scope in ["personal", "instance"] {
+        reasoning_options[scope] = match discovery_model(&rows, &usable, scope) {
+            Some((provider, model)) => {
+                let advertised = catalog::advertised_reasoning(provider, &model).await;
+                json!({"supported":advertised.efforts,"default":advertised.default,"adjustable":true})
+            }
+            // The installation default is not a Settings choice, so no level is sent with it.
+            None => json!({"supported":[],"default":null,"adjustable":false}),
+        };
+    }
     Ok(
-        json!({"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":can_manage_instance,"installationDefault":selection::installation_default()?}),
+        json!({"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":can_manage_instance,"installationDefault":selection::installation_default()?,"reasoning":reasoning,"reasoningOptions":reasoning_options}),
     )
+}
+/// The provider and model Discovery uses for `scope` in Settings: its own choice, else
+/// Default's, and for Personal the instance's after the person's. `None` is the installation
+/// default.
+fn discovery_model(
+    defaults: &[PgRow],
+    connections: &[&PgRow],
+    scope: &str,
+) -> Option<(&'static str, String)> {
+    let sources: &[&str] = if scope == "personal" {
+        &["personal", "instance"]
+    } else {
+        &["instance"]
+    };
+    sources.iter().find_map(|source| {
+        let chosen = |role: &str| {
+            defaults.iter().find(|row| {
+                row.get::<String, _>("scope") == *source && row.get::<String, _>("role") == role
+            })
+        };
+        let row = chosen("discovery").or_else(|| chosen("system"))?;
+        let connection = connections
+            .iter()
+            .find(|item| item.get::<Uuid, _>("id") == row.get::<Uuid, _>("connection_id"))?;
+        Some((
+            compatible(&connection.get::<String, _>("library_id"))?,
+            row.get("model_id"),
+        ))
+    })
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SaveReasoning {
+    pub(crate) scope: String,
+    pub(crate) role: String,
+    pub(crate) effort: Option<String>,
+}
+async fn save_reasoning_route(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(input): Json<SaveReasoning>,
+) -> AppResult<Response> {
+    let admin = input.scope == "instance" && instance_admin(&state, &user).await?;
+    save_reasoning(&state, user.user_id, admin, input).await?;
+    Ok(response(json!({"saved":true})))
+}
+/// Sets how much the Discovery model reasons for one scope; no effort returns to the
+/// model's own default. A level the current model does not offer is kept and not sent.
+pub(crate) async fn save_reasoning(
+    state: &AppState,
+    user: Uuid,
+    can_manage_instance: bool,
+    input: SaveReasoning,
+) -> AppResult<()> {
+    if input.role != "discovery" || !matches!(input.scope.as_str(), "personal" | "instance") {
+        return Err(invalid(
+            "Reasoning is set for Discovery, for you or the instance.",
+        ));
+    }
+    if input.scope == "instance" && !can_manage_instance {
+        return Err(AppError::Forbidden);
+    }
+    let owner = (input.scope == "personal").then_some(user);
+    match input.effort {
+        None => {
+            sqlx::query("DELETE FROM provider_model_reasoning WHERE tenant_id=$1 AND scope=$2 AND owner_user_id IS NOT DISTINCT FROM $3 AND role=$4")
+                .bind(tenant()?).bind(input.scope).bind(owner).bind(input.role).execute(&state.pool).await?;
+        }
+        Some(effort) if reasoning::valid(&effort) => {
+            sqlx::query("INSERT INTO provider_model_reasoning(tenant_id,scope,owner_user_id,role,effort,updated_by) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(tenant_id,scope,owner_user_id,role) DO UPDATE SET effort=excluded.effort,updated_by=excluded.updated_by,updated_at=now()")
+                .bind(tenant()?).bind(input.scope).bind(owner).bind(input.role).bind(effort).bind(user).execute(&state.pool).await?;
+        }
+        Some(_) => return Err(invalid("Choose a reasoning level from the list.")),
+    }
+    Ok(())
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

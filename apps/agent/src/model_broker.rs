@@ -367,6 +367,59 @@ fn now_ms() -> u64 {
         .try_into()
         .unwrap_or(u64::MAX)
 }
+/// The output a model call asks Studio for when its request names no limit. Studio grants
+/// at most its policy's `max_output_tokens`. A reasoning model spends this allowance on its
+/// reasoning first: with 4,096, a call that reasoned at length ended (`length`) before its
+/// answer or tool call, and the turn failed on an empty reply.
+const DEFAULT_OUTPUT_TOKENS: u64 = 16_384;
+/// The most output tokens Studio's reservation accepts for one call.
+pub(crate) const MAX_REQUESTED_OUTPUT_TOKENS: u64 = 64_000;
+/// This agent's own namespace in a model request's provider options. It carries what a model
+/// selection asks of each call and never reaches a provider: [`take_selected_output`] removes it.
+const SYSTEM_OPTIONS: &str = "system";
+const OUTPUT_OPTION: &str = "maxOutputTokens";
+
+/// Makes every call of `selection` ask Studio for `tokens` of output. Studio sizes them for
+/// the reasoning level in effect, and the selection is journaled with the session.
+pub(crate) fn ask_for_output(selection: &mut adam::ModelSelection, tokens: u64) {
+    selection
+        .model_options
+        .get_or_insert_with(Default::default)
+        .provider_options
+        .get_or_insert_with(Default::default)
+        .entry(SYSTEM_OPTIONS.into())
+        .or_default()
+        .insert(OUTPUT_OPTION.into(), json!(tokens));
+}
+
+/// Removes this agent's namespace from `request` and returns the output its selection asks for.
+pub(crate) fn take_selected_output(request: &mut ModelRequest) -> Option<u64> {
+    let options = request.provider_options.as_mut()?;
+    let selected = options.remove(SYSTEM_OPTIONS)?;
+    if options.is_empty() {
+        request.provider_options = None;
+    }
+    selected.get(OUTPUT_OPTION)?.as_u64()
+}
+
+fn selected_output(request: &ModelRequest) -> Option<u64> {
+    request
+        .provider_options
+        .as_ref()?
+        .get(SYSTEM_OPTIONS)?
+        .get(OUTPUT_OPTION)?
+        .as_u64()
+}
+
+/// A limit the request names, else the one its model selection asks for, else the default.
+fn requested_output_tokens(request: &ModelRequest) -> u64 {
+    request
+        .max_output_tokens
+        .or_else(|| selected_output(request))
+        .unwrap_or(DEFAULT_OUTPUT_TOKENS)
+        .min(MAX_REQUESTED_OUTPUT_TOKENS)
+}
+
 /// Studio bounds a call at 30 minutes from its own clock (`permits::call_deadline`).
 const MAX_CALL_MS: u64 = 30 * 60 * 1000;
 /// Studio stamps the deadline on the host; a sandbox guest that has just booted can
@@ -713,7 +766,7 @@ async fn reserve_and_send_with(
     let mut observation =
         crate::telemetry::inference::Observation::new(model.provider(), model.model_id(), scope);
     let call = uuid::Uuid::new_v4().to_string();
-    let mut args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(bytes)),"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":request.max_output_tokens.unwrap_or(4096).min(64_000)});
+    let mut args = json!({"scope":scope,"hostedBroker":true,"callId":call,"requestHash":format!("{:x}",Sha256::digest(bytes)),"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":null,"requestedOutputTokens":requested_output_tokens(request)});
     // Built before reserving, so a client that cannot be built spends no permit.
     let connected = Arc::new(AtomicBool::new(false));
     let client = call_client(&config.roots, connected.clone())
@@ -737,6 +790,7 @@ async fn reserve_and_send_with(
     // Sending consumes the request, and a broker 503 sends again with a fresh permit, so
     // only an admitted reservation pays for a copy.
     let mut request = request.clone();
+    take_selected_output(&mut request);
     request.max_output_tokens = Some(receipt.output_tokens);
     let abort = CancelToken::any(request.abort.clone());
     request.abort = Some(abort.clone());
@@ -891,6 +945,42 @@ mod tests {
     use super::*;
     use crate::budgets::RESERVATION_FAILED;
     use wiremock::{Mock, MockServer, Respond, ResponseTemplate, matchers::path};
+
+    #[test]
+    fn a_call_without_a_limit_asks_for_room_to_reason_and_answer() {
+        let unlimited = ModelRequest::default();
+        assert_eq!(requested_output_tokens(&unlimited), 16_384);
+        let named = |tokens| ModelRequest {
+            max_output_tokens: Some(tokens),
+            ..ModelRequest::default()
+        };
+        assert_eq!(requested_output_tokens(&named(1_800)), 1_800);
+        assert_eq!(requested_output_tokens(&named(1_000_000)), 64_000);
+    }
+
+    #[test]
+    fn a_call_asks_for_the_output_its_model_selection_was_sized_for() {
+        let mut selection = adam::ModelSelection::from(adam::StaticModel::Id("mock/model".into()));
+        ask_for_output(&mut selection, 32_768);
+        let options = selection.model_options.unwrap().provider_options.unwrap();
+        let mut request = ModelRequest {
+            provider_options: Some(
+                options
+                    .into_iter()
+                    .map(|(namespace, values)| (namespace, serde_json::Value::Object(values)))
+                    .collect(),
+            ),
+            ..ModelRequest::default()
+        };
+        assert_eq!(requested_output_tokens(&request), 32_768);
+        // A limit the request itself names still wins.
+        request.max_output_tokens = Some(1_800);
+        assert_eq!(requested_output_tokens(&request), 1_800);
+        // Nothing of this agent's namespace is left for a provider to read.
+        assert_eq!(take_selected_output(&mut request), Some(32_768));
+        assert!(request.provider_options.is_none());
+        assert_eq!(take_selected_output(&mut request), None);
+    }
 
     /// The two ways an agent reaches Studio for a model call's admission: the host
     /// runtime's broker route, and a sandboxed runtime's conversation operations route.

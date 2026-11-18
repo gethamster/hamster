@@ -207,7 +207,17 @@ async fn admit(
                     );
                     StatusCode::SERVICE_UNAVAILABLE
                 }
-                None => StatusCode::FORBIDDEN,
+                // Studio's request log is silent for a refusal, and the caller sees only
+                // this broker's 403, so this line is the one record of why.
+                None => {
+                    tracing::warn!(
+                        tenant = %crate::config::label(&tenant.binding.id),
+                        server = %crate::config::label(&tenant.authority.base),
+                        reason = %crate::authority::claim_failure(&error),
+                        "claim_refused"
+                    );
+                    StatusCode::FORBIDDEN
+                }
             },
         )?;
     lease.selected_provider = lease.provider_credential.is_some();

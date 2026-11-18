@@ -4,6 +4,10 @@
 //! sets both and hands them to Studio. Studio admits thread environments to that
 //! budget, so the lifecycle owner is never asked to create or wake a sandbox the quota
 //! would refuse: an environment beyond it stays queued until a slot frees.
+//!
+//! The quota leaves room for one team workspace. Each project has its own, the size of a
+//! thread sandbox, so every workspace after the first takes one slot from the threads
+//! (`Budget::beside`).
 use super::*;
 use sqlx::postgres::PgRow;
 use std::collections::HashSet;
@@ -16,6 +20,81 @@ const RETAINED_VAR: &str = "STUDIO_THREAD_SANDBOX_LIMIT";
 struct Budget {
     running: usize,
     retained: usize,
+}
+
+impl Budget {
+    /// The budget left for threads beside `running` running and `kept` kept (running or
+    /// stopped) project workspaces. The quota already has room for one of each.
+    fn beside(self, (running, kept): (usize, usize)) -> Self {
+        Self {
+            running: self.running.saturating_sub(running.saturating_sub(1)),
+            retained: self.retained.saturating_sub(kept.saturating_sub(1)),
+        }
+    }
+}
+
+/// Project workspaces whose sandbox runs or was asked to start or wake (as
+/// `workspace::desired` asks the owner), and those that keep a sandbox, running or
+/// stopped. A workspace that waits to wake holds its slot, so no new thread takes it.
+async fn workspaces(executor: impl sqlx::PgExecutor<'_>) -> AppResult<(usize, usize)> {
+    const RUNS: &str = "(w.phase IN ('starting','active','idle','stopping','lost') OR (p.archived_at IS NULL AND (w.phase='requested' OR (w.phase='suspended' AND w.wake_requested_at IS NOT NULL))))";
+    let (running, kept): (i64, i64) = sqlx::query_as(&format!(
+        "SELECT count(*) FILTER (WHERE {RUNS}), count(*) FILTER (WHERE {RUNS} OR w.sandbox_id IS NOT NULL)
+         FROM team_workspaces w JOIN projects p ON p.id=w.project_id"
+    ))
+    .fetch_one(executor)
+    .await?;
+    Ok((running as usize, kept as usize))
+}
+
+/// Running sandboxes the quota still has room for: the budget's threads and one
+/// workspace, less every thread and workspace sandbox that runs. None without a budget.
+pub(super) async fn room(executor: impl sqlx::PgExecutor<'_>) -> AppResult<Option<usize>> {
+    let Some(budget) = budget()? else {
+        return Ok(None);
+    };
+    let running: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM team_delivery_environments WHERE phase=ANY($1))
+              +(SELECT count(*) FROM team_workspaces WHERE phase IN ('starting','active','idle','stopping','lost'))",
+    )
+    .bind(&RUNNING[..])
+    .fetch_one(executor)
+    .await?;
+    Ok(Some((budget.running + 1).saturating_sub(running as usize)))
+}
+
+/// Holds back each project workspace that waits to start or wake (`environments`, from
+/// `workspace::desired`) while no running slot is free, earliest asked first: its `run`
+/// becomes `stop`, so the owner is never asked for a sandbox the quota would refuse.
+/// It starts when a thread sandbox stops or another workspace sleeps; threads leave it
+/// that slot (`workspaces`).
+// ponytail: the retained count (stopped sandboxes kept) is not held here; add it when an
+// installation has more projects than the quota keeps sandboxes.
+pub(super) async fn hold_workspaces(
+    pool: &sqlx::PgPool,
+    environments: &mut [Value],
+) -> AppResult<()> {
+    let Some(room) = room(pool).await? else {
+        return Ok(());
+    };
+    // A wake request keeps its first time, so a retried message does not lose its turn.
+    let admitted: HashSet<Uuid> = sqlx::query_scalar("SELECT project_id FROM team_workspaces WHERE phase='requested' OR (phase='suspended' AND wake_requested_at IS NOT NULL) ORDER BY CASE phase WHEN 'suspended' THEN wake_requested_at ELSE updated_at END,project_id LIMIT $1")
+        .bind(room as i64)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .collect();
+    for environment in environments.iter_mut().filter(|e| {
+        e["want"] == "run" && matches!(e["phase"].as_str(), Some("requested" | "suspended"))
+    }) {
+        let project = environment["projectId"]
+            .as_str()
+            .and_then(|id| id.parse().ok());
+        if !project.is_some_and(|project| admitted.contains(&project)) {
+            environment["want"] = json!("stop");
+        }
+    }
+    Ok(())
 }
 
 /// The installation's budget, or none where its sandbox namespace bounds no thread
@@ -44,6 +123,11 @@ fn budget() -> anyhow::Result<Option<Budget>> {
         }
         _ => anyhow::bail!("set both {RUNNING_VAR} and {RETAINED_VAR}, or neither"),
     }
+}
+
+/// Whether this installation bounds its sandboxes.
+pub(super) fn budgeted() -> bool {
+    matches!(budget(), Ok(Some(_)))
 }
 
 /// Checked at startup.
@@ -152,6 +236,7 @@ pub(super) async fn admit(
     let Some(budget) = budget()? else {
         return Ok(());
     };
+    let budget = budget.beside(workspaces(pool).await?);
     let slots: Vec<Slot> = rows.iter().map(Slot::of).collect();
     let admission = admit_slots(budget, &slots);
     let evicted = if admission.evict {
@@ -174,6 +259,7 @@ pub(super) async fn queued(conn: &mut sqlx::PgConnection) -> AppResult<HashSet<U
     let Some(budget) = budget()? else {
         return Ok(HashSet::new());
     };
+    let budget = budget.beside(workspaces(&mut *conn).await?);
     let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.sandbox_id,{} AS want,{SINCE} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.phase<>'retired'", super::minion::want()))
         .fetch_all(&mut *conn)
         .await?;

@@ -206,8 +206,9 @@ and you continue with another call. The ask's `status` is one of:
 - `completed`: `result` is the answer. `published` lists the documents the turn published, one
   per document at the turn's latest revision of it, each with `documentId`, `revision` and
   `studioUrl`; it is empty when the turn published nothing. `startedThreads` lists the
-  delivery threads the turn started (`threadId`, `state`), when it started any: they run on
-  after this answer.
+  delivery threads the turn started (`threadId`, `state`, `studioUrl`), when it started any: they
+  run on after this answer. Studio builds every link from its own origin, and a Studio link in
+  `result.text` on another host leaves with Studio's origin instead.
 - `failed`: `error.recovery` says what to do. `published` lists what the turn published before
   it failed, as for `completed`: Chief saved each document it lists, and `read knowledge/<documentId>`
   shows where it stands, including whether it still needs a decision. Do not ask again with a new key:

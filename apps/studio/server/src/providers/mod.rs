@@ -25,7 +25,7 @@ pub(crate) use oauth_codex::models as codex_models;
 pub(crate) use recipes::refresh_selected;
 pub(crate) use repository::can_detach;
 pub(crate) use repository::{
-    authorize_credential, coding_subscriptions, selected, selected_codex_account,
+    authorize_credential, coding_subscriptions, selected, selected_codex_account, selected_on,
 };
 pub fn router() -> axum::Router<AppState> {
     routes::router().merge(infrastructure::router())
@@ -103,16 +103,21 @@ fn invalid(message: impl Into<String>) -> AppError {
 pub(crate) const TEST_LEGACY_CLAUDE: &str = "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,created_by,label,provider_name,profile_name,state,selected,legacy_kind) VALUES(gen_random_uuid(),'legacy-test','claude-code','subscription','claude-code','personal',$1::uuid,$1::uuid,'Claude','claude-sub-' || replace($1::uuid::text,'-',''),'claude-subscription','active',false,'claude')";
 
 pub(crate) async fn import_legacy(pool: &sqlx::PgPool, actor: Uuid) -> AppResult<()> {
-    import_legacy_rows(pool, Some(actor)).await
+    import_legacy_rows(&mut *pool.acquire().await?, Some(actor)).await
+}
+
+/// [`import_legacy`] through `conn` alone, for a caller that holds a transaction.
+pub(crate) async fn import_legacy_on(conn: &mut sqlx::PgConnection, actor: Uuid) -> AppResult<()> {
+    import_legacy_rows(conn, Some(actor)).await
 }
 
 /// Imports every member's legacy rows, so readers can use `provider_connections` alone.
 /// Idempotent: a member already imported, or who disconnected, gains no new row.
 pub(crate) async fn import_all_legacy(pool: &sqlx::PgPool) -> AppResult<()> {
-    import_legacy_rows(pool, None).await
+    import_legacy_rows(&mut *pool.acquire().await?, None).await
 }
 
-async fn import_legacy_rows(pool: &sqlx::PgPool, actor: Option<Uuid>) -> AppResult<()> {
+async fn import_legacy_rows(conn: &mut sqlx::PgConnection, actor: Option<Uuid>) -> AppResult<()> {
     let tenant = tenant()?;
     for (kind, library, profile, column, state, selected) in [
         (
@@ -143,7 +148,7 @@ async fn import_legacy_rows(pool: &sqlx::PgPool, actor: Option<Uuid>) -> AppResu
             .bind(profile)
             .bind(state)
             .bind(selected)
-            .execute(pool)
+            .execute(&mut *conn)
             .await?;
     }
     Ok(())

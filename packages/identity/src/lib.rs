@@ -18,7 +18,9 @@ pub mod test_util;
 mod oidc;
 pub use oidc::{Authority, Token};
 mod service;
-pub use service::{ServiceClient, read_private_secret};
+pub use service::{
+    ISSUER_TRANSPORT_CA_FILE, ISSUER_TRANSPORT_ORIGIN, ServiceClient, read_private_secret,
+};
 
 /// Directional Ed25519 session proofs, separate from Zitadel access tokens.
 pub mod proof;
