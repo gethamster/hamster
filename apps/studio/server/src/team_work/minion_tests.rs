@@ -18,6 +18,8 @@ mod idle_disk;
 mod model;
 #[path = "minion_tests/preview.rs"]
 mod preview;
+#[path = "minion_tests/restarted.rs"]
+mod restarted;
 #[path = "minion_tests/resumed.rs"]
 mod resumed;
 #[path = "minion_tests/screenshot.rs"]
