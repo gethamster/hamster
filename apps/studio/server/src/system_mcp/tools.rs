@@ -1044,6 +1044,14 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
                 "Chief's workspace is still starting, which takes about 10 seconds, or a few minutes if it was stopped. Tell the person that in one line. Call {label} again with the same key and body until Chief takes the ask: it is delivered at most once."
             )
         }
+        ("unavailable", Retry::Key)
+            if route.operation == "chief.start"
+                && message == crate::team_work::workspace::NO_ROOM =>
+        {
+            format!(
+                "All sandboxes of this installation are in use, so Chief's workspace waits for a free one. Tell the person that in one line, and that it can take some minutes. Call {label} again with the same key and body until Chief takes the ask: it is delivered at most once."
+            )
+        }
         ("unavailable" | "internal", Retry::Key) if route.operation == "chief.start" => format!(
             "The ask may not have reached Chief. Call {label} again with the same key and body: it is delivered at most once. A new key starts a separate ask."
         ),

@@ -403,6 +403,36 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         free.min(2),
         "wakes fill the free slots only"
     );
+    // A free slot goes to the workspace asked first, however often a later one asks again
+    // (each retried message sets `updated_at`).
+    unsafe { std::env::set_var(RUNNING_VAR, "1") };
+    let free = room(&pool).await?.expect("budgeted");
+    assert_eq!(free, 1, "this case needs exactly one free slot");
+    let named = |name: &'static str| {
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM projects WHERE name=$1")
+            .bind(name)
+            .fetch_one(&pool)
+    };
+    let (two, three) = (named("two").await?, named("three").await?);
+    sqlx::query("UPDATE team_workspaces SET wake_requested_at=now()-CASE WHEN project_id=$1 THEN interval '2 minutes' ELSE interval '1 minute' END,updated_at=CASE WHEN project_id=$2 THEN now()+interval '1 minute' ELSE now()+interval '2 minutes' END WHERE project_id IN ($1,$2)")
+        .bind(two).bind(three).execute(&pool).await?;
+    let admitted: Vec<String> = crate::team_work::workspace::desired(&state)
+        .await?
+        .iter()
+        .filter(|e| e["phase"] == "suspended" && e["want"] == "run")
+        .map(|e| e["projectId"].as_str().unwrap().to_owned())
+        .collect();
+    let expected: Vec<String> = [two, three]
+        .iter()
+        .take(free)
+        .map(Uuid::to_string)
+        .collect();
+    assert_eq!(
+        admitted.iter().collect::<HashSet<_>>(),
+        expected.iter().collect::<HashSet<_>>(),
+        "earliest asked first"
+    );
+    unsafe { std::env::set_var(RUNNING_VAR, "2") };
     let stopped: Vec<(Uuid, String)> = sqlx::query_as("SELECT thread_id,phase FROM team_delivery_environments WHERE phase IN ('requested','suspended')")
         .fetch_all(&pool)
         .await?;

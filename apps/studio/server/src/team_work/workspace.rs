@@ -21,7 +21,11 @@ pub(crate) const REQUESTED: &str =
     "Chief's workspace is waiting for a start attempt. It has not started yet.";
 
 /// The sandbox budget has no free slot (`capacity::hold_workspaces`).
-const NO_ROOM: &str = "All sandboxes are in use. Chief's workspace starts when one is free. This can take some minutes.";
+pub(crate) const NO_ROOM: &str = "All sandboxes are in use. Chief's workspace starts when one is free. This can take some minutes.";
+/// Whether a message waits because the sandbox budget has no free slot.
+pub(crate) fn waits_for_room(error: &AppError) -> bool {
+    matches!(error, AppError::Unavailable(message) if message == NO_ROOM)
+}
 /// A background copy or an event stream found the workspace asleep and left it asleep.
 const SLEEPING: &str = "Chief's workspace is asleep. Send Chief a message to wake it.";
 

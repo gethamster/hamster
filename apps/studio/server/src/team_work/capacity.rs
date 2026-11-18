@@ -64,7 +64,7 @@ pub(super) async fn room(executor: impl sqlx::PgExecutor<'_>) -> AppResult<Optio
 }
 
 /// Holds back each project workspace that waits to start or wake (`environments`, from
-/// `workspace::desired`, earliest change first) while no running slot is free: its `run`
+/// `workspace::desired`) while no running slot is free, earliest asked first: its `run`
 /// becomes `stop`, so the owner is never asked for a sandbox the quota would refuse.
 /// It starts when a thread sandbox stops or another workspace sleeps; threads leave it
 /// that slot (`workspaces`).
@@ -74,15 +74,23 @@ pub(super) async fn hold_workspaces(
     pool: &sqlx::PgPool,
     environments: &mut [Value],
 ) -> AppResult<()> {
-    let Some(mut room) = room(pool).await? else {
+    let Some(room) = room(pool).await? else {
         return Ok(());
     };
+    // A wake request keeps its first time, so a retried message does not lose its turn.
+    let admitted: HashSet<Uuid> = sqlx::query_scalar("SELECT project_id FROM team_workspaces WHERE phase='requested' OR (phase='suspended' AND wake_requested_at IS NOT NULL) ORDER BY CASE phase WHEN 'suspended' THEN wake_requested_at ELSE updated_at END,project_id LIMIT $1")
+        .bind(room as i64)
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .collect();
     for environment in environments.iter_mut().filter(|e| {
         e["want"] == "run" && matches!(e["phase"].as_str(), Some("requested" | "suspended"))
     }) {
-        if room > 0 {
-            room -= 1;
-        } else {
+        let project = environment["projectId"]
+            .as_str()
+            .and_then(|id| id.parse().ok());
+        if !project.is_some_and(|project| admitted.contains(&project)) {
             environment["want"] = json!("stop");
         }
     }
