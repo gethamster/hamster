@@ -1,3 +1,4 @@
+import {repositoryLabel} from './repository-label.mjs';
 import { Field, formClass, reloadWarning } from './admin/AdminControls';
 import {useEffect,useRef,useState} from 'react';
 import {request} from './api';
@@ -121,7 +122,7 @@ function OurGit({org,project,source:data,refresh}:{org:string;project:string;sou
  return <div className="grid gap-4" aria-busy={busy}>{error&&<p role="alert" className="text-sm text-destructive">{error}</p>}{notice&&<p role="status" className="text-sm">{notice}</p>}
   {listError&&<p role="alert" className="text-sm text-destructive">{listError}</p>}
   <DividedList card><DetailRow icon={<FolderGit2 size={16}/>} title="Repositories"
-   meta={current.length?current.map(repo=>`${repo.fullName}: ${repo.defaultBranch}`).join(', '):loading?'Loading repositories…':choices.length?'No repositories selected':'No repositories available'}
+   meta={current.length?current.map(repo=>`${repositoryLabel(repo.fullName)}: ${repo.defaultBranch}`).join(', '):loading?'Loading repositories…':choices.length?'No repositories selected':'No repositories available'}
    actions={!editing&&!loading&&(choices.length>0||current.length>0)&&<Button variant="ghost" size="sm" disabled={busy} onClick={()=>{setError('');setForm(null);setEditing(true)}}>Choose</Button>}>
    {editing&&<RepositoryPicker legend="Our Git repositories" busy={busy} repositories={choices}
     initial={current.filter(repo=>names.includes(repo.fullName)).map(repo=>({key:repo.fullName,branch:repo.defaultBranch}))}

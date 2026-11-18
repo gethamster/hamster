@@ -1,3 +1,4 @@
+import { repositoryLabel } from '../../repository-label.mjs';
 import { useEffect, useRef, useState } from "react";
 import { GitPullRequest, MessageCircleQuestion, Network, Truck } from "lucide-react";
 import { ListRow } from "@/components/ListRow";
@@ -139,7 +140,7 @@ function Gallery({ card }: { card: ThreadCard }) {
 function SourceChangeLinks({ card }: { card: ThreadCard }) {
   if (card.changes.length < 2) return null;
   return <Section label={THREAD_WORDS.changes}>
-    <Rows>{card.changes.map(change => <ListRow key={change.id} icon={<GitPullRequest size={16} />} title={change.repository}
+    <Rows>{card.changes.map(change => <ListRow key={change.id} icon={<GitPullRequest size={16} />} title={repositoryLabel(change.repository)}
       trailing={<StatusPill>{change.label}</StatusPill>} onClick={change.studioUrl ? () => void bridge.open(change.studioUrl) : undefined} />)}</Rows>
   </Section>;
 }
@@ -154,7 +155,7 @@ function Changes({ card }: { card: ThreadCard }) {
   return <Section label={THREAD_WORDS.changes}>
     <div className="mcp-apps-stack-tight">
       <p className="mcp-apps-prose" dir="auto">
-        {change.repository && <span className="mcp-apps-muted">{change.repository} · </span>}
+        {change.repository && <span className="mcp-apps-muted">{repositoryLabel(change.repository)} · </span>}
         <span className="mcp-apps-nowrap">{change.branch}</span> → <span className="mcp-apps-nowrap">{change.baseBranch}</span>
       </p>
       {change.state === "merged" && change.mergeSha && <p className="mcp-apps-prose">{THREAD_WORDS.mergedAs(change.mergeSha)}</p>}

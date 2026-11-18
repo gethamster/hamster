@@ -1,3 +1,4 @@
+import {repositoryLabel} from './repository-label.mjs';
 import {useEffect,useId,useRef,useState} from 'react';
 import {Upload} from 'lucide-react';
 import {request} from './api';
@@ -31,7 +32,7 @@ export function SourceExports({base,repositories,available,exports,refresh}:{bas
  if(!repositories.length)return null;
  if(!available)return <p className="text-sm text-muted-foreground">Export to another Git host is not available on this installation.</p>;
  return <section className="grid gap-2" aria-label="Export to another Git host"><h3 className="text-sm font-medium">Export to another Git host</h3>
-  <DividedList card>{repositories.map(repo=><ExportRow key={repo.repositoryId} path={`${base}/our-git/repositories/${repo.repositoryId}/export`} name={repo.fullName} current={exports.find(item=>item.repositoryId===repo.repositoryId)} prefill={repo.repositoryId===repositories[0].repositoryId?prefill:null} refresh={refresh}/>)}</DividedList>
+  <DividedList card>{repositories.map(repo=><ExportRow key={repo.repositoryId} path={`${base}/our-git/repositories/${repo.repositoryId}/export`} name={repositoryLabel(repo.fullName)} current={exports.find(item=>item.repositoryId===repo.repositoryId)} prefill={repo.repositoryId===repositories[0].repositoryId?prefill:null} refresh={refresh}/>)}</DividedList>
  </section>;
 }
 

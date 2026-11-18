@@ -1,3 +1,4 @@
+import { repositoryLabel } from './repository-label.mjs';
 import { useEffect, useRef, useState } from 'react';
 import { Ban, Check, Circle, GitMerge, X } from 'lucide-react';
 import { request } from './api';
@@ -203,7 +204,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
     {imported ? <ImportedSourceReview org={orgId} project={projectId} onClose={close} />
       : selected ? detail ? <section className="release-detail" aria-label="Change review">
         <header className="release-detail-header">
-          <div className="min-w-0"><h2>{detail.title}</h2><div className="release-metadata"><span>{detail.repository}</span><span>{detail.branch} → {detail.baseBranch}</span>{detail.author && <span>{detail.author}</span>}<code title={detail.headSha}>{detail.headSha.slice(0, 12)}</code></div></div>
+          <div className="min-w-0"><h2>{detail.title}</h2><div className="release-metadata"><span title={detail.repository}>{repositoryLabel(detail.repository)}</span><span>{detail.branch} → {detail.baseBranch}</span>{detail.author && <span>{detail.author}</span>}<code title={detail.headSha}>{detail.headSha.slice(0, 12)}</code></div></div>
           <div className="release-detail-actions">
             <Badge variant={detail.state === 'held' ? 'destructive' : 'secondary'}>{changeLabels[detail.state]}</Badge>
             {detail.canApprove ? <Button disabled={busy} onClick={() => void act('approve')}><GitMerge />{busy ? 'Approving…' : 'Approve and merge'}</Button>

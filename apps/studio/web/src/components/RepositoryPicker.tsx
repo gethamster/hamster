@@ -1,3 +1,4 @@
+import { repositoryLabel } from '../repository-label.mjs';
 import { useState, type ReactNode } from 'react';
 import { Field, formClass } from '../admin/AdminControls';
 import { Button } from './ui/button';
@@ -43,11 +44,11 @@ export function RepositoryPicker({ legend, repositories, initial, compatible, bu
       {repositories.map(repository => <div key={repository.key} className="grid gap-2 py-1">
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" disabled={busy} checked={chosen.includes(repository.key)} onChange={() => toggle(repository.key)} />
-          <span>{repository.fullName}</span>
+          <span title={repository.fullName}>{repositoryLabel(repository.fullName)}</span>
           {repository.locked && <span className="text-xs text-muted-foreground">{repository.locked}</span>}
         </label>
         {chosen.includes(repository.key) && <Field label="Base branch">
-          <Input aria-label={`${repository.fullName} base branch`} required maxLength={255} disabled={busy}
+          <Input aria-label={`${repositoryLabel(repository.fullName)} base branch`} required maxLength={255} disabled={busy}
             value={branch(repository)}
             onChange={event => setBranches(current => ({ ...current, [repository.key]: event.target.value }))} />
         </Field>}

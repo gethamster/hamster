@@ -1,3 +1,4 @@
+import { repositoryLabel } from './repository-label.mjs';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Columns3, GitBranch, GitPullRequest, Table2 } from 'lucide-react';
 import { Button } from './components/ui/button';
@@ -50,13 +51,13 @@ export function ChangeCollection({ changes, loading, error, projectId, orgId, ac
       : layout === 'grid' ? <div className="release-board" aria-label="Changes by status">{stages.filter(stage => matches.some(change => stage.states.includes(change.state))).map(stage => <section className="release-board-column" key={stage.title} aria-label={stage.title}>
         <h2>{stage.title}</h2>
         {matches.filter(change => stage.states.includes(change.state)).map(change => <div className="release-board-card" key={change.id} title={change.title}><ListRow icon={icon(change)} title={change.title}
-          subtitle={[change.repository, change.author].filter(Boolean).join(' · ')} onClick={() => open(change)} />
+          subtitle={[repositoryLabel(change.repository), change.author].filter(Boolean).join(' · ')} onClick={() => open(change)} />
           <div className="release-board-meta">{status(change)}<code title={change.headSha}>{change.headSha.slice(0, 7)}</code></div></div>)}
       </section>)}</div>
       : <Table aria-label="Changes" className="release-table" surface="plain"><TableHeader><TableRow><TableHead>Change</TableHead><TableHead>Status</TableHead><TableHead>Source</TableHead><TableHead>Author</TableHead></TableRow></TableHeader>
         <TableBody>{matches.map(change => <TableRow key={change.id} onClick={() => open(change)}>
           <TableCell><Button variant="ghost" className="release-table-title" onClick={event => { event.stopPropagation(); open(change); }}>{icon(change)}<span>{change.title}</span></Button>
-            <div className="release-table-meta" title={change.repository}>{change.repository}</div></TableCell>
+            <div className="release-table-meta" title={change.repository}>{repositoryLabel(change.repository)}</div></TableCell>
           <TableCell>{status(change)}</TableCell><TableCell><span className="release-branch" title={`${change.branch} → ${change.baseBranch}`}>{change.branch} → {change.baseBranch}</span><code className="release-table-meta" title={change.headSha}>{change.headSha.slice(0, 7)}</code></TableCell>
           <TableCell>{change.author || '—'}</TableCell>
         </TableRow>)}</TableBody></Table>}

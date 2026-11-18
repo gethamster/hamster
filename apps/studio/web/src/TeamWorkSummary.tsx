@@ -1,3 +1,4 @@
+import { repositoryLabel } from './repository-label.mjs';
 import type { TeamWorkActions } from "./TeamWorkActions";
 import { Button } from "@/components/ui/button";
 import { MarkdownView } from "./MarkdownView";
@@ -47,7 +48,7 @@ export function TeamWorkSummary({ work, projectId, proposals = [], members = [],
       {workspace && <p>{workspace}</p>}
       {spend && <p>{spend}</p>}
       {projectId && sourceChanges.length ? <EvidenceDisclosure label="Source changes">
-        {sourceChanges.map(change => <p key={change.id}><Button variant="link" size="sm" onClick={() => navigateReleases(projectId, { view: "changes", change: change.id, imported: false, file: null })}>{change.repository}</Button></p>)}
+        {sourceChanges.map(change => <p key={change.id}><Button variant="link" size="sm" onClick={() => navigateReleases(projectId, { view: "changes", change: change.id, imported: false, file: null })}>{repositoryLabel(change.repository)}</Button></p>)}
       </EvidenceDisclosure> : null}
       {pullRequest && <p><Button variant="link" size="sm" render={<a href={pullRequest.href} target="_blank" rel="noreferrer" />} nativeButton={false}>{pullRequest.label}</Button></p>}
       {detail && <MarkdownView compact content={detail} />}
