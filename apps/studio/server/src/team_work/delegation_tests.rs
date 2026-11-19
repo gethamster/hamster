@@ -128,11 +128,18 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .bind(editor)
         .execute(&mut *tx)
         .await?;
-    // Invited members read, edit, create and execute work; they cannot approve.
-    state
-        .authz
-        .grant_invited_member_in_tx(&mut tx, org, editor)
-        .await?;
+    // Contributors can approve, so this member holds a custom role that does everything a
+    // Contributor does except approve.
+    let no_approve = Uuid::new_v4();
+    let actions: Vec<&str> = crate::authz::ACTIONS
+        .iter()
+        .copied()
+        .filter(|a| !["approve", "manage_access", "manage_org", "delegate"].contains(a))
+        .collect();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Contributor without approve',$3)")
+        .bind(no_approve).bind(org).bind(actions).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$2,'user',$3,$4,'allow','tenant_identity')")
+        .bind(Uuid::new_v4()).bind(org).bind(editor).bind(no_approve).execute(&mut *tx).await?;
     let project = Uuid::new_v4();
     sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Product','product')")
         .bind(project)
