@@ -235,6 +235,15 @@ async fn postgres_join_link_dies_revoked_or_renewed_and_stays_in_its_organizatio
             .bind(other_org)
             .execute(&pool)
             .await?;
+        sqlx::query(
+            "INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2)",
+        )
+        .bind(other_org)
+        .bind(owner.user_id)
+        .execute(&pool)
+        .await?;
+        // Every organization holds the default roles an invitation grants.
+        crate::authz::converge_tier_roles(pool.clone()).await;
         let other_token = "other-organization-token";
         let other = "INSERT INTO identity_invitations(id,org_id,issuer,subject,invited_by,\
             expires_at,proof_required,email,join_token_hash) \
