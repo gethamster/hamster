@@ -303,6 +303,17 @@ fn check_role_input(input: &RoleInput) -> AppResult<()> {
     }
     Ok(())
 }
+/// A role name is unique in its organization; say so instead of a generic failure.
+fn role_name_conflict(error: sqlx::Error) -> AppError {
+    let taken = error
+        .as_database_error()
+        .is_some_and(|e| e.constraint() == Some("authz_roles_org_id_name_key"));
+    if taken {
+        AppError::Conflict("A role with this name already exists. Choose another name.".into())
+    } else {
+        error.into()
+    }
+}
 async fn create_role(
     State(s): State<AppState>,
     u: CurrentUser,
@@ -322,7 +333,8 @@ async fn create_role(
         .bind(name(&input.name)?)
         .bind(&input.actions)
         .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(role_name_conflict)?;
     Authorization::bump_in_tx(
         &mut tx,
         org,
@@ -922,7 +934,8 @@ async fn update_role(
         .bind(name(&input.name)?)
         .bind(&input.actions)
         .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(role_name_conflict)?;
     Authorization::bump_in_tx(
         &mut tx,
         org,

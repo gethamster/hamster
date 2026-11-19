@@ -641,3 +641,32 @@ async fn postgres_a_new_organization_has_only_the_default_roles() -> anyhow::Res
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_a_duplicate_role_name_is_a_conflict() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_role_name_conflict", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let roles = format!("/api/v1/admin/organizations/{}/roles", f.org);
+        let body = json!({"name": "Reviewer", "actions": ["read"]});
+        let (status, created) = f.send(f.owner, Method::POST, &roles, body.clone()).await?;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        let (status, body_again) = f.send(f.owner, Method::POST, &roles, body).await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{body_again}");
+        assert!(body_again.to_string().contains("already exists"), "{body_again}");
+        let other = json!({"name": "Other", "actions": ["read"]});
+        let (_, other) = f.send(f.owner, Method::POST, &roles, other).await?;
+        let id = other["id"].as_str().unwrap();
+        let (status, renamed) = f
+            .send(
+                f.owner,
+                Method::PUT,
+                &format!("{roles}/{id}"),
+                json!({"name": "Reviewer", "actions": ["read"]}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::CONFLICT, "{renamed}");
+        Ok(())
+    })
+    .await
+}
