@@ -584,14 +584,342 @@ async fn postgres_hosted_members_can_only_be_lowered() -> anyhow::Result<()> {
             assert!(matches!(refused, Err(AppError::Invalid(_))), "{refused:?}");
         }
         assert_eq!(studio_tiers().await?, 2);
-        // A different account-site role, or none, removes what Studio set.
+        // A raise keeps project tiers and clears the instance lowering made under the old role,
+        // a lowering keeps what is at or below it, and a revoke that leaves nothing removes it.
         sync(Some("admin")).await?;
-        assert_eq!(studio_tiers().await?, 0, "an account-site role change clears Studio tiers");
+        assert_eq!(studio_tiers().await?, 1, "an account-site raise keeps project tiers");
+        assert!(!f.allows(hosted, f.thread, "edit").await?);
         sync(Some("member")).await?;
-        f.grant(f.owner, hosted, f.project, READ_ONLY_TIER).await?;
-        assert_eq!(studio_tiers().await?, 1);
+        assert_eq!(studio_tiers().await?, 1, "a lowering keeps Studio tiers at or below it");
         sync(None).await?;
         assert_eq!(studio_tiers().await?, 0, "a revoked account-site role clears Studio tiers");
+        Ok(())
+    })
+    .await
+}
+
+impl Fixture {
+    /// Apply an account-site role (`None` revokes it) as sign-in and the agent recheck do.
+    async fn account_site(&self, user: Uuid, role: Option<&str>) -> anyhow::Result<()> {
+        let mut tx = self.state.pool.begin().await?;
+        self.state
+            .authz
+            .synchronize_identity_role_in_tx(&mut tx, self.org, user, role)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// A member who accepted an invitation the instance sent, holding its Contributor grant.
+    async fn invited(&self) -> anyhow::Result<Uuid> {
+        let user = self.member().await?;
+        let mut tx = self.state.pool.begin().await?;
+        self.state
+            .authz
+            .grant_invited_member_in_tx(&mut tx, self.org, user)
+            .await?;
+        tx.commit().await?;
+        Ok(user)
+    }
+
+    /// The tiers Studio set for `user`, as (resource, tier).
+    async fn studio_tiers(&self, user: Uuid) -> anyhow::Result<Vec<(Uuid, i16)>> {
+        let tiers = sqlx::query_as(
+            "SELECT g.resource_id,r.tier FROM authz_grants g
+             JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id
+             WHERE g.org_id=$1 AND g.subject_id=$2 AND g.source='role' ORDER BY r.tier",
+        )
+        .bind(self.org)
+        .bind(user)
+        .fetch_all(&self.state.pool)
+        .await?;
+        Ok(tiers)
+    }
+
+    /// Give `user` an Admin grant on the instance from `source`, as Studio's founder and
+    /// earlier owner grants are held, ending at `expires_at` when given.
+    async fn instance_admin_from(
+        &self,
+        user: Uuid,
+        source: &str,
+        expires_at: Option<chrono::DateTime<Utc>>,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,
+             effect,delegable,source,expires_at)
+             VALUES($1,$2,$2,'user',$3,$4,'allow',true,$5,$6)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(self.org)
+        .bind(user)
+        .bind(self.role(ADMIN_TIER))
+        .bind(source)
+        .bind(expires_at)
+        .execute(&self.state.pool)
+        .await?;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_a_first_account_site_role_keeps_studio_lowerings() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_first_grant_keeps_lowerings", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let invited = f.invited().await?;
+        f.grant(f.owner, invited, f.org, ADMIN_TIER).await?;
+        f.grant(f.owner, invited, f.project, READ_ONLY_TIER).await?;
+        assert!(f.allows(invited, f.org, "manage_org").await?);
+        f.account_site(invited, Some("member")).await?;
+        assert_eq!(
+            f.studio_tiers(invited).await?,
+            [(f.project, READ_ONLY_TIER)],
+            "a first Member role removes the Admin above it and keeps the project's Read only"
+        );
+        assert!(!f.allows(invited, f.org, "manage_org").await?);
+        assert!(f.allows(invited, f.other_thread, "edit").await?);
+        assert!(f.allows(invited, f.thread, "read").await?);
+        assert!(!f.allows(invited, f.thread, "edit").await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_an_account_site_raise_keeps_a_read_only_project() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_raise_keeps_project", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let member = f.member().await?;
+        f.account_site(member, Some("member")).await?;
+        f.grant(f.owner, member, f.project, READ_ONLY_TIER).await?;
+        f.account_site(member, Some("admin")).await?;
+        assert_eq!(f.studio_tiers(member).await?, [(f.project, READ_ONLY_TIER)]);
+        assert!(f.allows(member, f.org, "manage_org").await?);
+        assert!(
+            !f.allows(member, f.thread, "edit").await?,
+            "a project set to Read only stays Read only after Member becomes Administrator"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_an_account_site_lowering_removes_only_what_exceeds_it() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_lowering_removes_excess", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let admin = f.member().await?;
+        f.account_site(admin, Some("admin")).await?;
+        f.grant(f.owner, admin, f.org, CONTRIBUTOR_TIER).await?;
+        f.grant(f.owner, admin, f.project, ADMIN_TIER).await?;
+        assert!(f.allows(admin, f.thread, "manage_access").await?);
+        f.account_site(admin, Some("member")).await?;
+        assert_eq!(
+            f.studio_tiers(admin).await?,
+            [(f.org, CONTRIBUTOR_TIER)],
+            "Administrator to Member removes the project Admin and keeps the instance Contributor"
+        );
+        assert!(!f.allows(admin, f.thread, "manage_access").await?);
+        assert!(f.allows(admin, f.thread, "edit").await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_an_account_site_raise_clears_an_instance_lowering() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_raise_clears_instance", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let member = f.member().await?;
+        f.account_site(member, Some("member")).await?;
+        f.grant(f.owner, member, f.org, READ_ONLY_TIER).await?;
+        f.grant(f.owner, member, f.project, READ_ONLY_TIER).await?;
+        f.account_site(member, Some("admin")).await?;
+        assert_eq!(
+            f.studio_tiers(member).await?,
+            [(f.project, READ_ONLY_TIER)],
+            "Member to Administrator removes the instance Read only and keeps the project's"
+        );
+        assert!(f.allows(member, f.org, "manage_org").await?);
+        assert!(f.allows(member, f.other_thread, "edit").await?);
+        assert!(!f.allows(member, f.thread, "edit").await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_a_first_account_site_role_keeps_an_instance_lowering() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_first_grant_keeps_instance", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let invited = f.invited().await?;
+        f.grant(f.owner, invited, f.org, READ_ONLY_TIER).await?;
+        f.account_site(invited, Some("member")).await?;
+        assert_eq!(f.studio_tiers(invited).await?, [(f.org, READ_ONLY_TIER)]);
+        assert!(f.allows(invited, f.thread, "read").await?);
+        assert!(!f.allows(invited, f.other_thread, "edit").await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_a_revoke_keeps_lowerings_under_an_ownership_grant() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_revoke_keeps_under_owner", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        for source in ["bootstrap", "owner"] {
+            let held = f.member().await?;
+            f.instance_admin_from(held, source, None).await?;
+            f.account_site(held, Some("member")).await?;
+            f.grant(f.owner, held, f.project, READ_ONLY_TIER).await?;
+            f.account_site(held, None).await?;
+            assert_eq!(
+                f.studio_tiers(held).await?,
+                [(f.project, READ_ONLY_TIER)],
+                "a revoke keeps the project Read only of a person holding a {source} grant"
+            );
+            assert!(!f.allows(held, f.thread, "edit").await?, "{source}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_a_raise_after_a_revoke_clears_an_instance_lowering() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_raise_after_revoke", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let invited = f.invited().await?;
+        f.account_site(invited, Some("member")).await?;
+        f.grant(f.owner, invited, f.org, READ_ONLY_TIER).await?;
+        f.account_site(invited, None).await?;
+        assert_eq!(f.studio_tiers(invited).await?, [(f.org, READ_ONLY_TIER)]);
+        f.account_site(invited, Some("admin")).await?;
+        assert_eq!(
+            f.studio_tiers(invited).await?,
+            [],
+            "a raise above the invitation clears the instance Read only kept by the revoke"
+        );
+        assert!(f.allows(invited, f.org, "manage_org").await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_a_raise_is_measured_from_the_previous_account_site_role() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_raise_from_previous", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let invited = f.member().await?;
+        f.instance_admin_from(invited, "invitation", None).await?;
+        f.account_site(invited, Some("member")).await?;
+        f.grant(f.owner, invited, f.org, READ_ONLY_TIER).await?;
+        f.account_site(invited, Some("admin")).await?;
+        assert_eq!(
+            f.studio_tiers(invited).await?,
+            [],
+            "Member to Administrator clears the instance Read only despite an Admin invitation"
+        );
+        assert!(f.allows(invited, f.org, "manage_org").await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_a_lowering_keeps_tiers_under_an_ownership_grant() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_lowering_under_owner", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let held = f.member().await?;
+        f.instance_admin_from(held, "owner", None).await?;
+        f.account_site(held, Some("admin")).await?;
+        f.grant(f.owner, held, f.project, ADMIN_TIER).await?;
+        f.account_site(held, Some("member")).await?;
+        assert_eq!(
+            f.studio_tiers(held).await?,
+            [(f.project, ADMIN_TIER)],
+            "Administrator to Member keeps a project Admin at or below the ownership grant"
+        );
+        assert!(f.allows(held, f.thread, "manage_access").await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_an_expired_grant_is_no_base_for_a_revoke() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_expired_no_base", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let expired = Some(Utc::now() - Duration::hours(1));
+        for source in ["invitation", "owner"] {
+            let held = f.member().await?;
+            f.instance_admin_from(held, source, expired).await?;
+            f.account_site(held, Some("member")).await?;
+            f.grant(f.owner, held, f.project, READ_ONLY_TIER).await?;
+            f.account_site(held, None).await?;
+            assert_eq!(
+                f.studio_tiers(held).await?,
+                [],
+                "an expired {source} grant keeps no Studio tier after a revoke"
+            );
+            assert!(!f.allows(held, f.thread, "read").await?, "{source}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_a_revoke_removes_a_studio_admin_above_the_invitation() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_revoke_removes_admin", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let invited = f.invited().await?;
+        f.grant(f.owner, invited, f.org, ADMIN_TIER).await?;
+        f.account_site(invited, Some("admin")).await?;
+        assert_eq!(f.studio_tiers(invited).await?, [(f.org, ADMIN_TIER)]);
+        f.account_site(invited, None).await?;
+        assert_eq!(f.studio_tiers(invited).await?, []);
+        assert!(!f.allows(invited, f.org, "manage_org").await?);
+        assert!(f.allows(invited, f.thread, "edit").await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_an_account_site_revoke_never_raises() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_revoke_never_raises", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        // Holding nothing else, a revoked person keeps nothing.
+        let only = f.member().await?;
+        f.account_site(only, Some("member")).await?;
+        f.grant(f.owner, only, f.project, READ_ONLY_TIER).await?;
+        f.account_site(only, None).await?;
+        assert_eq!(f.studio_tiers(only).await?, []);
+        assert!(!f.allows(only, f.thread, "read").await?);
+        // Invited through Studio and set to Read only there, then revoked on the account site.
+        let invited = f.invited().await?;
+        f.account_site(invited, Some("member")).await?;
+        f.grant(f.owner, invited, f.org, READ_ONLY_TIER).await?;
+        f.account_site(invited, None).await?;
+        assert_eq!(f.studio_tiers(invited).await?, [(f.org, READ_ONLY_TIER)]);
+        assert!(f.allows(invited, f.thread, "read").await?);
+        assert!(
+            !f.allows(invited, f.thread, "edit").await?,
+            "an account-site revoke must not raise a person Studio set to Read only"
+        );
+        assert!(!f.allows(invited, f.thread, "execute").await?);
         Ok(())
     })
     .await
