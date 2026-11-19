@@ -711,7 +711,7 @@
       "name": "read invitations",
       "description": "Returns this installation's invitation guidance and the available invitation handoff. Nothing is sent or changed.",
       "kind": "handoff",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. The email route requires an installation administrator with People authority.",
+      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. The email route requires a workspace administrator (manage access); a new account without email needs an installation administrator.",
       "journeySteps": [
         {
           "flow": "invite",
@@ -729,7 +729,7 @@
       "name": "create invitations?email=<address>",
       "description": "The body must give the teammate's name. `?email=`: returns `invitationId`, `sent` and `email`. Without mail, an existing account's result also has `joinUrl`, shown once. Read invitations for the steps.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. The email route requires an installation administrator with People authority; a new account also needs local password sign-in and an active mail provider.",
+      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. The email route requires a workspace administrator (manage access); a new account without email needs an installation administrator; a new account also needs local password sign-in and an active mail provider.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,

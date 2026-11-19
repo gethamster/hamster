@@ -49,6 +49,15 @@ async fn authorize_actor(s: &AppState, actor: Uuid, org: Uuid) -> AppResult<Zita
     s.authz.check(actor, org, org, "manage_org").await?;
     ZitadelClient::for_state(s)
 }
+/// Whether `actor` administers access in the organization: the workspace Admin, who sends
+/// emailed invitations and join links. Installation administration is separate.
+async fn can_invite(s: &AppState, actor: Uuid, org: Uuid) -> AppResult<bool> {
+    match s.authz.check(actor, org, org, "manage_access").await {
+        Ok(()) => Ok(true),
+        Err(AppError::Forbidden) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
 async fn manages_identity(s: &AppState, u: &CurrentUser, z: &ZitadelClient) -> AppResult<bool> {
     super::identity::installation_admin(&s.pool, u, &z.config.issuer).await
 }
@@ -94,7 +103,8 @@ async fn overview(
 ) -> AppResult<Json<Value>> {
     let z = authorize(&s, &u, org).await?;
     let manage_identity = manages_identity(&s, &u, &z).await?;
-    let invitation_check = if manage_identity {
+    let can_invite = can_invite(&s, u.user_id, org).await?;
+    let invitation_check = if can_invite || manage_identity {
         invitation_capabilities(&z).await.inspect_err(|error| {
             tracing::warn!(organization = %org, %error, "Identity invitation policy check failed");
         })
@@ -118,10 +128,14 @@ async fn overview(
         .iter()
         .map(|r| json!({"id":r.get::<String,_>("id"),"name":r.get::<String,_>("name")}))
         .collect::<Vec<_>>();
+    // A workspace admin invites by email; only the installation administrator makes a private
+    // link for a new account where the instance sends no email.
     let capabilities = json!({
         "manageIdentity": manage_identity,
-        "inviteNewIdentity": invitations_offered.new_identity,
-        "emailInvitations": invitations_offered.emailed,
+        "inviteMembers": can_invite,
+        "inviteNewIdentity": invitations_offered.new_identity
+            && (manage_identity || invitations_offered.emailed && can_invite),
+        "emailInvitations": invitations_offered.emailed && can_invite,
     });
     let mode = if z.config.hosted { "hosted" } else { "local" };
     Ok(Json(json!({
@@ -310,18 +324,21 @@ async fn invite(
     // `invite_by_email_as` authorizes it, with no recent sign-in. A private link carries a
     // password code, so it needs the installation admin's own recent sign-in.
     let z = authorize_actor(&s, u.user_id, org).await?;
-    if !manages_identity(&s, &u, &z).await? {
-        return Err(AppError::Forbidden);
-    }
     let email = invited_address(i.email.as_deref())?;
     match invite_by_email_as(&s, u.user_id, org, email, &i.name).await? {
         Invitation::Created(invited) => Ok(Json(invited)),
         Invitation::NeedsLocalPasswords => Err(AppError::Invalid(
             super::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED.into(),
         )),
+        Invitation::NeedsPrivateLink if !manages_identity(&s, &u, &z).await? => {
+            Err(AppError::Invalid(NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN.into()))
+        }
         Invitation::NeedsPrivateLink => private_link(&s, &u, org, email, &i.name).await,
     }
 }
+/// What a workspace admin who is not the installation administrator reads when the instance
+/// sends no email and the address has no account.
+pub const NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN: &str = "This instance sends no email. Ask an installation administrator to invite a new person, or invite an address that already has an account.";
 /// A new identity for `email` with a link that sets its password, for an installation that
 /// sends no mail. The link goes to the administrator, who shares it privately.
 async fn private_link(
@@ -389,8 +406,8 @@ pub enum Invitation {
     /// password, so no new identity can be made for it.
     NeedsLocalPasswords,
 }
-/// An invitation by email, as `actor`, an organization admin who is the installation's
-/// identity administrator: People and the actor's agent both use it. It needs no recent
+/// An invitation by email, as `actor`, a workspace admin (`manage_access`): People and the
+/// actor's agent both use it. It needs no recent
 /// sign-in: an invite code goes only to the invitee's mailbox, and a join link admits only the
 /// account that already holds the address. Nothing is recorded for `NeedsPrivateLink` or
 /// `NeedsLocalPasswords`.
@@ -402,9 +419,7 @@ pub async fn invite_by_email_as(
     name: &str,
 ) -> AppResult<Invitation> {
     let z = authorize_actor(s, actor, org).await?;
-    if !super::identity::installation_administrator(&s.pool, actor).await? {
-        return Err(AppError::Forbidden);
-    }
+    s.authz.check(actor, org, org, "manage_access").await?;
     let email = invited_address(Some(email))?;
     let holder = match address_holder(&z, email).await? {
         Holder::Ready(subject) => {

@@ -13,7 +13,7 @@ page.setDefaultTimeout(10000);
 const errors = [], writes = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-let canManageOrganization = true, canManageIdentity = true, canInviteNewIdentity = true, identityUnavailable = false, identityMode = 'local';
+let canManageOrganization = true, canManageIdentity = true, canInviteNewIdentity = true, canInviteMembers = true, identityUnavailable = false, identityMode = 'local';
 let invitationPolicyError = null, identityActionFailure = null, identityReloadFailsAfterWrite = false, invitationEmailed = false;
 let invitationRefusal = null, invitationExistingAccount = false, invitationJoinLink = false;
 const joinUrl = 'http://studio.example.test/#join=400064141877876230:fixture-only-token';
@@ -53,7 +53,7 @@ await page.route('**/api/**', route => {
     members[1].active = route.request().postDataJSON().active;
     return reply(route, {});
   }
-  if (path === '/api/v1/identity/org-1') return Promise.resolve(identityHold).then(() => identityUnavailable ? reply(route, { error: 'Identity service unavailable.' }, 503) : reply(route, { issuer: 'https://identity.example.test', mode: identityMode, users: members.map(member => ({ ...member, subject: member.id, recovery: member.id === 'owner' })), invitations, providers, capabilities: { manageIdentity: canManageIdentity, inviteNewIdentity: canInviteNewIdentity, emailInvitations: invitationEmailed }, invitationPolicyError }));
+  if (path === '/api/v1/identity/org-1') return Promise.resolve(identityHold).then(() => identityUnavailable ? reply(route, { error: 'Identity service unavailable.' }, 503) : reply(route, { issuer: 'https://identity.example.test', mode: identityMode, users: members.map(member => ({ ...member, subject: member.id, recovery: member.id === 'owner' })), invitations, providers, capabilities: { manageIdentity: canManageIdentity, inviteMembers: canInviteMembers, inviteNewIdentity: canInviteNewIdentity, emailInvitations: invitationEmailed }, invitationPolicyError }));
   if (path.endsWith('/recovery')) return reply(route, { recoveryUrl: 'https://identity.example.test/recovery/fixture-only' });
   if (path === '/api/v1/identity/org-1/users') {
     const input = route.request().postDataJSON();
@@ -402,8 +402,18 @@ try {
   await open('people');
   await page.getByRole('button', { name: 'Suspend Morgan Member', exact: true }).waitFor();
   await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
-  // Only the installation administrator invites; an organization admin is told whom to ask.
-  const askAdministrator = 'Only an installation administrator can invite people. Ask one to invite your teammate.';
+  // A workspace administrator who is not the installation administrator invites people, but has
+  // no Accounts tab or recovery links.
+  await invite.getByLabel('Email', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Only a workspace administrator can invite people.', { exact: false }).count(), 0);
+  assert.equal(await page.getByRole('tab', { name: 'Accounts', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Issue recovery link', exact: true }).count(), 0);
+  // Someone who cannot invite is told whom to ask.
+  canInviteMembers = false;
+  await open('people');
+  await page.getByRole('button', { name: 'Suspend Morgan Member', exact: true }).waitFor();
+  await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
+  const askAdministrator = 'Only a workspace administrator can invite people. Ask one to invite your teammate.';
   await page.getByText(askAdministrator, { exact: true }).waitFor();
   assert.equal(await invite.count(), 0);
   assert.equal(await page.getByRole('tab', { name: 'Accounts', exact: true }).count(), 0);
@@ -429,7 +439,7 @@ try {
   await page.getByText(askAdministrator, { exact: true }).waitFor();
   assert.equal(await page.getByRole('alert').filter({ hasText: 'Identity service unavailable.' }).count(), 0, 'A good retry clears the load failure');
   // A once-shown link stays, beside the refusal, when the organization reload after issuing it is refused.
-  canManageIdentity = true;
+  canManageIdentity = true; canInviteMembers = true;
   for (const [issue, label, url] of [
     [async () => page.getByRole('button', { name: 'Issue recovery link', exact: true }).first().click(), 'Recovery link for Owner', 'https://identity.example.test/recovery/fixture-only'],
     [async () => {

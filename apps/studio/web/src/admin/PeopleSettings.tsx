@@ -75,6 +75,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
   const manageIdentity = data?.capabilities?.manageIdentity === true;
   const canInviteNewIdentity = manageIdentity && data?.capabilities?.inviteNewIdentity === true;
   const emailInvitations = data?.capabilities?.emailInvitations === true;
+  const canInvite = manageIdentity || data?.capabilities?.inviteMembers === true;
 
   async function changeTab(value: typeof tab) {
     setTab(value); setPrivateLink(null);
@@ -190,8 +191,8 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
     {tab !== 'members' && !data && !error && <LoadingPulse label="Loading account settings…" />}
     {tab !== 'members' && !data && error && !refused && <Button variant="secondary" className="justify-self-start" onClick={retry}>Try again</Button>}
       {tab === 'invitations' && data && <>
-      {!manageIdentity && <p className="text-sm text-muted-foreground">Only an installation administrator can invite people. Ask one to invite your teammate.</p>}
-      {manageIdentity && <FormSection label="Invite a member" onSubmit={invite} aria-label="Invite a member">
+      {!canInvite && <p className="text-sm text-muted-foreground">Only a workspace administrator can invite people. Ask one to invite your teammate.</p>}
+      {canInvite && <FormSection label="Invite a member" onSubmit={invite} aria-label="Invite a member">
         <fieldset className="grid min-w-0 gap-3" disabled={busy}>
           <Field label="Name"><Input name="name" autoComplete="off" maxLength={200} required /></Field>
           <Field label="Email">

@@ -88,7 +88,7 @@ pub(super) enum InvitationOffer {
 const NO_INVITATION: &str =
     "This connection cannot create an identity account or send an email. No invitation was sent.";
 const PRIVATE_INVITATION: &str = "This connection cannot create a new identity account: \
-    that needs the person's own Supabuild sign-in within the last five minutes. \
+    that needs an installation administrator's own Supabuild sign-in within the last five minutes. \
     No invitation was sent.";
 /// The read handoff where the installation sends no mail but allows local passwords.
 const NO_MAIL: &str = "This installation sends no email. \
@@ -99,13 +99,14 @@ const JOIN_LINK_STEP: &str = "If the result has joinUrl, Supabuild sent no email
     It works once, only for the teammate's existing account, for 7 days.";
 
 pub(super) fn invitation_handoff(config: &crate::config::Config, offer: &InvitationOffer) -> Value {
-    let open_people = || {
+    let open_people = |who: &str| {
         let origin = config.origin();
         format!(
-            "An installation administrator opens {origin}/#settings/people, then \
-             Invitations > Invite a member."
+            "{who} opens {origin}/#settings/people, then Invitations > Invite a member."
         )
     };
+    let workspace_admin = "A workspace administrator";
+    let installation_admin = "An installation administrator";
     let accepts = "The teammate opens the link and sets a password. \
         They join this workspace as a Contributor: they can do everything \
         except manage access and the workspace.";
@@ -118,7 +119,7 @@ pub(super) fn invitation_handoff(config: &crate::config::Config, offer: &Invitat
             "create": "invitations?email=<address>",
             "agentInstruction": agent_instruction,
             "steps": [
-                open_people(),
+                open_people(workspace_admin),
                 "The administrator enters the teammate's name and email.",
                 accepts,
                 "If the address already has an account, the email has a join link instead. \
@@ -134,7 +135,7 @@ pub(super) fn invitation_handoff(config: &crate::config::Config, offer: &Invitat
                 JOIN_LINK_STEP,
                 "If the address has no account, the call is refused. \
                  Then the person invites the teammate with a private invitation link:",
-                open_people(),
+                open_people(installation_admin),
                 "The administrator enters the teammate's name and email. \
                  Creating the identity requires a sign-in within the last five minutes.",
                 "Supabuild returns a private invitation link. No email is sent. \
@@ -179,20 +180,6 @@ fn with_handoff(structured: &mut Value, message: &Value, first: &str, handoff: V
     }
     structured["error"]["recovery"] = Value::String(recovery);
     structured["error"]["handoff"] = handoff;
-}
-
-/// The refusal for an organization admin who is not the installation's identity
-/// administrator: the generic forbidden answer, with what is required as a field.
-fn installation_administrator_required() -> Value {
-    let message = AppError::Forbidden.to_string();
-    let mut structured = tools::error(
-        "forbidden",
-        403,
-        &message,
-        "Nothing changed. Read invitations.",
-    );
-    structured["error"]["requires"] = serde_json::json!("installationAdministrator");
-    tools::result(structured, true)
 }
 
 async fn misrouted_invitation(server: &SystemMcp, grant: &Grant, mut refusal: Value) -> Value {
@@ -702,15 +689,6 @@ impl SystemMcp {
     async fn people(&self, call: &tools::Call, access: &Access) -> Result<Value, ErrorData> {
         let invite = call.operation() == people::INVITE;
         let email = call.arguments.get("email").is_some();
-        if invite && email {
-            let actor = access.grant.actor_id;
-            let pool = &self.state.pool;
-            match crate::auth::identity::installation_administrator(pool, actor).await {
-                Ok(true) => {}
-                Ok(false) => return Ok(installation_administrator_required()),
-                Err(error) => return Ok(tools::outcome(call, Err(error))),
-            }
-        }
         if invite {
             let offer = match self.invitation_offer().await {
                 Ok(offer) => offer,
@@ -824,24 +802,14 @@ impl SystemMcp {
             InvitationOffer::Email | InvitationOffer::ExistingIdentity
         );
         if checked {
-            match self.state.authz.check(actor, org, org, "manage_org").await {
+            // A workspace admin invites by email; this matches `invite_by_email_as`.
+            match self.state.authz.check(actor, org, org, "manage_access").await {
                 Ok(()) => {}
                 Err(AppError::Forbidden) => {
                     return Ok(invitation_handoff(config, &InvitationOffer::Unavailable));
                 }
                 Err(error) => return Err(error),
             }
-        }
-        // Every invitation is by email, which only the installation administrator sends.
-        let needs_administrator = checked
-            && !crate::auth::identity::installation_administrator(&self.state.pool, actor).await?;
-        if needs_administrator {
-            let mut handoff = invitation_handoff(config, &InvitationOffer::Unavailable);
-            handoff["steps"] = serde_json::json!([format!(
-                "Ask an installation administrator to invite the teammate by email in {}/#settings/people.",
-                config.origin()
-            )]);
-            return Ok(handoff);
         }
         Ok(invitation_handoff(config, &offer))
     }

@@ -1108,14 +1108,15 @@ async fn postgres_agent_invites_by_email() -> anyhow::Result<()> {
             "{handoff}"
         );
 
+        // A workspace admin who is not the installation administrator reads the same
+        // guidance: they can invite by email.
         let handoff = call(&admin, "read", json!({"path":"invitations"})).await?;
         assert_eq!(handoff["isError"], false, "{handoff}");
         let guidance = &handoff["structuredContent"];
-        assert!(guidance.get("create").is_none(), "{handoff}");
-        assert!(guidance.get("sendsEmail").is_none(), "{handoff}");
-        let steps = guidance["steps"].to_string();
+        assert_eq!(guidance["create"], "invitations?email=<address>", "{handoff}");
+        assert_eq!(guidance["sendsEmail"], true, "{handoff}");
         assert!(
-            steps.contains("Ask an installation administrator"),
+            guidance["steps"].to_string().contains("A workspace administrator opens"),
             "{handoff}"
         );
         let guidance = guidance.to_string();
@@ -1127,21 +1128,6 @@ async fn postgres_agent_invites_by_email() -> anyhow::Result<()> {
         ] {
             assert!(!guidance.contains(pointer), "{handoff}");
         }
-
-        // An organization admin who is not the installation administrator: refused, with what
-        // is required as a field, before any identity call.
-        let before = identity_calls().await?.len();
-        let refused = call(&admin, "create", invite.clone()).await?;
-        let error = &refused["structuredContent"]["error"];
-        assert_eq!(refused["isError"], true, "{refused}");
-        assert_eq!(error["code"], "forbidden", "{refused}");
-        assert_eq!(
-            error["message"], "You do not have access to this action.",
-            "{refused}"
-        );
-        assert_eq!(error["requires"], "installationAdministrator", "{refused}");
-        assert_eq!(error["recovery"], "Nothing changed. Read invitations.");
-        assert_eq!(identity_calls().await?.len(), before, "no identity call");
 
         // An address, and no Account ID.
         for path in [
@@ -1223,6 +1209,22 @@ async fn postgres_agent_invites_by_email() -> anyhow::Result<()> {
             json!([]),
             "{listed}"
         );
+
+        // A workspace admin who is not the installation administrator invites by email too;
+        // a member without administration is refused.
+        let by_admin = call(
+            &admin,
+            "create",
+            json!({"path":"invitations?email=admin-sent@example.test","body":"Sent by admin"}),
+        )
+        .await?;
+        assert_eq!(by_admin["isError"], false, "{by_admin}");
+        assert_eq!(by_admin["structuredContent"]["sent"], true, "{by_admin}");
+        let member = viewer(&state, &owner, "Viewer").await?;
+        let attempt = json!({"path":"invitations?email=viewer-sent@example.test","body":"By viewer"});
+        let refused = call(&member, "create", attempt).await?;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(refused["structuredContent"]["error"]["code"], "forbidden", "{refused}");
         Ok(())
     })
     .await
@@ -1560,11 +1562,9 @@ async fn postgres_emailed_guidance() -> anyhow::Result<()> {
             json!({"path":"invitations"}),
         )
         .await?;
-        // Only the installation administrator invites; an organization admin is told whom to ask.
+        // A workspace admin who is not the installation administrator reads the same guidance.
         let asked = &allowed["result"]["structuredContent"];
-        assert!(asked.get("create").is_none(), "{allowed}");
-        let asked_steps = asked["steps"].to_string();
-        assert!(asked_steps.contains("Ask an installation administrator"), "{allowed}");
+        assert!(asked.get("create").is_some(), "{allowed}");
         let refused = tenant.call("create", invite("off@example.test")).await?;
         let error = &refused["structuredContent"]["error"];
         assert_eq!(refused["isError"], true, "{refused}");
@@ -1617,8 +1617,10 @@ async fn postgres_emailed_guidance() -> anyhow::Result<()> {
             invite("ready@example.test"),
         )
         .await?;
-        let error = &by_admin["result"]["structuredContent"]["error"];
-        assert_eq!(error["requires"], "installationAdministrator", "{by_admin}");
+        // An organization admin who is not the installation administrator invites it too.
+        let by_admin = &by_admin["result"]["structuredContent"];
+        assert_eq!(by_admin["sent"], true, "{by_admin}");
+        assert_eq!(by_admin["existingAccount"], true, "{by_admin}");
         let mailed = tenant.call("create", invite("ready@example.test")).await?;
         assert_eq!(mailed["structuredContent"]["sent"], true, "{mailed}");
         assert_eq!(mailed["structuredContent"]["existingAccount"], true, "{mailed}");
@@ -1633,6 +1635,18 @@ async fn postgres_emailed_guidance() -> anyhow::Result<()> {
                 .is_some_and(|url| url.contains("/#join=")),
             "{linked}"
         );
+        // With no mail, the admin who is not the installation administrator gets the join link.
+        let guard = agent_access::operation_guard(&tenant.state, admin.id).await?;
+        let by_admin = call_as(
+            tenant.state.clone(),
+            admin.clone(),
+            Some(guard),
+            "create",
+            invite("ready@example.test"),
+        )
+        .await?;
+        let by_admin = &by_admin["result"]["structuredContent"];
+        assert!(by_admin["joinUrl"].is_string(), "{by_admin}");
         Ok(())
     })
     .await

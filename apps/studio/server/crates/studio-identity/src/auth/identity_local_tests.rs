@@ -1948,6 +1948,140 @@ async fn postgres_unmailed_expiry() -> anyhow::Result<()> {
     .await
 }
 
+/// A signed-in member of `org` holding the `role` tier, who is not the installation
+/// administrator. Returns the member's session cookie.
+async fn tier_member_session(
+    state: &AppState,
+    org: Uuid,
+    role: &str,
+) -> anyhow::Result<String> {
+    let user = Uuid::new_v4();
+    let pool = &state.pool;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+        .bind(user)
+        .bind(role)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(org)
+        .bind(user)
+        .execute(pool)
+        .await?;
+    let grant = "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
+        SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$4";
+    let granted = sqlx::query(grant)
+        .bind(Uuid::new_v4())
+        .bind(org)
+        .bind(user)
+        .bind(role)
+        .execute(pool)
+        .await?;
+    assert_eq!(granted.rows_affected(), 1, "the {role} role exists");
+    let identity = Uuid::new_v4();
+    let issuer = ZitadelClient::for_state(state)?.config.issuer;
+    sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$2,$3,$4)")
+        .bind(identity)
+        .bind(user)
+        .bind(issuer)
+        .bind(format!("{role}-subject"))
+        .execute(pool)
+        .await?;
+    let token = format!("{role:-<43}");
+    let session = "INSERT INTO browser_sessions(id,user_id,identity_id,session_hash,csrf_token,\
+        login_kind,expires_at,provider_session_id,provider_verified_at,authentication_time) \
+        VALUES($1,$2,$3,$4,'csrf','oidc',now()+interval '1 hour','provider-session',now(),now())";
+    sqlx::query(session)
+        .bind(Uuid::new_v4())
+        .bind(user)
+        .bind(identity)
+        .bind(super::super::hash(&token))
+        .execute(pool)
+        .await?;
+    Ok(format!("{}={token}", super::super::cookie_name(state, "session")))
+}
+
+/// A workspace Admin who is not the installation administrator invites by email where the
+/// instance sends mail, and sees the invitation form; a Contributor is refused.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_workspace_admin_invites_by_email() -> anyhow::Result<()> {
+    const TEST: &str = "auth::identity::local_account_tests::\
+        postgres_workspace_admin_invites_by_email";
+    if private_invitation_child(TEST, "standalone_mail").await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("workspace_admin_email", |pool| async move {
+        let state = environment_state(pool.clone()).await?;
+        let identity = ZitadelClient::for_state(&state)?;
+        let (_, org, _) = instance_owner(&state, &identity).await?;
+        let admin = tier_member_session(&state, org, "Admin").await?;
+
+        let (overview, response) =
+            invitation_outcome(&state, org, &admin, "mate@example.test").await?;
+        assert_eq!(overview["capabilities"]["manageIdentity"], false);
+        assert_eq!(overview["capabilities"]["inviteMembers"], true);
+        assert_eq!(overview["capabilities"]["emailInvitations"], true);
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(private_invitation_json(response).await?["sent"], true);
+
+        let contributor = tier_member_session(&state, org, "Contributor").await?;
+        let path = format!("/api/v1/identity/{org}/invitations");
+        let refused = private_invitation_request(
+            &state,
+            "POST",
+            &path,
+            Some(&contributor),
+            json!({"name": "Other", "email": "other@example.test"}),
+        )
+        .await?;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        Ok(())
+    })
+    .await
+}
+
+/// Where the instance sends no mail, a workspace Admin who is not the installation
+/// administrator gets the join link for an existing account and is told whom to ask for a
+/// new one.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_workspace_admin_gets_a_join_link_without_mail() -> anyhow::Result<()> {
+    const TEST: &str = "auth::identity::local_account_tests::\
+        postgres_workspace_admin_gets_a_join_link_without_mail";
+    if private_invitation_child(TEST, "lifecycle").await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("workspace_admin_join_link", |pool| async move {
+        let state = environment_state(pool.clone()).await?;
+        let identity = ZitadelClient::for_state(&state)?;
+        let (_, org, _) = instance_owner(&state, &identity).await?;
+        let admin = tier_member_session(&state, org, "Admin").await?;
+
+        let user = json!({
+            "username": "existing@example.test", "organization": {"orgId": "fixture-org"},
+            "profile": {"givenName": "Existing", "familyName": "Account"},
+            "email": {"email": "existing@example.test", "isVerified": true},
+            "password": {"password": "fixture-current-password"},
+        });
+        identity
+            .request(HttpMethod::POST, "/v2/users/human", Some(user))
+            .await?;
+        let (overview, existing) =
+            invitation_outcome(&state, org, &admin, "existing@example.test").await?;
+        assert_eq!(overview["capabilities"]["inviteMembers"], true);
+        assert_eq!(overview["capabilities"]["emailInvitations"], false);
+        assert_eq!(existing.status(), StatusCode::OK);
+        assert!(private_invitation_json(existing).await?["joinUrl"].is_string());
+
+        let (_, new) = invitation_outcome(&state, org, &admin, "new@example.test").await?;
+        assert_eq!(new.status(), StatusCode::BAD_REQUEST);
+        let said = private_invitation_json(new).await?;
+        assert_eq!(said["error"], super::super::identity_admin::NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN, "{said}");
+        Ok(())
+    })
+    .await
+}
+
 /// Makes `subject` an active member of `org`, as a sign-in that admitted them would.
 async fn team_member(
     pool: &sqlx::PgPool,
