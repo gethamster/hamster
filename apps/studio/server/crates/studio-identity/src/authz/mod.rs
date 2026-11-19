@@ -2,12 +2,18 @@
 mod admin;
 mod admin_policy;
 mod identity_roles;
+mod tier_guard;
+mod tiers;
 use crate::error::{AppError, AppResult};
 pub use admin::router;
 pub use admin::{
     GrantInput, ProjectInput, RenameInput, UnitInput, change_group_membership_as,
     change_membership_as, create_grant_as, create_project_in_tx, create_unit_in_tx,
     remove_grant_as, rename_in_tx,
+};
+pub use tiers::{
+    ADMIN_TIER, CONTRIBUTOR_TIER, READ_ONLY_TIER, TIER_SOURCE, converge_tier_roles,
+    delegated_actions, tier_roles,
 };
 /// Project scope, resource scope, approved read sources and their revisions.
 type QueryScopes = (Option<Uuid>, Option<Uuid>, Vec<Uuid>, Vec<i64>);
@@ -511,7 +517,8 @@ impl Authorization {
     }
     /// Delegable (actor, role) pairs in the caller's read-only policy snapshot. Like audience
     /// filtering, this batches the SQL policy predicate without enforcers or revision locks.
-    /// Saving a grant must still use `require_delegation_in_tx` under the mutation guard.
+    /// Saving a grant must still use `require_delegation_in_tx` under the mutation guard. A
+    /// tier role below the organization does not ask for `manage_org`, as when it is granted.
     pub async fn delegable_roles_in_tx(
         &self,
         conn: &mut PgConnection,
@@ -546,7 +553,8 @@ impl Authorization {
             JOIN authz_roles role ON role.org_id=$1 AND role.id=ANY($4)
             WHERE role.actions <@ $8::text[] AND NOT EXISTS (
                 SELECT 1 FROM unnest(role.actions) action
-                WHERE NOT authz_permission_valid($1,m.actor,m.resource,action,true,ARRAY[]::uuid[])
+                WHERE NOT (action='manage_org' AND role.tier IS NOT NULL AND m.resource<>$1)
+                  AND NOT authz_permission_valid($1,m.actor,m.resource,action,true,ARRAY[]::uuid[])
             )",
         )
         .bind(org)
@@ -1147,11 +1155,13 @@ async fn seed_roles(conn: &mut PgConnection, org: Uuid) -> AppResult<()> {
     for (name, actions) in templates {
         sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions,builtin) VALUES($1,$2,$3,$4,true) ON CONFLICT(org_id,name) DO NOTHING").bind(Uuid::new_v4()).bind(org).bind(name).bind(actions).execute(&mut *conn).await?;
     }
-    Ok(())
+    tiers::seed_tier_roles_in_tx(conn, org).await
 }
 
 #[cfg(test)]
 mod smoke;
+#[cfg(test)]
+mod tier_smoke;
 
 #[cfg(test)]
 mod bootstrap_identity_tests {

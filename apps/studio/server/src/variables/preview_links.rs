@@ -52,6 +52,7 @@ pub(super) async fn set(
     }
     tx.commit().await?;
     Ok(Json(
-        json!({"enabled":input.enabled,"offered":crate::team_work::preview::offered()}),
+        json!({"enabled":input.enabled,"offered":crate::team_work::preview::offered(),
+            "sizePage":crate::team_work::instance_settings_page(&state)}),
     ))
 }

@@ -2571,6 +2571,22 @@ async fn projects_and_people(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(refused(&gone), "not_found", "{gone}");
+    // A project Admin tier asked for again is the one that exists: the check on it does not
+    // ask for manage_org, which exists only at the organization.
+    let admin_tier: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM authz_roles WHERE org_id=$1 AND tier=3")
+            .bind(admin.org_id)
+            .fetch_one(&pool)
+            .await?;
+    let tiered = viewer(&state, &admin, "Tiered").await?;
+    let tier_path = format!("grants?role={admin_tier}&member={}", tiered.actor_id);
+    let tier = call(&admin, "create", json!({"path": tier_path})).await?;
+    assert_eq!(tier["structuredContent"]["created"], true, "{tier}");
+    let tier_again = call(&admin, "create", json!({"path": tier_path})).await?;
+    assert_eq!(
+        tier_again["structuredContent"]["created"], false,
+        "{tier_again}"
+    );
 
     // Invitations need an organization admin before anything else.
     let invitation = uuid::Uuid::new_v4();
