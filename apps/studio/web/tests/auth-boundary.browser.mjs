@@ -12,7 +12,7 @@ const session = { user: { id: 'member', name: 'Member', email: 'member@example.t
 const config = { configured: true, identityMode: 'local', mode: 'off', loginToken: 'binding', setupAvailable: false, signupAvailable: false, providers: [] };
 const failures = [];
 
-async function fixture(reply, { authConfig = config, hash = '', signup, recovery } = {}) {
+async function fixture(reply, { authConfig = config, hash = '', signup, recovery, password } = {}) {
   const context = await browser.newContext();
   const page = await context.newPage();
   await page.clock.install();
@@ -26,6 +26,7 @@ async function fixture(reply, { authConfig = config, hash = '', signup, recovery
     if (path === '/auth/password/policy') return route.fulfill({ json: { minLength: 8, hasUppercase: true, hasLowercase: true, hasNumber: true, hasSymbol: true } });
     if (path === '/auth/recovery/finish' && recovery) return recovery(route);
     if (path === '/auth/signup' && signup) return signup(route);
+    if (path === '/auth/password' && password) return password(route);
     if (path === '/auth/session/end') return route.fulfill({ json: {} });
     return route.fulfill({ status: 404, json: {} });
   });
@@ -145,26 +146,134 @@ try {
     assert.equal(await cancelledSentence.count(), 0, 'a reload does not show the earlier attempt again');
     console.log('PASS a provider failure leaves the address once read and keeps the other parameters');
   } finally { await cancelled.context.close(); }
-  // A session that ends with no message kept says nothing about a message, on any screen.
+  // A session that ends under a signed-in tab with no message kept says the session ended, on
+  // the sign-in screen only.
   const keptSentence = 'Your session expired. Sign in again; your message is kept.';
+  const endedSentence = 'Your session ended. Sign in again.';
+  const noSessionSentence = async (page, reason) => {
+    assert.equal(await page.getByText(endedSentence, { exact: true }).count(), 0, reason);
+    assert.equal(await page.getByText(keptSentence, { exact: true }).count(), 0, reason);
+  };
   let ended = false;
   const signupConfig = { ...config, signupAvailable: true };
   const endedSession = route => ended
     ? route.fulfill({ status: 401, json: {} })
     : route.fulfill({ json: session });
-  const unkept = await fixture(endedSession, { authConfig: signupConfig });
+  const clickButton = name => page => page.getByRole('button', { name, exact: true }).click();
+  for (const [cause, end] of [
+    ['a settings page', clickButton('Open settings')],
+    ['the session check', clickButton('Check session')],
+  ]) {
+    ended = false;
+    const unkept = await fixture(endedSession, { authConfig: signupConfig });
+    try {
+      const { page } = unkept;
+      const notice = page.getByText(endedSentence, { exact: true });
+      await page.getByRole('heading', { name: 'Workspace for Member' }).waitFor();
+      ended = true;
+      await end(page);
+      await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
+      await notice.waitFor();
+      assert.equal(await page.getByText(keptSentence, { exact: true }).count(), 0, 'no message was kept');
+
+      await page.getByRole('button', { name: 'Create an account', exact: true }).click();
+      await page.getByRole('form', { name: 'Sign up', exact: true }).waitFor();
+      await noSessionSentence(page, 'account creation says nothing about the session');
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await notice.waitFor();
+
+      await page.getByRole('button', { name: 'Forgot password?', exact: true }).click();
+      await page.getByRole('form', { name: 'Recover password', exact: true }).waitFor();
+      await noSessionSentence(page, 'recovery says nothing about the session');
+      await page.getByRole('button', { name: 'Back to sign in', exact: true }).click();
+      await notice.waitFor();
+      console.log(`PASS a session ended by a 401 from ${cause} says so on the sign-in screen only`);
+    } finally { await unkept.context.close(); }
+  }
+  // A sign-out this tab asked for says nothing; an ended session's notice clears on sign-in.
+  ended = false;
+  const signedOut = await fixture(endedSession, {
+    password: route => { ended = false; return route.fulfill({ json: {} }); },
+  });
   try {
-    const { page } = unkept;
-    await page.getByRole('heading', { name: 'Workspace for Member' }).waitFor();
+    const { page } = signedOut;
+    const workspace = page.getByRole('heading', { name: 'Workspace for Member' });
+    const signIn = page.getByRole('button', { name: 'Sign in', exact: true });
+    const signInAgain = async () => {
+      await page.getByLabel('Email', { exact: true }).fill('member@example.test');
+      await page.getByLabel('Password', { exact: true }).fill('Member-password1!');
+      await signIn.click();
+      await workspace.waitFor();
+    };
+    await workspace.waitFor();
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await signIn.waitFor();
     ended = true;
-    await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.clock.runFor(100);
+    await noSessionSentence(page, 'this tab signed itself out');
+
+    await signInAgain();
+    ended = true;
+    await page.getByRole('button', { name: 'Check session', exact: true }).click();
+    await page.getByText(endedSentence, { exact: true }).waitFor();
+
+    await signInAgain();
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await signIn.waitFor();
+    await noSessionSentence(page, 'signing in cleared the ended session, then this tab signed out');
+    console.log('PASS a sign-out in this tab says nothing, and signing in clears the ended session');
+  } finally { await signedOut.context.close(); }
+  // Refusals on the sign-in page are not an ended session: this tab never held one.
+  const wrongPasswordSentence = 'The email or password is incorrect.';
+  const refusedPassword = await fixture(route => route.fulfill({ status: 401, json: {} }), {
+    password: route => route.fulfill({ status: 400, json: { error: wrongPasswordSentence } }),
+  });
+  try {
+    const { page } = refusedPassword;
+    const wrongPassword = page.getByRole('alert').filter({ hasText: wrongPasswordSentence });
     await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
-    assert.equal(await page.getByText(keptSentence, { exact: true }).count(), 0, 'no message was kept');
-    await page.getByRole('button', { name: 'Create an account', exact: true }).click();
-    await page.getByRole('form', { name: 'Sign up', exact: true }).waitFor();
-    assert.equal(await page.getByText(keptSentence, { exact: true }).count(), 0);
-    console.log('PASS an ended session with no kept message says nothing about a message');
-  } finally { await unkept.context.close(); }
+    await noSessionSentence(page, 'a first visit has no session to end');
+
+    await page.getByLabel('Email', { exact: true }).fill('member@example.test');
+    await page.getByLabel('Password', { exact: true }).fill('wrong-password');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await wrongPassword.waitFor();
+    // Any Studio API 401 announces an ended session; on a tab that held none it says nothing.
+    await page.evaluate(() => window.dispatchEvent(new Event('studio-session-expired')));
+    await page.clock.runFor(100);
+    await wrongPassword.waitFor();
+    await noSessionSentence(page, 'a wrong password is not an ended session');
+    console.log('PASS a wrong password on a first visit says nothing about a session');
+  } finally { await refusedPassword.context.close(); }
+  // A link's step and the verification step belong to their sign-in: a session that ends under
+  // them says nothing there.
+  const invitationLink = JSON.stringify({ subject: 'invited-person', code: 'fixture-link' });
+  const linkInvitation = Buffer.from(invitationLink).toString('base64url');
+  const sessionRefused = response => new URL(response.url()).pathname === '/auth/session'
+    && response.status() === 401;
+  for (const [hash, title] of [
+    [`#invite=${linkInvitation}`, 'You’re invited to Studio'],
+    ['#reset=invited:fixture-link', 'Reset password'],
+    ['#join=user-12:MAILED7', 'Join Studio'],
+    ['?mfa=fixture-flow', 'Verify your sign-in'],
+  ]) {
+    ended = false;
+    const linked = await fixture(endedSession, { hash });
+    try {
+      const { page } = linked;
+      const step = page.getByRole('heading', { name: title, exact: true });
+      await step.waitFor();
+      ended = true;
+      const answered = page.waitForResponse(sessionRefused);
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await answered;
+      await page.clock.runFor(100);
+      await step.waitFor();
+      await noSessionSentence(page, `${title} says nothing about the session`);
+    } finally { await linked.context.close(); }
+  }
+  console.log('PASS a session that ends under a link or verification step says nothing on that step');
   // A kept message is promised on sign-in only, not on account creation or recovery.
   ended = false;
   const kept = await fixture(endedSession, { authConfig: signupConfig });
@@ -178,6 +287,7 @@ try {
 
     await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
     await promise.waitFor();
+    assert.equal(await page.getByText(endedSentence, { exact: true }).count(), 0, 'never both sentences');
     await page.getByRole('button', { name: 'Create an account', exact: true }).click();
     await page.getByRole('form', { name: 'Sign up', exact: true }).waitFor();
     assert.equal(await promise.count(), 0, 'account creation makes no promise about the message');

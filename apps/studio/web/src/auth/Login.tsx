@@ -305,8 +305,9 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
     });
   }
   const normalLogin = !flow && !recovery && screen === 'login';
-  // The ended session's notice belongs to sign-in itself, not to account creation or recovery.
-  const sessionMessage = sessionError || (normalLogin ? expiredNotice : '');
+  // The ended session's notice belongs to sign-in itself, not to account creation, recovery or a
+  // link's step.
+  const sessionMessage = sessionError || (normalLogin && !joining ? expiredNotice : '');
   const passwordEnabled = Boolean(config?.configured && config.methods?.password !== false);
   const passkeyEnabled = Boolean(config?.configured && config.methods?.passkey !== false);
   const accessDenied = providerFailure === 'accessDenied';

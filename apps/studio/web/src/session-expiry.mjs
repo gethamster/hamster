@@ -1,4 +1,6 @@
 export const SESSION_EXPIRED_MESSAGE = "Your session expired. Sign in again; your message is kept.";
+/** A signed-in session ended without a sign-out from this tab; the account site words it the same. */
+export const SESSION_ENDED_MESSAGE = "Your session ended. Sign in again.";
 
 /** A 401 from the Studio API means the session ended; every other failure keeps its own message. */
 export const isSessionExpired = error => error?.status === 401;

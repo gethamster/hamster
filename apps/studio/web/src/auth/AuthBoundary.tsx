@@ -1,5 +1,5 @@
 import { CircleAlert } from 'lucide-react'
-import { EXPIRED_DRAFT_KEPT, SESSION_EXPIRED_MESSAGE } from '../session-expiry.mjs'
+import { EXPIRED_DRAFT_KEPT, SESSION_ENDED_MESSAGE, SESSION_EXPIRED_MESSAGE } from '../session-expiry.mjs'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, Fragment, type ReactNode } from 'react'
 import { ApiError, setApiSession, type Session } from '../api'
 import { Login } from './Login'
@@ -27,8 +27,11 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true)
   const [checked, setChecked] = useState(false)
   const [error, setError] = useState('')
-  // A composer kept its unsent message when the session ended: sign-in says it is kept.
-  const [draftKept, setDraftKept] = useState(false)
+  // What sign-in says about the session that ended. A 401 after this tab held a session means it
+  // ended under the tab; a sign-out this tab asked for does not. A composer that kept its unsent
+  // message says so instead.
+  const [expiredNotice, setExpiredNotice] = useState('')
+  const signedIn = useRef(false)
   // Login removes an opened link and a provider sign-in failure from the address; the step they
   // open holds until it is finished.
   const [heldStep, setHeldStep] = useState(() => LINK_STEP.test(window.location.hash)
@@ -59,6 +62,8 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
         } catch (cause) { throw new NetworkError({ cause }) }
         if (requestGeneration !== generation.current) return
         if (response.status === 401) {
+          if (signedIn.current) setExpiredNotice(notice => notice || SESSION_ENDED_MESSAGE)
+          signedIn.current = false
           setSession(null); setApiSession(null); setError(''); setChecked(true); setLoading(false)
           return
         }
@@ -66,10 +71,11 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
         const next = await response.json() as Session
         if (requestGeneration !== generation.current) return
         setApiSession(next)
+        signedIn.current = true
         setSession(next)
         setChecked(true)
         setLoading(false)
-        setDraftKept(false)
+        setExpiredNotice('')
         setError('')
         retryDelay.current = 1000
         schedule(REFRESH_INTERVAL)
@@ -103,7 +109,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   useRefreshOnReturn(() => void refresh())
   useEffect(() => {
     const expired = () => void refresh()
-    const kept = () => setDraftKept(true)
+    const kept = () => setExpiredNotice(SESSION_EXPIRED_MESSAGE)
     window.addEventListener('studio-session-expired', expired)
     window.addEventListener(EXPIRED_DRAFT_KEPT, kept)
     return () => {
@@ -124,12 +130,13 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
         headers: { 'X-Studio-CSRF': session.csrfToken },
       })
       if (!response.ok && response.status !== 401) throw new Error('Could not sign out. Try again.')
+      signedIn.current = false
       setApiSession(null)
       setSession(null)
       setChecked(true)
       setLoading(false)
       setError('')
-      setDraftKept(false)
+      setExpiredNotice('')
     } catch (failure) {
       timer.current = setTimeout(() => void refresh(), REFRESH_INTERVAL)
       throw failure
@@ -147,8 +154,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   const search = new URLSearchParams(window.location.search)
   const loginRequested = heldStep || ['authRequest', 'mfa'].some(key => search.has(key))
   if (!session || loginRequested) {
-    return <Login onAuthenticated={authenticated} sessionError={error}
-      expiredNotice={draftKept ? SESSION_EXPIRED_MESSAGE : ''} />
+    return <Login onAuthenticated={authenticated} sessionError={error} expiredNotice={expiredNotice} />
   }
   return <AuthContext.Provider value={{ session, refresh, logout }}><Fragment key={session.user.id}>{children}</Fragment></AuthContext.Provider>
 }
