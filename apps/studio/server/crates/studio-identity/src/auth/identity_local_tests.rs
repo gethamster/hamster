@@ -2983,9 +2983,20 @@ async fn signup_fixture_with_policy(
                         }
                         json!({"settings":{"allowLocalAuthentication":allow_local,"allowExternalIdp":true}})
                     }
+                    // As the identity service does: a session's TOTP check adds its factor.
                     _ if path.starts_with("/v2/sessions/") => {
                         let id = path.trim_start_matches("/v2/sessions/");
-                        json!({"session":{"expirationDate":(chrono::Utc::now()+chrono::Duration::minutes(5)).to_rfc3339(),"factors":{"user":{"id":id},"password":{"verifiedAt":chrono::Utc::now().to_rfc3339()}}}})
+                        if method == axum::http::Method::PATCH {
+                            if let Some(user) = users.iter_mut().find(|user| user["id"] == id) {
+                                user["sessionTotp"] = json!(body["checks"]["totp"]["code"] == "123456");
+                            }
+                            return (StatusCode::OK, Json(json!({"sessionToken":"fixture-session-proof"})));
+                        }
+                        let checked = users.iter().any(|user| user["id"] == id && user["sessionTotp"] == true);
+                        let now = chrono::Utc::now().to_rfc3339();
+                        let mut factors = json!({"user":{"id":id},"password":{"verifiedAt":now}});
+                        if checked { factors["totp"] = json!({"verifiedAt":now}); }
+                        json!({"session":{"expirationDate":(chrono::Utc::now()+chrono::Duration::minutes(5)).to_rfc3339(),"factors":factors}})
                     }
                     _ if path.ends_with("/authentication_methods") => {
                         let id = path.trim_start_matches("/v2/users/").trim_end_matches("/authentication_methods");

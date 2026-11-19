@@ -63,6 +63,8 @@ A client may instead use a Client ID Metadata Document (draft-ietf-oauth-client-
 
 With the dedicated identity service, a member who is not signed in goes straight to sign-in, which returns straight to that consent page; Studio accepts its own `/oauth/authorize?…` path as a return destination, checked when the sign-in starts and again when it completes. Other sign-in modes open sign-in beside the page and the member continues there.
 
+A member who instead sets a password from a reset link or an invitation, in the same browser and within the ten minutes that sign-in lasts, also returns once to that consent page. This holds even if they left the page and reset from the home page in that time: it is their own browser's approval, and the page still asks before anything connects. In another browser, or after the ten minutes, they land at the home page and open the agent's link again. A sign-in that continues to another provider (`/auth/login?request=…`) is not resumed this way.
+
 For a signed-in member, `GET /oauth/authorize` validates the request and opens
 `/agent-consent`, which uses the shared product picker and buttons. The original
 public OAuth parameters travel in the URL fragment, not in asset requests. The

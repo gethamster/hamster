@@ -218,10 +218,22 @@ async fn reset_rejects_attackers_consent() -> anyhow::Result<()> {
     .await
 }
 
+/// Finishes a recovery or invitation in the browser holding `binding`, as its own page does.
+async fn complete_in(state: &AppState, binding: &str, mut body: Value) -> anyhow::Result<Value> {
+    body["loginToken"] = json!(binding);
+    let response = post_recovery(state, "/auth/recovery/finish", binding, body).await?;
+    assert_eq!(response.status(), StatusCode::OK);
+    private_invitation_cookie(state, &response);
+    Ok(private_invitation_json(response).await?["redirectUrl"].clone())
+}
+
+/// A private invitation, whatever shape its `emailCode` arrives in, returns the browser that
+/// opened an approval to it; finished in another browser it lands at home and leaves that
+/// approval for its own browser.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
-async fn private_invite_keeps_its_destination() -> anyhow::Result<()> {
-    if recovery_child("private_invite_keeps_its_destination", "lifecycle").await? {
+async fn private_invite_resumes_approval() -> anyhow::Result<()> {
+    if recovery_child("private_invite_resumes_approval", "lifecycle").await? {
         return Ok(());
     }
 
@@ -229,20 +241,142 @@ async fn private_invite_keeps_its_destination() -> anyhow::Result<()> {
         let state = environment_state(pool).await?;
         let identity = ZitadelClient::for_state(&state)?;
         let (_, org, cookie) = instance_owner(&state, &identity).await?;
+        let shapes = [Some(json!("fixture-email-code")), Some(Value::Null), None];
+
+        for email_code in shapes {
+            open_approval(&state, FIRST_BROWSER, FIRST_APPROVAL, LIVE_FOR).await?;
+            for (binding, expected) in
+                [(OTHER_BROWSER, None), (FIRST_BROWSER, Some(FIRST_APPROVAL))]
+            {
+                let address = format!("invite-{}@example.test", Uuid::new_v4().simple());
+                let payload = private_invitation_link(&state, org, &cookie, &address).await?;
+                let mut body = json!({
+                    "subject": payload["subject"], "code": payload["code"],
+                    "password": "fixture-current-password",
+                });
+                if let (Some(code), Some(fields)) = (&email_code, body.as_object_mut()) {
+                    fields.insert("emailCode".into(), code.clone());
+                }
+
+                let destination = complete_in(&state, binding, body).await?;
+                assert_eq!(destination, json!(expected), "{email_code:?} in {binding}");
+                assert_eq!(pending_in(&state, FIRST_BROWSER).await?, expected.is_none());
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// An emailed invitation's first password returns the browser that opened an approval to it.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn emailed_invite_resumes_approval() -> anyhow::Result<()> {
+    if recovery_child("emailed_invite_resumes_approval", "provisioned").await? {
+        return Ok(());
+    }
+
+    studio_db::test_util::isolated("emailed_invite_destination", |pool| async move {
+        let state = environment_state(pool).await?;
+        let identity = ZitadelClient::for_state(&state)?;
+        let (_, org, cookie) = instance_owner(&state, &identity).await?;
         open_approval(&state, FIRST_BROWSER, FIRST_APPROVAL, LIVE_FOR).await?;
 
-        for email_code in ["fixture-email-code".into(), Value::Null] {
-            let address = format!("invite-{}@example.test", Uuid::new_v4().simple());
-            let mut payload = private_invitation_link(&state, org, &cookie, &address).await?;
-            payload["emailCode"] = email_code;
+        for (binding, expected) in [(OTHER_BROWSER, None), (FIRST_BROWSER, Some(FIRST_APPROVAL))] {
+            let email = format!("invite-{}@example.test", Uuid::new_v4().simple());
+            tenant_invite(&state, org, &cookie, "Invited teammate", &email).await?;
+            let subject = identity.find_by_email(&email).await?.unwrap();
+            let body = json!({
+                "subject": subject, "code": "fixture-invite-code", "invite": true,
+                "password": "fixture-current-password",
+            });
 
-            let accepted = private_invitation_accept(&state, &payload).await?;
-            assert_eq!(accepted.status(), StatusCode::OK);
-            let result = private_invitation_json(accepted).await?;
-            assert_eq!(result["redirectUrl"], Value::Null);
-            assert!(pending_in(&state, FIRST_BROWSER).await?);
+            let destination = complete_in(&state, binding, body).await?;
+            assert_eq!(destination, json!(expected), "{binding}");
+            assert_eq!(pending_in(&state, FIRST_BROWSER).await?, expected.is_none());
         }
+        Ok(())
+    })
+    .await
+}
 
+/// A reset that carries an `emailCode` key resumes as one without it does.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn reset_shapes_resume_alike() -> anyhow::Result<()> {
+    if recovery_child("reset_shapes_resume_alike", "standalone_mail").await? {
+        return Ok(());
+    }
+
+    studio_db::test_util::isolated("reset_request_shape", |pool| async move {
+        let state = environment_state(pool).await?;
+        let identity = ZitadelClient::for_state(&state)?;
+        let (owner, _, _) = instance_owner(&state, &identity).await?;
+        let subject: String =
+            sqlx::query_scalar("SELECT subject FROM external_identities WHERE user_id=$1")
+                .bind(owner.user_id)
+                .fetch_one(&state.pool)
+                .await?;
+
+        for email_code in [None, Some(Value::Null)] {
+            open_approval(&state, FIRST_BROWSER, FIRST_APPROVAL, LIVE_FOR).await?;
+            request_mail(&state, FIRST_BROWSER).await?;
+            let mut body = json!({
+                "subject": subject, "code": "fixture-reset-code",
+                "password": "fixture-current-password",
+            });
+            if let Some(code) = &email_code {
+                body["emailCode"] = code.clone();
+            }
+
+            let destination = complete_in(&state, FIRST_BROWSER, body).await?;
+            assert_eq!(destination, FIRST_APPROVAL, "{email_code:?}");
+            assert!(!pending_in(&state, FIRST_BROWSER).await?);
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A reset that needs the second factor spends the approval when its continuation is
+/// recorded, and the second factor returns to it.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn second_factor_returns_to_approval() -> anyhow::Result<()> {
+    if recovery_child("second_factor_returns_to_approval", "standalone_mail").await? {
+        return Ok(());
+    }
+
+    studio_db::test_util::isolated("second_factor_approval", |pool| async move {
+        let state = environment_state(pool).await?;
+        let identity = ZitadelClient::for_state(&state)?;
+        let (owner, _, _) = instance_owner(&state, &identity).await?;
+        let subject: String =
+            sqlx::query_scalar("SELECT subject FROM external_identities WHERE user_id=$1")
+                .bind(owner.user_id)
+                .fetch_one(&state.pool)
+                .await?;
+        let factor = json!({"userId": subject, "factor": "totp"});
+        identity
+            .request(HttpMethod::POST, "/fixture/factor", Some(factor))
+            .await?;
+        open_approval(&state, FIRST_BROWSER, FIRST_APPROVAL, LIVE_FOR).await?;
+        request_mail(&state, FIRST_BROWSER).await?;
+
+        let reset = submit_reset(&state, owner.user_id, FIRST_BROWSER).await?;
+        assert_eq!(reset.status(), StatusCode::ACCEPTED);
+        let verification = private_invitation_json(reset).await?;
+        assert_eq!(verification["returnPath"], FIRST_APPROVAL);
+        assert!(!pending_in(&state, FIRST_BROWSER).await?);
+
+        let body = json!({
+            "flowId": verification["flowId"], "code": "123456", "loginToken": FIRST_BROWSER,
+        });
+        let finished = post_recovery(&state, "/auth/mfa/finish", FIRST_BROWSER, body).await?;
+        assert_eq!(finished.status(), StatusCode::OK);
+        private_invitation_cookie(&state, &finished);
+        let finished = private_invitation_json(finished).await?;
+        assert_eq!(finished["redirectUrl"], FIRST_APPROVAL);
         Ok(())
     })
     .await

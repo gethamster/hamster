@@ -2619,19 +2619,10 @@ struct RecoveryFinish {
     code: String,
     password: String,
     login_token: String,
-    /// Private invitations carry `emailCode` even when null; plain resets omit it.
-    #[serde(default, deserialize_with = "provided_email_code")]
-    email_code: Option<Option<String>>,
+    email_code: Option<String>,
     /// `code` is the identity service's emailed invite code, not a reset code.
     #[serde(default)]
     invite: bool,
-}
-
-fn provided_email_code<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::deserialize(deserializer).map(Some)
 }
 
 /// A completed recovery proves the member's address, as an invitation does: its reset code
@@ -2729,7 +2720,6 @@ async fn recovery_finish(
     preauth(&s, &h, &i.login_token)?;
     let z = ZitadelClient::for_state(&s)?;
     let id = segment(&i.subject)?;
-    let resumes_sign_in = !i.invite && i.email_code.is_none();
     if i.invite {
         // Studio mails every invite code for an invitation of its own; once that invitation
         // is revoked, expired or consumed, its code admits nobody.
@@ -2748,14 +2738,11 @@ async fn recovery_finish(
         accept_invite_code(&z, &id, &i.code, &i.password).await?;
     } else {
         z.reset_password(&id, &i.code, &i.password).await?;
-        verify_recovered_email(&z, &id, i.email_code.flatten()).await?;
+        verify_recovered_email(&z, &id, i.email_code).await?;
     }
     let session=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":id},"password":{"password":i.password}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
-    let destination = if resumes_sign_in {
-        Destination::Pending
-    } else {
-        Destination::Given(None)
-    };
+    // Whatever the link, only the browser that opened a sign-in in the last ten minutes, such
+    // as an agent's approval, holds a pending destination; it returns there once.
     let result = complete_at(
         &s,
         &z,
@@ -2763,7 +2750,7 @@ async fn recovery_finish(
         value_string(&session, "/sessionToken")?,
         None,
         &i.login_token,
-        destination,
+        Destination::Pending,
     )
     .await;
     if let Some(user) = sqlx::query_scalar::<_, Uuid>(
