@@ -45,7 +45,7 @@ export function messagesReachChief(work) {
 export function workspaceLine(work) {
   const workspace = work?.workspace;
   if (!workspace || work.state === 'stopped') return null;
-  if (workspace.previewHeld) return 'Preview open · pausing once it is idle';
+  if (workspace.previewHeld) return 'Preview in use · the environment pauses when no one uses it';
   if (workspace.phase === 'suspended') return 'Environment paused · private draft saved';
   if (workspace.phase === 'suspending') return 'Saving draft and pausing environment…';
   return 'Environment available';
