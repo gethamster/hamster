@@ -6,6 +6,7 @@ import { chromium } from 'playwright';
 const origin = process.env.STUDIO_SIGNIN_ORIGIN || 'http://127.0.0.1:18765';
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const errors = [];
+const deadJoin = 'This invitation link no longer works. Sign in if you already joined, or ask an administrator for a new invitation.';
 async function fixture(conditional = false, hosted = false, options = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   await context.addInitScript(({ conditional }) => {
@@ -44,6 +45,11 @@ async function fixture(conditional = false, hosted = false, options = {}) {
         error: 'The sign-in credentials or authenticator code are incorrect.',
         code: 'authenticator_code',
       } });
+    }
+    if (path === '/auth/join') {
+      return route.fulfill(options.joinRefusal
+        ? { status: 400, json: { error: deadJoin, code: 'invitation_link_dead' } }
+        : { json: { held: true } });
     }
     if (options.enrollment && path === '/auth/mfa/enroll') {
       return route.fulfill({ json: { secret: 'FIXTURESECRET' } });
@@ -686,6 +692,46 @@ try {
     await page.getByRole('button', { name: 'Try again', exact: true }).click();
     await page.getByLabel('Email', { exact: true }).waitFor();
     assert.equal(await page.getByRole('alert').count(), 0);
+    await context.close();
+  }
+  // A join link invites an account that already exists: the page holds its code for this
+  // browser and asks for an ordinary sign-in, which carries the held code under its binding.
+  {
+    const { context, page, requests } = await fixture(false, false, {
+      path: '/#join=user-12:MAILED7', ready: false, passwordReturn: '/join-complete',
+    });
+    await page.getByRole('heading', { name: 'Join Example workspace', exact: true }).waitFor();
+    await page.getByText('Sign in with your existing account to accept the invitation.', { exact: true }).waitFor();
+    assert.equal(new URL(page.url()).hash, '', 'the code leaves the address bar');
+    assert.equal(await page.getByRole('button', { name: 'Create an account', exact: true }).count(), 0);
+    await page.getByLabel('Email', { exact: true }).fill('person@example.test');
+    await page.getByLabel('Password', { exact: true }).fill('fixture-password');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByText('Complete', { exact: true }).waitFor();
+    const held = requests.filter(request => request.path === '/auth/join');
+    assert.ok(held.length >= 1, 'the code is held before sign-in');
+    for (const request of held) {
+      assert.deepEqual(request.body, { subject: 'user-12', code: 'MAILED7', loginToken: 'binding' });
+    }
+    const order = requests.map(request => request.path);
+    assert.ok(order.lastIndexOf('/auth/join') < order.indexOf('/auth/password'), 'held, then signed in');
+    assert.equal(requests.find(request => request.path === '/auth/password').body.returnPath, '/');
+    await context.close();
+  }
+  // A join link that no longer works says so on an ordinary sign-in page.
+  for (const path of ['/#join=user-13:SPENT1', '/#join=not-a-link']) {
+    const { context, page } = await fixture(false, false, { path, ready: false, joinRefusal: true });
+    await page.getByRole('heading', { name: 'Sign in to Example workspace', exact: true }).waitFor();
+    await page.getByText(deadJoin, { exact: true }).waitFor();
+    assert.equal(new URL(page.url()).hash, '', path);
+    await context.close();
+  }
+  for (const [code, message] of [
+    ['invitationLinkDead', deadJoin],
+    ['invitationOtherAccount', 'This invitation is for another account. Sign in with the account that uses the invited email address.'],
+  ]) {
+    const { context, page } = await fixture(false, true, { path: `/?identityError=${code}` });
+    await page.getByRole('alert').filter({ hasText: message }).waitFor();
     await context.close();
   }
   for (const [code, message] of [

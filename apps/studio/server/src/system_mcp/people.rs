@@ -73,10 +73,6 @@ macro_rules! visible_grants {
     };
 }
 
-/// An address that already has an account is invited by that account's ID, which only its
-/// holder can read: an address alone does not prove who holds the account.
-const EXISTING_ACCOUNT_RECOVERY: &str = "Do not retry with this email. Ask the teammate to sign in to Supabuild, open Settings > Security and send the person the Account ID shown there. Then call create invitations?subject=<that Account ID> with the teammate's name as body.";
-
 pub(super) async fn execute(
     state: &AppState,
     grant: &Grant,
@@ -102,17 +98,12 @@ pub(super) async fn execute(
             let (actor, org) = (grant.actor_id, grant.org_id);
             if let Some(email) = email {
                 // The identity service mails the code; the result carries no code or link.
+                // An address whose account can already sign in is invited too
+                // (`existingAccount`): that account joins only with the mailed link.
                 return crate::auth::identity_admin::invite_by_email_as(
                     state, actor, org, email, name,
                 )
-                .await
-                .map_err(|error| match error {
-                    AppError::ExistingAccount => AppError::ConflictWithRecovery {
-                        message: error.to_string(),
-                        recovery: EXISTING_ACCOUNT_RECOVERY.into(),
-                    },
-                    error => error,
-                });
+                .await;
             }
             let subject = subject.unwrap_or_default();
             let mut invited =
@@ -260,7 +251,7 @@ async fn members(state: &AppState, grant: &Grant) -> AppResult<Value> {
     .fetch_all(&mut *tx)
     .await?;
     let pending = "SELECT jsonb_build_object('invitationId',id,'subject',subject,\
-        'expiresAt',expires_at) FROM identity_invitations WHERE org_id=$1 AND revoked_at IS NULL \
+        'expiresAt',expires_at,'existingAccount',proof_required) FROM identity_invitations WHERE org_id=$1 AND revoked_at IS NULL \
         AND (expires_at IS NULL OR expires_at>now()) ORDER BY expires_at,id";
     let invitations: Vec<Value> = sqlx::query_scalar(pending)
         .bind(org)

@@ -149,7 +149,8 @@ pub(crate) fn result<T>(
             AppError::Unauthorized
             | AppError::Forbidden
             | AppError::ThreadMessagePermission { .. }
-            | AppError::ReauthenticationRequired,
+            | AppError::ReauthenticationRequired
+            | AppError::InvitationOtherAccount,
         ) => ("rejected", "authorization"),
         Err(
             AppError::Invalid(_)

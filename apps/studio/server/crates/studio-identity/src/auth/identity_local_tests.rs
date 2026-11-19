@@ -2103,8 +2103,9 @@ async fn postgres_dead_reset_link_says_so() -> anyhow::Result<()> {
 }
 
 /// An address held by an identity that can already sign in (a password, passkey or provider
-/// link) is refused by the new-identity form: holding an address is no mailbox proof. Nothing
-/// is created, stored or sent; the existing-identity form by user ID is the way to invite it.
+/// link) gets no new identity and no invite code: holding an address is no mailbox proof. The
+/// invitation is stored as proof-required and the identity service mails a join link to the
+/// address. A plain sign-in by that identity is still refused access.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
 async fn postgres_ready_address_refused() -> anyhow::Result<()> {
@@ -2143,19 +2144,27 @@ async fn postgres_ready_address_refused() -> anyhow::Result<()> {
                     .await?;
             }
             let (_, response) = invitation_outcome(&state, org, &cookie, email).await?;
-            assert_eq!(response.status(), StatusCode::CONFLICT, "{email}");
-            let refusal = private_invitation_json(response).await?;
-            assert_eq!(refusal, existing_account_refusal(), "{email}");
+            assert_eq!(response.status(), StatusCode::OK, "{email}");
+            let sent = private_invitation_json(response).await?;
+            assert_eq!(sent["sent"], true, "{email}");
+            assert_eq!(sent["existingAccount"], true, "{email}");
+            assert_eq!(sent["email"], email, "{email}");
+            assert!(sent.get("signInUrl").is_none(), "no link to the caller");
+            join_tests::mailed_join_token(&identity, existing["userId"].as_str().unwrap()).await?;
         }
-        let pending: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM identity_invitations WHERE org_id=$1")
-                .bind(org)
-                .fetch_one(&pool)
-                .await?;
+        let unproven: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM identity_invitations WHERE org_id=$1 AND proof_required",
+        )
+        .bind(org)
+        .fetch_one(&pool)
+        .await?;
         assert_eq!(
-            pending, 0,
-            "no invitation for an identity that never proved the mailbox"
+            unproven, 3,
+            "each invitation waits for the mailed link, never a plain sign-in"
         );
+        let signed_in = join_tests::password_sign_in(&state, "password@example.test").await?;
+        assert_eq!(signed_in.status(), StatusCode::FORBIDDEN, "no access yet");
+        assert!(!join_tests::member(&pool, org, "password@example.test").await?);
         let users = identity
             .request(HttpMethod::POST, "/v2/users", Some(json!({})))
             .await?;
@@ -2172,7 +2181,8 @@ async fn postgres_ready_address_refused() -> anyhow::Result<()> {
 }
 
 /// Open sign-up never checks a mailbox, so someone can register under a teammate's address.
-/// The owner's new-identity invitation for that address must not admit that account.
+/// The owner's invitation for that address must not admit that account: the join link goes
+/// to the mailbox, and neither a plain sign-in nor a guessed token admits the account.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
 async fn postgres_registered_address_refused() -> anyhow::Result<()> {
@@ -2200,9 +2210,23 @@ async fn postgres_registered_address_refused() -> anyhow::Result<()> {
 
         let (overview, response) = invitation_outcome(&state, org, &cookie, teammate).await?;
         assert_eq!(overview["capabilities"]["emailInvitations"], true);
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-        let refusal = private_invitation_json(response).await?;
-        assert_eq!(refusal, existing_account_refusal());
+        assert_eq!(response.status(), StatusCode::OK);
+        let sent = private_invitation_json(response).await?;
+        assert_eq!(sent["existingAccount"], true);
+        let impostor: String = sqlx::query_scalar(
+            "SELECT subject FROM identity_invitations WHERE org_id=$1 AND proof_required",
+        )
+        .bind(org)
+        .fetch_one(&pool)
+        .await?;
+        // The link goes to the mailbox, which the account holder does not read.
+        join_tests::mailed_join_token(&identity, &impostor).await?;
+        let guessed = join_tests::hold_response(&state, &impostor, "GUESSED").await?;
+        assert_eq!(guessed.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            private_invitation_json(guessed).await?,
+            dead_invitation_link()
+        );
 
         let signed_in = private_invitation_request(
             &state,
@@ -2219,12 +2243,16 @@ async fn postgres_registered_address_refused() -> anyhow::Result<()> {
             .bind(teammate)
             .fetch_optional(&pool)
             .await?;
-        let pending: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM identity_invitations WHERE org_id=$1")
+        let pending: Vec<(bool,)> =
+            sqlx::query_as("SELECT proof_required FROM identity_invitations WHERE org_id=$1")
                 .bind(org)
-                .fetch_one(&pool)
+                .fetch_all(&pool)
                 .await?;
-        assert_eq!(pending, 0, "no invitation row");
+        assert_eq!(
+            pending,
+            vec![(true,)],
+            "one invitation that only the mailed link admits"
+        );
         let member: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM memberships WHERE org_id=$1 AND user_id=$2)",
         )
@@ -2248,12 +2276,15 @@ async fn postgres_registered_address_refused() -> anyhow::Result<()> {
         let calls = fixture_calls(&identity).await?;
         assert!(
             calls_ending(&calls, "/invite_code").is_empty(),
-            "no mail: {calls:?}"
+            "no invite code: {calls:?}"
         );
         Ok(())
     })
     .await
 }
+
+#[path = "identity_join_tests.rs"]
+mod join_tests;
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
@@ -2838,8 +2869,16 @@ async fn signup_fixture_with_policy(
                     _ if method == axum::http::Method::POST && path.ends_with("/email/send") => {
                         let id = path.trim_start_matches("/v2/users/").trim_end_matches("/email/send");
                         let user = users.iter_mut().find(|user| user["id"] == id).unwrap();
-                        user["emailCode"] = json!("fixture-email-code");
-                        json!({"verificationCode":"fixture-email-code"})
+                        // As the identity service does: `sendCode` mails the code and returns
+                        // none; only `returnCode` hands it to the caller. Either replaces the
+                        // earlier code and leaves a verified address verified.
+                        if body.get("sendCode").is_some() {
+                            user["emailCode"] = json!("fixture-mailed-email-code");
+                            json!({"details":{}})
+                        } else {
+                            user["emailCode"] = json!("fixture-email-code");
+                            json!({"verificationCode":"fixture-email-code"})
+                        }
                     }
                     _ if method == axum::http::Method::POST && path.ends_with("/links/_search") => json!({"result":[]}),
                     _ if method == axum::http::Method::POST && path.ends_with("/password") => {

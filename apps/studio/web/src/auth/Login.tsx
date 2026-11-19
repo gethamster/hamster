@@ -8,6 +8,9 @@ import { AuthField, AuthMessage } from './AuthField';
 import { assertionOptions, bindingExpired, IdentityError, credentialJson, decode, expiry, loadConfiguration, loadPasswordPolicy, passwordRequirements, send, type LoginConfig, type PasswordPolicy } from './identity-client';
 import { userMessage } from "../api-errors.mjs";
 
+/** The server's sentences for a join link it will not take, for the redirected sign-ins. */
+const INVITATION_LINK_DEAD = 'This invitation link no longer works. Sign in if you already joined, or ask an administrator for a new invitation.';
+const INVITATION_OTHER_ACCOUNT = 'This invitation is for another account. Sign in with the account that uses the invited email address.';
 function providerFailureMessage(code: string): string {
   switch (code) {
     case 'accessDenied': return 'This account doesn’t have access to this instance. Use another Hamster account or ask an administrator for access.';
@@ -15,6 +18,8 @@ function providerFailureMessage(code: string): string {
     case 'expired': return 'Your sign-in expired. Start sign-in again.';
     case 'unavailable': return 'The sign-in service is unavailable. Try again in a few minutes.';
     case 'existingAccount': return 'An account with this email already exists. Sign in, then connect the provider in Settings → Security.';
+    case 'invitationLinkDead': return INVITATION_LINK_DEAD;
+    case 'invitationOtherAccount': return INVITATION_OTHER_ACCOUNT;
     default: return code ? 'Provider sign-in could not finish. Start sign-in again.' : '';
   }
 }
@@ -25,7 +30,7 @@ function signInReturnPath(): string {
     && !/^\/(?:%2f|%5c)/i.test(next) && !/[\u0000-\u001f\u007f-\u009f]/.test(next)
     && new URL(next, url.origin).origin === url.origin) return next;
   for (const key of ['identityError', 'mfa', 'enroll']) url.searchParams.delete(key);
-  const fragment = /(?:^#|&)(?:invite|reset|setup)=/.test(url.hash) ? '' : url.hash;
+  const fragment = /(?:^#|&)(?:invite|reset|setup|join)=/.test(url.hash) ? '' : url.hash;
   return url.pathname + url.search + fragment;
 }
 type Recovery = { subject: string; code: string; emailCode?: string; invite?: true };
@@ -64,6 +69,17 @@ function recoveryFragment(): RecoveryLink {
 }
 /** The server's codes for a link whose code the identity service will not take. */
 const DEAD_LINK_CODES: Record<string, true> = { code_invalid_or_expired: true, invitation_link_dead: true };
+/** A `#join=<user>:<token>` link: an invitation to an account that already exists. Its token is
+ * held for the next sign-in from this browser, which joins only as that account. */
+type Join = { subject: string; code: string };
+/** The join link in the address: its token, `invalid` when it does not parse, or null. */
+function joinFragment(): Join | 'invalid' | null {
+  const keys = new URLSearchParams(window.location.hash.slice(1));
+  if (!keys.has('join')) return null;
+  return subjectAndCode(keys.get('join')) ?? 'invalid';
+}
+/** The server's codes that end a held join link: the next sign-in is an ordinary one. */
+const JOIN_ENDED_CODES: Record<string, true> = { invitation_link_dead: true, invitation_other_account: true };
 function clearFragment() {
   const url = new URL(window.location.href); url.hash = ''; window.history.replaceState(null, '', url);
 }
@@ -97,6 +113,8 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   }
 
   const [link, setLink] = useState(noLink);
+  const joinCode = useRef<Join | null>(null), [joining, setJoining] = useState(false), [invalidJoin, setInvalidJoin] = useState(false);
+  function forgetJoin() { joinCode.current = null; setJoining(false); }
   const { recovery, invitation, invalid: invalidRecovery } = link;
 
   const [flow, setFlow] = useState<Flow | null>(callbackFlow), [code, setCode] = useState('');
@@ -122,6 +140,13 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   /** An `#invite=` or `#reset=` link in the address replaces whatever step was open with the
    * password entry for that link, on page load and when only the fragment changes. */
   function openLink(): boolean {
+    const join = joinFragment();
+    if (join) {
+      restart(); setScreen('login'); setProviderFailure(''); setLink(noLink); clearFragment();
+      forgetJoin(); setInvalidJoin(join === 'invalid'); setError('');
+      if (join !== 'invalid') { joinCode.current = join; setJoining(true); }
+      return true;
+    }
     const pasted = recoveryFragment();
     if (!pasted.recovery && !pasted.invalid) return false;
     restart();
@@ -147,8 +172,19 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     const value = await loadConfiguration();
     if (alive.current) setConfig(value);
     if (expected && value.loginToken !== expected) { restart(); throw new Error('Verification expired. Sign in again to restart.'); }
+    // Each sign-in carries the held join token under its own binding.
+    if (joinCode.current) await send('/auth/join', { ...joinCode.current, loginToken: value.loginToken });
     return value;
   }
+  // A join link that no longer works says so before anyone signs in.
+  useEffect(() => {
+    const join = joinCode.current, loginToken = config?.loginToken;
+    if (!joining || !join || !loginToken) return;
+    void send('/auth/join', { ...join, loginToken }).catch(e => {
+      if (!alive.current || !(e instanceof IdentityError) || !e.code || !JOIN_ENDED_CODES[e.code]) return;
+      forgetJoin(); setError(e.message);
+    });
+  }, [joining, config?.loginToken]);
   async function finish(result: any, binding: LoginConfig) {
     if (!alive.current) return;
     setPassword(''); setSetupToken('');
@@ -173,7 +209,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       if (sameDocument) window.location.reload();
       return;
     }
-    setLink(noLink); restart();
+    setLink(noLink); restart(); forgetJoin();
     await onAuthenticated();
   }
   async function act(work: () => Promise<void>) {
@@ -206,6 +242,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       }
       // A dead link lands on sign-in, its sentence in the slot a redirected sign-in failure uses.
       if (e instanceof IdentityError && e.code && DEAD_LINK_CODES[e.code]) { restart(); setLink(noLink); }
+      if (e instanceof IdentityError && e.code && JOIN_ENDED_CODES[e.code]) forgetJoin();
       setError(bindingExpired(e) ? 'Your sign-in session expired. Sign in again to restart verification.' : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? 'Passkey sign-in was cancelled or timed out. You can try again.' : userMessage(e, 'Sign-in failed. Try again.'));
     } finally { operating.current = false; if (alive.current && !navigating.current) setBusy(false); }
   }
@@ -287,10 +324,11 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   const backToSignIn = flow || screen === 'recover' || Boolean(recovery && error);
   const instanceName = config?.instance?.name || 'Studio';
   const recoveryTitle = invitation ? `You’re invited to ${instanceName}` : 'Reset password';
-  const title = flow ? 'Verify your sign-in' : recovery ? recoveryTitle : screen === 'setup' ? 'Create your account' : screen === 'recover' ? 'Recover your account' : `Sign in to ${instanceName}`;
+  const title = flow ? 'Verify your sign-in' : recovery ? recoveryTitle : screen === 'setup' ? 'Create your account' : screen === 'recover' ? 'Recover your account' : joining ? `Join ${instanceName}` : `Sign in to ${instanceName}`;
   const recoverySubtitle = invitation ? 'Choose a password to finish signing in.' : 'Choose a new password to finish signing in.';
   const subtitle = flow ? flow.enrollment ? 'Set up your authenticator to finish signing in.' : 'Enter the code from your authenticator.'
-    : recovery ? recoverySubtitle : screen === 'recover' ? 'Enter your email and we’ll send you a link to reset your password.' : '';
+    : recovery ? recoverySubtitle : screen === 'recover' ? 'Enter your email and we’ll send you a link to reset your password.'
+    : joining && screen === 'login' ? 'Sign in with your existing account to accept the invitation.' : '';
   const newPassword = screen === 'setup' || !!recovery;
   const passwordHint = passwordPolicy
     ? passwordRequirements(passwordPolicy)
@@ -322,6 +360,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
         {error || sessionError}
       </AuthMessage>}
     {notice && <AuthMessage tone="notice" icon={CircleCheck}>{notice}</AuthMessage>}
+    {invalidJoin && !error && <AuthMessage tone="error" icon={CircleAlert}>{INVITATION_LINK_DEAD}</AuthMessage>}
     {invalidRecovery && <AuthMessage tone="error" icon={CircleAlert}>This recovery link is invalid. Request a new link to reset your password.</AuthMessage>}
     {loading && <LoadingPulse label="Loading sign-in options…" />}
     {!loading && !config && <Button variant="outline" size="lg" onClick={() => void reload()}>Try again</Button>}
@@ -390,7 +429,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
           {passkeyPending && <Button variant="ghost" size="lg" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey sign-in</Button>}
         </div>
       </>}
-      {config.configured && normalLogin && !accessDenied && (config.setupAvailable || config.signupAvailable) && <p className="text-center text-sm text-muted-foreground">Don’t have an account? <Button variant="link" className={`${textLink} font-medium text-foreground`} disabled={busy} onClick={() => changeScreen('setup')}>Create an account</Button></p>}
+      {config.configured && normalLogin && !accessDenied && !joining && (config.setupAvailable || config.signupAvailable) && <p className="text-center text-sm text-muted-foreground">Don’t have an account? <Button variant="link" className={`${textLink} font-medium text-foreground`} disabled={busy} onClick={() => changeScreen('setup')}>Create an account</Button></p>}
       {screen === 'setup' && !flow && !recovery && <p className="text-center text-sm text-muted-foreground">Already have an account? <Button variant="link" className={`${textLink} font-medium text-foreground`} disabled={busy} onClick={() => changeScreen('login')}>Sign in</Button></p>}
       {backToSignIn && <Button variant="ghost" size="sm" className="justify-self-center" disabled={busy}
         onClick={() => changeScreen('login')}>

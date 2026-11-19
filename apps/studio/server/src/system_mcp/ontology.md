@@ -592,7 +592,7 @@ invitation, change membership, or start a Discovery ask.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `invitations` | none | Returns this installation's invitation guidance and the available invitation handoff. Nothing is sent or changed. |
-| create | `invitations[?email=<address>][&subject=<identity user ID>]` | required: the teammate's name | Organization admin, on an installation with its own identity service. `?subject=`: Invites the teammate's existing identity account, as Settings > People > Invitations > Existing identity account does: returns `invitationId`, `sent`, `signInUrl` and `guidance`. The invitation expires after seven days. The same account again renews its pending invitation. `?email=`: returns `invitationId`, `sent` and `email`; an address that already has an account is refused with `conflict`, and its `recovery` says to ask the teammate for the Account ID shown in Settings > Security and invite that with `?subject=`. Read invitations for the steps. |
+| create | `invitations[?email=<address>][&subject=<identity user ID>]` | required: the teammate's name | Organization admin, on an installation with its own identity service. `?subject=`: Invites the teammate's existing identity account, as Settings > People > Invitations > Existing identity account does: returns `invitationId`, `sent`, `signInUrl` and `guidance`. The invitation expires after seven days. The same account again renews its pending invitation. `?email=`: returns `invitationId`, `sent` and `email`. When the address already has an account that can sign in, the result also has `existingAccount` true: the email has a join link, and that account joins when the teammate opens the link and signs in with it. That link expires after seven days and works once; create the invitation again to send a new one, which stops the earlier link. Read invitations for the steps. |
 | update | `invitations/<invitationId>/revocation` | none | Organization admin. Revokes a pending invitation from `read members`; it cannot be undone. Confirm with the person first. |
 
 `create invitations` is refused with `forbidden` and the `handoff` of `read invitations`
@@ -607,7 +607,8 @@ or invite an existing SSO identity.
 1. An installation administrator opens {studioOrigin}/#settings/people, then Invitations > Invite a member > Create a new identity account.
 2. The administrator enters the teammate's name and email.
 3. The teammate opens the link and sets a password. They join this workspace with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.
-4. Do not use Create an account on the login page to join this team.
+4. If the address already has an account, the email has a join link instead. The teammate opens it within seven days and signs in with that account.
+5. Do not use Create an account on the login page to join this team.
 
 > Say an invitation was sent only when its result says sent. Do not sign in to Supabuild for the person. Do not ask for a password.
 
@@ -621,7 +622,7 @@ Settings > Access show them. Organization admins only.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `members` | none | Lists the organization's members, each with `memberId`, `name`, `email`, `kind` (`member` or `guest`), `active`, `groups` and `grants`: the roles that reach them, each with `grantId`, `role`, `roleId`, `effect`, `expiresAt`, `resource` (`id`, `kind`, `name`) and `via`, the group it comes through, or null. It lists only grants on resources whose access the person manages. Also `roles` (`roleId`, `name`, `actions`), `groups` (`groupId`, `name`, `grants`), `organizationId`, `projectId`, and `invitations` pending (`invitationId`, `subject`, `expiresAt`). |
+| read | `members` | none | Lists the organization's members, each with `memberId`, `name`, `email`, `kind` (`member` or `guest`), `active`, `groups` and `grants`: the roles that reach them, each with `grantId`, `role`, `roleId`, `effect`, `expiresAt`, `resource` (`id`, `kind`, `name`) and `via`, the group it comes through, or null. It lists only grants on resources whose access the person manages. Also `roles` (`roleId`, `name`, `actions`), `groups` (`groupId`, `name`, `grants`), `organizationId`, `projectId`, and `invitations` pending (`invitationId`, `subject`, `expiresAt`, `existingAccount`). |
 | update | `members/<memberId>/suspension` | none | Organization admins only. Confirm with the person first. |
 | update | `members/<memberId>/restoration` | none | Organization admins only. |
 | create | `members/<memberId>/groups?group=<groupId>` | none | Organization admins only. |

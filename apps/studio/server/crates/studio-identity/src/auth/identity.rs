@@ -1,5 +1,7 @@
 //! Headless identity-provider transport and provider-independent session authority.
 use super::*;
+#[path = "identity_join.rs"]
+mod join;
 #[path = "identity_signin.rs"]
 mod signin;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
@@ -766,6 +768,25 @@ impl ZitadelClient {
         .await?;
         Ok(())
     }
+    /// Have the identity service email `subject`, at the address it holds, a link to this
+    /// instance's join page that carries `token`: `/#join=<user>:<token>`. The identity service
+    /// sends it as an email verification message; its own code is not part of the link and
+    /// Studio never uses it. Only the mailbox receives the token.
+    pub async fn email_join_link(
+        &self,
+        subject: &str,
+        public_origin: &str,
+        token: &str,
+    ) -> AppResult<()> {
+        let link = format!("{public_origin}/#join={{{{.UserID}}}}:{token}");
+        self.request(
+            HttpMethod::POST,
+            &format!("/v2/users/{}/email/send", segment(subject)?),
+            Some(json!({"sendCode": {"urlTemplate": link}})),
+        )
+        .await?;
+        Ok(())
+    }
     pub async fn password_policy(&self) -> AppResult<Value> {
         let value = self
             .send_typed(
@@ -1272,6 +1293,7 @@ pub fn router() -> Router<AppState> {
         .route("/auth/mfa/enroll", post(mfa_enroll))
         .route("/auth/recovery/start", post(recovery_start))
         .route("/auth/recovery/finish", post(recovery_finish))
+        .route("/auth/join", post(join::hold))
         .route("/auth/providers/{id}", post(provider_begin))
         .route("/auth/providers/callback", get(provider_callback))
 }
@@ -1591,6 +1613,10 @@ pub(super) async fn ensure_identity(
     sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject,recovery) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(id).bind(issuer).bind(subject).bind(recovery).execute(&mut *conn).await?;
     Ok(id)
 }
+/// The live invitations a sign-in as `$2` admits: every one that needs no mailed link, and
+/// the proof-required one minted with the join token whose hash (`$3`) this sign-in carries.
+const ADMITTING: &str = "issuer=$1 AND subject=$2 AND revoked_at IS NULL \
+    AND (expires_at IS NULL OR expires_at>now()) AND (NOT proof_required OR join_token_hash=$3)";
 pub(super) async fn complete(
     s: &AppState,
     z: &ZitadelClient,
@@ -1705,6 +1731,9 @@ async fn complete_at(
         }
     }
     let tenant_role = super::tenant_roles::current(z, sub).await?;
+    // A proof-required invitation admits only with the mailed join token this browser holds
+    // for this account. The transaction below matches it again and deletes what it admits.
+    let carried = join::carried_token(s, z, login_token, sub).await?;
 
     let mut tx = s.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(170329416)")
@@ -1719,7 +1748,13 @@ async fn complete_at(
     .await?;
     let recovery = known.as_ref().is_some_and(|r| r.get::<bool, _>("recovery"));
     let bootstrap = z.config.bootstrap_subject.as_deref() == Some(sub);
-    let invitations=sqlx::query("SELECT org_id FROM identity_invitations WHERE issuer=$1 AND subject=$2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())").bind(&z.config.issuer).bind(sub).fetch_all(&mut *tx).await?;
+    let invitations = format!("SELECT org_id FROM identity_invitations WHERE {ADMITTING}");
+    let invitations = sqlx::query(&invitations)
+        .bind(&z.config.issuer)
+        .bind(sub)
+        .bind(&carried)
+        .fetch_all(&mut *tx)
+        .await?;
     let new_local_account = !z.config.hosted
         && known.is_none()
         && !bootstrap
@@ -1777,7 +1812,14 @@ async fn complete_at(
             .grant_invited_member_in_tx(&mut tx, org, user)
             .await?;
     }
-    sqlx::query("DELETE FROM identity_invitations WHERE issuer=$1 AND subject=$2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())").bind(&z.config.issuer).bind(sub).execute(&mut *tx).await?;
+    sqlx::query(&format!(
+        "DELETE FROM identity_invitations WHERE {ADMITTING}"
+    ))
+    .bind(&z.config.issuer)
+    .bind(sub)
+    .bind(&carried)
+    .execute(&mut *tx)
+    .await?;
     let active: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memberships WHERE user_id=$1 AND active)")
             .bind(user)
@@ -2580,7 +2622,8 @@ async fn recovery_finish(
         // is revoked, expired or consumed, its code admits nobody.
         let pending: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM identity_invitations WHERE issuer=$1 AND subject=$2 \
-             AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now()))",
+             AND NOT proof_required AND revoked_at IS NULL \
+             AND (expires_at IS NULL OR expires_at>now()))",
         )
         .bind(&z.config.issuer)
         .bind(&i.subject)
