@@ -1,4 +1,4 @@
-import type { ComponentPropsWithoutRef, ReactNode } from 'react';
+import { isValidElement, type ComponentPropsWithoutRef, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PillPicker, type PillPickerProps } from '@/components/PillPicker';
@@ -8,10 +8,13 @@ import { toast } from '@/components/ui/sonner';
 import { userMessage } from '../api-errors.mjs';
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {
-  return <label className="settings-field">
+  // A <label> forwards every click on the row to its button, so a picker in a label row reopens on any click
+  // beside it. Picker rows are a <div>; the picker names itself with aria-label.
+  const Row = isValidElement(children) && children.type === PillPicker ? 'div' : 'label';
+  return <Row className="settings-field">
     <span className="settings-field-label">{label}</span>
     <span className="settings-field-control compact-controls">{children}</span>
-  </label>;
+  </Row>;
 }
 export function NameField({ value }: { value?: string }) {
   return <Field label="Name"><Input name="name" defaultValue={value} maxLength={200} required autoFocus /></Field>;
