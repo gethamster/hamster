@@ -39,6 +39,10 @@
     {
       "server": "instance",
       "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b"
+    },
+    {
+      "server": "instance",
+      "commit": "12bf079dea8db739660084ffb88db2e8a23825f5"
     }
   ],
   "operations": [
@@ -707,7 +711,7 @@
       "name": "read invitations",
       "description": "Returns this installation's invitation guidance and the available invitation handoff. Nothing is sent or changed.",
       "kind": "handoff",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. No additional permission is required for this guidance; the invitation actions it describes still require their own admin authority.",
+      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. The email route requires an installation administrator with People authority; the existing-identity route requires People authority.",
       "journeySteps": [
         {
           "flow": "invite",
@@ -738,7 +742,7 @@
       "name": "create invitations?email=<address>",
       "description": "The body must give the teammate's name. `?email=`: returns `invitationId`, `sent` and `email`. Read invitations for the steps.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization management permission.",
+      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. The email route requires an installation administrator with People authority, local password sign-in, and an active mail provider.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -752,7 +756,12 @@
       "description": "Revokes a pending invitation from `read members`; it cannot be undone. Confirm with the person first. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "destructive",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization management permission.",
-      "journeySteps": [],
+      "journeySteps": [
+        {
+          "flow": "invite",
+          "step": "revoke-pending-invitation"
+        }
+      ],
       "surface": "path",
       "cardOnly": false,
       "verb": "update",
@@ -7466,7 +7475,7 @@
             "kind": "person",
             "actor": "you",
             "surface": "bot",
-            "text": "Ask your bot to invite teammates",
+            "text": "Ask your bot to invite teammates to Tessera’s organization",
             "id": "move-1",
             "references": [
               {
@@ -7477,10 +7486,10 @@
               {
                 "kind": "source",
                 "server": "instance",
-                "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b",
+                "commit": "12bf079dea8db739660084ffb88db2e8a23825f5",
                 "path": "apps/studio/server/src/system_mcp/server.rs",
-                "lines": "141",
-                "quote": "        handoff[\"create\"] = serde_json::json!(\"invitations?email=<address>\");"
+                "lines": "771-778",
+                "quote": "        let offered = crate::auth::identity_admin::invitation_capabilities(&client).await?;\n        Ok(if offered.emailed {\n            InvitationOffer::Email\n        } else if offered.new_identity {\n            InvitationOffer::PrivateLink\n        } else {\n            InvitationOffer::ExistingIdentity\n        })"
               }
             ],
             "place": null,
@@ -7515,7 +7524,8 @@
               "selection": {"result": "email"},
               "references": [
                 {"kind": "journey", "file": "13-invite.json", "step": "invite-marcus-and-priya"},
-                {"kind": "source", "server": "instance", "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b", "path": "apps/studio/server/src/system_mcp/server.rs", "lines": "140-141"}
+                {"kind": "source", "server": "instance", "commit": "12bf079dea8db739660084ffb88db2e8a23825f5", "path": "apps/studio/server/src/system_mcp/server.rs", "lines": "106-108"},
+                {"kind": "source", "server": "instance", "commit": "12bf079dea8db739660084ffb88db2e8a23825f5", "path": "apps/studio/server/src/system_mcp/server.rs", "lines": "771-778"}
               ]
             }
           },
@@ -7535,7 +7545,7 @@
               "selection": {"result": "sent"},
               "references": [
                 {"kind": "journey", "file": "13-invite.json", "step": "invite-marcus-and-priya"},
-                {"kind": "source", "server": "instance", "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b", "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs", "lines": "448"}
+                {"kind": "source", "server": "instance", "commit": "12bf079dea8db739660084ffb88db2e8a23825f5", "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs", "lines": "449"}
               ]
             }
           },
@@ -7555,7 +7565,7 @@
               "selection": {"result": "sent"},
               "references": [
                 {"kind": "journey", "file": "13-invite.json", "step": "invite-marcus-and-priya"},
-                {"kind": "source", "server": "instance", "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b", "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs", "lines": "448"}
+                {"kind": "source", "server": "instance", "commit": "12bf079dea8db739660084ffb88db2e8a23825f5", "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs", "lines": "449"}
               ]
             }
           }
@@ -7564,7 +7574,7 @@
         "otherPaths": [
           {
             "id": "self-hosted-private-invitation",
-            "name": "Self-hosted: private invitation",
+            "name": "Private invitation when mail is unavailable",
             "references": [
               {
                 "kind": "journey",
@@ -7585,7 +7595,7 @@
                 "kind": "person",
                 "actor": "you",
                 "surface": "bot",
-                "text": "Ask how to invite Marcus to the self-hosted workspace.",
+                "text": "Ask the bot to invite Marcus to Tessera.",
                 "references": [
                   {
                     "kind": "journey",
@@ -14034,16 +14044,16 @@
       },
       "invitation-handoff-email": {
         "server": "instance",
-        "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b",
+        "commit": "12bf079dea8db739660084ffb88db2e8a23825f5",
         "path": "apps/studio/server/src/system_mcp/server.rs",
-        "lines": "140-141",
-        "excerpt": "        handoff[\"sendsEmail\"] = serde_json::json!(true);\n        handoff[\"create\"] = serde_json::json!(\"invitations?email=<address>\");"
+        "lines": "106-108",
+        "excerpt": "        InvitationOffer::Email => serde_json::json!({\n            \"sendsEmail\": true,\n            \"create\": \"invitations?email=<address>\","
       },
       "invitation-email-result": {
         "server": "instance",
-        "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b",
+        "commit": "12bf079dea8db739660084ffb88db2e8a23825f5",
         "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs",
-        "lines": "448",
+        "lines": "449",
         "excerpt": "    Ok(json!({\"invitationId\": id, \"sent\": true, \"email\": email}))"
       },
       "w1": {

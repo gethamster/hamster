@@ -1581,6 +1581,12 @@ pub fn settle(call: &Call, outcome: Result<Value, AppError>) -> Result<Value, Va
             // (read, then retry) would contradict the message.
             let own = match &error {
                 AppError::ConflictWithRecovery { recovery, .. } => Some(recovery.clone()),
+                AppError::NotFound
+                    if call.operation() == super::people::INVITE
+                        && call.arguments.get("subject").is_some() =>
+                {
+                    Some(ACCOUNT_ID_SOURCE.into())
+                }
                 // An answer the ended session never received: a new ask carries it.
                 AppError::AnswerSessionEnded => Some(ANSWER_SESSION_ENDED.into()),
                 _ => None,
@@ -1593,6 +1599,9 @@ pub fn settle(call: &Call, outcome: Result<Value, AppError>) -> Result<Value, Va
         }
     }
 }
+
+const ACCOUNT_ID_SOURCE: &str = "Ask the teammate to sign in, open Settings → Security \
+    and send you the Account ID shown there.";
 
 /// Recovery for an answer whose ask's session ended: the message the refusal tells a person
 /// to send is, for a client, a new ask.

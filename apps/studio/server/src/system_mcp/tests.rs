@@ -734,6 +734,28 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     }
     // A private link depends on local passwords, not federation or deployment mode.
     let grant = grant_for("claude-code");
+    if case.ends_with("_disabled") {
+        let refused = call_as(
+            state,
+            grant,
+            None,
+            "create",
+            json!({"path":"invitations","body":"Teammate"}),
+        )
+        .await?;
+        let error = &refused["result"]["structuredContent"]["error"];
+        assert_eq!(error["code"], "forbidden", "{refused}");
+        assert_eq!(
+            error["message"],
+            crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED,
+            "{refused}"
+        );
+        let handoff = &error["handoff"];
+        assert!(handoff.get("create").is_none(), "{refused}");
+        assert_eq!(handoff["steps"], json!([]), "{refused}");
+        assert!(!handoff.to_string().contains("account site"), "{refused}");
+        return Ok(());
+    }
     let read = call_as(
         state.clone(),
         grant.clone(),
@@ -747,25 +769,15 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     let text = handoff.to_string();
     assert!(!text.contains("account site"), "{read}");
     assert!(handoff.get("create").is_none(), "{read}");
-    if case.ends_with("_disabled") {
-        assert!(text.contains("identity provider"), "{read}");
-        assert!(text.contains("local authentication"), "{read}");
-        assert!(text.contains("SSO"), "{read}");
-        assert!(text.contains("ID"), "{read}");
-        assert!(!text.contains("private invitation link"), "{read}");
-        assert!(!text.contains("Create a new identity account"), "{read}");
-        assert!(!text.contains("sets a password"), "{read}");
-    } else {
-        let steps = handoff["steps"].to_string();
-        assert!(
-            steps.contains(&format!("{ORIGIN}/#settings/people")),
-            "{read}"
-        );
-        assert!(steps.contains("Create a new identity account"), "{read}");
-        assert!(steps.contains("private invitation link"), "{read}");
-        assert!(!steps.contains("account site"), "{read}");
-        assert!(!steps.contains("separate workspace"), "{read}");
-    }
+    let steps = handoff["steps"].to_string();
+    assert!(
+        steps.contains(&format!("{ORIGIN}/#settings/people")),
+        "{read}"
+    );
+    assert!(steps.contains("Create a new identity account"), "{read}");
+    assert!(steps.contains("private invitation link"), "{read}");
+    assert!(!steps.contains("account site"), "{read}");
+    assert!(!steps.contains("separate workspace"), "{read}");
     let refused = call_as(
         state.clone(),
         grant.clone(),
@@ -779,12 +791,10 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     assert_eq!(error["code"], "forbidden", "{refused}");
     assert_eq!(error["retryable"], false, "{refused}");
     assert_eq!(error["handoff"], *handoff, "{refused}");
-    let message = error["message"].as_str().unwrap();
-    if case.ends_with("_disabled") {
-        assert_eq!(error["message"], handoff["message"], "{refused}");
-    } else {
-        assert!(message.contains("five minutes"), "{refused}");
-    }
+    assert!(
+        error["message"].as_str().unwrap().contains("five minutes"),
+        "{refused}"
+    );
     for (verb, arguments) in [
         ("read", json!({"path":"members"})),
         (
@@ -813,14 +823,6 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     assert_eq!(error["retryable"], false, "{unsupported}");
     assert_eq!(error["handoff"], *handoff, "{unsupported}");
     assert_eq!(error["message"], handoff["message"], "{unsupported}");
-    if case.ends_with("_disabled") {
-        let recovery = error["recovery"].as_str().unwrap();
-        assert!(recovery.contains("local authentication"), "{unsupported}");
-        assert!(
-            !recovery.contains("private invitation link"),
-            "{unsupported}"
-        );
-    }
     Ok(())
 }
 
@@ -910,6 +912,9 @@ fn mailing_identity_fixture() -> Router {
             if (method.as_str(), path.as_str()) == ("GET", "/admin/v1/email") {
                 return mail_provider_answer(&settings["mail"]);
             }
+            if (method.as_str(), path.as_str()) == ("GET", "/v2/users/unknown-account") {
+                return StatusCode::NOT_FOUND.into_response();
+            }
             let local = settings["local"].clone();
             let users = &mut *users.lock().await;
             axum::Json(mailing_identity_answer(&method, &path, &body, users, local)).into_response()
@@ -950,6 +955,9 @@ fn mailing_identity_answer(
         }
         ("GET", "/v2/users/existing-account") => {
             json!({"user":{"details":{"resourceOwner":"fixture-org"}}})
+        }
+        ("GET", "/v2/users/foreign-account") => {
+            json!({"user":{"details":{"resourceOwner":"foreign-org"}}})
         }
         ("POST", "/v2/users") => {
             let wanted = &body["queries"][0]["emailQuery"]["emailAddress"];
@@ -1054,6 +1062,34 @@ async fn postgres_agent_invites_by_email() -> anyhow::Result<()> {
         };
         let invite = json!({"path":"invitations?email=new@example.test","body":"New teammate"});
 
+        let handoff = call(&owner, "read", json!({"path":"invitations"})).await?;
+        assert_eq!(handoff["isError"], false, "{handoff}");
+        assert_eq!(
+            handoff["structuredContent"]["sendsEmail"], true,
+            "{handoff}"
+        );
+        assert_eq!(
+            handoff["structuredContent"]["create"], "invitations?email=<address>",
+            "{handoff}"
+        );
+
+        let handoff = call(&admin, "read", json!({"path":"invitations"})).await?;
+        assert_eq!(handoff["isError"], false, "{handoff}");
+        let guidance = &handoff["structuredContent"];
+        assert_eq!(guidance["create"], "invitations?subject=<Account ID>");
+        assert!(guidance.get("sendsEmail").is_none(), "{handoff}");
+        let steps = guidance["steps"].to_string();
+        assert!(steps.contains("Settings > Security"), "{handoff}");
+        let guidance = guidance.to_string();
+        for pointer in [
+            "account site",
+            "invite_teammate",
+            "invite_organization_member",
+            "tryhamster.dev",
+        ] {
+            assert!(!guidance.contains(pointer), "{handoff}");
+        }
+
         // An organization admin who is not the installation administrator: refused, with what
         // is required as a field, before any identity call.
         let before = identity_calls().await?.len();
@@ -1066,6 +1102,7 @@ async fn postgres_agent_invites_by_email() -> anyhow::Result<()> {
             "{refused}"
         );
         assert_eq!(error["requires"], "installationAdministrator", "{refused}");
+        assert_eq!(error["recovery"], "Nothing changed. Read invitations.");
         assert_eq!(identity_calls().await?.len(), before, "no identity call");
 
         // Exactly one of email or subject.
@@ -1241,6 +1278,10 @@ async fn postgres_invitations_outlive_mail() -> anyhow::Result<()> {
             assert_eq!(error["code"], "unavailable", "{verb}: {failed}");
             assert!(error.get("handoff").is_none(), "{verb}: {failed}");
         }
+        let wrong = tenant.call("update", json!({"path":"invitations"})).await?;
+        let refusal = &wrong["structuredContent"]["error"];
+        assert_eq!(refusal["code"], "method_not_allowed", "{wrong}");
+        assert_eq!(refusal["allow"], json!(["create", "read"]), "{wrong}");
         for (mail, local) in [("fail", true), ("none", false)] {
             tenant.identity(mail, local).await?;
             let refused = tenant.call("update", json!({"path": unknown})).await?;
@@ -1342,34 +1383,99 @@ async fn postgres_emailed_guidance() -> anyhow::Result<()> {
         let handoff = &guidance["structuredContent"];
         assert_eq!(guidance["isError"], false, "{guidance}");
         assert_eq!(handoff["message"], disabled, "{guidance}");
-        assert!(handoff.get("create").is_none(), "{guidance}");
-        assert_eq!(handoff["steps"], json!([]), "{guidance}");
+        assert_eq!(
+            handoff["create"], "invitations?subject=<Account ID>",
+            "{guidance}"
+        );
+        assert!(handoff.get("sendsEmail").is_none(), "{guidance}");
+        let steps = handoff["steps"].to_string();
+        assert!(steps.contains("Settings > Security"), "{guidance}");
+        assert!(steps.contains("Account ID"), "{guidance}");
+        assert!(steps.contains("Supabuild sends no email"), "{guidance}");
+        assert!(steps.contains("signInUrl"), "{guidance}");
+        assert!(!steps.contains("private invitation link"), "{guidance}");
+
+        let admin = viewer(&tenant.state, &tenant.owner, "Organization admin").await?;
+        organization_administrator(&tenant.state.pool, &admin).await?;
+        let allowed = call_as(
+            tenant.state.clone(),
+            admin.clone(),
+            None,
+            "read",
+            json!({"path":"invitations"}),
+        )
+        .await?;
+        assert_eq!(allowed["result"]["structuredContent"], *handoff, "{allowed}");
         let refused = tenant.call("create", invite("off@example.test")).await?;
         let error = &refused["structuredContent"]["error"];
         assert_eq!(refused["isError"], true, "{refused}");
         assert_eq!(error["code"], "forbidden", "{refused}");
         assert_eq!(error["message"], disabled, "{refused}");
-        assert_eq!(error["handoff"], *handoff, "{refused}");
+        assert!(error["recovery"].as_str().unwrap().contains("Read invitations."));
         for response in [&guidance, &refused] {
             let text = response.to_string();
             assert!(!text.contains("account site"), "{response}");
             assert!(!text.contains(account_origin), "{response}");
             assert!(!text.contains("invite_teammate"), "{response}");
         }
+
+        let viewer = viewer(&tenant.state, &tenant.owner, "Viewer").await?;
+        let denied = call_as(
+            tenant.state.clone(),
+            viewer,
+            None,
+            "read",
+            json!({"path":"invitations"}),
+        )
+        .await?;
+        assert_eq!(denied["result"]["isError"], false, "{denied}");
+        let denied = &denied["result"]["structuredContent"];
+        assert!(denied.get("create").is_none(), "{denied}");
+        assert_eq!(denied["steps"], json!([]), "{denied}");
+        assert!(!denied.to_string().contains(account_origin), "{denied}");
         let pending_after: Vec<Value> = sqlx::query_scalar(pending)
             .bind(tenant.owner.org_id)
             .fetch_all(&tenant.state.pool)
             .await?;
         assert_eq!(pending_after, pending_before);
 
-        let existing = tenant
-            .call(
-                "create",
-                json!({"path":"invitations?subject=existing-account","body":"Teammate"}),
-            )
-            .await?;
+        let subject_path = handoff["create"]
+            .as_str()
+            .unwrap()
+            .replace("<Account ID>", "existing-account");
+
+        let guard = agent_access::operation_guard(&tenant.state, admin.id).await?;
+        let existing = call_as(
+            tenant.state.clone(),
+            admin.clone(),
+            Some(guard),
+            "create",
+            json!({"path": subject_path, "body":"Teammate"}),
+        )
+        .await?;
+        let existing = &existing["result"];
         assert_eq!(existing["isError"], false, "{existing}");
         assert_eq!(existing["structuredContent"]["sent"], false, "{existing}");
+
+        for subject in ["unknown-account", "foreign-account", "invalid%2Fid"] {
+            let guard = agent_access::operation_guard(&tenant.state, admin.id).await?;
+            let reply = call_as(
+                tenant.state.clone(),
+                admin.clone(),
+                Some(guard),
+                "create",
+                json!({"path": format!("invitations?subject={subject}"), "body":"Teammate"}),
+            )
+            .await?;
+            let error = &reply["result"]["structuredContent"]["error"];
+            assert_eq!(error["code"], "not_found", "{reply}");
+            assert_eq!(
+                error["recovery"],
+                "Ask the teammate to sign in, open Settings → Security \
+                 and send you the Account ID shown there.",
+                "{reply}"
+            );
+        }
         Ok(())
     })
     .await
