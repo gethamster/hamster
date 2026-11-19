@@ -54,21 +54,24 @@ New tool reports show the full description and kind in **Feedback** under
 project, grant, client, tool context, and any screenshot. The sender can
 `read feedback/<feedbackId>` for its destination and status, without the report text.
 
-The same installation can accept feedback that hosted instances send through the account
-site. Studio serves `POST /api/v1/hosted-tool-feedback` only when
-`STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE` is set at startup; without it the route does not
-exist. The file holds the relay's token, the same secret as the tenant manager's
-`TENANT_TOOL_FEEDBACK_RELAY_TOKEN_FILE`, and each request must carry it as
-`Authorization: Bearer <token>`. Studio reads the file on every request, so a rotated token
-applies without a restart. Both sides refuse fields they do not know, so a new field in
-the request needs the receiver and the tenant manager released together. Accepted
-feedback goes to the project named by
+Studio can also receive tool feedback relayed from other installations. It serves
+`POST /api/v1/hosted-tool-feedback` only when `STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE` is
+set at startup; without it the route does not exist. Each request must carry the token held
+in that file as `Authorization: Bearer <token>`, and whatever sends to the route must be
+given the same secret. Studio reads the file on every request, so a rotated token takes
+effect in Studio without a restart. The JSON body, at most 8 KiB, holds `version` 1, the
+sending `installationId`, the `reportId`, `recordedAt` in UTC, the `kind` (`broken`,
+`confusing`, `missing` or `idea`), up to 2,500 characters of `reportedText`, and optionally
+`sourceRevision` and `operation`. Studio refuses fields it does not know, so when the
+format changes, release the receiver first, then what relays to it, then the instances
+that send. Accepted feedback goes to the project named by
 `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` and shows in the same **Feedback** list with the
 sending installation's ID. Studio records each report once per installation and report ID,
 and accepts 20 new reports an hour from one installation and 100 an hour across all
 installations (`rate_limited` with `Retry-After` past that). Without an active maintenance
-project it refuses new reports as `unavailable`; a retry of a report it already accepted
-gets the original receipt.
+project it refuses new reports as `unavailable`. A retry of a report it already accepted
+gets the original receipt; the same report ID with different content is refused as
+`conflict`.
 
 Each tool has a `title`, explicit hints for the worst effect of any path it serves, and
 `_meta["anthropic/alwaysLoad"]: true` so clients that defer tool definitions behind a

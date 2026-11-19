@@ -186,7 +186,10 @@ Studio Signals settings supplied through `STUDIO_SIGNALS_URL` and
 `STUDIO_BACKEND_CREDENTIALS_JSON` are retained in the private state file `studio-integrations.json`. Subsequent
 starts reuse them across checkouts; explicit environment or `.env` settings
 override the retained values. Keep this file private and outside Git. Project
-bindings and provider selections remain in the existing database.
+bindings and provider selections remain in the existing database. The path in
+`STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE` is retained in `studio-integrations.json`
+as well, so the hosted feedback route stays on in later starts after the variable is
+unset.
 
 Private state lives in `~/.local/share/supabuild/dev` (override with
 `SUPABUILD_DEV_HOME`), never in the checkout. Ports are loopback-only in the
