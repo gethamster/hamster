@@ -508,6 +508,9 @@ impl LanguageModel for BudgetedModel {
     }
     fn stream(&self, mut request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
         earlier_files_as_names(&mut request);
+        // Before anything validates, hashes or sends the request: the output its model
+        // selection asks for is this agent's own option and not a provider's.
+        crate::model_broker::apply_selected_output(&mut request);
         let confined = confine_signals_model(&mut request);
         Box::pin(async move {
             let mut timing = timing::Call::start(
@@ -597,8 +600,6 @@ async fn metered_stream(
             original.max_input_bytes
         )));
     }
-    // What the model selection asks for is this agent's own option, not the provider's.
-    let selected_output = crate::model_broker::take_selected_output(&mut request);
     let abort = adam::CancelToken::any(request.abort.clone());
     request.abort = Some(abort.clone());
     let watchdog = watch(
@@ -622,7 +623,7 @@ async fn metered_stream(
     };
     let call_id = uuid::Uuid::new_v4().to_string();
     let request_hash = format!("{:x}", Sha256::digest(&bytes));
-    let receipt=budget_rpc(&client, "budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.or(selected_output).unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(studio_error)?;
+    let receipt=budget_rpc(&client, "budget.reserve",json!({"scope":scope,"callId":call_id,"requestHash":request_hash,"provider":model.provider(),"modelId":model.model_id(),"inputBytes":bytes.len(),"inputTokens":input,"requestedOutputTokens":request.max_output_tokens.unwrap_or(original.max_tokens).min(original.max_tokens)})).await.map_err(studio_error)?;
     let max_bytes = reserved_output_bytes(&receipt, &call_id, &original)?;
     observation.admitted(&call_id);
     if model.provider() == "google.vertex.chat" || original.budget_id.is_some() {
@@ -849,6 +850,42 @@ mod tests {
     use super::*;
     fn request_bytes(request: &ModelRequest) -> ModelResult<Vec<u8>> {
         super::request_bytes(request, None)
+    }
+    /// The output a model selection asks for travels in this agent's own namespace of the
+    /// provider options. It is the request's limit by the time the request is validated,
+    /// where any other provider option is refused.
+    #[test]
+    fn a_selections_output_is_the_requests_limit_before_the_request_is_validated() {
+        let mut selection = adam::ModelSelection::from(adam::StaticModel::Id("mock/model".into()));
+        crate::model_broker::ask_for_output(&mut selection, 32_768);
+        let carried = |selection: &adam::ModelSelection| ModelRequest {
+            provider_options: selection
+                .model_options
+                .clone()
+                .and_then(|options| options.provider_options)
+                .map(|options| {
+                    options
+                        .into_iter()
+                        .map(|(namespace, values)| (namespace, serde_json::Value::Object(values)))
+                        .collect()
+                }),
+            ..ModelRequest::new(vec![ModelMessage::user_text("hello")])
+        };
+        let mut request = carried(&selection);
+        assert!(
+            request_bytes(&request).is_err(),
+            "the raw option is not a provider's"
+        );
+        crate::model_broker::apply_selected_output(&mut request);
+        assert_eq!(request.max_output_tokens, Some(32_768));
+        assert!(request.provider_options.is_none());
+        assert!(request_bytes(&request).is_ok());
+        // A limit the request names itself wins, and the option still leaves the request.
+        let mut named = carried(&selection);
+        named.max_output_tokens = Some(1_800);
+        crate::model_broker::apply_selected_output(&mut named);
+        assert_eq!(named.max_output_tokens, Some(1_800));
+        assert!(request_bytes(&named).is_ok());
     }
     /// The native (unbrokered) path reads Studio's answer as the brokered path does
     /// (`studio_error`): a coded refusal keeps its reason, an earlier Studio's sentence passes
