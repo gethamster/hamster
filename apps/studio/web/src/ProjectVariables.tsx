@@ -86,7 +86,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
           onChange={event => { const enabled = event.target.checked; void act(async () => { const saved = await savePreviewLinks(orgId, projectId, enabled); if (mounted.current) setPreviewLinks(saved); }, 'Preview link setting saved.'); }} />
         Send a preview link
       </label>
-      <p id={`preview-links-${projectId}`} className="text-sm text-muted-foreground">When a delivery changes a web app, the agent starts it and adds a Preview link to the thread. Uses more of the thread's time.{!previewLinks.offered && ' This installation has no preview runtime.'}</p>
+      <p id={`preview-links-${projectId}`} className="text-sm text-muted-foreground">When a delivery changes a web app, the agent starts it and adds a Preview link to the thread. Uses more of the thread's time.{!previewLinks.offered && ' Not available here: hosted instances need size Small or larger; self-hosted installations need a preview service (STUDIO_SANDBOX_PREVIEW_URL).'}</p>
     </div>}
     <PanelAddAction label="Add variable" open={form !== null} disabled={busy || !records} onToggle={() => form ? setForm(null) : begin()} />
     {secretsAvailable && !form && <div><Button variant="outline" size="sm" onClick={() => begin(undefined, true)} disabled={busy}>Add secret</Button></div>}
