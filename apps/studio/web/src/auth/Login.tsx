@@ -77,8 +77,9 @@ function joinFragment(): Join | 'invalid' | null {
   if (!keys.has('join')) return null;
   return subjectAndCode(keys.get('join')) ?? 'invalid';
 }
-/** The server's codes that end a held join link: the next sign-in is an ordinary one. */
-const JOIN_ENDED_CODES: Record<string, true> = { invitation_link_dead: true, invitation_other_account: true };
+/** The server's codes that end a held join link: the next sign-in is an ordinary one. A
+ * sign-in as another account keeps it, so the invited account's sign-in carries it again. */
+const JOIN_ENDED_CODES: Record<string, true> = { invitation_link_dead: true };
 function clearFragment() {
   const url = new URL(window.location.href); url.hash = ''; window.history.replaceState(null, '', url);
 }
