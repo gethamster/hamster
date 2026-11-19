@@ -1164,10 +1164,15 @@ async fn postgres_agent_invites_by_email() -> anyhow::Result<()> {
         let handoff = call(&admin, "read", json!({"path":"invitations"})).await?;
         assert_eq!(handoff["isError"], false, "{handoff}");
         let guidance = &handoff["structuredContent"];
-        assert_eq!(guidance["create"], "invitations?email=<address>", "{handoff}");
+        assert_eq!(
+            guidance["create"], "invitations?email=<address>",
+            "{handoff}"
+        );
         assert_eq!(guidance["sendsEmail"], true, "{handoff}");
         assert!(
-            guidance["steps"].to_string().contains("An admin of this instance opens"),
+            guidance["steps"]
+                .to_string()
+                .contains("An admin of this instance opens"),
             "{handoff}"
         );
         let guidance = guidance.to_string();
@@ -1272,10 +1277,14 @@ async fn postgres_agent_invites_by_email() -> anyhow::Result<()> {
         assert_eq!(by_admin["isError"], false, "{by_admin}");
         assert_eq!(by_admin["structuredContent"]["sent"], true, "{by_admin}");
         let member = viewer(&state, &owner, "Viewer").await?;
-        let attempt = json!({"path":"invitations?email=viewer-sent@example.test","body":"By viewer"});
+        let attempt =
+            json!({"path":"invitations?email=viewer-sent@example.test","body":"By viewer"});
         let refused = call(&member, "create", attempt).await?;
         assert_eq!(refused["isError"], true, "{refused}");
-        assert_eq!(refused["structuredContent"]["error"]["code"], "forbidden", "{refused}");
+        assert_eq!(
+            refused["structuredContent"]["error"]["code"], "forbidden",
+            "{refused}"
+        );
         Ok(())
     })
     .await
@@ -1753,8 +1762,11 @@ async fn postgres_assistant_follows_the_page() -> anyhow::Result<()> {
 }
 
 /// The invitation guide offers `create invitations?email=` only to a caller the write accepts:
-/// an admin of this instance, with or without mail. A Read only member and a role with Manage
-/// access but not Manage organization get an admin's steps instead, and their write is refused.
+/// an admin of this instance, on every installation. A Read only member and a role with Manage
+/// access but not Manage organization get the steps an admin of this instance takes on this
+/// installation instead, and their write is refused: a teammate who sets a password where mail
+/// is sent, an installation administrator for a new account where none is, and only an
+/// existing account where local passwords are off.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
 async fn postgres_guide_offers_only_invitations_the_caller_can_send() -> anyhow::Result<()> {
@@ -1787,8 +1799,16 @@ async fn postgres_guide_offers_only_invitations_the_caller_can_send() -> anyhow:
         };
         let read = json!({"path":"invitations"});
         let invite = json!({"path":"invitations?email=new@example.test","body":"Teammate"});
-        for mail in ["none", "active"] {
-            tenant.identity(mail, true).await?;
+        let sets_password = "The teammate opens the link and sets a password.";
+        let new_account = crate::auth::identity_admin::NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN;
+        let no_passwords = crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED;
+        for (mail, local, says, never) in [
+            ("active", true, sets_password, new_account),
+            ("none", true, new_account, sets_password),
+            ("none", false, no_passwords, sets_password),
+        ] {
+            tenant.identity(mail, local).await?;
+            let mail = format!("mail {mail}, local passwords {local}");
             let offered = call(&admin, "read", read.clone()).await?;
             let offered = &offered["structuredContent"];
             assert_eq!(offered["create"], "invitations?email=<address>", "{mail}: {offered}");
@@ -1806,6 +1826,8 @@ async fn postgres_guide_offers_only_invitations_the_caller_can_send() -> anyhow:
                 let steps = guide["steps"].to_string();
                 assert!(steps.contains("An admin of this instance opens"), "{mail}: {guide}");
                 assert!(!steps.contains("Call create"), "{mail}: {guide}");
+                assert!(steps.contains(says), "{mail}: {guide}");
+                assert!(!steps.contains(never), "{mail}: {guide}");
                 assert!(!guide.to_string().contains("send an email"), "{mail}: {guide}");
 
                 let refused = call(grant, "create", invite.clone()).await?;

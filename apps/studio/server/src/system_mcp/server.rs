@@ -112,8 +112,9 @@ const ADMIN_INVITES: &str =
     "Only an admin of this instance can invite people. Ask one to invite your teammate.";
 
 /// The invitation guide for `offer`, as a caller who `can_invite` (`people::can_invite`)
-/// reads it. Only a caller who can invite is offered a create path; anyone else gets the steps
-/// an admin of this instance takes.
+/// reads it: for each way this installation invites, who may use it and the steps they take.
+/// Only a caller who can invite is offered a create path; anyone else gets the steps an admin
+/// of this instance takes here, ending with what People then says where they differ.
 pub(super) fn invitation_handoff(
     config: &crate::config::Config,
     offer: &InvitationOffer,
@@ -121,18 +122,35 @@ pub(super) fn invitation_handoff(
 ) -> Value {
     let open_people = |who: &str| {
         let origin = config.origin();
-        format!(
-            "{who} opens {origin}/#settings/people, then Invitations > Invite a member."
-        )
+        format!("{who} opens {origin}/#settings/people, then Invitations > Invite a member.")
     };
     let workspace_admin = "An admin of this instance";
     let installation_admin = "An installation administrator";
+    let enters = "The administrator enters the teammate's name and email.";
     let accepts = "The teammate opens the link and sets a password. \
         They join this instance as a Contributor: they can do everything \
         except manage access and the workspace.";
     let agent_instruction = "Say an invitation was sent only when its result says sent. \
         Do not sign in to Supabuild for the person. Do not ask for a password. \
         Do not open a join link.";
+    let email_steps = || {
+        serde_json::json!([
+            open_people(workspace_admin),
+            enters,
+            accepts,
+            "If the address already has an account, the email has a join link instead. \
+             The teammate opens it within seven days and signs in with that account.",
+        ])
+    };
+    let ask_an_admin = |steps: Value| {
+        serde_json::json!({
+            "message": ADMIN_INVITES,
+            "agentInstruction": "Tell the person where to invite their teammate. \
+                Do not sign in to Supabuild for the person. \
+                Do not ask for a password. Do not say an invitation was sent.",
+            "steps": steps,
+        })
+    };
     match offer {
         InvitationOffer::Unavailable => serde_json::json!({
             "message": NO_INVITATION,
@@ -140,29 +158,18 @@ pub(super) fn invitation_handoff(
                 Do not ask for a password. Do not say an invitation was sent.",
             "steps": [],
         }),
-        _ if !can_invite => serde_json::json!({
-            "message": ADMIN_INVITES,
-            "agentInstruction": "Tell the person where to invite their teammate. \
-                Do not sign in to Supabuild for the person. \
-                Do not ask for a password. Do not say an invitation was sent.",
-            "steps": [
-                open_people(workspace_admin),
-                "The administrator enters the teammate's name and email.",
-                accepts,
-            ],
-        }),
+        InvitationOffer::Email if !can_invite => ask_an_admin(email_steps()),
         InvitationOffer::Email => serde_json::json!({
             "sendsEmail": true,
             "create": "invitations?email=<address>",
             "agentInstruction": agent_instruction,
-            "steps": [
-                open_people(workspace_admin),
-                "The administrator enters the teammate's name and email.",
-                accepts,
-                "If the address already has an account, the email has a join link instead. \
-                 The teammate opens it within seven days and signs in with that account.",
-            ],
+            "steps": email_steps(),
         }),
+        InvitationOffer::PrivateLink if !can_invite => ask_an_admin(serde_json::json!([
+            open_people(workspace_admin),
+            enters,
+            crate::auth::identity_admin::NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN,
+        ])),
         InvitationOffer::PrivateLink => serde_json::json!({
             "message": NO_MAIL,
             "create": "invitations?email=<address>",
@@ -182,6 +189,11 @@ pub(super) fn invitation_handoff(
                  Use the private invitation link.",
             ],
         }),
+        InvitationOffer::ExistingIdentity if !can_invite => ask_an_admin(serde_json::json!([
+            open_people(workspace_admin),
+            enters,
+            crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED,
+        ])),
         InvitationOffer::ExistingIdentity => serde_json::json!({
             "message": crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED,
             "create": "invitations?email=<address>",
