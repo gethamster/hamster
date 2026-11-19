@@ -196,16 +196,16 @@ enum IdentityRequestKind {
 const NO_ACTIVE_EMAIL_PROVIDER: &str = "QUERY-fwofw";
 const ACTIVE_EMAIL_PROVIDER: &str = "EMAIL_PROVIDER_ACTIVE";
 
-fn error_detail_ids(bytes: &[u8]) -> Vec<String> {
-    let error: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
-    let details = error["details"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    details
-        .iter()
-        .filter_map(|detail| detail["id"].as_str().map(str::to_owned))
-        .collect()
+fn has_error_detail(bytes: &[u8], matches_id: impl FnMut(&str) -> bool) -> bool {
+    let Ok(error) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    error["details"].as_array().is_some_and(|details| {
+        details
+            .iter()
+            .filter_map(|detail| detail["id"].as_str())
+            .any(matches_id)
+    })
 }
 
 fn names_existing_account(bytes: &[u8]) -> bool {
@@ -219,9 +219,7 @@ fn names_existing_account(bytes: &[u8]) -> bool {
 const DEAD_RESET_CODE: [&str; 3] = ["CODE-woT0xc", "CODE-QvUQ4P", "COMMAND-2M9fs"];
 
 fn names_dead_reset_code(bytes: &[u8]) -> bool {
-    error_detail_ids(bytes)
-        .iter()
-        .any(|id| DEAD_RESET_CODE.contains(&id.as_str()))
+    has_error_detail(bytes, |id| DEAD_RESET_CODE.contains(&id))
 }
 
 /// The identity service's one id for an invitation code it will not take, whether wrong, used
@@ -243,16 +241,27 @@ const SIGN_IN_UNAVAILABLE: &str = "Sign-in is unavailable. Try again in a few mi
 /// answer, the check is an outage, as the sign-in policy read reports one; any other refusal,
 /// such as a caller without permission, is the request refused.
 fn email_provider_failure(status: u16, bytes: &[u8]) -> AppError {
-    let details = error_detail_ids(bytes);
-    tracing::warn!(status, details = ?details, "Identity email provider check failed");
-    let no_provider = details.iter().any(|id| id == NO_ACTIVE_EMAIL_PROVIDER);
-    if status == StatusCode::NOT_FOUND.as_u16() && no_provider {
+    if status == StatusCode::NOT_FOUND.as_u16()
+        && has_error_detail(bytes, |id| id == NO_ACTIVE_EMAIL_PROVIDER)
+    {
         return AppError::NotFound;
     }
-    if status == StatusCode::TOO_MANY_REQUESTS.as_u16() || status >= 500 {
-        return AppError::Unavailable(SIGN_IN_UNAVAILABLE.into());
-    }
-    AppError::Invalid(IDENTITY_REQUEST_REJECTED.into())
+    let (classification, error) = match status {
+        429 | 500.. => (
+            "unavailable",
+            AppError::Unavailable(SIGN_IN_UNAVAILABLE.into()),
+        ),
+        _ => (
+            "refused",
+            AppError::Invalid(IDENTITY_REQUEST_REJECTED.into()),
+        ),
+    };
+    tracing::warn!(
+        status,
+        classification,
+        "Identity email provider check failed"
+    );
+    error
 }
 
 /// What the identity service's refusal of a `kind` request means for its caller.
@@ -261,11 +270,7 @@ fn identity_failure(kind: IdentityRequestKind, status: u16, bytes: &[u8]) -> App
     match (kind, status) {
         (Kind::EmailProvider, _) => email_provider_failure(status, bytes),
         (Kind::PasswordReset, 400 | 409) if names_dead_reset_code(bytes) => AppError::ResetCodeDead,
-        (Kind::InviteCode, 400 | 409)
-            if error_detail_ids(bytes)
-                .iter()
-                .any(|id| id == DEAD_INVITE_CODE) =>
-        {
+        (Kind::InviteCode, 400 | 409) if has_error_detail(bytes, |id| id == DEAD_INVITE_CODE) => {
             AppError::InvitationLinkDead
         }
         (Kind::ExternalCreation, 400 | 409) if names_existing_account(bytes) => {
@@ -770,19 +775,22 @@ impl ZitadelClient {
     }
     /// Have the identity service email `subject`, at the address it holds, a link to this
     /// instance's join page that carries `token`: `/#join=<user>:<token>`. The identity service
-    /// sends it as an email verification message; its own code is not part of the link and
-    /// Studio never uses it. Only the mailbox receives the token.
+    /// sends it as a passkey registration link whose text reads as the invitation (see
+    /// `invitation_mail`); its own registration code is not part of the link and Studio never
+    /// uses it. The address's verified status is not touched. Only the mailbox receives the
+    /// token.
     pub async fn email_join_link(
         &self,
         subject: &str,
         public_origin: &str,
         token: &str,
     ) -> AppResult<()> {
+        super::invitation_mail::ensure_text(self, &instance_name()).await?;
         let link = format!("{public_origin}/#join={{{{.UserID}}}}:{token}");
         self.request(
             HttpMethod::POST,
-            &format!("/v2/users/{}/email/send", segment(subject)?),
-            Some(json!({"sendCode": {"urlTemplate": link}})),
+            &format!("/v2/users/{}/passkeys/registration_link", segment(subject)?),
+            Some(json!({"sendLink": {"urlTemplate": link}})),
         )
         .await?;
         Ok(())
@@ -2581,14 +2589,13 @@ fn invitation_password_refusal(policy: &Value, password: &str) -> Option<&'stati
 /// then the first password is set with the service account's authority in a second call.
 /// The service's API takes the code and the password only in separate calls (its combined
 /// command is reached only from its own login pages), so the policy is checked here first.
-/// A failed policy read spends nothing.
+/// A failed policy read or a password that misses a current requirement spends nothing.
 async fn accept_invite_code(
     z: &ZitadelClient,
     id: &str,
     code: &str,
     password: &str,
 ) -> AppResult<()> {
-    // Only this path checks locally: the code is spent before the password is set.
     let policy = z.password_policy().await?;
     if let Some(refusal) = invitation_password_refusal(&policy, password) {
         return Err(AppError::PasswordPolicy(refusal.into()));
@@ -2606,7 +2613,8 @@ async fn accept_invite_code(
         &format!("/v2/users/{id}/password"),
         Some(json!({"newPassword": {"password": password, "changeRequired": false}})),
     )
-    .await?;
+    .await
+    .map_err(|_| AppError::InvitationLinkDead)?;
     Ok(())
 }
 async fn recovery_finish(

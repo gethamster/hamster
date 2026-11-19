@@ -153,7 +153,7 @@
       }
     },
     "zitadel-identity": {
-      "summary": "Studio signs members in and manages them through the identity service (OIDC and its management API). The identity build declares what it serves in its own repository.",
+      "summary": "Studio sign-in (OIDC) and user management. Level 1 invitation exception: hosted and Standalone pins 5212a7380 and 4219ddc7e serve GET /admin/v1/email and /admin/v1/secretgenerators/SECRET_GENERATOR_TYPE_INVITE_CODE, and POST /v2/users/{user_id}/{invite_code,invite_code/verify,email/send} (send replaces resend). Keep level 1 until the provider publishes a level for these calls on every track.",
       "provider": "zitadel",
       "consumers": {
         "studio": {"speaks": 1}

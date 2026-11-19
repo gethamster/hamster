@@ -253,9 +253,9 @@ pub async fn record(
 }
 
 #[cfg(test)]
-tokio::task_local! { static TEST_MAINTENANCE_PROJECT: Option<Uuid>; }
+tokio::task_local! { pub(super) static TEST_MAINTENANCE_PROJECT: Option<Uuid>; }
 
-fn maintenance_project_id() -> Option<Uuid> {
+pub(super) fn maintenance_project_id() -> Option<Uuid> {
     #[cfg(test)]
     if let Ok(project) = TEST_MAINTENANCE_PROJECT.try_with(|project| *project) {
         return project;
@@ -349,7 +349,10 @@ async fn lock_reporter(conn: &mut PgConnection, actor: Uuid) -> AppResult<()> {
     Ok(())
 }
 
-async fn active_maintenance_org(conn: &mut PgConnection, project: Uuid) -> AppResult<Option<Uuid>> {
+pub(super) async fn active_maintenance_org(
+    conn: &mut PgConnection,
+    project: Uuid,
+) -> AppResult<Option<Uuid>> {
     Ok(sqlx::query_scalar(
         "SELECT p.org_id FROM projects p JOIN resources r
          ON r.id=p.id AND r.org_id=p.org_id AND r.kind='project'

@@ -113,7 +113,7 @@ const NO_CAPACITY: &str = "sandbox has no schedulable capacity";
 
 /// An existing sandbox is waiting for a scheduler node, not reporting a failed start.
 #[derive(Debug)]
-pub(super) struct CapacityWait;
+struct CapacityWait;
 
 impl std::fmt::Display for CapacityWait {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -145,10 +145,8 @@ pub(super) fn journal_outcome(error: &anyhow::Error) -> (&'static str, String) {
     ("failed", format!("{error:#}"))
 }
 
-fn awaiting_capacity(error: &anyhow::Error) -> bool {
-    error
-        .chain()
-        .any(|cause| cause.to_string().contains(NO_CAPACITY))
+pub(super) fn awaiting_capacity(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<CapacityWait>().is_some()
 }
 
 fn waiting_with(error: &anyhow::Error, unit: f64) -> Option<Duration> {
@@ -344,10 +342,7 @@ mod tests {
         assert_eq!(backoff.failed_with("p", now, 1.0), Duration::from_secs(10));
         assert!(super::waiting(&anyhow::anyhow!("sandbox command exited 74: ")).is_none());
         // A sandbox that waits for a node is looked at again at a steady pace.
-        let capacity = crate::openshell::rpc::status_error(
-            "OpenShell workspace placement returned",
-            &tonic::Status::resource_exhausted(NO_CAPACITY),
-        );
+        let capacity = no_capacity("OpenShell workspace placement returned");
         assert_eq!(failure_class(&capacity), "capacity");
         for _ in 0..6 {
             let delay = super::waiting(&capacity).unwrap();

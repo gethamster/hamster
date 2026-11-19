@@ -43,8 +43,7 @@ function recoveryLink(): Recovery | null {
   try {
     const hash = new URLSearchParams(window.location.hash.slice(1));
     const invite = hash.get('invite');
-    // A hosted instance's identity service emails `<user>:<code>`. A Standalone private link
-    // is a base64url payload, which never contains a colon.
+    // Emailed invitations carry `subject:code`; private links use base64url, with no colon.
     const emailed = subjectAndCode(invite);
     if (emailed) return { ...emailed, invite: true };
     if (invite) {

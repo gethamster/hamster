@@ -23,7 +23,7 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/variables**',ro
   const parts=url.pathname.split('/');
   const project=parts[parts.indexOf('projects')+1];
   const list=records[project];
-  if(route.request().method()==='GET')return reply(route,{projectId:project,variables:list,deliveryEnvironment:environments[project]});
+  if(route.request().method()==='GET')return reply(route,{projectId:project,variables:list,deliveryEnvironment:environments[project],previewLinks:{enabled:false,offered:false,sizePage:'https://account.example.test/tenants/t-1/settings'}});
   if(route.request().method()==='PUT'){
     assert.equal(parts.at(-1),'delivery-environment');
     const input=route.request().postDataJSON();
@@ -56,6 +56,11 @@ try{
   const open=()=>page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
   await open();
   await page.getByText('No variables configured').waitFor();
+  // Delivery settings sit under one Delivery heading; without previews the size words link to the instance's settings.
+  await page.getByRole('heading',{name:'Delivery',exact:true}).waitFor();
+  assert.equal(await page.getByLabel('Send a preview link',{exact:true}).isDisabled(),true);
+  assert.equal(await page.getByRole('link',{name:'Change it to Small or larger',exact:true}).getAttribute('href'),'https://account.example.test/tenants/t-1/settings');
+  if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT,fullPage:true});
   assert.equal(await page.getByRole('button',{name:'Save environment',exact:true}).isDisabled(),true);
   await page.getByLabel('Delivery environment',{exact:true}).fill('preview');
   await page.getByRole('button',{name:'Save environment',exact:true}).click();
@@ -71,9 +76,9 @@ try{
   await page.getByLabel('Environment',{exact:true}).fill('production');
   await page.getByLabel('Value',{exact:true}).fill('https://first.example.test');
   await page.getByLabel('Build',{exact:true}).check();
-  await page.getByLabel('Delivery',{exact:true}).check();
+  await page.getByRole('checkbox',{name:'Delivery',exact:true}).check();
   await page.getByText('Delivery values apply when a new delivery environment starts.',{exact:true}).waitFor();
-  await page.getByLabel('Delivery',{exact:true}).uncheck();
+  await page.getByRole('checkbox',{name:'Delivery',exact:true}).uncheck();
   await page.getByRole('button',{name:'Save variable',exact:true}).click();
   await page.getByText('production · Build',{exact:true}).waitFor();
   assert.equal(await page.getByText('Variable saved.',{exact:true}).count(),0,'the saved row is the confirmation');

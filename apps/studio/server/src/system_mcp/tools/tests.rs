@@ -2868,7 +2868,7 @@ fn a_thread_reads_as_its_next_step_in_words() {
         ),
         (
             status("completed", change("merged", false, false)),
-            format!("Merged as 0123456789ab: {review}{links}"),
+            format!("Merged as 0123456789abcdef0123: {review}{links}"),
         ),
         (
             status("completed", change("held", false, false)),
@@ -2918,7 +2918,7 @@ fn a_completed_thread_whose_change_merged_says_merged_as_its_commit() {
                 "mergeSha":"c82d0d3b33ae144aceda","studioUrl":review},
         })
     };
-    let line = format!("Merged as c82d0d3b33ae: {review} Pull request: {pull}.");
+    let line = format!("Merged as c82d0d3b33ae144aceda: {review} Pull request: {pull}.");
     assert_eq!(thread_next_step(&status("Execution complete")), line);
     assert_eq!(thread_next_step(&status("Merged")), line);
 }
@@ -3102,4 +3102,21 @@ fn an_export_token_is_never_repeated_in_a_route_refusal() {
     assert!(!refusal.to_string().contains("SECRET"), "{refusal}");
     let long = "x".repeat(5000);
     assert!(route(Verb::Update, &args(path, Some(&long))).is_ok());
+}
+
+/// The merge commit in the next step is the full id, whole at either length, so a caller can
+/// use it without reading the change again.
+#[test]
+fn the_merged_next_step_carries_the_whole_merge_sha_at_both_lengths() {
+    let review = "https://studio.example/#releases?project=p&change=github%3A9%3A113";
+    for length in [40, 64] {
+        let sha = "0123456789abcdef".repeat(4)[..length].to_owned();
+        let step = thread_next_step(&json!({
+            "state": "completed", "studioUrl": "https://studio.example/#thread=t",
+            "attention": {"stage":"Merged","state":"Done","waitingFor":null},
+            "sourceChange": {"id":"github:9:113","provider":"github","state":"merged",
+                "mergeSha":sha,"studioUrl":review},
+        }));
+        assert!(step.starts_with(&format!("Merged as {sha}: ")), "{step}");
+    }
 }
