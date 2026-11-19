@@ -7858,7 +7858,7 @@
             "kind": "system",
             "actor": "system",
             "surface": "studio",
-            "text": "They join this instance with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.",
+            "text": "They join this instance as a Contributor: they can do everything except manage access and the workspace.",
             "id": "move-1",
             "references": [
               {"kind": "source", "server": "instance", "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b", "path": "apps/studio/server/src/system_mcp/ontology.md", "lines": "611"}

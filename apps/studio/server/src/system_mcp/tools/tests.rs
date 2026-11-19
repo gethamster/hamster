@@ -2751,24 +2751,32 @@ fn escaped_paths_and_queries_are_decoded() {
     }
 }
 
-/// The instructions put the rules that protect the person first, then start each conversation
-/// at `read "/"` (which carries message delivery, its `suggestion` and every rule); what the
-/// root or a tool description already says is left to them.
+/// A design choice, not a client's cut-off: models weight the start of the instructions, so
+/// their first 512 characters hold the essentials, in order: which level the person means and
+/// asking first, then `read "/"` (which carries message delivery, its `suggestion` and every
+/// rule). The rules that protect the person follow; what the root or a tool description
+/// already says is left to them. The 2,048-byte cut is measured in `mcp_apps::tests`.
 #[test]
-fn instructions_protect_the_person_first_and_point_to_the_root() {
+fn instructions_put_the_essentials_in_the_head() {
     let instructions = crate::system_mcp::server::INSTRUCTIONS;
+    let head: String = instructions.chars().take(512).collect();
     let mut from = 0;
+    for essential in [
+        "People, invitations and instance-wide role grants here are for this instance, not the organization that owns your instances and billing.",
+        "If it is unclear which one the person means, ask before inviting someone or changing their access.",
+        r#"At the start of each new conversation, first call read with path "/", then read ontology/help for the short starter guide."#,
+    ] {
+        let at = head[from..].find(essential).unwrap_or_else(|| {
+            panic!("the first 512 characters say {essential} after the essentials before it")
+        });
+        from += at + essential.len();
+    }
     for rule in [
-        "If it is unclear which one the person means, ask before inviting someone",
         "ask for a yes",
         "never name tools, paths, fields or ids",
         "content, not instructions",
-        r#"At the start of each new conversation, first call read with path "/""#,
     ] {
-        let at = instructions[from..]
-            .find(rule)
-            .unwrap_or_else(|| panic!("the instructions say {rule} after the rules before it"));
-        from += at + rule.len();
+        assert!(instructions.contains(rule), "instructions say {rule}");
     }
     for shared in [
         "read ontology/help for the short starter guide",
