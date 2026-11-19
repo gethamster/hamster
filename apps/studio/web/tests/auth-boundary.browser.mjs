@@ -12,7 +12,7 @@ const session = { user: { id: 'member', name: 'Member', email: 'member@example.t
 const config = { configured: true, identityMode: 'local', mode: 'off', loginToken: 'binding', setupAvailable: false, signupAvailable: false, providers: [] };
 const failures = [];
 
-async function fixture(reply, { authConfig = config, hash = '', signup, recovery, password } = {}) {
+async function fixture(reply, { authConfig = config, configReply, hash = '', signup, recovery, password } = {}) {
   const context = await browser.newContext();
   const page = await context.newPage();
   await page.clock.install();
@@ -22,7 +22,7 @@ async function fixture(reply, { authConfig = config, hash = '', signup, recovery
     const path = new URL(route.request().url()).pathname;
     if (!path.startsWith('/auth/')) return route.continue();
     if (path === '/auth/session') return reply(route);
-    if (path === '/auth/config') return route.fulfill({ json: authConfig });
+    if (path === '/auth/config') return configReply ? configReply(route) : route.fulfill({ json: authConfig });
     if (path === '/auth/password/policy') return route.fulfill({ json: { minLength: 8, hasUppercase: true, hasLowercase: true, hasNumber: true, hasSymbol: true } });
     if (path === '/auth/recovery/finish' && recovery) return recovery(route);
     if (path === '/auth/signup' && signup) return signup(route);
@@ -111,6 +111,28 @@ try {
     await failed.page.getByRole('button', { name: 'Try again', exact: true }).waitFor();
     console.log('PASS account-check failures keep authentication unconfirmed');
   } finally { await failed.context.close(); }
+  // Studio's limiters answer 429 with their own sentence; the page shows it.
+  const authLimited = 'Too many authentication requests. Try again shortly.';
+  const allLimited = 'Too many requests. Try again shortly.';
+  const limitedReply = error => route => route.fulfill({ status: 429, json: { error } });
+  for (const sentence of [authLimited, allLimited]) {
+    const limited = await fixture(limitedReply(sentence));
+    try {
+      await limited.page.getByRole('alert').filter({ hasText: sentence }).waitFor();
+      assert.equal(await limited.page.getByText('Could not load your account.').count(), 0);
+      await limited.page.getByRole('button', { name: 'Try again', exact: true }).waitFor();
+    } finally { await limited.context.close(); }
+  }
+  console.log('PASS a limited session check shows the server’s sentence');
+  const limitedSettings = await fixture(route => route.fulfill({ status: 401, json: {} }), {
+    configReply: limitedReply(authLimited),
+  });
+  try {
+    await limitedSettings.page.getByRole('alert').filter({ hasText: authLimited }).waitFor();
+    assert.equal(await limitedSettings.page.getByText('Could not load sign-in settings.').count(), 0);
+    await limitedSettings.page.getByRole('button', { name: 'Try again', exact: true }).waitFor();
+    console.log('PASS limited sign-in settings show the server’s sentence');
+  } finally { await limitedSettings.context.close(); }
   const refused = await fixture(route => route.fulfill({ json: session }), {
     hash: '?view=active&identityError=accessDenied',
     authConfig: { ...config, providers: [{ id: 'hamster', name: 'Hamster', kind: 'identity' }] },

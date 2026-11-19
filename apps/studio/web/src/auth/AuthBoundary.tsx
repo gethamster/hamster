@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, Fr
 import { ApiError, setApiSession, type Session } from '../api'
 import { Login } from './Login'
 import { AuthMessage } from './AuthField'
+import { failureMessage } from './identity-client'
 import { LoadingPulse } from '../components/LoadingPulse'
 import { Button } from '../components/ui/button'
 import { isTransientError, NetworkError, userMessage } from '../api-errors.mjs'
@@ -67,7 +68,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
           setSession(null); setApiSession(null); setError(''); setChecked(true); setLoading(false)
           return
         }
-        if (!response.ok) throw new ApiError('Could not load your account. Refresh the page.', response.status)
+        if (!response.ok) throw new ApiError(await failureMessage(response, 'Could not load your account. Refresh the page.'), response.status)
         const next = await response.json() as Session
         if (requestGeneration !== generation.current) return
         setApiSession(next)
