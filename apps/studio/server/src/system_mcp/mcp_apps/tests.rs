@@ -15,6 +15,18 @@ const PROJECT: Uuid = Uuid::from_u128(0x1111_1111_1111_4111_8111_1111_1111_1111)
 /// ChatGPT shows the model about this many characters of the app description and the start of
 /// the server instructions before it discovers the tools.
 const PREVIEW_CHARS: usize = 219;
+/// Claude clients keep this many bytes of the server instructions and cut the rest.
+const CLIENT_LIMIT: usize = 2048;
+
+/// The served instructions in `response` fit `CLIENT_LIMIT`.
+fn served_fits(response: &Value, caller: &str) {
+    let instructions = response["result"]["instructions"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(!instructions.is_empty(), "{caller}: {response}");
+    let bytes = instructions.len();
+    assert!(bytes <= CLIENT_LIMIT, "{caller} received {bytes} bytes");
+}
 
 fn tools_json() -> Vec<Value> {
     definitions(None)
@@ -160,6 +172,14 @@ fn chatgpt_instructions_route_in_the_preview() {
     }
     assert!(instructions.ends_with(crate::system_mcp::server::INSTRUCTIONS));
     assert!(instructions.starts_with(&format!("{ROUTING}\n\n")));
+}
+
+#[test]
+fn instruction_texts_fit_the_claude_client_limit() {
+    let (plain, card_host) = (crate::system_mcp::server::INSTRUCTIONS, instructions());
+    for (caller, text) in [("plain", plain), ("card host", card_host.as_str())] {
+        assert!(text.len() <= CLIENT_LIMIT, "{caller}: {} bytes", text.len());
+    }
 }
 
 #[test]
@@ -1058,6 +1078,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     );
     let handshake = rpc(chatgpt(), "initialize", initialize.clone()).await?;
     assert_eq!(handshake["result"]["instructions"], instructions());
+    served_fits(&handshake, "pinned ChatGPT");
     let invalid = call_as(
         state.clone(),
         chatgpt(),
@@ -1103,6 +1124,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
         instructions(),
         "a pinned card host gets the routing paragraph, which says each card shows its details"
     );
+    served_fits(&handshake, "pinned Claude");
     let read = rpc(claude(), "resources/read", view.clone()).await?;
     let read = &read["result"]["contents"][0];
     assert_eq!(read, &serde_json::to_value(contents(ORIGIN, false))?);
@@ -1123,6 +1145,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
             crate::system_mcp::server::INSTRUCTIONS,
             "{kind}: no routing paragraph"
         );
+        served_fits(&handshake, kind);
         let decide = call_as(
             state.clone(),
             grant_for(client),
@@ -1159,6 +1182,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
         handshake["result"]["instructions"],
         crate::system_mcp::server::INSTRUCTIONS
     );
+    served_fits(&handshake, "other client");
     let card = call_as(state.clone(), other(), None, "open_decisions", json!({})).await?;
     assert_eq!(card["error"]["code"], -32602, "{card}");
     assert_eq!(
@@ -1183,14 +1207,15 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
             request_as(state, grant, None, body?, &headers).await
         }
     };
+    let discovered = discover(chatgpt()).await?;
+    assert_eq!(discovered["result"]["instructions"], instructions());
+    served_fits(&discovered, "pinned ChatGPT discovery");
+    let discovered = discover(other()).await?;
     assert_eq!(
-        discover(chatgpt()).await?["result"]["instructions"],
-        instructions()
-    );
-    assert_eq!(
-        discover(other()).await?["result"]["instructions"],
+        discovered["result"]["instructions"],
         crate::system_mcp::server::INSTRUCTIONS
     );
+    served_fits(&discovered, "other client discovery");
     Ok(())
 }
 

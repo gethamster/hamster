@@ -135,7 +135,7 @@ pub const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 /// Shown before the rest of the instructions. ChatGPT shows the model only their first 219
 /// characters before it discovers the tools (`tests::PREVIEW_CHARS`), so the first sentence
 /// routes every card tool; the last says why a short reply is enough.
-const ROUTING: &str = "Supabuild cards: a thread or PR, show_thread; messages, show_message; past decisions, find_decisions; one decision, show_decision; before building, get_guidance; proposals, open_decisions; save a decision, capture. Capture needs the person's own edit permission. Each card shows the person its details, so a one- or two-sentence reply with the next step is enough. The six path tools below cover everything else.";
+const ROUTING: &str = "Supabuild cards: a thread or PR, show_thread; messages, show_message; past decisions, find_decisions; one decision, show_decision; before building, get_guidance; proposals, open_decisions; save a decision, capture. Capture needs the person's own edit permission. Each card shows the person its details, so a one- or two-sentence reply with the next step is enough. The five path tools below cover everything else.";
 
 /// The server instructions a pinned card host receives; other hosts get the plain ones.
 pub fn instructions() -> String {

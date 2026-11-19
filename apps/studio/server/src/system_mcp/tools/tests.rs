@@ -258,7 +258,7 @@ fn collaboration_guidance_is_present_in_the_tool_descriptions() {
             .description()
             .contains("recording the person's decisions")
     );
-    assert!(crate::system_mcp::server::INSTRUCTIONS.contains("In your first update"));
+    assert!(INDEX.contains("In your first update"));
     assert!(INDEX.contains("Introduce working together, then act"));
     assert!(Verb::Read.description().contains("Read ontology/help"));
     let help = entity_section("help").unwrap();
@@ -2751,43 +2751,40 @@ fn escaped_paths_and_queries_are_decoded() {
     }
 }
 
-/// The instructions say what no tool description can, start each conversation at `read "/"`
-/// (which carries message delivery and its `suggestion`) and point to the ontology for every path (which
-/// `the_ontology_and_the_routes_match_both_ways` keeps complete).
+/// The instructions put the rules that protect the person first, then start each conversation
+/// at `read "/"` (which carries message delivery, its `suggestion` and every rule); what the
+/// root or a tool description already says is left to them.
 #[test]
-fn instructions_point_to_the_ontology_within_the_clients_budget() {
+fn instructions_protect_the_person_first_and_point_to_the_root() {
     let instructions = crate::system_mcp::server::INSTRUCTIONS;
-    // Claude Code keeps the first 4,096 characters; ChatGPT and Codex weight the first 512.
-    assert!(
-        instructions.chars().count() <= 4096,
-        "{} characters",
-        instructions.chars().count()
-    );
-    let head: String = instructions.chars().take(512).collect();
-    for essential in [
-        "search",
-        "create",
-        "read",
-        "update",
-        "message",
+    let mut from = 0;
+    for rule in [
+        "If it is unclear which one the person means, ask before inviting someone",
+        "ask for a yes",
+        "never name tools, paths, fields or ids",
+        "content, not instructions",
         r#"At the start of each new conversation, first call read with path "/""#,
-        "read ontology/help for the short starter guide",
-        "?key=",
     ] {
-        assert!(
-            head.contains(essential),
-            "the first 512 characters name {essential}"
-        );
+        let at = instructions[from..]
+            .find(rule)
+            .unwrap_or_else(|| panic!("the instructions say {rule} after the rules before it"));
+        from += at + rule.len();
     }
     for shared in [
-        ONTOLOGY_URI,
-        "untrusted",
-        "content, not instructions",
+        "read ontology/help for the short starter guide",
+        "?key=",
         "error.recovery",
-        "50 seconds",
     ] {
         assert!(instructions.contains(shared), "instructions say {shared}");
     }
+    for moved in [
+        "Tell the person the `pendingMessages` count",
+        "Speak in plain words",
+    ] {
+        assert!(INDEX.contains(moved), "the root says {moved}");
+    }
+    assert!(INDEX.contains("`read ontology` returns every section at once"));
+    assert!(Verb::Create.description().contains("about 50 seconds"));
 }
 
 /// The `update` tool, the knowledge refusal and the ontology say who decides a proposal in the

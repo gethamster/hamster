@@ -828,7 +828,7 @@ Supabuild back. Then open `redirectUrl` in the same browser already signed in to
 Supabuild posts `setup.updated` when that finishes. The page itself opens Supabuild Settings,
 not the chat: without a webhook, the person returns to the chat and says what it showed.
 If that page is a sign-in wall instead of Supabuild Settings, the browser was not signed in to
-this tenant: they sign in to this Supabuild in that browser, and you call
+this instance: they sign in to this Supabuild in that browser, and you call
 `update github/installations` again for a new link, as the returned guidance directs.
 Installing the App on GitHub alone does not connect it. In this browser flow, when the
 person says it is already installed, send only `redirectUrl`.
