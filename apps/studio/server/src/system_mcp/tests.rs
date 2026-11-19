@@ -1042,17 +1042,22 @@ fn mailing_identity_answer(
         ("GET", "/v2/users/foreign-account") => {
             json!({"user":{"details":{"resourceOwner":"foreign-org"}}})
         }
+        // A search by address, or by user IDs as a list of profiles asks.
         ("POST", "/v2/users") => {
-            let wanted = &body["queries"][0]["emailQuery"]["emailAddress"];
-            let holds = |user: &&Value| user["human"]["email"]["email"] == *wanted;
+            let query = &body["queries"][0];
+            let wanted = &query["emailQuery"]["emailAddress"];
+            let ids = query["inUserIdsQuery"]["userIds"].as_array();
+            let holds = |user: &&Value| match ids {
+                Some(ids) => ids.contains(&user["userId"]),
+                None => user["human"]["email"]["email"] == *wanted,
+            };
             json!({"result": users.iter().filter(holds).cloned().collect::<Vec<_>>()})
         }
         ("POST", "/v2/users/human") => {
             let id = uuid::Uuid::new_v4().to_string();
             let password = body.get("password").is_some();
-            users.push(
-                json!({"userId": id, "human": {"email": body["email"]}, "password": password}),
-            );
+            let human = json!({"email": body["email"], "profile": body["profile"]});
+            users.push(json!({"userId": id, "human": human, "password": password}));
             json!({"userId": id})
         }
         _ => json!({}),
@@ -1515,7 +1520,8 @@ async fn postgres_invitations_outlive_mail() -> anyhow::Result<()> {
     .await
 }
 
-/// `read members` lists the instance's pending invitations independently of mail or policy.
+/// `read members` lists the instance's pending invitations independently of mail or policy,
+/// each with the person's name and email as People shows them.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
 async fn postgres_instance_invitation_list() -> anyhow::Result<()> {
@@ -1541,6 +1547,12 @@ async fn postgres_instance_invitation_list() -> anyhow::Result<()> {
                 members["invitations"][0]["invitationId"], id,
                 "{mail}: {listed}"
             );
+            let invitation = &members["invitations"][0];
+            assert_eq!(
+                invitation["email"], "noted@example.test",
+                "{mail}: {listed}"
+            );
+            assert_eq!(invitation["name"], "Teammate", "{mail}: {listed}");
             assert!(members.get("invitationsNote").is_none(), "{mail}: {listed}");
         }
         Ok(())

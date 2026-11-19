@@ -154,7 +154,7 @@ const PENDING_INVITATIONS: &str = "SELECT i.id,i.issuer,i.subject,i.expires_at,i
     LEFT JOIN external_identities e ON e.issuer=i.issuer AND e.subject=i.subject \
     LEFT JOIN users u ON u.id=e.user_id \
     WHERE i.org_id=$1 AND i.revoked_at IS NULL AND (i.expires_at IS NULL OR i.expires_at>now()) \
-    ORDER BY i.expires_at";
+    ORDER BY i.expires_at,i.id";
 
 /// Pending invitations, each naming its person as Members does: from the Studio user the
 /// identity already belongs to, otherwise from the identity service's profile, the fields
@@ -197,6 +197,15 @@ async fn pending_invitations(s: &AppState, z: &ZitadelClient, org: Uuid) -> AppR
         })
     });
     Ok(pending.collect())
+}
+/// The pending invitations People lists, for the agent of `actor`, an organization admin
+/// (`manage_org`, People's own check). An installation without an identity service holds none.
+pub async fn pending_invitations_as(s: &AppState, actor: Uuid, org: Uuid) -> AppResult<Vec<Value>> {
+    s.authz.check(actor, org, org, "manage_org").await?;
+    match super::identity::IdentityConfig::from_env()? {
+        Some(config) => pending_invitations(s, &ZitadelClient::new(config)?, org).await,
+        None => Ok(Vec::new()),
+    }
 }
 /// Display name and email of each identity in `subjects`, in one identity service request.
 async fn identity_profiles(
