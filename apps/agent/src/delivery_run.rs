@@ -683,7 +683,7 @@ fn summary(report: &Report, unattached: &[String]) -> String {
         .repositories
         .iter()
         .map(|delivered| {
-            let commit: String = delivered.commit.chars().take(12).collect();
+            let commit = &delivered.commit;
             match &delivered.pull_request {
                 Some(url) => format!(
                     "\n- {}: branch {} at {commit}, pull request {url}",
