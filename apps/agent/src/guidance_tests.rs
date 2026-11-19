@@ -167,15 +167,12 @@ fn chief_knows_who_pushes_and_that_a_delivered_message_is_not_delivered_work() {
     // read did the work, then GitHub refused the push. Chief explained it with a server-side
     // delivery step that does not exist, reading a delivered message as delivered work.
     let chief = flat("agent/instructions.md");
-    for needle in [
-        "In a project whose repositories are on GitHub, branches and pull requests from threads use the GitHub account of the member who started the thread:",
-        "the thread's coding session pushes the branch and opens the pull request itself, as that account",
-        "nothing in Studio pushes for it",
-    ] {
-        assert!(chief.contains(needle), "{needle}");
-    }
+    assert!(chief.contains(
+        "In a project whose repositories are on GitHub, the thread's minion pushes the branch and opens the pull request as the GitHub account of the member who started the thread."
+    ));
+    assert!(!chief.contains("nothing in Studio pushes for it"));
     assert!(source("src/capabilities.rs").contains(
-        "delivered means the agent received the message, not that work was pushed or completed"
+        "A thread's deliveries are messages to its minion: delivered means the minion received the message. Pushed or completed work shows in the thread's status."
     ));
 }
 

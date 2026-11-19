@@ -106,6 +106,8 @@ struct Fake {
     crowded: Option<usize>,
     /// Repositories GitHub lists as archived.
     archived: Vec<u64>,
+    /// How long every request waits before it is answered.
+    latency: Option<std::time::Duration>,
     calls: Vec<Call>,
     /// The tenant App's private key, which a manifest conversion hands out,
     /// and the public key its signatures are checked against, once
@@ -163,6 +165,13 @@ impl GitHub {
     pub fn fail_listing(&self, installation: u64) {
         if let Ok(mut fake) = self.fake.lock() {
             fake.failing.push(installation);
+        }
+    }
+
+    /// Answer every request only after `latency`, as a slow GitHub does.
+    pub fn slow(&self, latency: std::time::Duration) {
+        if let Ok(mut fake) = self.fake.lock() {
+            fake.latency = Some(latency);
         }
     }
 
@@ -320,6 +329,10 @@ async fn reply(
         .and_then(|value| value.strip_prefix("Bearer "))
         .unwrap_or_default()
         .to_owned();
+    let latency = github.fake.lock().ok().and_then(|fake| fake.latency);
+    if let Some(latency) = latency {
+        tokio::time::sleep(latency).await;
+    }
     let Ok(mut fake) = github.fake.lock() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };

@@ -291,10 +291,15 @@ async fn available(
     Ok(allowed)
 }
 
+/// How long `team.source.list` waits for GitHub's push answers. The delivery agent gives up
+/// on Studio after 75 seconds and does not repeat this call, the list may first wait 5
+/// seconds for each thread row it locks, and one GitHub request alone may take 20.
+pub(super) const PUSH_ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// GitHub's own answer, by repository id, to whether the thread's starter can push to
 /// each GitHub repository in `allowed`. Nothing is asked, and the App is not learned,
-/// when none is on GitHub. Any error is logged and answers nothing, so the list never
-/// fails because of the check.
+/// when none is on GitHub. Any error, or no answer within [`PUSH_ANSWER_LIMIT`], is logged
+/// and answers nothing, so the list never fails because of the check.
 pub(super) async fn starter_pushes<F, Learned>(
     state: &AppState,
     app: F,
@@ -315,19 +320,28 @@ where
     if on_github.is_empty() {
         return HashMap::new();
     }
-    super::github::pushes(state, app, org, project, starter, &on_github)
+    let asked = super::github::pushes(state, app, org, project, starter, &on_github);
+    let answered = tokio::time::timeout(PUSH_ANSWER_LIMIT, asked)
         .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(%project, %error, "GitHub did not answer whether the thread's starter can push");
-            HashMap::new()
-        })
+        .unwrap_or_else(|_| {
+            Err(AppError::Unavailable(format!(
+                "no answer within {} seconds",
+                PUSH_ANSWER_LIMIT.as_secs()
+            )))
+        });
+    answered.unwrap_or_else(|error| {
+        tracing::warn!(%project, %error, "GitHub did not answer whether the thread's starter can push");
+        HashMap::new()
+    })
 }
 
 /// The repositories `team.source.list` offers, each GitHub one with the starter's
-/// `push` answer when GitHub gave one.
+/// `push` answer when GitHub gave one, and each one this thread checked out with the
+/// `directory` of its checkout.
 pub(super) fn listed(
     allowed: &[RepositoryBinding],
     pushes: &HashMap<String, Outcome>,
+    paths: &Map<String, Value>,
 ) -> Vec<Value> {
     allowed
         .iter()
@@ -340,6 +354,9 @@ pub(super) fn listed(
             let push = pushes.get(&binding.repository_id);
             if let (Provider::Github, Some(push)) = (&binding.provider, push) {
                 entry["push"] = json!(push);
+            }
+            if let Some(directory) = paths.get(&binding.repository_id) {
+                entry["directory"] = directory.clone();
             }
             entry
         })
@@ -443,7 +460,7 @@ where
         tx.commit().await?;
         // GitHub is asked only after the organization lock is released.
         let pushes = starter_pushes(state, app, org, project, context.actor_id, &allowed).await;
-        return Ok(json!({"repositories":listed(&allowed, &pushes)}));
+        return Ok(json!({"repositories":listed(&allowed, &pushes, &paths)}));
     };
     let selected = allowed
         .into_iter()

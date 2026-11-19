@@ -8,6 +8,8 @@ use std::sync::Mutex;
 struct Fake {
     state: Option<&'static str>,
     offered: Vec<Repository>,
+    /// The list call fails with this error instead of answering `offered`.
+    unlisted: Option<&'static str>,
     existing: Vec<PathBuf>,
     /// Checkouts that have the commit a dependency is pinned to.
     holders: Vec<&'static str>,
@@ -126,6 +128,9 @@ impl Effects for Fake {
     }
 
     async fn repositories(&self) -> anyhow::Result<Vec<Repository>> {
+        if let Some(error) = self.unlisted {
+            anyhow::bail!(error);
+        }
         Ok(self.offered.clone())
     }
 
@@ -343,6 +348,7 @@ fn one_repository() -> Vec<Repository> {
         repository_id: "oss-system".into(),
         full_name: "gethamster/oss-system".into(),
         push: None,
+        directory: None,
     }]
 }
 
@@ -593,6 +599,7 @@ fn five_repositories(names: [&str; 5]) -> Fake {
                 repository_id: (*name).into(),
                 full_name: format!("tessera/{name}"),
                 push: None,
+                directory: None,
             })
             .collect(),
         existing: vec!["/sandbox/repos/web".into()],
@@ -1149,6 +1156,7 @@ async fn a_project_with_many_repositories_asks_which_and_checks_out_only_those()
             repository_id: (*name).into(),
             full_name: format!("tessera/{name}"),
             push: None,
+            directory: None,
         })
         .collect();
     let fake = Fake {
@@ -1207,6 +1215,7 @@ fn on_github(name: &str, push: Option<Push>) -> Repository {
         repository_id: name.into(),
         full_name: format!("gethamster/{name}"),
         push,
+        directory: None,
     }
 }
 
@@ -1224,11 +1233,11 @@ async fn a_starter_who_can_push_to_no_chosen_repository_is_stopped_before_the_wo
     assert_eq!(result["state"], "failed", "{result}");
     assert_eq!(
         result["what"],
-        "The member who started this thread needs write access to gethamster/oss-system on GitHub to deliver to it."
+        "The member who started this thread needs write access on GitHub to gethamster/oss-system."
     );
     assert_eq!(
         result["next"],
-        "Ask the member with team_question and waitForAnswer true to get write access to it from an admin of that repository on GitHub, then end the turn. Never simulate the work."
+        "Ask the member with team_question and waitForAnswer true to get write access to each named repository from someone who administers it on GitHub, and to answer once they have it, then end the turn. Never simulate the work."
     );
     assert_eq!(
         denied.count("checkout:") + denied.count("start:"),
@@ -1251,7 +1260,7 @@ async fn a_starter_who_can_push_to_no_chosen_repository_is_stopped_before_the_wo
     );
     assert_eq!(
         result["next"],
-        "Ask the member with team_question and waitForAnswer true to link their GitHub account in Studio Settings, then end the turn. Never simulate the work."
+        "Ask the member with team_question and waitForAnswer true to link their GitHub account in Studio Settings, and to answer once it is linked, then end the turn. Never simulate the work."
     );
     assert_eq!(
         unlinked.count("checkout:") + unlinked.count("start:"),
@@ -1286,7 +1295,7 @@ async fn one_repository_the_starter_can_push_to_or_an_unknown_answer_runs_the_wo
     assert!(
         started.as_deref().is_some_and(|start| start.contains(
             "The code:\n- /sandbox/repos/oss-system\n- /sandbox/repos/docs\n\
-             The member who started this thread needs write access to gethamster/docs on GitHub to deliver to it.\n\n\
+             The member who started this thread needs write access on GitHub to gethamster/docs.\n\n\
              What was asked"
         )),
         "{started:?}"
@@ -1309,6 +1318,97 @@ async fn one_repository_the_starter_can_push_to_or_an_unknown_answer_runs_the_wo
     )
     .unwrap();
     assert_eq!(answer.push, Some(Push::Unknown));
+}
+
+#[tokio::test]
+async fn the_task_names_each_repository_the_starter_cannot_push_to_and_why() {
+    // One repository the starter can push to runs the work; the session is told about the
+    // others and why.
+    let fake = Fake {
+        offered: vec![
+            on_github("oss-system", Some(Push::Write)),
+            on_github("api", Some(Push::Denied)),
+            on_github("docs", Some(Push::NotCovered)),
+        ],
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let started = fake
+        .calls()
+        .into_iter()
+        .find(|call| call.starts_with("start:"));
+    assert!(
+        started.as_deref().is_some_and(|start| start.contains(
+            "- /sandbox/repos/docs\n\
+             The member who started this thread needs write access on GitHub to gethamster/api.\n\
+             The GitHub App's installation no longer includes gethamster/docs.\n\n\
+             What was asked"
+        )),
+        "{started:?}"
+    );
+    // A list answers notLinked for every GitHub repository of an unlinked starter, so it
+    // stops the work; were one beside a repository without an answer, it is named too.
+    let unanswered = on_github("web", None);
+    let unlinked = on_github("oss-system", Some(Push::NotLinked));
+    assert_eq!(
+        push_check(&[&unanswered, &unlinked]).unwrap().as_deref(),
+        Some(
+            "The member who started this thread has no GitHub account linked to push to gethamster/oss-system."
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_follow_up_on_checkouts_the_starter_cannot_push_to_stops_before_the_work() {
+    // The documented follow-up checks out and restores a checkpoint before delivery_run.
+    let checked_out = Repository {
+        directory: Some("oss-system".into()),
+        ..on_github("oss-system", Some(Push::Denied))
+    };
+    let fake = Fake {
+        existing: vec!["/sandbox/repos/oss-system".into()],
+        offered: vec![checked_out, on_github("docs", Some(Push::Write))],
+        ..Fake::default()
+    };
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(
+        result["what"],
+        "The member who started this thread needs write access on GitHub to gethamster/oss-system."
+    );
+    assert_eq!(
+        fake.count("checkout:") + fake.count("start:"),
+        0,
+        "{:?}",
+        fake.calls()
+    );
+}
+
+#[tokio::test]
+async fn a_follow_up_whose_list_fails_still_runs_the_work() {
+    // Before the push check, a follow-up on existing checkouts never called the list, so a
+    // failing list must not stop it now.
+    let fake = Fake {
+        existing: vec!["/sandbox/repos/oss-system".into()],
+        unlisted: Some("Studio did not answer in time"),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("start:"), 1, "{:?}", fake.calls());
 }
 
 #[tokio::test]

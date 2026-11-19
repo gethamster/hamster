@@ -107,7 +107,23 @@ pub(crate) struct Repository {
     /// Studio has no answer: the repository is not on GitHub, or GitHub did not answer.
     #[serde(default)]
     pub push: Option<Push>,
+    /// The directory of its checkout in this thread, once it is checked out.
+    #[serde(default)]
+    pub directory: Option<String>,
 }
+
+/// What a repository's `push` means, for each place the model reads it: the
+/// `repositories_list` description and the `chooseRepositories` next step. A macro, so both
+/// can join it into their text with `concat!`.
+macro_rules! push_meaning {
+    () => {
+        "A GitHub repository's push is GitHub's answer to whether the member who started the \
+         thread can push to it: write when they can, denied when they cannot, notLinked when \
+         they have no GitHub account linked, notCovered when the repository is no longer in the \
+         GitHub App's installation; there is no push when GitHub did not answer."
+    };
+}
+pub(crate) use push_meaning;
 
 /// What GitHub answered when Studio asked whether the thread's starter can push.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -530,17 +546,41 @@ fn task(
     )
 }
 
-/// Where the code is: the checkouts there are, or the ones made now, with the line that
-/// names those the starter cannot push to. `Err` is the result to return instead: one that
-/// asks the model which repositories to check out, or one that stops before any checkout
-/// because the starter can push to none of them.
+/// Where the code is: the checkouts there are, or the ones made now, with the lines that
+/// name those the starter cannot push to. `Err` is the result to return instead: one that
+/// asks the model which repositories to check out, or one that stops before the work because
+/// the starter can push to none of them. Checkouts that already exist, as in a follow-up
+/// thread, are checked at the first turn of a round; later calls of the round only wait.
 async fn places<E: Effects>(
     effects: &E,
     input: &Input,
+    first_turn: bool,
 ) -> anyhow::Result<Result<(Vec<PathBuf>, Option<String>), Value>> {
     let existing = effects.checkouts();
     if !existing.is_empty() {
-        return Ok(Ok((existing, None)));
+        if !first_turn {
+            return Ok(Ok((existing, None)));
+        }
+        // The check warns early; it never stops work that ran before it existed.
+        let offered = match effects.repositories().await {
+            Ok(offered) => offered,
+            Err(error) => {
+                tracing::warn!(error = %format!("{error:#}"), "the push check on existing checkouts was skipped: the repositories could not be listed");
+                return Ok(Ok((existing, None)));
+            }
+        };
+        let checked_out: Vec<&Repository> = offered
+            .iter()
+            .filter(|repository| {
+                let directory = repository.directory.as_deref().map(std::ffi::OsStr::new);
+                directory.is_some_and(|directory| {
+                    existing
+                        .iter()
+                        .any(|path| path.file_name() == Some(directory))
+                })
+            })
+            .collect();
+        return Ok(push_check(&checked_out).map(|lines| (existing, lines)));
     }
     let offered = effects.repositories().await?;
     if offered.is_empty() {
@@ -553,7 +593,7 @@ async fn places<E: Effects>(
         if offered.len() > AUTO_CHECKOUT {
             return Ok(Err(json!({"state":"chooseRepositories",
                 "repositories": offered.iter().map(choice).collect::<Vec<_>>(),
-                "next":"Call delivery_run again with the same operationId and message, and repositories set to the repositoryId of each repository this scope changes. A repository's push says whether the member who started the thread can push to it: write they can, denied they cannot, notLinked they have no GitHub account linked, absent not known."})));
+                "next":concat!("Call delivery_run again with the same operationId and message, and repositories set to the repositoryId of each repository this scope changes. ", push_meaning!())})));
         }
         offered.iter().collect()
     } else {
@@ -572,16 +612,15 @@ async fn places<E: Effects>(
         );
         chosen
     };
-    if let Some(stop) = unpushable(&chosen) {
-        return Ok(Err(stop));
-    }
-    let denied = denied(&chosen);
-    let unpushable = (!denied.is_empty()).then(|| needs_write(&denied));
+    let lines = match push_check(&chosen) {
+        Ok(lines) => lines,
+        Err(stop) => return Ok(Err(stop)),
+    };
     let mut paths = Vec::with_capacity(chosen.len());
     for repository in chosen {
         paths.push(effects.checkout(&repository.repository_id).await?);
     }
-    Ok(Ok((paths, unpushable)))
+    Ok(Ok((paths, lines)))
 }
 
 /// A repository the model can choose, with the starter's push answer when there is one.
@@ -594,46 +633,71 @@ fn choice(repository: &Repository) -> Value {
     entry
 }
 
-/// The chosen repositories GitHub answered the thread's starter cannot push to.
-fn denied<'a>(chosen: &[&'a Repository]) -> Vec<&'a str> {
-    chosen
-        .iter()
-        .filter(|repository| repository.push == Some(Push::Denied))
-        .map(|repository| repository.full_name.as_str())
-        .collect()
+/// Why GitHub answered that the thread's starter cannot push to `repository`; none when
+/// they can or there is no answer.
+fn cannot_push(repository: &Repository) -> Option<Push> {
+    repository
+        .push
+        .filter(|push| matches!(push, Push::Denied | Push::NotLinked | Push::NotCovered))
 }
 
 /// The sentence that names the repositories the thread's starter cannot push to.
 fn needs_write(names: &[&str]) -> String {
     format!(
-        "The member who started this thread needs write access to {} on GitHub to deliver to it.",
+        "The member who started this thread needs write access on GitHub to {}.",
         names.join(", ")
     )
 }
 
-/// The stop when GitHub answered that the thread's starter can push to none of the chosen
-/// repositories. One repository they can push to, or one without an answer, runs the work.
-fn unpushable(chosen: &[&Repository]) -> Option<Value> {
+/// What GitHub's push answers mean for the work on `chosen`. `Err` is the stop when the
+/// starter can push to none of them because they lack write access or a linked account. `Ok`
+/// holds the task's lines naming each one they cannot push to, with GitHub's reason; one they
+/// can push to, or one without an answer, runs the work.
+fn push_check(chosen: &[&Repository]) -> Result<Option<String>, Value> {
     const NEXT_WRITE: &str = "Ask the member with team_question and waitForAnswer true to get \
-        write access to it from an admin of that repository on GitHub, then end the turn. \
-        Never simulate the work.";
+        write access to each named repository from someone who administers it on GitHub, and to \
+        answer once they have it, then end the turn. Never simulate the work.";
     const NEXT_LINK: &str = "Ask the member with team_question and waitForAnswer true to link \
-        their GitHub account in Studio Settings, then end the turn. Never simulate the work.";
-    let refused =
-        |repository: &&Repository| matches!(repository.push, Some(Push::Denied | Push::NotLinked));
-    if chosen.is_empty() || !chosen.iter().all(refused) {
-        return None;
+        their GitHub account in Studio Settings, and to answer once it is linked, then end the \
+        turn. Never simulate the work.";
+    let named = |reason: Push| -> Vec<&str> {
+        chosen
+            .iter()
+            .filter(|repository| cannot_push(repository) == Some(reason))
+            .map(|repository| repository.full_name.as_str())
+            .collect()
+    };
+    let denied = named(Push::Denied);
+    let unlinked = named(Push::NotLinked);
+    let uncovered = named(Push::NotCovered);
+    if !chosen.is_empty() && denied.len() + unlinked.len() == chosen.len() {
+        return Err(if denied.is_empty() {
+            failed(
+                "The member who started this thread has no GitHub account linked. Branches and \
+                pull requests from threads they start use their GitHub account.",
+                NEXT_LINK,
+            )
+        } else {
+            failed(needs_write(&denied), NEXT_WRITE)
+        });
     }
-    let denied = denied(chosen);
-    Some(if denied.is_empty() {
-        failed(
-            "The member who started this thread has no GitHub account linked. Branches and \
-            pull requests from threads they start use their GitHub account.",
-            NEXT_LINK,
-        )
-    } else {
-        failed(needs_write(&denied), NEXT_WRITE)
-    })
+    let mut lines = Vec::new();
+    if !denied.is_empty() {
+        lines.push(needs_write(&denied));
+    }
+    if !unlinked.is_empty() {
+        lines.push(format!(
+            "The member who started this thread has no GitHub account linked to push to {}.",
+            unlinked.join(", ")
+        ));
+    }
+    if !uncovered.is_empty() {
+        lines.push(format!(
+            "The GitHub App's installation no longer includes {}.",
+            uncovered.join(", ")
+        ));
+    }
+    Ok((!lines.is_empty()).then(|| lines.join("\n")))
 }
 
 /// Gives the session a turn: a steer of the thread's session, or a new session when there
@@ -1492,7 +1556,8 @@ pub(crate) async fn run<E: Effects>(
         progress.seen_sequence = Some(newest_message(&status));
         effects.save(&progress)?;
     }
-    let (places, unpushable) = match places(effects, input).await? {
+    let first_turn = progress.turns == 0;
+    let (places, unpushable) = match places(effects, input, first_turn).await? {
         Ok(places) => places,
         Err(choose) => return Ok(choose),
     };

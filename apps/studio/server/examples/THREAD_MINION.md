@@ -352,6 +352,8 @@ A person's `team.retry`, `team.answer`, `team.message` or composer message, Chie
 `team.source.list` and `team.source.checkout` each hold the organization's authorization
 row, which every agent send also takes, so after taking it the request waits at most 5
 seconds for any thread row.
+`team.source.list` asks GitHub whether the thread's starter can push to each GitHub
+repository it lists only after it releases those rows, so a slow GitHub never holds them.
 When a dispatch holds the thread's environment or delivery longer (it holds both while it
 sends), the request is refused as busy (503) with nothing kept, and the same call with the
 same key can be made again; the preview's open page waits through it. A retry of failed

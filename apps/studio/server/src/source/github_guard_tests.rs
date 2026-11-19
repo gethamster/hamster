@@ -183,7 +183,7 @@ async fn postgres_a_starter_gets_githubs_own_push_answer_for_each_repository() -
         let mut connection = pool.acquire().await?;
         let offered = project_selection(&mut connection, project, org).await?;
         let answered = starter_pushes(&state, fixture, org, project, starter, &offered).await;
-        for entry in listed(&offered, &answered) {
+        for entry in listed(&offered, &answered, &serde_json::Map::new()) {
             assert_eq!(entry["push"], "write", "{entry}");
         }
 
@@ -205,7 +205,7 @@ async fn postgres_a_starter_gets_githubs_own_push_answer_for_each_repository() -
             .await,
         ];
         for pushes in unanswered {
-            let entries = listed(&offered, &pushes);
+            let entries = listed(&offered, &pushes, &serde_json::Map::new());
             assert_eq!(entries.len(), 2);
             assert!(entries.iter().all(|entry| entry.get("push").is_none()), "{entries:?}");
         }
@@ -279,6 +279,11 @@ async fn list_as_starter(
         .fetch_one(&pool)
         .await?;
     let (thread, context) = running_thread(&pool, org, project, starter).await?;
+    // As in a follow-up thread, `acme/two` is already checked out, at `two`.
+    sqlx::query("INSERT INTO thread_source_bindings(thread_id,project_id,repositories,checkout_paths) VALUES($1,$2,$3,$4)")
+        .bind(thread).bind(project)
+        .bind(json!([{"provider":"github","repositoryId":"2","fullName":"acme/two","defaultBranch":"main"}]))
+        .bind(json!({"2":"two"})).execute(&pool).await?;
     let methods = ["POST", "GET", "DELETE"];
     let before = methods.map(|method| github.calls(method, "").len());
     let learned = Arc::new(AtomicBool::new(false));
@@ -405,6 +410,7 @@ async fn postgres_a_thread_lists_its_repositories_with_the_starters_push_answer(
         let listed = list_as_starter(&state, &github, &api, one, starter).await?;
         assert!(listed.learned);
         assert_eq!(listed.result["repositories"][0]["push"], "denied", "{}", listed.result);
+        assert_eq!(listed.result["repositories"][0]["directory"], "two", "{}", listed.result);
         assert_eq!(
             listed.requests,
             [
@@ -437,6 +443,53 @@ async fn postgres_a_thread_lists_its_repositories_with_the_starters_push_answer(
         for entry in listed.result["repositories"].as_array().unwrap() {
             assert_eq!(entry["push"], "notLinked", "{entry}");
         }
+        Ok(())
+    })
+    .await
+}
+
+/// A GitHub that answers, but slower than the list waits, leaves `push` out and the list in
+/// time: the delivery agent waits 75 seconds for Studio, and a timeout there fails the run.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+async fn postgres_a_slow_github_leaves_push_out_and_the_list_in_time() -> anyhow::Result<()> {
+    use super::super::bindings::PUSH_ANSWER_LIMIT;
+    use std::time::{Duration, Instant};
+
+    studio_db::test_util::isolated("github_push_slow", |pool| async move {
+        let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+        let starter: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Slow','slow')")
+            .bind(project)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(starter).execute(&pool).await?;
+        sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,1,'fixture','Organization')").bind(org).execute(&pool).await?;
+        let (github, api) = GitHub::serve().await?;
+        link(&pool, starter, "writer").await?;
+        save_with(&state, &GitHubApp::fixture(&api), starter, org, project, pick()).await?;
+        // Each request is answered inside its own 20 second timeout, but the three a list
+        // makes for one repository take longer together than the list waits.
+        github.slow(PUSH_ANSWER_LIMIT + Duration::from_secs(1));
+
+        let started = Instant::now();
+        let listed = list_as_starter(&state, &github, &api, project, starter).await?;
+        let took = started.elapsed();
+        assert!(took < PUSH_ANSWER_LIMIT + Duration::from_secs(5), "{took:?}");
+        let repositories = listed.result["repositories"].as_array().unwrap();
+        assert_eq!(repositories.len(), 1, "{}", listed.result);
+        assert!(repositories[0].get("push").is_none(), "{}", listed.result);
+        assert!(
+            listed
+                .log
+                .contains("GitHub did not answer whether the thread's starter can push"),
+            "{}",
+            listed.log
+        );
         Ok(())
     })
     .await

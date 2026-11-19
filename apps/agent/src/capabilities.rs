@@ -414,7 +414,7 @@ fn native_tool_definitions(
         out.insert("clock".into(), crate::clock::definition());
     }
     macro_rules! tool {
-        ($ty:ty, $name:literal, $cap:literal, $group:ident, $description:literal) => {
+        ($ty:ty, $name:literal, $cap:literal, $group:ident, $description:expr) => {
             if groups.allows_effect(
                 ToolGroup::$group,
                 crate::delivery_tools::effect($name).unwrap_or_else(|| capability_effect($cap)),
@@ -444,7 +444,11 @@ fn native_tool_definitions(
             "repositories_list",
             "team.source.list",
             Collaboration,
-            "List the connected repositories this Thread can access. A GitHub repository's push says whether the member who started the thread can push to it: write they can, denied they cannot, notLinked they have no GitHub account linked, absent not known. delivery_run lists and checks out the project's repositories itself: use this only to find a repositoryId for restore_code_checkpoint, or when a delivery_run result asks you to choose repositories."
+            concat!(
+                "List the connected repositories this Thread can access. ",
+                crate::delivery_run::push_meaning!(),
+                " delivery_run lists and checks out the project's repositories itself: use this only to find a repositoryId for restore_code_checkpoint, or when a delivery_run result asks you to choose repositories."
+            )
         );
         tool!(
             crate::source_checkout::Input,
@@ -473,7 +477,7 @@ fn native_tool_definitions(
         "team_status",
         "team.get",
         Collaboration,
-        "Read shared team progress, questions, answers and permitted respondent identities. In a thread's own session this returns that thread's status. In a conversation that delegated threads it returns {threads, truncated}: the status of each of the newest threads it delegated that the member can still read, newest first; truncated is true when older delegations exist. No inference or transcript access is required. A thread's deliveries are the messages sent to its agent: delivered means the agent received the message, not that work was pushed or completed."
+        "Read shared team progress, questions, answers and permitted respondent identities. In a thread's own session this returns that thread's status. In a conversation that delegated threads it returns {threads, truncated}: the status of each of the newest threads it delegated that the member can still read, newest first; truncated is true when older delegations exist. No inference or transcript access is required. A thread's deliveries are messages to its minion: delivered means the minion received the message. Pushed or completed work shows in the thread's status."
     );
     tool!(
         crate::knowledge_files::Progress,
