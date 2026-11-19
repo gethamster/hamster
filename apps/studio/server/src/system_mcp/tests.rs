@@ -1644,7 +1644,7 @@ async fn installation_administrator(
     Ok(())
 }
 
-/// Replaces `member`'s organization roles with Organization administrator.
+/// Replaces `member`'s organization roles with Admin.
 async fn organization_administrator(pool: &sqlx::PgPool, member: &Grant) -> anyhow::Result<()> {
     let (org, user) = (member.org_id, member.actor_id);
     sqlx::query(
@@ -1657,7 +1657,7 @@ async fn organization_administrator(pool: &sqlx::PgPool, member: &Grant) -> anyh
     sqlx::query(
         "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
          SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
-         WHERE org_id=$2 AND name='Organization administrator'",
+         WHERE org_id=$2 AND name='Admin'",
     )
     .bind(uuid::Uuid::new_v4())
     .bind(org)
@@ -1782,7 +1782,7 @@ async fn postgres_suspension_rules() -> anyhow::Result<()> {
         let make_admin = "INSERT INTO authz_grants\
                           (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
                           SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
-                          WHERE org_id=$2 AND name='Organization administrator'";
+                          WHERE org_id=$2 AND name='Organization manager'";
         for admin in [manager.actor_id, target] {
             sqlx::query(make_admin)
                 .bind(uuid::Uuid::new_v4())
@@ -1908,6 +1908,18 @@ async fn path_call(
     Ok(response["result"].clone())
 }
 
+/// Add an `Organization manager` role holding only `manage_org`, as the earlier administrator
+/// role did. The Admin tier also delegates, so tests of an administrator who may not hand
+/// `manage_org` on need this role; a custom role made through Studio cannot hold it.
+async fn seed_org_manager(pool: &sqlx::PgPool, org: uuid::Uuid) -> anyhow::Result<()> {
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Organization manager',ARRAY['manage_org']) ON CONFLICT(org_id,name) DO NOTHING")
+        .bind(uuid::Uuid::new_v4())
+        .bind(org)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// A group of `org` holding `role` on the organization with `effect`, expired when `expired`.
 async fn group_with(
     pool: &sqlx::PgPool,
@@ -1916,6 +1928,8 @@ async fn group_with(
     effect: &str,
     expired: bool,
 ) -> anyhow::Result<uuid::Uuid> {
+    crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, org).await?;
+    seed_org_manager(pool, org).await?;
     let group = uuid::Uuid::new_v4();
     sqlx::query("INSERT INTO authz_groups(id,org_id,name) VALUES($1,$2,$3)")
         .bind(group)
@@ -2065,7 +2079,7 @@ async fn postgres_group_delegation() -> anyhow::Result<()> {
         let admin_role = "INSERT INTO authz_grants\
                           (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
                           SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
-                          WHERE org_id=$2 AND name='Organization administrator'";
+                          WHERE org_id=$2 AND name='Organization manager'";
         sqlx::query(admin_role)
             .bind(uuid::Uuid::new_v4())
             .bind(org)
@@ -2073,7 +2087,7 @@ async fn postgres_group_delegation() -> anyhow::Result<()> {
             .execute(&pool)
             .await?;
 
-        let role = "Organization administrator";
+        let role = "Organization manager";
         let admins = group_with(&pool, org, role, "allow", false).await?;
         let denied = group_with(&pool, org, role, "deny", false).await?;
         let expired = group_with(&pool, org, role, "allow", true).await?;
@@ -2235,7 +2249,7 @@ async fn postgres_refusal_recovery() -> anyhow::Result<()> {
         let make_admin = "INSERT INTO authz_grants\
             (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
             SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
-            WHERE org_id=$2 AND name='Organization administrator'";
+            WHERE org_id=$2 AND name='Organization manager'";
         for admin in [manager.actor_id, teammate.actor_id] {
             sqlx::query(make_admin)
                 .bind(uuid::Uuid::new_v4())
@@ -2244,7 +2258,7 @@ async fn postgres_refusal_recovery() -> anyhow::Result<()> {
                 .execute(&pool)
                 .await?;
         }
-        let admins = group_with(&pool, org, "Organization administrator", "allow", false).await?;
+        let admins = group_with(&pool, org, "Organization manager", "allow", false).await?;
         let user = teammate.actor_id;
         path_call(
             &state,
@@ -2344,7 +2358,7 @@ async fn postgres_group_grants() -> anyhow::Result<()> {
         let make_admin = "INSERT INTO authz_grants\
             (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
             SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
-            WHERE org_id=$2 AND name='Organization administrator'";
+            WHERE org_id=$2 AND name='Admin'";
         sqlx::query(make_admin)
             .bind(uuid::Uuid::new_v4())
             .bind(org)
@@ -2379,6 +2393,8 @@ async fn postgres_group_grants() -> anyhow::Result<()> {
 /// admin's project.
 async fn viewer(state: &AppState, admin: &Grant, name: &str) -> anyhow::Result<Grant> {
     let pool = &state.pool;
+    crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, admin.org_id).await?;
+    seed_org_manager(pool, admin.org_id).await?;
     let actor = uuid::Uuid::new_v4();
     sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
         .bind(actor)
@@ -2412,10 +2428,11 @@ async fn postgres_knowledge_creation_and_decisions_require_their_content_roles()
         let owner = member(&state, "Owner").await?;
         for (label, roles, allowed, can_decide) in [
             ("Editor", &["Editor"][..], true, false),
-            ("Content steward", &["Content steward"][..], true, true),
+            ("Contributor", &["Contributor"][..], true, true),
             ("Reviewer", &["Reviewer"][..], false, true),
             ("Viewer", &["Viewer"][..], false, false),
-            ("Admin+Viewer", &["Organization administrator", "Viewer"][..], false, false),
+            ("Read only", &["Read only"][..], false, false),
+            ("Admin", &["Admin"][..], true, true),
         ] {
             let actor = viewer(&state, &owner, label).await?;
             sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2")
@@ -2502,6 +2519,36 @@ async fn postgres_knowledge_creation_and_decisions_require_their_content_roles()
         }
         Ok(())
     }).await
+}
+
+/// An invited member set to Read only on one project cannot write there through the System
+/// MCP: the project tier masks the Contributor tier the invitation gave at the organization.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and S3; creates and drops an isolated schema"]
+async fn postgres_project_read_only_masks_an_invited_member_in_mcp_writes() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_project_read_only", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let invited = viewer(&state, &owner, "Invited").await?;
+        sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2")
+            .bind(invited.org_id).bind(invited.actor_id).execute(&pool).await?;
+        let mut tx = pool.begin().await?;
+        state.authz.grant_invited_member_in_tx(&mut tx, invited.org_id, invited.actor_id).await?;
+        tx.commit().await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','role' FROM authz_roles WHERE org_id=$2 AND tier=1")
+            .bind(uuid::Uuid::new_v4()).bind(invited.org_id).bind(invited.project_id).bind(invited.actor_id)
+            .execute(&pool).await?;
+        let guard = agent_access::operation_guard(&state, invited.id).await?;
+        let document = uuid::Uuid::new_v4();
+        let created = call_as(state, invited, Some(guard), "create", json!({
+            "path":format!("knowledge/scope/{document}.md?key=create-{document}"),
+            "body":format!("---\nid: {document}\ntype: scope\ntitle: Read only\nstatus: proposed\n---\n# Read only\n\nA proposed scope.\n")
+        })).await?["result"].clone();
+        assert_eq!(created["structuredContent"]["error"]["code"], "forbidden", "{created}");
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]
@@ -3982,8 +4029,8 @@ async fn postgres_admitted_teammates_use_real_day_one_handlers() -> anyhow::Resu
         let administrator = case == "admin";
         let roles: Vec<String> = sqlx::query_scalar("SELECT r.name FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id WHERE g.org_id=$1 AND g.subject_id=$2 ORDER BY r.name")
             .bind(org).bind(actor).fetch_all(&pool).await?;
-        assert_eq!(roles, if administrator { vec!["Content steward", "Organization administrator"] }
-            else { vec!["Editor", "Executor"] }, "{case}: roles must come from admission");
+        assert_eq!(roles, if administrator { vec!["Admin"] }
+            else { vec!["Contributor"] }, "{case}: roles must come from admission");
         let project = uuid::Uuid::new_v4();
         sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Day one','day-one')")
             .bind(project).bind(org).execute(&pool).await?;

@@ -291,7 +291,7 @@ async fn ownership_boundaries(pool: sqlx::PgPool) -> anyhow::Result<()> {
     };
     let owner = member(&state).await?;
     let mut connections = Vec::new();
-    for role in [Some("Viewer"), Some("Viewer"), None] {
+    for role in [Some("Read only"), Some("Read only"), None] {
         let actor = Uuid::new_v4();
         let mut tx = pool.begin().await?;
         sqlx::query("INSERT INTO users(id,name) VALUES($1,'Discovery member')")

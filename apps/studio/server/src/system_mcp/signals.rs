@@ -382,12 +382,15 @@ mod tests {
             let owner = member(&state, "Suggestion owner").await?;
             configure_signals(owner.org_id, owner.project_id);
             let other = member(&state, "Other project owner").await?;
+            crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, owner.org_id).await?;
             for (label, roles, may_read, may_create) in [
                 ("viewer", &["Viewer"][..], true, false),
                 ("commenter", &["Commenter"][..], true, false),
                 ("executor", &["Executor"][..], true, false),
                 ("editor", &["Editor"][..], true, true),
-                ("administrator", &["Organization administrator"][..], false, false),
+                ("read only", &["Read only"][..], true, false),
+                ("contributor", &["Contributor"][..], true, true),
+                ("administrator", &["Admin"][..], true, true),
             ] {
                 let actor = Uuid::new_v4();
                 sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
@@ -395,13 +398,8 @@ mod tests {
                 sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
                     .bind(owner.org_id).bind(actor).execute(&pool).await?;
                 for role in roles {
-                    let resource = if *role == "Organization administrator" {
-                        owner.org_id
-                    } else {
-                        owner.project_id
-                    };
                     let inserted = sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$5")
-                        .bind(Uuid::new_v4()).bind(owner.org_id).bind(resource)
+                        .bind(Uuid::new_v4()).bind(owner.org_id).bind(owner.project_id)
                         .bind(actor).bind(role).execute(&pool).await?;
                     assert_eq!(inserted.rows_affected(), 1, "{label}: {role}");
                 }
@@ -410,9 +408,6 @@ mod tests {
                     actor_id: actor,
                     ..owner.clone()
                 };
-                if label == "administrator" {
-                    state.authz.check(actor, owner.org_id, owner.org_id, "manage_org").await?;
-                }
                 let suggestion = Uuid::new_v4();
                 let incident = Uuid::new_v4();
                 let foreign = Uuid::new_v4();
@@ -511,21 +506,18 @@ mod tests {
             let suggestion = Uuid::new_v4();
             sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,summary,reference,state) VALUES($1,$2,$3,$1::text,'trace','Inspect timeout','Inspect the recorded timeout','{\"scope\":\"product\",\"traceId\":\"0123456789abcdef0123456789abcdef\"}','suggested')")
                 .bind(suggestion).bind(owner.org_id).bind(owner.project_id).execute(&pool).await?;
+            crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, owner.org_id).await?;
             for (label, role, may_read, may_manage) in [
-                ("administrator", "Organization administrator", false, false),
                 ("viewer", "Viewer", true, false),
-                ("steward", "Content steward", true, true),
+                ("contributor", "Contributor", true, false),
+                ("administrator", "Admin", true, true),
             ] {
                 let actor = Uuid::new_v4();
                 sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
                     .bind(actor).bind(label).execute(&pool).await?;
                 sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
                     .bind(owner.org_id).bind(actor).execute(&pool).await?;
-                let resource = if role == "Organization administrator" {
-                    owner.org_id
-                } else {
-                    owner.project_id
-                };
+                let resource = owner.project_id;
                 let inserted = sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$5")
                     .bind(Uuid::new_v4()).bind(owner.org_id).bind(resource)
                     .bind(actor).bind(role).execute(&pool).await?;
@@ -533,9 +525,6 @@ mod tests {
                 let grant = crate::agent_access::Grant {
                     id: Uuid::new_v4(), actor_id: actor, ..owner.clone()
                 };
-                if role == "Organization administrator" {
-                    state.authz.check(actor, owner.org_id, owner.org_id, "manage_org").await?;
-                }
                 let snapshot = || async {
                     sqlx::query_scalar::<_, Value>(
                         "SELECT jsonb_build_object(

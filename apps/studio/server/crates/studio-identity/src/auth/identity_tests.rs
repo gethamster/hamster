@@ -45,10 +45,10 @@ async fn postgres_identity_role_projection_preserves_local_authority() -> anyhow
         assert_eq!(grants,repeated,"unchanged admin synchronization must preserve grants");
         let mut tx=pool.begin().await?;
         s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,Some("member")).await?;tx.commit().await?;
-        for action in ["read", "comment", "edit", "create", "execute"] {
+        for action in ["read", "comment", "edit", "create", "execute", "approve", "release", "git_merge"] {
             s.authz.check(user,org,org,action).await?;
         }
-        for action in ["approve", "release", "git_merge", "manage_access", "manage_org", "delegate"] {
+        for action in ["manage_access", "manage_org", "delegate"] {
             assert!(s.authz.check(user,org,org,action).await.is_err(),"member downgrade must revoke {action}");
         }
         let mut tx=pool.begin().await?;
@@ -60,6 +60,9 @@ async fn postgres_identity_role_projection_preserves_local_authority() -> anyhow
         assert!(!active,"provider role must not reactivate a locally suspended membership");
         assert!(s.authz.check(user,org,org,"manage_org").await.is_err());
         sqlx::query("UPDATE memberships SET active=true WHERE org_id=$1 AND user_id=$2").bind(org).bind(user).execute(&pool).await?;
+        let mut seed=pool.acquire().await?;
+        crate::authz::test_roles::seed_test_roles(&mut seed,org).await?;
+        drop(seed);
         sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$2,'user',$3,id,'allow','manual' FROM authz_roles WHERE org_id=$2 AND name='Viewer'").bind(Uuid::new_v4()).bind(org).bind(user).execute(&pool).await?;
         let mut tx=pool.begin().await?;
         s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,Some("admin")).await?;
@@ -83,6 +86,9 @@ async fn postgres_identity_member_converges_from_viewer_without_overriding_local
             sqlx::query("INSERT INTO users(id,name) VALUES($1,'Identity test')").bind(id).execute(&pool).await?;
         }
         let org=s.authz.bootstrap_org(owner).await?;
+        let mut seed=pool.acquire().await?;
+        crate::authz::test_roles::seed_test_roles(&mut seed,org).await?;
+        drop(seed);
         for id in [user,invited] {
             sqlx::query("INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true)").bind(org).bind(id).execute(&pool).await?;
         }

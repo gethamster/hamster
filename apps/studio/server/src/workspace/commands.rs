@@ -657,12 +657,8 @@ async fn mutate(
                 .authz
                 .grant_participant(tx, org, id, actor, target, false)
                 .await?;
-            if role == "reviewer" {
-                state
-                    .authz
-                    .grant_participant_role_in_tx(tx, org, id, actor, target, "Reviewer")
-                    .await?;
-            }
+            // A member and a reviewer both hold the Contributor role on the thread, which
+            // includes review and approve; `role` records how the thread lists them.
             sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,$3) ON CONFLICT(thread_id,user_id) DO UPDATE SET role=CASE WHEN workspace_thread_members.role='owner' THEN 'owner' ELSE excluded.role END").bind(id).bind(target).bind(role).execute(&mut **tx).await?;
         }
         "remove_participant" => {

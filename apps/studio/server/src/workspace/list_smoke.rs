@@ -492,7 +492,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let denied = Uuid::new_v4();
     let after_message = Uuid::new_v4();
     let mut writer = pool.begin().await?;
-    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Read only'")
         .bind(denied).bind(org).bind(work).bind(actor).execute(&mut *writer).await?;
     sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id) VALUES($1,$2,$3,'After revocation','after-revocation')")
         .bind(after_message).bind(work).bind(actor).execute(&mut *writer).await?;

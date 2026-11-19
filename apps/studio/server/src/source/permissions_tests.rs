@@ -223,7 +223,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .bind(deny_role).bind(org).execute(&pool).await?;
     sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'deny')")
         .bind(Uuid::new_v4()).bind(org).bind(project).bind(merger.user_id).bind(deny_role).execute(&pool).await?;
-    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Organization administrator'")
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Admin'")
         .bind(Uuid::new_v4()).bind(org).bind(merger.user_id).execute(&pool).await?;
     assert!(matches!(
         submissions::approve(

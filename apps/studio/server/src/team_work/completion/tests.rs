@@ -84,7 +84,7 @@ async fn fixture(state: &AppState, issuer: &str) -> anyhow::Result<Fixture> {
         .bind(project).bind(org).bind(actor).bind(thread).bind(conversation).execute(&mut *tx).await?;
     state
         .authz
-        .grant_participant_role_in_tx(&mut tx, org, project, actor, reader, "Editor")
+        .grant_participant_role_in_tx(&mut tx, org, project, actor, reader)
         .await?;
     state
         .authz
