@@ -2521,6 +2521,36 @@ async fn postgres_knowledge_creation_and_decisions_require_their_content_roles()
     }).await
 }
 
+/// An invited member set to Read only on one project cannot write there through the System
+/// MCP: the project tier masks the Contributor tier the invitation gave at the organization.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and S3; creates and drops an isolated schema"]
+async fn postgres_project_read_only_masks_an_invited_member_in_mcp_writes() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_project_read_only", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let invited = viewer(&state, &owner, "Invited").await?;
+        sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2")
+            .bind(invited.org_id).bind(invited.actor_id).execute(&pool).await?;
+        let mut tx = pool.begin().await?;
+        state.authz.grant_invited_member_in_tx(&mut tx, invited.org_id, invited.actor_id).await?;
+        tx.commit().await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','role' FROM authz_roles WHERE org_id=$2 AND tier=1")
+            .bind(uuid::Uuid::new_v4()).bind(invited.org_id).bind(invited.project_id).bind(invited.actor_id)
+            .execute(&pool).await?;
+        let guard = agent_access::operation_guard(&state, invited.id).await?;
+        let document = uuid::Uuid::new_v4();
+        let created = call_as(state, invited, Some(guard), "create", json!({
+            "path":format!("knowledge/scope/{document}.md?key=create-{document}"),
+            "body":format!("---\nid: {document}\ntype: scope\ntitle: Read only\nstatus: proposed\n---\n# Read only\n\nA proposed scope.\n")
+        })).await?["result"].clone();
+        assert_eq!(created["structuredContent"]["error"]["code"], "forbidden", "{created}");
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_thread_question_and_delivery_paths_require_thread_read() -> anyhow::Result<()> {
