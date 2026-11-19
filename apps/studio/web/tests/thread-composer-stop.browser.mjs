@@ -477,7 +477,7 @@ try {
     window.dispatchEvent(new Event('focus'));
   });
   const controls = async () => ({
-    label: (await indicator.innerText()).trim(),
+    label: (await indicator.getByRole('status').innerText()).trim(),
     mark: await indicator.locator('[data-thread-activity-mark]').count(),
     stop: await stop.count(),
     send: await send.count(),
@@ -490,7 +490,8 @@ try {
   const settled = await controls();
   assert.deepEqual(settled, { label: activeLabel, mark: 1, stop: 1, send: 0, menu: 0 });
   // Measured against the composer bar: a failed read's notice bar can move the whole page.
-  const labelBox = () => indicator.locator('[role="status"]').evaluate(element => {
+  // The visible label: a card's title (status-card.mjs), else the live region itself.
+  const labelBox = () => indicator.locator('.thread-status-title, [role="status"]:not(.sr-only)').first().evaluate(element => {
     const box = element.getBoundingClientRect();
     const bar = element.closest('.conversation-composer').querySelector('.chat-composer-bar').getBoundingClientRect();
     return { x: box.x - bar.x, y: box.y - bar.y, height: box.height };

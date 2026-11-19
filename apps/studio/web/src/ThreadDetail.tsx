@@ -609,7 +609,7 @@ export function Detail({
               </PageContent>
             </div>
             <PageContent width="conversation" className="conversation-composer">
-            <ThreadActivityIndicator {...activity} surface="conversation" />
+            <ThreadActivityIndicator {...activity} surface="conversation" work={thread.teamWork} />
             <ChatComposer
               liftToasts
               onFiles={files.attach}
