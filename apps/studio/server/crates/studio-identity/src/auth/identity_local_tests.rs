@@ -2733,6 +2733,78 @@ async fn postgres_invite_recovery() -> anyhow::Result<()> {
     .await
 }
 
+/// The identity service refuses the password after the invitation code was verified. The
+/// invitee sees the dead link's sentence; the operator sees a refusal with its status, as an
+/// outage shows as unavailable, and never the password, the code or the service's words.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_refused_invite_password_warns() -> anyhow::Result<()> {
+    const TEST: &str =
+        "auth::identity::local_account_tests::postgres_refused_invite_password_warns";
+    if private_invitation_child(TEST, "provisioned").await? {
+        return Ok(());
+    }
+    let log = tempfile::NamedTempFile::new()?;
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(log.reopen()?)
+        .finish();
+    let _capture = tracing::subscriber::set_default(subscriber);
+
+    studio_db::test_util::isolated("refused_invite_password", |pool| async move {
+        let state = environment_state(pool).await?;
+        let identity = ZitadelClient::for_state(&state)?;
+        let (_, org, cookie) = instance_owner(&state, &identity).await?;
+        let password = "fixture-current-password";
+        let code = "fixture-invite-code";
+        for (email, failure) in [
+            ("refused@example.test", json!({"refuse": true})),
+            ("outage@example.test", json!({"applyBeforeError": false})),
+        ] {
+            tenant_invite(&state, org, &cookie, "Invited teammate", email).await?;
+            let subject = identity.find_by_email(email).await?.unwrap();
+            let path = "/fixture/fail-next-password-write";
+            identity
+                .request(HttpMethod::POST, path, Some(failure))
+                .await?;
+
+            let refused = finish_invitation(&state, &subject, code, password).await?;
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{email}");
+            assert_eq!(
+                private_invitation_json(refused).await?,
+                dead_invitation_link(),
+                "{email}"
+            );
+            assert!(!identity.password_configured(&subject).await?, "{email}");
+        }
+        Ok(())
+    })
+    .await?;
+
+    let captured = std::fs::read_to_string(log.path())?;
+    let warnings: Vec<&str> = captured
+        .lines()
+        .filter(|line| line.contains("Invitation password write failed"))
+        .collect();
+    assert_eq!(warnings.len(), 2, "{captured}");
+    assert!(
+        warnings[0].contains("status=400 classification=\"refused\""),
+        "{captured}"
+    );
+    assert!(
+        warnings[1].contains("status=503 classification=\"unavailable\""),
+        "{captured}"
+    );
+    for secret in [
+        "fixture-current-password",
+        "fixture-invite-code",
+        "COMMA-ZDLwA",
+    ] {
+        assert!(!captured.contains(secret), "{secret}: {captured}");
+    }
+    Ok(())
+}
+
 /// A pending invitation names its person as Members does: an admitted person from their
 /// Studio user, anyone else from the identity service's profile.
 #[tokio::test]
@@ -3060,11 +3132,14 @@ type FixtureProvider = Arc<tokio::sync::Mutex<String>>;
 enum PasswordWriteFailure {
     BeforeApply,
     AfterApply,
+    Refused,
 }
 
 impl PasswordWriteFailure {
     fn from_request(body: &Value) -> Self {
-        if body["applyBeforeError"] == true {
+        if body["refuse"] == true {
+            Self::Refused
+        } else if body["applyBeforeError"] == true {
             Self::AfterApply
         } else {
             Self::BeforeApply
@@ -3080,6 +3155,11 @@ fn fixture_password_write(
 ) -> (StatusCode, Json<Value>) {
     if failure == Some(PasswordWriteFailure::BeforeApply) {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+    }
+    // As the identity service does when the policy changed after Studio's own check.
+    if failure == Some(PasswordWriteFailure::Refused) {
+        let refusal = json!({"code":3,"message":"Password must contain symbol (COMMA-ZDLwA)"});
+        return (StatusCode::BAD_REQUEST, Json(refusal));
     }
     let id = path
         .trim_start_matches("/v2/users/")

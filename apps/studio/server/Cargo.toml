@@ -34,6 +34,7 @@ subtle = "2"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
+tracing-subscriber = "0.3"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 
 [workspace.lints.rust]
@@ -96,7 +97,7 @@ tonic.workspace = true
 tower.workspace = true
 tower-http = { version = "0.6", features = ["fs", "trace", "limit", "request-id"] }
 tracing.workspace = true
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
 url.workspace = true
 uuid.workspace = true
 studio-core.workspace = true

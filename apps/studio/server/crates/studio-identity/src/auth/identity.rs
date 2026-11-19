@@ -189,6 +189,8 @@ enum IdentityRequestKind {
     PasswordReset,
     /// An emailed invitation's code being verified.
     InviteCode,
+    /// The password write that follows a verified, and so spent, invitation code.
+    InvitePassword,
 }
 
 /// The identity service's answer when no email provider is active. A caller without
@@ -264,10 +266,27 @@ fn email_provider_failure(status: u16, bytes: &[u8]) -> AppError {
     error
 }
 
+/// Once its code is spent, an invitation's link is dead whatever stopped the password write.
+/// The warning tells a refusal (a misconfigured service account, a policy) from an outage;
+/// `status` is absent when no answer came back.
+fn invite_password_failure(status: Option<u16>) -> AppError {
+    let classification = match status {
+        Some(429 | 500..) | None => "unavailable",
+        Some(_) => "refused",
+    };
+    tracing::warn!(
+        status,
+        classification,
+        "Invitation password write failed after its code was spent"
+    );
+    AppError::InvitationLinkDead
+}
+
 /// What the identity service's refusal of a `kind` request means for its caller.
 fn identity_failure(kind: IdentityRequestKind, status: u16, bytes: &[u8]) -> AppError {
     use IdentityRequestKind as Kind;
     match (kind, status) {
+        (Kind::InvitePassword, _) => invite_password_failure(Some(status)),
         (Kind::EmailProvider, _) => email_provider_failure(status, bytes),
         (Kind::PasswordReset, 400 | 409) if names_dead_reset_code(bytes) => AppError::ResetCodeDead,
         (Kind::InviteCode, 400 | 409) if has_error_detail(bytes, |id| id == DEAD_INVITE_CODE) => {
@@ -921,11 +940,12 @@ impl ZitadelClient {
             bytes.extend_from_slice(&chunk);
         }
         if !status.is_success() {
+            use IdentityRequestKind as Kind;
             if status == StatusCode::BAD_REQUEST && authenticator_code_rejection(&bytes) {
                 return Err(AppError::AuthenticatorCode);
             }
             if matches!(status.as_u16(), 400 | 409)
-                && !matches!(kind, IdentityRequestKind::PasswordLogin)
+                && !matches!(kind, Kind::PasswordLogin | Kind::InvitePassword)
                 && let Some(message) = password_complexity_rejection(&bytes)
             {
                 return Err(AppError::PasswordPolicy(message.into()));
@@ -2687,13 +2707,18 @@ async fn accept_invite_code(
         IdentityRequestKind::InviteCode,
     )
     .await?;
-    z.request(
+    z.send_typed(
         HttpMethod::POST,
         &format!("/v2/users/{id}/password"),
         Some(json!({"newPassword": {"password": password, "changeRequired": false}})),
+        true,
+        IdentityRequestKind::InvitePassword,
     )
     .await
-    .map_err(|_| AppError::InvitationLinkDead)?;
+    .map_err(|error| match error {
+        AppError::InvitationLinkDead => error,
+        _ => invite_password_failure(None),
+    })?;
     Ok(())
 }
 async fn recovery_finish(
