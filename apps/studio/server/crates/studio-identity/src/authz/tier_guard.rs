@@ -132,7 +132,7 @@ pub(super) async fn ensure_admin_remains(
 ) -> AppResult<()> {
     if had_admin && !has_admin(conn, org).await? {
         return Err(AppError::Conflict(
-            "This change leaves the organization without an admin. Make another member an admin first."
+            "This change leaves this instance without an admin. Make another member an admin first."
                 .into(),
         ));
     }
