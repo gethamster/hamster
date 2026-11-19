@@ -1560,6 +1560,98 @@ async fn postgres_instance_invitation_list() -> anyhow::Result<()> {
     .await
 }
 
+/// `create invitations` needs only the address: with no name, an empty one or only spaces,
+/// the pending list names the teammate by the part of the address before the `@`. A given
+/// name over 200 characters is still refused.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_instance_invitation_without_a_name() -> anyhow::Result<()> {
+    const TEST: &str = "system_mcp::tests::postgres_instance_invitation_without_a_name";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_unnamed_invitations", |pool| async move {
+        let tenant = MailingTenant::new(pool).await?;
+        let path = |local: &str| format!("invitations?email={local}@example.test");
+
+        for (local, body) in [
+            ("absent", None),
+            ("empty", Some("")),
+            ("spaces", Some("   ")),
+        ] {
+            let mut invite = json!({"path": path(local)});
+            if let Some(body) = body {
+                invite["body"] = json!(body);
+            }
+            let invited = tenant.call("create", invite).await?;
+            assert_eq!(invited["isError"], false, "{local}: {invited}");
+        }
+        let long = json!({"path": path("long"), "body": "n".repeat(201)});
+        let refused = tenant.call("create", long).await?;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(
+            refused["structuredContent"]["error"]["message"],
+            "Give the teammate's name, at most 200 characters, as body.",
+            "{refused}"
+        );
+
+        let listed = tenant.call("read", json!({"path":"members"})).await?;
+        let pending = listed["structuredContent"]["invitations"]
+            .as_array()
+            .unwrap();
+        let mut named: Vec<(&str, &str)> = pending
+            .iter()
+            .map(|row| {
+                let email = row["email"].as_str().unwrap();
+                (email, row["name"].as_str().unwrap())
+            })
+            .collect();
+        named.sort();
+        assert_eq!(
+            named,
+            [
+                ("absent@example.test", "absent"),
+                ("empty@example.test", "empty"),
+                ("spaces@example.test", "spaces"),
+            ],
+            "{listed}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// A given name is limited to 200 characters, as People's field and the identity service
+/// count them: 150 two-byte letters are accepted, 201 are refused.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_instance_invitation_name_limit_counts_characters() -> anyhow::Result<()> {
+    const TEST: &str =
+        "system_mcp::tests::postgres_instance_invitation_name_limit_counts_characters";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_invitation_name_limit", |pool| async move {
+        let tenant = MailingTenant::new(pool).await?;
+        let accented = "é".repeat(150);
+        let fits = json!({"path":"invitations?email=fits@example.test","body":accented});
+        let invited = tenant.call("create", fits).await?;
+        assert_eq!(invited["isError"], false, "{invited}");
+
+        let long = "é".repeat(201);
+        let over = json!({"path":"invitations?email=over@example.test","body":long});
+        let refused = tenant.call("create", over).await?;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(
+            refused["structuredContent"]["error"]["message"],
+            "Give the teammate's name, at most 200 characters, as body.",
+            "{refused}"
+        );
+        Ok(())
+    })
+    .await
+}
+
 /// The mail path needs local passwords; disabling them still allows an existing identity.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]

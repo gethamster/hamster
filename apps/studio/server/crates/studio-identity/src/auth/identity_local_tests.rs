@@ -1349,6 +1349,52 @@ async fn postgres_hosted_tenant_environment_reaches_the_emailed_invitation() -> 
     .await
 }
 
+/// People invites by address alone: with no name, an empty one or only spaces, the new
+/// identity is named by the part of the address before the `@`. A given name is kept.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_invitation_without_a_name_is_named_by_its_address() -> anyhow::Result<()> {
+    const TEST: &str = "auth::identity::local_account_tests::\
+        postgres_invitation_without_a_name_is_named_by_its_address";
+    if private_invitation_child(TEST, "provisioned").await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("unnamed_invitation", |pool| async move {
+        let state = environment_state(pool.clone()).await?;
+        let identity = ZitadelClient::for_state(&state)?;
+        let (_, org, cookie) = instance_owner(&state, &identity).await?;
+        let path = format!("/api/v1/identity/{org}/invitations");
+
+        for (invitation, named) in [
+            (json!({"email": "absent@example.test"}), "absent"),
+            (json!({"name": "", "email": "empty@example.test"}), "empty"),
+            (
+                json!({"name": "   ", "email": "spaces@example.test"}),
+                "spaces",
+            ),
+            (
+                json!({"name": "Given Name", "email": "given@example.test"}),
+                "Given Name",
+            ),
+        ] {
+            let before = fixture_calls(&identity).await?.len();
+            let body = invitation.clone();
+            let response =
+                private_invitation_request(&state, "POST", &path, Some(&cookie), body).await?;
+            assert_eq!(response.status(), StatusCode::OK, "{invitation}");
+
+            let calls = fixture_calls(&identity).await?;
+            let created = calls_ending(&calls[before..], "/v2/users/human");
+            assert_eq!(created.len(), 1, "{invitation}: {calls:?}");
+            let profile = &created[0]["body"]["profile"];
+            assert_eq!(profile["givenName"], named, "{invitation}");
+            assert_eq!(profile["displayName"], named, "{invitation}");
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// A self-hosted install whose identity service has its own mail emails the invitation in
 /// the instance's name; the inviter is never shown a link or code.
 #[tokio::test]

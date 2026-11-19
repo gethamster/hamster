@@ -135,12 +135,12 @@ try {
   assert.equal(await invite.getByLabel('Invite by', { exact: true }).count(), 0);
   assert.equal(await page.getByText('Account ID', { exact: false }).count(), 0);
 
-  await invite.getByLabel('Name', { exact: true }).fill('Invited person');
+  await invite.getByLabel('Name (optional)', { exact: true }).fill('Invited person');
   await invite.getByLabel('Email', { exact: true }).fill('invited-person@example.test');
   await invite.getByRole('button', { name: 'Create', exact: true }).click();
   await page.getByLabel('Invitation link', { exact: true }).waitFor();
   identityActionFailure = { error: 'An invitation for this identity is already pending.' };
-  await invite.getByLabel('Name', { exact: true }).fill('Invited again');
+  await invite.getByLabel('Name (optional)', { exact: true }).fill('Invited again');
   await invite.getByLabel('Email', { exact: true }).fill('invited-person@example.test');
   await invite.getByRole('button', { name: 'Create', exact: true }).click();
   await page.getByRole('alert').getByText(identityActionFailure.error, { exact: true }).waitFor();
@@ -242,7 +242,7 @@ try {
     await open('people');
     await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
     assert.equal(await invite.getByLabel('Account ID', { exact: true }).count(), 0);
-    await invite.getByLabel('Name', { exact: true }).fill(`${mode} invitee`);
+    await invite.getByLabel('Name (optional)', { exact: true }).fill(`${mode} invitee`);
     await invite.getByLabel('Email', { exact: true }).fill(`${mode}@example.test`);
     await invite.getByRole('button', { name: 'Create', exact: true }).click();
     await page.getByLabel('Invitation link', { exact: true }).waitFor();
@@ -254,7 +254,7 @@ try {
     // Without mail, an address that already has an account is refused on the Email field, in
     // the words the sign-in page already uses for it; the form-level line stays empty.
     invitationRefusal = { error: 'An account with this email already exists.', code: 'existingAccount' };
-    await invite.getByLabel('Name', { exact: true }).fill('Registered person');
+    await invite.getByLabel('Name (optional)', { exact: true }).fill('Registered person');
     await invite.getByLabel('Email', { exact: true }).fill('registered@example.test');
     await invite.getByRole('button', { name: 'Create', exact: true }).click();
     const email = invite.getByLabel('Email', { exact: true });
@@ -272,7 +272,7 @@ try {
     // Without mail, an address that already has an account gets a one-time join link,
     // shown once in the link panel for the administrator to send privately.
     invitationJoinLink = true;
-    await invite.getByLabel('Name', { exact: true }).fill('Ada Lovelace');
+    await invite.getByLabel('Name (optional)', { exact: true }).fill('Ada Lovelace');
     await invite.getByLabel('Email', { exact: true }).fill('ada@example.test');
     await invite.getByRole('button', { name: 'Create', exact: true }).click();
     await page.getByLabel('Join link', { exact: true }).waitFor();
@@ -294,7 +294,7 @@ try {
     await invite.getByLabel('Email', { exact: true }).waitFor();
     assert.equal(await invite.getByLabel('Account ID', { exact: true }).count(), 0);
     assert.equal(await invite.getByLabel('Invite by', { exact: true }).count(), 0);
-    await invite.getByLabel('Name', { exact: true }).fill('Emailed invitee');
+    await invite.getByLabel('Name (optional)', { exact: true }).fill('Emailed invitee');
     await invite.getByLabel('Email', { exact: true }).fill('emailed@example.test');
 
     const sent = writes.length;
@@ -312,10 +312,19 @@ try {
     assert.equal(await page.getByText('Invitation created.', { exact: true }).count(), 0);
     await page.getByRole('status').getByText('Invitation sent.', { exact: true }).waitFor();
 
+    // The name is optional: an email alone creates the invitation.
+    await invite.getByLabel('Email', { exact: true }).fill('unnamed@example.test');
+    const isInvitation = request => request.method() === 'POST' && request.url().endsWith('/invitations');
+    const unnamed = page.waitForRequest(isInvitation);
+    await create.click();
+    assert.deepEqual((await unnamed).postDataJSON(), { name: '', email: 'unnamed@example.test' });
+    await create.and(page.locator(':enabled')).waitFor();
+    await settle();
+
     // An address that already has an account is invited by email too: the email carries a
     // join link, and the pending list marks the invitation.
     invitationExistingAccount = true;
-    await invite.getByLabel('Name', { exact: true }).fill('Registered person');
+    await invite.getByLabel('Name (optional)', { exact: true }).fill('Registered person');
     await invite.getByLabel('Email', { exact: true }).fill('registered@example.test');
     await create.click();
     const joinNotice = 'Invitation sent. Registered person already has an account; they join when they open the email and sign in.';
@@ -384,7 +393,7 @@ try {
   await invite.getByLabel('Email', { exact: true }).waitFor();
   assert.equal(await invite.getByLabel('Account ID', { exact: true }).count(), 0);
   invitationJoinLink = true;
-  await invite.getByLabel('Name', { exact: true }).fill('Provisioned invitee');
+  await invite.getByLabel('Name (optional)', { exact: true }).fill('Provisioned invitee');
   await invite.getByLabel('Email', { exact: true }).fill('provisioned@example.test');
   await invite.getByRole('button', { name: 'Create', exact: true }).click();
   await page.getByLabel('Join link', { exact: true }).waitFor();
@@ -456,7 +465,7 @@ try {
     [async () => page.getByRole('button', { name: 'Issue recovery link', exact: true }).first().click(), 'Recovery link for Owner', 'https://identity.example.test/recovery/fixture-only'],
     [async () => {
       await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
-      await invite.getByLabel('Name', { exact: true }).fill('Invited before refusal');
+      await invite.getByLabel('Name (optional)', { exact: true }).fill('Invited before refusal');
       await invite.getByLabel('Email', { exact: true }).fill('refusal@example.test');
       await invite.getByRole('button', { name: 'Create', exact: true }).click();
     }, 'Invitation link', 'https://identity.example.test/invitation/fixture-only'],
@@ -495,7 +504,7 @@ try {
     const pendingRow = name => page.getByRole('listitem').filter({ hasText: name });
     const linkFor = id => `https://identity.example.test/invitation/${id}`;
     async function createPrivate(name, email) {
-      await invite.getByLabel('Name', { exact: true }).fill(name);
+      await invite.getByLabel('Name (optional)', { exact: true }).fill(name);
       await invite.getByLabel('Email', { exact: true }).fill(email);
       await invite.getByRole('button', { name: 'Create', exact: true }).click();
       await pendingRow(name).waitFor();

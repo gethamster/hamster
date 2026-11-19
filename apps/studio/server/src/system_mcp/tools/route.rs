@@ -298,7 +298,7 @@ pub(super) static ROUTES: [Route; 95] = [
     // (`people.rs`), under the member's own permissions.
     Route {
         verb: Verb::Create,
-        body: Body::Required("name"),
+        body: Body::Optional("name"),
         query: &[Query::Text("email", "email")],
         ..base(&[Seg::Lit("invitations")], people::INVITE)
     },

@@ -727,7 +727,7 @@
     {
       "server": "instance",
       "name": "create invitations?email=<address>",
-      "description": "The body must give the teammate's name. `?email=`: returns `invitationId`, `sent` and `email`. Without mail, an existing account's result also has `joinUrl`, shown once. Read invitations for the steps.",
+      "description": "The body may give the teammate's name. `?email=`: returns `invitationId`, `sent` and `email`. Without mail, an existing account's result also has `joinUrl`, shown once. Read invitations for the steps.",
       "kind": "write",
       "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. The email route requires an admin of this instance (Manage organization and Manage access); a new account without email needs an installation administrator; a new account also needs local password sign-in and an active mail provider.",
       "journeySteps": [],

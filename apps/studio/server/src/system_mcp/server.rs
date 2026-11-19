@@ -126,10 +126,10 @@ pub(super) fn invitation_handoff(
     };
     let workspace_admin = "An admin of this instance";
     let installation_admin = "An installation administrator";
-    let enters = "The administrator enters the teammate's name and email.";
+    let enters = "The administrator enters the teammate's email and, optionally, their name.";
     let accepts = "The teammate opens the link and sets a password. \
         They join this instance as a Contributor: they can do everything \
-        except manage access and the workspace.";
+        except manage access, manage the organization and delegate.";
     let agent_instruction = "Say an invitation was sent only when its result says sent. \
         Do not sign in to Supabuild for the person. Do not ask for a password. \
         Do not open a join link.";
@@ -175,12 +175,13 @@ pub(super) fn invitation_handoff(
             "create": "invitations?email=<address>",
             "agentInstruction": agent_instruction,
             "steps": [
-                "Call create invitations?email=<address> with the teammate's name as body.",
+                "Call create invitations?email=<address>, with the teammate's name as body \
+                 if the person gave it.",
                 JOIN_LINK_STEP,
                 "If the address has no account, the call is refused. \
                  Then the person invites the teammate with a private invitation link:",
                 open_people(installation_admin),
-                "The administrator enters the teammate's name and email. \
+                "The administrator enters the teammate's email and, optionally, their name. \
                  Creating the identity requires a sign-in within the last five minutes.",
                 "Supabuild returns a private invitation link. No email is sent. \
                  Share the link privately with the teammate.",
@@ -199,7 +200,8 @@ pub(super) fn invitation_handoff(
             "create": "invitations?email=<address>",
             "agentInstruction": agent_instruction,
             "steps": [
-                "Call create invitations?email=<address> with the teammate's name as body. \
+                "Call create invitations?email=<address>, with the teammate's name as body \
+                 if the person gave it. \
                  Only an address that already has an account can be invited.",
                 "If the result says sent, the teammate gets an email with a join link.",
                 JOIN_LINK_STEP,

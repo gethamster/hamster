@@ -593,7 +593,7 @@ invitation, change membership, or start a Discovery ask.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `invitations` | none | Returns this instance's invitation guidance and the available invitation handoff. Nothing is sent or changed. |
-| create | `invitations[?email=<address>]` | required: the teammate's name | Admin of this instance, on an installation with its own identity service. Invites the teammate's email address. Returns `invitationId`, `sent` and `email`. When the address already has an account that can sign in, the result also has `existingAccount` true, and that account joins only with a join link. Where the installation sends email, the email has the link and `sent` is true. Where it sends no email, `sent` is false and `joinUrl` is the link: give it to the person to send privately, with `guidance`. Supabuild shows it only in this result. A join link expires after seven days and works once, only for that account. Create the invitation again for a new link; the earlier link then stops. Read invitations for the steps. |
+| create | `invitations[?email=<address>]` | optional: the teammate's name | Admin of this instance, on an installation with its own identity service. Invites the teammate's email address. Returns `invitationId`, `sent` and `email`. When the address already has an account that can sign in, the result also has `existingAccount` true, and that account joins only with a join link. Where the installation sends email, the email has the link and `sent` is true. Where it sends no email, `sent` is false and `joinUrl` is the link: give it to the person to send privately, with `guidance`. Supabuild shows it only in this result. A join link expires after seven days and works once, only for that account. Create the invitation again for a new link; the earlier link then stops. Read invitations for the steps. |
 | update | `invitations/<invitationId>/revocation` | none | Admin of this instance. Revokes a pending invitation to this instance from `read members`; it cannot be undone. Confirm with the person first. |
 
 `create invitations` is refused with `forbidden` and the `handoff` of `read invitations`
@@ -607,8 +607,8 @@ the steps for this installation: an address that already has an account gets a
 one-time join link in the result, and a new account needs the person's private link.
 
 1. An admin of this instance opens {studioOrigin}/#settings/people, then Invitations > Invite a member.
-2. The administrator enters the teammate's name and email.
-3. The teammate opens the link and sets a password. They join this instance as a Contributor: they can do everything except manage access and the workspace.
+2. The administrator enters the teammate's email and, optionally, their name.
+3. The teammate opens the link and sets a password. They join this instance as a Contributor: they can do everything except manage access, manage the organization and delegate.
 4. If the address already has an account, the email has a join link instead. The teammate opens it within seven days and signs in with that account.
 5. Do not use Create an account on the login page to join this instance.
 

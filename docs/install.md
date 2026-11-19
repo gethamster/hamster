@@ -52,7 +52,7 @@ account (for example, through single sign-on) can still be invited.
 
 1. Sign in as the installation administrator.
 2. Open Settings → People → Invitations → Invite a member, then enter the
-   teammate's name and email.
+   teammate's email and, optionally, their name.
 3. Create the invitation. If the identity service sends mail, People shows
    "Invitation sent." and the teammate receives the link by email. Otherwise,
    People shows a link to share privately with the teammate:

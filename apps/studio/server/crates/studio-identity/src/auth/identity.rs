@@ -29,6 +29,14 @@ const IDENTITY_REQUEST_REJECTED: &str =
 pub(super) fn member_profile(name: &str) -> Value {
     json!({"givenName": name, "familyName": "Member", "displayName": name})
 }
+/// The name of a person Studio creates an identity for: the name given, without surrounding
+/// spaces, or else the part of their email address before the `@`. Sign-up and invitations
+/// both name a person by it.
+pub fn member_name<'a>(name: Option<&'a str>, email: &'a str) -> &'a str {
+    name.map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| email.split('@').next().unwrap_or(email))
+}
 /// The methods that let a person sign in on their own: the identity service's own rule for
 /// whether a user may still be invited (`UserV2InviteWriteModel.CreationAllowed` counts only
 /// password, passkey and provider link). Second factors (TOTP, U2F, one-time SMS or email
@@ -1488,12 +1496,7 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
         return Err(AppError::Forbidden);
     }
     let email = email_address(&i.email)?;
-    let name = i
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| email.split('@').next().unwrap_or(&email));
+    let name = member_name(i.name.as_deref(), &email);
     if name.len() > 200 || i.password.is_empty() || i.password.len() > 1024 {
         return Err(AppError::Invalid("Enter an email and password.".into()));
     }
@@ -3312,6 +3315,15 @@ mod creation_tests {
         );
         server.abort();
         Ok(())
+    }
+    #[test]
+    fn a_person_without_a_given_name_is_named_by_their_address() {
+        let email = "cloak+1119@example.test";
+        for missing in [None, Some(""), Some("   ")] {
+            assert_eq!(member_name(missing, email), "cloak+1119", "{missing:?}");
+        }
+        assert_eq!(member_name(Some("Ada Lovelace"), email), "Ada Lovelace");
+        assert_eq!(member_name(Some("  Ada  "), email), "Ada");
     }
     #[test]
     fn federation_fills_missing_display_names_without_changing_identity_authority() {

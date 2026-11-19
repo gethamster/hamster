@@ -501,8 +501,11 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             crate::system_mcp::people::INVITE,
             object(
-                json!({"name": text(), "email": {"type":"string","minLength":3,"maxLength":200}}),
-                &["name"],
+                json!({
+                    "name": {"type":"string"},
+                    "email": {"type":"string","minLength":3,"maxLength":200},
+                }),
+                &[],
             ),
         ),
         (
