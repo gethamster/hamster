@@ -25,7 +25,7 @@ pub(super) async fn select(
             "Provide a valid delivery variable environment and revision.".into(),
         ));
     }
-    authorize(&state, &user, org, project).await?;
+    authorize(&state, user.user_id, org, project).await?;
     let mut tx = state.pool.begin().await?;
     state
         .authz

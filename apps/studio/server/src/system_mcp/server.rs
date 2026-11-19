@@ -4,7 +4,7 @@
 //! their view (`mcp_apps.rs`).
 use super::{
     Access, feedback, links, mcp_apps, models, people, prompts, setup, signals, source,
-    source_export, tools,
+    source_export, tools, variables,
 };
 use crate::{
     AppState,
@@ -111,9 +111,7 @@ pub(super) fn invitation_handoff(
 ) -> Value {
     let open_people = |who: &str| {
         let origin = config.origin();
-        format!(
-            "{who} opens {origin}/#settings/people, then Invitations > Invite a member."
-        )
+        format!("{who} opens {origin}/#settings/people, then Invitations > Invite a member.")
     };
     let workspace_admin = "An admin of this instance";
     let installation_admin = "An installation administrator";
@@ -665,6 +663,11 @@ impl SystemMcp {
                 .contains(&call.operation()) =>
             {
                 tools::outcome(&call, self.changes(&call, access).await?)
+            }
+            Ok(tools::Resolved::Call(call))
+                if variables::OPERATIONS.contains(&call.operation()) =>
+            {
+                self.variables(&call, access).await?
             }
             Ok(tools::Resolved::Call(call)) if signals::OPERATIONS.contains(&call.operation()) => {
                 tools::outcome(&call, self.signals(&call, access).await?)
@@ -1322,6 +1325,44 @@ impl SystemMcp {
         Ok(match recorded {
             Ok(()) => guard.commit().await.and(outcome),
             Err(error) => Err(error),
+        })
+    }
+
+    /// `variables` and `secrets` (`variables.rs`): Settings > Variables and secrets under the
+    /// member's own `manage_org`, for the grant's project only, audited as an agent operation.
+    /// A create that finds the name taken names the path that changes it instead.
+    async fn variables(&self, call: &tools::Call, access: &Access) -> Result<Value, ErrorData> {
+        let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
+        let outcome = variables::execute(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+        )
+        .await;
+        let recorded = agent_access::audit_operation(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+            outcome.is_ok(),
+        )
+        .await;
+        let outcome = match recorded {
+            Ok(()) => guard
+                .commit()
+                .await
+                .map_err(variables::Refusal::App)
+                .and(outcome),
+            Err(error) => Err(variables::Refusal::App(error)),
+        };
+        Ok(match outcome {
+            Ok(body) => tools::outcome(call, Ok(body)),
+            Err(variables::Refusal::App(error)) => tools::outcome(call, Err(error)),
+            Err(taken) => {
+                let (message, recovery) = taken.taken().unwrap_or_default();
+                tools::result(tools::error("conflict", 409, &message, &recovery), true)
+            }
         })
     }
 

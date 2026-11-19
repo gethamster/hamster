@@ -648,6 +648,31 @@ above it.
 | create | `grants?role=<roleId>[&member=<memberId>][&group=<groupId>][&resource=<resourceId>]` | none | Give exactly one of `member` and `group`. Grants the role on the resource to that member or group, as Settings > Access does. `resource` is this project when not given; `organizationId` from `read members` grants it across this instance. The person must manage access there and be able to delegate each of the role's actions. A tier (`tiers`) is granted only on the organization or a project, never denied, and replaces the subject's earlier tier there. A guest receives roles on work items only. The same grant again returns the one that exists (`created` false). Returns `grantId`. |
 | update | `grants/<grantId>/removal` | none | Removes the grant, as Settings > Access does. The member loses what only that grant gave them at once. Confirm with the person first. |
 
+## variables
+
+Project variables and secrets. Settings > Variables and secrets shows the same rows. Only
+organization admins. `kind` is `variable` or `secret`. No read returns a secret's value and
+no body carries one: the person adds or replaces a secret at `connectUrl`. Delivery threads
+read variables whose `consumers` include `delivery`; Studio reserves some names for them.
+`build`, `publication` and `deployment` are for releases. An empty `environment` means every
+environment.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| read | `variables` | none | Lists `variables` (`id`, `name`, `environment`, `kind`, `consumers`, `revision`, and `value` for a plain variable), `deliveryEnvironment`, `previewLinks`, and `connectUrl` with `guidance`. |
+| create | `variables?key=<key>&name=<NAME>[&environment=<environment>][&consumers=<consumer,…>]` | the value | Creates a plain variable. `consumers` is comma-separated; without it, `delivery`. The same key again returns the same variable (`created` false). A taken name is refused with the path that changes it. |
+| update | `variables/<variableId>?revision=<n>[&consumers=<consumer,…>]` | the new value | Replaces the value at `revision`, and the consumers when given. Confirm with the person first. |
+| update | `variables/<variableId>/removal?revision=<n>` | none | Deletes the plain variable. Confirm with the person first. |
+
+## secrets
+
+Project secrets. A secret's value stays in Supabuild's credential service and never passes
+through this connection. `read variables` lists secrets without values.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| update | `secrets/<secretId>/removal?revision=<n>` | none | Revokes and deletes the secret. Confirm with the person first. |
+
 ## help
 
 A guide to connecting this instance, working as a team, and choosing the right tools.
