@@ -954,9 +954,17 @@ pub(super) async fn execute(
             ) {
                 return Ok(current);
             }
-            Err(AppError::Conflict(
-                r#"Cancelling a running Discovery ask is not supported yet; poll read discovery/<invocationId> until it finishes."#.into(),
-            ))
+            // The route's general recovery (read it again, then retry) would loop: a retry is
+            // refused the same way until the ask finishes.
+            Err(AppError::ConflictWithRecovery {
+                message:
+                    "This ask is still running. A running Discovery ask cannot be stopped yet."
+                        .into(),
+                recovery: format!(
+                    "Do not retry the cancel. Wait for the ask to finish: read discovery/{id}. \
+                     To change its course, send a follow-up after it finishes: message discovery/{id}?key=<key>."
+                ),
+            })
         }
         _ => Err(AppError::Invalid("Unsupported Chief operation.".into())),
     }

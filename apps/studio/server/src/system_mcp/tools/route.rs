@@ -365,7 +365,14 @@ pub(super) static ROUTES: [Route; 95] = [
         )
     },
     base(&[Seg::Lit("features"), DOCUMENT], "collaboration.feature"),
-    base(&[Seg::Lit("threads")], "threads.list"),
+    Route {
+        query: &[
+            Query::Text("state", "state"),
+            LIMIT,
+            Query::Int("offset", "offset"),
+        ],
+        ..base(&[Seg::Lit("threads")], "threads.list")
+    },
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
     Route {
         project: Some(("questions", Empty::List)),
@@ -1149,6 +1156,30 @@ impl Route {
     }
 }
 
+/// Every first path segment an agent can call, as one sentence part ("a, b or c"): the
+/// routes' entities, then `projects` and `ontology`, which are served before routing.
+/// Built from `ROUTES` so the `not_found` hint cannot drift from what exists.
+pub(super) fn path_starts() -> &'static str {
+    static STARTS: LazyLock<String> = LazyLock::new(|| {
+        let entities: Vec<&str> = ROUTES
+            .iter()
+            .map(Route::entity)
+            .chain(["projects", "ontology"])
+            .fold(Vec::new(), |mut seen, entity| {
+                if !seen.contains(&entity) {
+                    seen.push(entity);
+                }
+                seen
+            });
+        match entities.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+            Some((last, _)) => (*last).to_owned(),
+            None => String::new(),
+        }
+    });
+    &STARTS
+}
+
 /// The segments a path's placeholders captured, when the path has this shape.
 pub(super) fn shape(
     path: &'static [Seg],
@@ -1368,9 +1399,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
         return Err(misrouted(
             "not_found",
             404,
-            &format!(
-                "No path {path} exists. Paths start with discovery, threads, changes, features, decisions, knowledge, memory, members, invitations, grants, projects, teammates or messages."
-            ),
+            &format!("No path {path} exists. Paths start with {}.", path_starts()),
             r#"For the organization's people and their access, read members. For inviting a teammate, read invitations. Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
             &[],
             section("How to call"),

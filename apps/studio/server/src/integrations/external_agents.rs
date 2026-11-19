@@ -220,6 +220,32 @@ fn text<'a>(args: &'a Value, key: &str) -> AppResult<&'a str> {
         .as_str()
         .ok_or_else(|| AppError::Invalid(format!("Provide {key}.")))
 }
+/// `read threads?state=&limit=&offset=`: the listing narrowed to one attention state, then
+/// paged. The route's schema has already checked the values; no query keeps the whole list.
+/// ponytail: filters after loading every thread; page in SQL if a project's list gets large.
+fn select_threads(threads: Value, args: &Value) -> Value {
+    let Value::Array(items) = threads else {
+        return threads;
+    };
+    let wanted = args["state"].as_str().map(|state| match state {
+        "needsYou" => "Needs you",
+        "working" => "Working",
+        _ => "Done",
+    });
+    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+    let limit = args["limit"]
+        .as_u64()
+        .map_or(usize::MAX, |limit| limit as usize);
+    Value::Array(
+        items
+            .into_iter()
+            .filter(|item| wanted.is_none_or(|state| item["state"] == state))
+            .skip(offset)
+            .take(limit)
+            .collect(),
+    )
+}
+
 fn operation_id(args: &Value) -> AppResult<&str> {
     let operation = text(args, "operationId")?;
     super::operations::validate_operation(operation)?;
@@ -367,13 +393,14 @@ async fn execute_observed(
             ))
         }
         "threads.list" => {
-            workspace::list_threads(
+            let threads = workspace::list_threads(
                 state,
                 grant.actor_id,
                 Some(grant.org_id),
                 Some(grant.project_id),
             )
-            .await
+            .await?;
+            Ok(select_threads(threads, args))
         }
         "threads.get" => {
             let thread = target(state, grant, args, "threadId").await?;
@@ -478,3 +505,48 @@ pub(crate) use chief::{
 mod held_ask_smoke;
 #[cfg(test)]
 mod smoke;
+
+#[cfg(test)]
+mod select_threads_tests {
+    use super::select_threads;
+    use serde_json::json;
+
+    #[test]
+    fn a_state_filters_and_limit_with_offset_pages() {
+        let threads = json!([
+            {"id":"a","state":"Done"},
+            {"id":"b","state":"Needs you"},
+            {"id":"c","state":"Working"},
+            {"id":"d","state":"Needs you"},
+        ]);
+        let ids = |got: serde_json::Value| -> Vec<String> {
+            got.as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            ids(select_threads(threads.clone(), &json!({}))),
+            ["a", "b", "c", "d"]
+        );
+        assert_eq!(
+            ids(select_threads(
+                threads.clone(),
+                &json!({"state":"needsYou"})
+            )),
+            ["b", "d"]
+        );
+        assert_eq!(
+            ids(select_threads(
+                threads.clone(),
+                &json!({"limit":2,"offset":1})
+            )),
+            ["b", "c"]
+        );
+        assert_eq!(
+            ids(select_threads(threads, &json!({"state":"done","offset":1}))),
+            Vec::<String>::new()
+        );
+    }
+}

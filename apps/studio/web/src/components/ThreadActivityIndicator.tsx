@@ -17,23 +17,27 @@ const toneClass: Record<string, string> = { Done: "thread-status-done", Working:
 const tone = (state: string) => toneClass[state] ?? "thread-status-attention";
 
 /** The visible card. The full label stays in the live region beside it, so a screen reader hears it once. */
-function StatusCardView({ card, pullRequest, expanded, onToggle }: {
+function StatusCardView({ card, animate, pullRequest, expanded, onToggle }: {
   card: Card;
+  animate: boolean;
   pullRequest: { label: string; href: string } | null;
   expanded: boolean;
   onToggle: () => void;
 }) {
   // Without a delivered title the progress is the title; a long one expands in place.
   const more = Boolean(card.body) || card.repositories.length > 0 || card.checks.length > 0 || card.title.length > 80 || card.title.includes("\n");
+  // Expanded without a delivered title, the whole progress moves to the full-width row below.
+  const fullTitle = expanded && !card.body;
   return <>
-    <span className={cn("thread-status-head", expanded ? "items-start" : "items-center")} aria-hidden="true">
+    {/* The whole row toggles; the chevron button is the keyboard and screen-reader control. */}
+    <span className={cn("thread-status-head", more && "cursor-pointer")} aria-hidden="true" onClick={more ? onToggle : undefined}>
       <Badge className={tone(card.state)} title={card.stage}>{card.state}</Badge>
-      {expanded && !card.body
-        ? <span className="thread-status-title thread-status-title-full"><MarkdownView compact content={card.title} /></span>
-        : <span className="thread-status-title truncate">{card.title}</span>}
+      {!fullTitle && <span className="thread-status-title truncate">{card.title}</span>}
       {/* In the head row, so going out of date never moves the title. */}
       {card.stale && <span className="shrink-0 text-xs">Status may be out of date</span>}
     </span>
+    {/* At the row's end, so the badge and title stay put when work starts or stops. */}
+    {animate && <LoadingPulseMark inline data-thread-activity-mark />}
     {pullRequest && <Button variant="outline" size="xs" render={<a href={pullRequest.href} target="_blank" rel="noreferrer" />} nativeButton={false}>
       {pullRequest.label}<ArrowUpRight data-icon="inline-end" aria-hidden="true" />
     </Button>}
@@ -47,7 +51,8 @@ function StatusCardView({ card, pullRequest, expanded, onToggle }: {
     >
       <ChevronDown size={14} aria-hidden="true" className={cn("transition-transform", expanded && "rotate-180")} />
     </button>}
-    {expanded && (card.body || card.checks.length > 0 || card.repositories.length > 0) && <div className="thread-status-row thread-status-body">
+    {expanded && more && <div className="thread-status-row thread-status-body">
+      {fullTitle && <div className="thread-status-title"><MarkdownView compact content={card.title} /></div>}
       {card.body && <MarkdownView compact content={card.body} />}
       {card.checks.length > 0 && <ul className="thread-status-list" aria-label="Checks">
         {card.checks.map(check => <li key={check.command}>
@@ -111,16 +116,16 @@ export function ThreadActivityIndicator({ animate, label, labelVisibility = "vis
   // In the open thread the status is a tab on the composer (chat.css: thread-activity-tab). The
   // live region keeps its place in both forms, so switching to a card does not remount it.
   return <span data-thread-activity={surface} className={cn("max-w-full gap-2 text-sm text-muted-foreground", collapsible ? "thread-activity-tab flex" : "inline-flex", card && "thread-status-card", expanded ? "items-start" : "items-center", className)}>
-    {animate
+    {card ? null : animate
       ? <LoadingPulseMark inline data-thread-activity-mark />
       // The same mark, invisible and still, so the label keeps its box and baseline exactly. The
-      // outlined box keeps equal insets instead, so its label moves over when work starts; a card
-      // keeps the space, so its badge and title stay put.
-      : (!collapsible || card) && <LoadingPulseMark inline className="invisible animate-none" />}
+      // outlined box keeps equal insets instead, so its label moves over when work starts. A card
+      // puts its mark at the row's end instead (StatusCardView).
+      : !collapsible && <LoadingPulseMark inline className="invisible animate-none" />}
     {collapsible
       ? <span ref={textRef} className={cn(card ? "contents" : "block min-w-0", !card && !expanded && "truncate")}>{text}</span>
       : text}
-    {card && <StatusCardView card={card} pullRequest={threadPullRequest(work)} expanded={expanded} onToggle={() => setExpanded(value => !value)} />}
+    {card && <StatusCardView card={card} animate={animate} pullRequest={threadPullRequest(work)} expanded={expanded} onToggle={() => setExpanded(value => !value)} />}
     {toggle && <button
       type="button"
       aria-expanded={expanded}

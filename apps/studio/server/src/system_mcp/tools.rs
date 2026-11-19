@@ -402,7 +402,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
                 &["request"],
             ),
         ),
-        ("threads.list", object(json!({}), &[])),
+        (
+            "threads.list",
+            object(
+                json!({"state":{"type":"string","enum":["working","needsYou","done"]},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0}}),
+                &[],
+            ),
+        ),
         (
             "team.get",
             object(json!({"threadId":uuid()}), &["threadId"]),
