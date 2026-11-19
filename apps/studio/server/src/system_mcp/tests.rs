@@ -1017,6 +1017,18 @@ fn ontology_invites_stay_on_the_instance() {
     assert!(invitations.contains("invitations[?email=<address>]"));
 }
 
+#[test]
+fn ontology_a_member_approves_their_own_github_code() {
+    let ontology = include_str!("ontology.md");
+    let github = ontology.split_once("## github\n").unwrap().1;
+    let github = github.split_once("\n## ").unwrap().0;
+    let github = github.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(github.contains(
+        "Whoever approves the code becomes this member's GitHub account, so the person enters it \
+         themselves, signed in to GitHub as themselves; never suggest that anyone else approve it."
+    ));
+}
+
 #[tokio::test]
 #[ignore = "runs identity configuration cases in isolated child processes; no database required"]
 async fn commissioned_hosted_invitations_use_private_links_without_bot_credentials()

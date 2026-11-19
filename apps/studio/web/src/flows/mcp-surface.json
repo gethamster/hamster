@@ -2548,6 +2548,19 @@
     },
     {
       "server": "instance",
+      "name": "update github/account",
+      "description": "Starts linking your own GitHub account with device authorization, with a one-use browser redirect as a fallback. It links the account only and never connects an installation. The instance bearer token must be valid, unexpired and unrevoked.",
+      "kind": "handoff",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. You may link only your own GitHub account, identified by your actor ID.",
+      "journeySteps": [],
+      "surface": "path",
+      "cardOnly": false,
+      "verb": "update",
+      "path": "github/account",
+      "availability": []
+    },
+    {
+      "server": "instance",
       "name": "update providers/subscription",
       "description": "Starts connecting your own coding subscription through browser authorization. The body must select Claude, Codex or Cursor. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "handoff",
@@ -3472,7 +3485,8 @@
         "instance:read source",
         "instance:read source/repositories",
         "instance:update source/repositories",
-        "instance:update github/installations"
+        "instance:update github/installations",
+        "instance:update github/account"
       ]
     }
   ],

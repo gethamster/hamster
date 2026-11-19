@@ -16,6 +16,38 @@ pub(super) struct Due {
     pub lease_until: DateTime<Utc>,
 }
 
+/// What a device code was started for. A personal link stores its handle with
+/// [`LINK_PREFIX`] in front, which no holder issues. A Studio that does not know
+/// the purpose redeems the stored handle as it is, which no holder holds, so it
+/// never connects installations with a personal link's approval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Purpose {
+    /// An admin of this instance connects installations; their account is linked too.
+    Install,
+    /// A member links their own account, and nothing else.
+    Link,
+}
+
+const LINK_PREFIX: &str = "link:";
+
+impl Purpose {
+    /// The handle as stored for this purpose.
+    pub(super) fn stored(self, held: &str) -> String {
+        match self {
+            Self::Install => held.to_owned(),
+            Self::Link => format!("{LINK_PREFIX}{held}"),
+        }
+    }
+
+    /// A stored handle's purpose, and the handle its holder issued.
+    pub(super) fn of(stored: &str) -> (Self, &str) {
+        match stored.strip_prefix(LINK_PREFIX) {
+            Some(held) => (Self::Link, held),
+            None => (Self::Install, stored),
+        }
+    }
+}
+
 pub(super) async fn begin(
     pool: &PgPool,
     org: Uuid,
@@ -86,12 +118,23 @@ pub(crate) async fn authorization(
     Ok(row.map(|row| (effective(&row), row.get("expires_at"))))
 }
 
+/// This member's waiting codes, by organization; with `installs_only`, only install codes,
+/// so a waiting personal link never stands for an install.
 pub(crate) async fn waiting_authorizations(
     pool: &PgPool,
     member: Uuid,
+    installs_only: bool,
 ) -> AppResult<Vec<(Uuid, DateTime<Utc>)>> {
-    Ok(sqlx::query_as("SELECT org_id,expires_at FROM github_device_codes WHERE user_id=$1 AND status='waiting' AND expires_at>now() ORDER BY org_id")
-        .bind(member).fetch_all(pool).await?)
+    Ok(sqlx::query_as(
+        "SELECT org_id,expires_at FROM github_device_codes
+         WHERE user_id=$1 AND status='waiting' AND expires_at>now()
+           AND NOT ($2 AND starts_with(handle,$3)) ORDER BY org_id",
+    )
+    .bind(member)
+    .bind(installs_only)
+    .bind(LINK_PREFIX)
+    .fetch_all(pool)
+    .await?)
 }
 
 #[cfg(test)]
@@ -102,11 +145,23 @@ pub(super) async fn claim_due(pool: &PgPool) -> AppResult<Vec<Due>> {
 // Day-old codes go once a minute, not on each of the poller's ticks a second.
 static SWEPT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
+/// Claim due codes. `handles` are the ones this process holds, or `None` when the
+/// holder is elsewhere; a held handle matches its row whatever the row's purpose.
 pub(super) async fn claim_due_for(
     pool: &PgPool,
     handles: Option<&[String]>,
     lease: std::time::Duration,
 ) -> AppResult<Vec<Due>> {
+    let stored: Option<Vec<String>> = handles.map(|held| {
+        held.iter()
+            .flat_map(|handle| {
+                [
+                    Purpose::Install.stored(handle),
+                    Purpose::Link.stored(handle),
+                ]
+            })
+            .collect()
+    });
     let now = Utc::now().timestamp();
     if now - SWEPT.load(std::sync::atomic::Ordering::Relaxed) >= 60 {
         SWEPT.store(now, std::sync::atomic::Ordering::Relaxed);
@@ -124,7 +179,7 @@ pub(super) async fn claim_due_for(
          RETURNING c.org_id AS org,c.user_id AS member,c.handle,
            c.expires_at<=clock_timestamp() AS expired,c.next_poll_at AS lease_until",
     )
-    .bind(handles)
+    .bind(stored)
     .bind(lease.as_secs_f64())
     .fetch_all(pool)
     .await?)
@@ -244,7 +299,7 @@ mod tests {
             assert!(!absent.is_current(&pool).await?);
             begin(&pool, org, member, "h1", Utc::now() + chrono::Duration::seconds(900), 1).await?;
             assert_eq!(authorization(&pool, org, member).await?.unwrap().0, Progress::Waiting);
-            assert_eq!(waiting_authorizations(&pool, member).await?.len(), 1);
+            assert_eq!(waiting_authorizations(&pool, member, false).await?.len(), 1);
             assert!(claim_due(&pool).await?.is_empty());
             sqlx::query("UPDATE github_device_codes SET next_poll_at=now()-interval '1 second'").execute(&pool).await?;
             let (first, second) = tokio::join!(claim_due(&pool), claim_due(&pool));
@@ -270,7 +325,7 @@ mod tests {
             assert!(end(&pool, org, member, "h3", Ended::Connected).await?,
                 "accepted redemption settles connected even after its approval deadline");
             assert_eq!(observation(&pool, org, member).await?, None);
-            assert!(waiting_authorizations(&pool, member).await?.is_empty());
+            assert!(waiting_authorizations(&pool, member, false).await?.is_empty());
             begin(&pool, org, member, "h3-expired", Utc::now() - chrono::Duration::seconds(1), 1).await?;
             let expired = super::super::device::Notification::capture(&pool, org, member).await?;
             sqlx::query("UPDATE github_device_codes SET expires_at=now()-interval '2 days' WHERE org_id=$1 AND user_id=$2")

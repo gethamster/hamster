@@ -99,14 +99,25 @@ async fn execute_with(
 ) -> AppResult<Value> {
     let admin = is_admin(state, grant).await?;
     if operation == READINESS_OPERATION {
+        // The account linked before waiting, so a link that lands meanwhile names the
+        // account it replaced: another GitHub user, not a renamed login.
+        let mut before = None;
         if args["wait"] == "github" {
+            before = crate::github::linked_account(&state.pool, grant.actor_id).await?;
             crate::github::device::until_settled(state, grant.org_id, grant.actor_id).await?;
         }
         // Only an administrator can read exports, so only an administrator can wait for one.
         if args["wait"] == "export" && admin {
             super::source_export::wait(state, grant, args).await?;
         }
-        return readiness_as(state, grant, admin, &app, None).await;
+        let mut result = readiness_as(state, grant, admin, &app, None).await?;
+        if let Some((previous_id, previous)) = before {
+            let now = crate::github::linked_account(&state.pool, grant.actor_id).await?;
+            if now.is_some_and(|(id, _)| id != previous_id) {
+                result["githubPreviousLogin"] = json!(previous);
+            }
+        }
+        return Ok(result);
     }
     if !admin {
         return Err(AppError::Forbidden);
@@ -342,6 +353,9 @@ async fn readiness_as(
         };
         result["githubMemberAuthorized"] = json!(authorized);
         result["mustConnectGitHub"] = json!(authorized == Some(false));
+        // Branches and pull requests from threads they start use their GitHub account: name it.
+        let linked = crate::github::linked_account(&state.pool, grant.actor_id).await?;
+        result["githubLogin"] = json!(linked.map(|(_, login)| login));
         if !admin {
             crate::source::readiness::with_device_progress(
                 &state.pool,
@@ -395,6 +409,7 @@ async fn readiness_as(
             let recovery = crate::source::readiness::github_repository_recovery(
                 why,
                 row.binder_id,
+                row.binder.as_deref(),
                 grant.actor_id,
                 &result,
                 admin,
@@ -774,6 +789,7 @@ mod tests {
             let advice = crate::source::readiness::github_repository_recovery(
                 Waiting::InstallationGone,
                 None,
+                None,
                 uuid::Uuid::new_v4(),
                 &result,
                 true,
@@ -797,48 +813,63 @@ mod tests {
         use crate::github::repositories::Waiting;
         let caller = uuid::Uuid::new_v4();
         let binder = Some(uuid::Uuid::new_v4());
-        for why in [
-            Waiting::InstallationNotConnected,
-            Waiting::InstallationGone,
-            Waiting::BinderNotLinked,
-            Waiting::BinderMustReconnect,
-        ] {
+        for why in [Waiting::InstallationNotConnected, Waiting::InstallationGone] {
             let recovery = crate::source::readiness::github_repository_recovery(
                 why,
                 binder,
+                None,
                 caller,
                 &json!({}),
                 true,
             );
             assert!(recovery.advice.contains("update github/installations"));
             assert_device_code_guidance_with_redirect_fallback(&recovery.advice);
-            let recovery = recovery.step;
-            let admin = if recovery["actor"] == "repository_binder" {
-                &recovery["ifOrganizationAdmin"]
-            } else {
-                &recovery
-            };
             assert_eq!(
-                admin["browserAction"],
+                recovery.step["browserAction"],
                 "installUrl_if_needed_then_userCode_with_verificationUri_if_returned_otherwise_redirectUrl"
+            );
+        }
+        // Another member bound it: the reader's own call changes nothing, so none is offered.
+        for why in [Waiting::BinderNotLinked, Waiting::BinderMustReconnect] {
+            let recovery = crate::source::readiness::github_repository_recovery(
+                why,
+                binder,
+                Some("Jay"),
+                caller,
+                &json!({}),
+                true,
+            );
+            assert_eq!(
+                recovery.advice,
+                "The repository binder must act, not the member reading this response."
+            );
+            assert_eq!(
+                recovery.step,
+                json!({
+                    "actor": "repository_binder", "action": "authorize_github",
+                    "toolAvailable": false,
+                    "binder": {"name": "Jay", "memberId": binder},
+                })
             );
         }
         let binder = crate::source::readiness::github_repository_recovery(
             Waiting::BinderMustReconnect,
             binder,
+            None,
             caller,
             &json!({}),
             true,
         )
         .step;
         assert_eq!(binder["actor"], "repository_binder");
-        assert_eq!(
-            binder["ifOrganizationAdmin"]["path"],
-            "github/installations"
+        assert!(
+            binder.get("tool").is_none() && binder.get("path").is_none(),
+            "{binder}"
         );
-        assert_eq!(binder["otherwise"]["toolAvailable"], false);
+        assert_eq!(binder["toolAvailable"], false);
         let gone = crate::source::readiness::github_repository_recovery(
             Waiting::BinderGone,
+            None,
             None,
             caller,
             &json!({}),
@@ -1119,12 +1150,10 @@ mod tests {
             let selected = &overview["projectRepositories"][0];
             assert_eq!(selected["waiting"], "binder_not_linked");
             let step = &selected["nextStep"];
-            assert_eq!(step["actor"], "repository_binder", "{selected}");
-            assert_eq!(step["ifOrganizationAdmin"]["actor"], "organization_admin");
-            assert_eq!(step["ifOrganizationAdmin"]["path"], "github/installations");
-            assert_eq!(step["otherwise"]["action"], "link_own_github_identity");
-            assert_eq!(step["otherwise"]["page"], "#settings/github");
-            assert_eq!(step["otherwise"]["toolAvailable"], false);
+            assert_eq!(*step, json!({
+                "actor": "repository_binder", "action": "authorize_github", "toolAvailable": false,
+                "binder": {"name": "Repository binder", "memberId": binder},
+            }), "{selected}");
             assert_eq!(read["waiting"][0]["nextStep"], *step);
             assert_eq!(listed["waiting"][0]["nextStep"], *step);
             assert_eq!(read["githubNextStep"]["action"], "wait_for_device_approval");
@@ -1136,9 +1165,10 @@ mod tests {
                     "Caller authorization cannot repair another binder: {serialized}");
                 assert!(!serialized.contains("wait_for_device_approval"), "{serialized}");
             }
-            let advice = selected["nextStepAdvice"].as_str().unwrap();
-            assert!(advice.contains("repository binder must act"), "{advice}");
-            assert!(advice.contains("personal GitHub settings"), "{advice}");
+            assert_eq!(
+                selected["nextStepAdvice"],
+                "The repository binder must act, not the member reading this response."
+            );
             Ok(())
         }).await
     }
@@ -1203,7 +1233,7 @@ mod tests {
                     &recovered_pool, org, member, &mut recovered,
                 ).await?;
                 let waiting = crate::source::readiness::github_waiting_authorizations(
-                    &recovered_pool, member,
+                    &recovered_pool, member, false,
                 ).await?;
                 set_progress_for_test(&pool, org, member, None).await?;
                 let read = read?;

@@ -330,13 +330,13 @@ is best. Never put a token in a path or an address, and never repeat it.
 Read the available settings before describing other hosts as supported or unavailable. A missing MCP path does not establish what the
 installation's browser settings support.
 A member can connect their own coding subscription to run coding sessions; an admin's does
-not cover a teammate. It is required only when `hostedCoding` is false. An admin of this instance connects GitHub from this chat by following `githubNextStep`: when it calls for `update github/installations`, send `installUrl` when installation is needed, and `userCode` with `verificationUri` (or, without `userCode`, `redirectUrl` in the browser already signed in to this Supabuild); see github. A reply of done is not proof: read source again. A non-admin must connect their own identity in personal GitHub settings; no personal-link MCP operation exists. App ownership requires an installation administrator and a browser, as `githubNextStep` describes. When an admin chooses repositories in Supabuild Settings instead, Supabuild posts `setup.updated` (`step` `repositories`) to their webhook.
+not cover a teammate. It is required only when `hostedCoding` is false. An admin of this instance connects GitHub from this chat by following `githubNextStep`: when it calls for `update github/installations`, send `installUrl` when installation is needed, and `userCode` with `verificationUri` (or, without `userCode`, `redirectUrl` in the browser already signed in to this Supabuild); see github. A reply of done is not proof: read source again. Any other member links their own GitHub account from this chat when `githubNextStep` calls for `update github/account`; see github. App ownership requires an installation administrator and a browser, as `githubNextStep` describes. When an admin chooses repositories in Supabuild Settings instead, Supabuild posts `setup.updated` (`step` `repositories`) to their webhook.
 
 Follow the returned `githubNextStep`, `connectStep`, `refreshStep` and per-repository or
 per-account `nextStep`, including their actor and action. While an authorization is
 pending, use its original `userCode` and `verificationUri` if the person has them;
 otherwise wait until it finishes or expires. Do not call `update github/installations`
-to replace a waiting attempt. Start or restart authorization only when the returned
+or `update github/account` to replace a waiting attempt. Start or restart authorization only when the returned
 guidance calls for it. Use `redirectUrl` only when the response that starts
 authorization returns no `userCode`, not when a waiting attempt has no display metadata.
 GitHub browser failures and `setup.updated` failures use the same current-attempt guidance.
@@ -820,7 +820,7 @@ replace the code. Expired or failed attempts restart only when the returned guid
 for it; use `githubDeviceDetail` for failure context.
 
 Device attempts use the existing per-instance, per-member storage for their handle,
-absolute expiry and progress, with no new schema or durable identity marker. The public
+absolute expiry and progress, with no new schema. The public
 `userCode` and `verificationUri` are returned only once by the live authorization-start
 response and are not persisted. Another process or a Studio restart can report waiting
 and absolute expiry but cannot redisplay them. If the person has the original code and
@@ -860,11 +860,22 @@ person says it is already installed, send only `redirectUrl`.
 `yes`, `ok`, `done`, or a pasted link is not proof: `read source`. When connecting fails,
 read source and follow its returned `githubNextStep`, using `githubDeviceDetail` for the
 failure context. Expired and failed attempts can be restarted when that guidance calls for
-`update github/installations`; pending attempts use their existing code if available, or wait until they finish or expire.
+`update github/installations` or `update github/account`; pending attempts use their existing code if available, or wait until they finish or expire.
+
+Any member links their own GitHub account with `update github/account` when
+`githubNextStep` calls for it and the person agrees. It links the account only and never
+connects an installation. Send `userCode` with `verificationUri` as above; without
+`userCode`, send `redirectUrl` for the browser already signed in to this Supabuild. Once it
+is linked, `setup.updated` and `read source` name the linked account (`githubLogin`, and
+`githubPreviousLogin` when it replaced another during `read source?wait=github`): name it to the person, so they can check it
+is theirs. Whoever approves the code becomes this member's GitHub account, so the person
+enters it themselves, signed in to GitHub as themselves; never suggest that anyone else
+approve it.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | update | `github/installations` | none | Returns `installUrl`, `redirectUrl` and `expiresInMinutes` (10), and, when the App allows it, `userCode`, `verificationUri` and `codeExpiresInMinutes`. The code and verification URI are returned only once in this live start response, not persisted for redisplay. The connect link and the code are each one use; a new call replaces the code, so call only when returned guidance authorizes starting or restarting. |
+| update | `github/account` | none | Starts linking the calling member's own GitHub account; it never connects an installation. Returns `redirectUrl` and `expiresInMinutes` (10), and, when the App allows it, `userCode`, `verificationUri` and `codeExpiresInMinutes`. The code and verification URI are returned only once in this live start response, not persisted for redisplay. `redirectUrl` and the code are each one use; a new call replaces the code, so call only when returned guidance authorizes starting or restarting. |
 
 ## providers
 

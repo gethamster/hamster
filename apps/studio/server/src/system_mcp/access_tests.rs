@@ -1,4 +1,5 @@
 use super::*;
+use crate::source::readiness::OWN_GITHUB_LINK;
 use crate::system_mcp::events::tests::{member, state_for};
 use crate::system_mcp::tests::call_as;
 use sqlx::PgPool;
@@ -288,8 +289,10 @@ fn contributor_entries() -> Vec<Value> {
 /// A member's own link step, as `read source` gives it.
 fn link_entry() -> Value {
     json!({"what": NOT_LINKED, "next": {
-        "actor": "member", "action": "link_own_github_identity", "page": "#settings/github",
-        "toolAvailable": false, "readAfter": "source",
+        "actor": "member", "action": "link_own_github_identity",
+        "tool": "update", "path": "github/account", "toolAvailable": true,
+        "browserAction": "userCode_with_verificationUri_if_returned_otherwise_redirectUrl",
+        "page": "#settings/github", "readAfter": "source",
     }})
 }
 
@@ -350,10 +353,9 @@ async fn postgres_root_access_for_a_self_hosted_contributor() -> anyhow::Result<
                 .unwrap()
                 .contains(&json!("access"))
         );
-        let origin = state.config.origin();
         assert_eq!(
             section(&read),
-            format!("{HEADING}\n\n- {NOT_LINKED} {origin}/#settings/github\n")
+            format!("{HEADING}\n\n- {OWN_GITHUB_LINK}\n")
         );
         says_no_admin_only(&read);
 
@@ -389,10 +391,9 @@ async fn postgres_root_access_for_a_hosted_contributor() -> anyhow::Result<()> {
         let mut entries = vec![link_entry()];
         entries.extend(contributor_entries());
         assert_eq!(access["blocked"], json!(entries));
-        let origin = state.config.origin();
         assert_eq!(
             section(&read),
-            format!("{HEADING}\n\n- {NOT_LINKED} {origin}/#settings/github\n")
+            format!("{HEADING}\n\n- {OWN_GITHUB_LINK}\n")
         );
         says_no_admin_only(&read);
         Ok(())
@@ -546,8 +547,8 @@ fn the_link_entry_is_only_the_readers_own_step() {
     }
 }
 
-/// Every page step, the member's own link among them, is its `what` and its page: no
-/// sentence about GitHub settings is added.
+/// A page step is its `what` and its page: no sentence about GitHub settings is added. The
+/// member's own link is the ask alone, which states the fact and names the call.
 #[test]
 fn a_page_step_is_its_page() {
     let access = json!({
@@ -565,7 +566,7 @@ fn a_page_step_is_its_page() {
         text(&result),
         format!(
             "Index\n\n{HEADING}\n\n\
-             - {NOT_LINKED} https://studio.test/#settings/github\n\
+             - {OWN_GITHUB_LINK}\n\
              - The GitHub App is not configured. https://studio.test/#settings/integrations\n"
         )
     );
@@ -616,7 +617,7 @@ fn admin_only_entries_are_data_only() {
     crate::system_mcp::tools::with_access(&mut result, &access, "https://studio.test");
     assert_eq!(
         text(&result),
-        format!("Index\n\n{HEADING}\n\n- {NOT_LINKED} https://studio.test/#settings/github\n")
+        format!("Index\n\n{HEADING}\n\n- {OWN_GITHUB_LINK}\n")
     );
     assert_eq!(result["structuredContent"]["access"], access);
 }

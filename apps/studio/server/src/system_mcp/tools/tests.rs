@@ -381,6 +381,7 @@ fn effect(operation: &str) -> Effect {
         | "source.export.connect"
         | "source.export.remove"
         | "github.connect"
+        | "github.link"
         | "providers.subscription.start"
         | "providers.subscription.code"
         | "projects.create"
@@ -526,6 +527,7 @@ fn search_and_read_split_queries_from_lookups() {
             "source.export.remove",
             "source.select",
             "github.connect",
+            "github.link",
             "providers.subscription.start",
             "providers.subscription.code",
             "models.save",
@@ -1437,6 +1439,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             "github/installations".into(),
             None,
             "github.connect",
+            json!({}),
+        ),
+        (
+            Verb::Update,
+            "github/account".into(),
+            None,
+            "github.link",
             json!({}),
         ),
         (

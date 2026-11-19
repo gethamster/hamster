@@ -2,7 +2,7 @@
 //! Only the App holder sees GitHub's secret device code; Studio stores its handle.
 use super::{
     GitHubApp,
-    device_store::{self, Ended},
+    device_store::{self, Ended, Purpose},
     flows,
 };
 use crate::{
@@ -16,6 +16,31 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 pub(crate) use device_store::{authorization, progress, waiting_authorizations};
+
+/// This member's install code in `org` and its progress, ignoring a personal code: the
+/// install an admin starts replaces a personal code and links their account too.
+pub(crate) async fn install_authorization(
+    pool: &PgPool,
+    org: Uuid,
+    member: Uuid,
+) -> AppResult<Option<(Progress, DateTime<Utc>)>> {
+    Ok(device_store::observation(pool, org, member)
+        .await?
+        .filter(|(handle, _, _)| Purpose::of(handle).0 == Purpose::Install)
+        .map(|(_, progress, expires_at)| (progress, expires_at)))
+}
+
+/// The expiry of this member's install code in `org`, while it waits.
+pub(super) async fn waiting_install(
+    pool: &PgPool,
+    org: Uuid,
+    member: Uuid,
+) -> AppResult<Option<DateTime<Utc>>> {
+    Ok(install_authorization(pool, org, member)
+        .await?
+        .filter(|(progress, _)| *progress == Progress::Waiting)
+        .map(|(_, expires_at)| expires_at))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Progress {
@@ -47,11 +72,32 @@ impl Notification {
     }
 }
 
+/// Start an admin's device code that connects installations.
 pub(super) async fn start(
     state: &AppState,
     app: &GitHubApp,
     member: Uuid,
     org: Uuid,
+) -> Option<Value> {
+    start_for(state, app, member, org, Purpose::Install).await
+}
+
+/// Start a member's device code that links their own account and nothing else.
+pub(super) async fn start_link(
+    state: &AppState,
+    app: &GitHubApp,
+    member: Uuid,
+    org: Uuid,
+) -> Option<Value> {
+    start_for(state, app, member, org, Purpose::Link).await
+}
+
+async fn start_for(
+    state: &AppState,
+    app: &GitHubApp,
+    member: Uuid,
+    org: Uuid,
+    purpose: Purpose,
 ) -> Option<Value> {
     // Anchor expiry before the network request, not when its response arrives.
     let requested_at = Utc::now();
@@ -64,8 +110,9 @@ pub(super) async fn start(
     };
     let expires_at = requested_at + chrono::Duration::seconds(started.expires_in as i64);
     let pace = system_github_authority::device_poll_interval(started.interval);
+    let handle = purpose.stored(&started.handle);
     if let Err(error) =
-        device_store::begin(&state.pool, org, member, &started.handle, expires_at, pace).await
+        device_store::begin(&state.pool, org, member, &handle, expires_at, pace).await
     {
         tracing::warn!(%error, "GitHub device code could not be kept; only the connect link is offered");
         return None;
@@ -232,12 +279,9 @@ enum Work {
 
 async fn poll_work(state: &AppState, code: &device_store::Due) -> Work {
     use super::authority::DeviceAnswer;
+    let (purpose, held) = Purpose::of(&code.handle);
     let answer = match GitHubApp::current().await {
-        Ok(app) => {
-            app.authority
-                .device_link(&code.handle, code.member, code.org)
-                .await
-        }
+        Ok(app) => app.authority.device_link(held, code.member, code.org).await,
         Err(error) => Err(error),
     };
     let result = match answer {
@@ -245,9 +289,14 @@ async fn poll_work(state: &AppState, code: &device_store::Due) -> Work {
         Ok(DeviceAnswer::Pending { interval }) => return Work::Retry(interval),
         Ok(DeviceAnswer::SlowDown { interval }) => return Work::Retry(Some(interval)),
         Err(AppError::Unavailable(_)) => return Work::Retry(None),
-        Ok(DeviceAnswer::Linked(linked)) => {
-            flows::finish_link(state, code.member, Some(code.org), &linked).await
-        }
+        Ok(DeviceAnswer::Linked(linked)) => match purpose {
+            Purpose::Install => flows::finish_link(state, code.member, Some(code.org), &linked)
+                .await
+                .map(|_| None),
+            Purpose::Link => flows::finish_link(state, code.member, None, &linked)
+                .await
+                .map(Some),
+        },
         Err(AppError::ReauthenticationRequired) => Err(AppError::LoginExpired),
         Err(error) => Err(error),
     };
@@ -255,12 +304,23 @@ async fn poll_work(state: &AppState, code: &device_store::Due) -> Work {
     Work::Settled
 }
 
-async fn settle(state: &AppState, org: Uuid, member: Uuid, handle: &str, result: AppResult<()>) {
+/// End the attempt and tell the member's agent. `Ok(Some(account))` is a member's own
+/// link, named so the person sees whose GitHub account approved it; `Ok(None)` is an
+/// admin's installation connect.
+async fn settle(
+    state: &AppState,
+    org: Uuid,
+    member: Uuid,
+    handle: &str,
+    result: AppResult<Option<flows::LinkedAccount>>,
+) {
+    let purpose = Purpose::of(handle).0;
     let progress = result.as_ref().err().map(|error| {
-        if matches!(error, AppError::LoginExpired) {
-            Progress::Expired
-        } else {
-            Progress::Failed(flows::failure_cause(flows::failure_code(error)).to_owned())
+        let code = flows::failure_code(error);
+        match (error, purpose) {
+            (AppError::LoginExpired, _) => Progress::Expired,
+            (_, Purpose::Install) => Progress::Failed(flows::failure_cause(code).to_owned()),
+            (_, Purpose::Link) => Progress::Failed(flows::personal_failure_cause(code).to_owned()),
         }
     });
     let ended = match &progress {
@@ -278,7 +338,11 @@ async fn settle(state: &AppState, org: Uuid, member: Uuid, handle: &str, result:
         }
     };
     match result {
-        Ok(()) => {
+        Ok(Some(account)) => {
+            tracing::info!(%member, "linked a member's own GitHub account with a device code");
+            crate::system_mcp::setup::notify_github_link(state, member, &account).await;
+        }
+        Ok(None) => {
             tracing::info!(%member, "connected GitHub with a device code");
             crate::system_mcp::setup::notify_github_current(
                 state,
@@ -309,18 +373,24 @@ async fn settle(state: &AppState, org: Uuid, member: Uuid, handle: &str, result:
                 }
             };
             tracing::info!(%member, %error, "a GitHub device code did not connect");
+            // A member's own link is one account for every organization, so its failure
+            // reaches the same agents its success does; an install belongs to one organization.
+            let (flow, scope) = match purpose {
+                Purpose::Install => (flows::FlowPurpose::Installation(org), Some(org)),
+                Purpose::Link => (flows::FlowPurpose::Personal, None),
+            };
             let detail = recovery(
                 state,
-                flows::FlowPurpose::Installation(org),
+                flow,
                 member,
                 "The GitHub device authorization did not finish.",
             )
             .await;
-            crate::system_mcp::setup::notify_github_current(
+            crate::system_mcp::setup::notify_github_failed(
                 state,
                 member,
-                Some(org),
-                false,
+                scope,
+                purpose == Purpose::Link,
                 &detail,
                 Some(&delivery),
             )
@@ -401,12 +471,13 @@ pub(super) async fn browser_failed(
     } else {
         detail.clone()
     };
+    let personal = matches!(purpose, flows::FlowPurpose::Personal);
     tokio::spawn(async move {
-        crate::system_mcp::setup::notify_github_current(
+        crate::system_mcp::setup::notify_github_failed(
             &state,
             member,
             org,
-            false,
+            personal,
             &delivery_detail,
             delivery.as_ref(),
         )
@@ -460,6 +531,7 @@ pub(crate) async fn set_progress_for_test(
     Ok(())
 }
 
+/// Settle an admin's installation connect as the poller would.
 #[cfg(test)]
 pub(super) async fn settle_for_test(
     state: &AppState,
@@ -468,7 +540,7 @@ pub(super) async fn settle_for_test(
     handle: &str,
     result: AppResult<()>,
 ) {
-    settle(state, org, member, handle, result).await;
+    settle(state, org, member, handle, result.map(|()| None)).await;
 }
 
 #[cfg(test)]

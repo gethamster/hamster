@@ -29,7 +29,8 @@ broker provider names. The endpoint requires organization administration.
 An organization administrator can connect GitHub with `update github/installations`,
 then choose repositories with `update source/repositories`. Each member authorizes
 their own GitHub identity even when another member has already connected the
-organization's installation.
+organization's installation. Any member links their own account with
+`update github/account`, by device code or browser link; it never connects an installation.
 
 `read source` and `read source/repositories` report the member's device
 authorization progress independently of that installation. All authorization
@@ -42,8 +43,15 @@ to be missing authorization; `githubDeviceDetail` retains the failure context.
 Retained `githubConnectionError` URLs do not open or reroute settings or override the current authorization guidance.
 
 Device attempts use the existing per-organization, per-member storage for their
-handle, absolute expiry and progress; no new schema or durable identity marker is
-added. The public `userCode` and `verificationUri` are returned only once, by the
+handle, absolute expiry and progress; no new schema is added. In each organization a member
+has one waiting code at a time: a personal link starts nothing while that member's install
+code waits there, and an install replaces a waiting personal code and links the account too,
+so an admin's guidance offers the install while only a personal code waits. A personal
+link's stored handle carries a `link:` mark, which no holder issues. A Studio that predates
+it redeems nothing with that row: in key mode (tested) it never claims the row, since it
+claims only handles it holds; in access mode it sends the marked handle to sandbox access,
+which answers that it holds none, and leaves the row unredeemed until its 60-second claim
+lease lapses and a current Studio claims it. The public `userCode` and `verificationUri` are returned only once, by the
 live authorization-start response, and are not persisted. Another process or a
 Studio restart can report waiting and absolute expiry but cannot redisplay them.
 If the person has the original code and verification URI, use them; otherwise wait
