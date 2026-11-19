@@ -110,7 +110,7 @@ instance connection. Use the authorized instance verbs and paths in
 [the ontology](../server/src/system_mcp/ontology.md#invitations); never use an
 account-site call as evidence or a substitute. A `read invitations` result
 advertises a create path only if this caller can use it. An accepted invitation
-grants membership in the instance's organization and inherited Editor and Executor roles
+grants membership in the instance's organization and the Contributor role
 at that organization's root, not a project-only grant.
 
 **Account-site contracts:** INV-02–05, INV-16, INV-19, INV-23–24, INV-30,
@@ -202,9 +202,9 @@ Current invitation facts at this pin: mail subject is `You're invited to {organi
 
 ### INV-01 — Invite two named teammates
 
-**Given** Lena is an installation administrator with People authority in Tessera's organization. Tessera allows local password sign-in and can send email. Lena's bot holds the instance connection in Tessera App, one of two projects in the organization. People One and People Two are new and have no invitations, memberships or grants in the fixture.
+**Given** Lena is an admin of the Tessera instance; she need not be its installation administrator. Tessera allows local password sign-in and can send email. Lena's bot holds the instance connection in Tessera App, one of two projects in the organization. People One and People Two are new and have no invitations, memberships or grants in the fixture.
 **When** in the Tessera App chat, she asks her bot to invite People One and People Two to Tessera's organization.
-**Then** one invitation and one email are created per address. Neither person gains access before accepting. After accepting, each joins Tessera's organization with inherited Editor and Executor grants at its root, not a grant limited to Tessera App. The other project in the organization inherits that access too. Other organizations, account-site membership and instance grants remain unchanged.
+**Then** one invitation and one email are created per address. Neither person gains access before accepting. After accepting, each joins Tessera's organization with the Contributor role at its root, not a grant limited to Tessera App. The other project in the organization inherits that access too. Other organizations, account-site membership and instance grants remain unchanged.
 
 **Evidence:** Required for a future live run, not collected. Retain `read invitations` and one `create invitations?email=<address>` per person on the same instance connection, with the name as body and address in the path. The illustration uses `people-one@example.com` and `people-two@example.com`; use controlled inboxes in a live run. Require `sendsEmail: true` and the advertised `create` path before sending, and retain both `sent: true` results and exactly one provider-accepted email per address before confirmation. Compare pending state, membership and grants before and after each acceptance, including the second project and a separate organization. An account call, a manual-page-only handoff despite usable instance email, a duplicate or unverified email, access before acceptance, a project-only grant, or any unrelated organization or account-site change falsifies this case. Illustration: `invite-marcus-and-priya`.
 

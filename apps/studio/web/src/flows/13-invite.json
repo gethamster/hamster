@@ -36,9 +36,9 @@
           }
         }
       ],
-      "given": "Lena is an installation administrator with People authority in Tessera’s organization. Her bot’s instance connection works in Tessera App, one of two projects in the organization. Local password sign-in and email are available, and both teammates are new and uninvited.",
+      "given": "Lena is an admin of the Tessera instance; she need not be its installation administrator. Her bot’s instance connection works in Tessera App, one of two projects in the organization. Local password sign-in and email are available, and both teammates are new and uninvited.",
       "when": "Invite People One (people-one@example.com) and People Two (people-two@example.com) to Tessera’s organization.",
-      "then": "One invitation and one email are created per address. Each teammate joins Tessera’s organization only after accepting, with Editor and Executor inherited across both projects. Unrelated organizations and account-site membership and grants stay unchanged.",
+      "then": "One invitation and one email are created per address. Each teammate joins Tessera’s organization only after accepting, with the Contributor role inherited across both projects. Unrelated organizations and account-site membership and grants stay unchanged.",
       "falsifier": "The bot uses the account connection, falls back to a manual invite despite usable instance email, claims a send before the mail service accepts the email, sends duplicate mail, grants access before acceptance or to only one project after acceptance, or changes unrelated organization or account-site access.",
       "evals": [
         "INV-01"

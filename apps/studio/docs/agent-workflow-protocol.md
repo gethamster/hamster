@@ -126,7 +126,8 @@ audited as an agent operation (`system_mcp/people.rs`):
   and the pending invitations.
 - `create invitations?email=<address>` takes the teammate's name as body and returns
   `invitationId`, `sent` and `email` (`identity_admin::invite_by_email_as`). The caller
-  must be both an organization admin and an installation administrator. An address whose
+  must be an admin of this instance, with Manage organization and Manage access
+  (`people::can_invite`, which `read invitations` also asks). An address whose
   account can already sign in gets a join link (`existingAccount`): mailed where the
   identity service has an active mail provider, otherwise returned once as `joinUrl` with
   `guidance` for the person to share. A new account needs local password sign-in and an

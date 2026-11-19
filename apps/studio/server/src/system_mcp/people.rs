@@ -160,7 +160,10 @@ pub(super) async fn invite(
 ) -> AppResult<crate::auth::identity_admin::Invitation> {
     use crate::auth::identity_admin::Invitation;
     let email = text(args, "email")?;
-    identity_admin(state, grant).await?;
+    if !can_invite(state, grant).await? {
+        return Err(AppError::Forbidden);
+    }
+    identity_service()?;
     let name = args["name"].as_str().unwrap_or_default().trim();
     if name.is_empty() || name.len() > 200 {
         return Err(AppError::Invalid(
@@ -179,6 +182,21 @@ pub(super) async fn invite(
     })
 }
 
+/// Whether this caller can create an invitation by email here: an admin of this instance, with
+/// Manage organization and Manage access, as `invite_by_email_as` checks them. The write and
+/// the invitation guide both ask this.
+pub(super) async fn can_invite(state: &AppState, grant: &Grant) -> AppResult<bool> {
+    let (actor, org) = (grant.actor_id, grant.org_id);
+    for action in ["manage_org", "manage_access"] {
+        match state.authz.check(actor, org, org, action).await {
+            Ok(()) => {}
+            Err(AppError::Forbidden) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(true)
+}
+
 /// An organization admin on an installation with its own identity service, which is where
 /// Studio's invitations live. The People page's calls then check both again.
 async fn identity_admin(state: &AppState, grant: &Grant) -> AppResult<()> {
@@ -186,6 +204,11 @@ async fn identity_admin(state: &AppState, grant: &Grant) -> AppResult<()> {
         .authz
         .check(grant.actor_id, grant.org_id, grant.org_id, "manage_org")
         .await?;
+    identity_service()
+}
+
+/// Studio's invitations live in the installation's own identity service.
+fn identity_service() -> AppResult<()> {
     if crate::auth::identity::IdentityConfig::from_env()?.is_none() {
         return Err(AppError::NotConfigured(
             "This installation has no identity service, so Supabuild holds no invitations. Members sign in with the installation's own sign-in.".into(),

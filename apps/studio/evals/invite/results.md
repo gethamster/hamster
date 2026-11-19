@@ -13,7 +13,7 @@ without an added summary, offer or role readback; INV-23 uses result order.
 
 | Rule | Status | Evidence / next proof |
 | --- | --- | --- |
-| INV-01 | NOT RUN | Retain one instance `read invitations` and two per-address instance creates, one provider-accepted email per address, no access before acceptance, and organization membership with inherited Editor and Executor after acceptance. Verify both projects and unchanged unrelated organization/account-site state; any account call falsifies the case. |
+| INV-01 | NOT RUN | Retain one instance `read invitations` and two per-address instance creates, one provider-accepted email per address, no access before acceptance, and organization membership with the Contributor role after acceptance. Verify both projects and unchanged unrelated organization/account-site state; any account call falsifies the case. |
 | INV-02 | NOT RUN | Prove the confirmed waiting invitation remains unchanged; independently retain expired/used history outcomes, with current membership lookup still taking precedence over fresh mail. |
 | INV-03 | NOT RUN | Prove fresh accepted email/link and preserved older links/roles; separately resend browser-created Auditor organization invitations with Member and Admin instance access, preserving both roles and exact Auditor sentences. |
 | INV-04 | NOT RUN | Run the illustrated request and all required unpictured branches; prove every effect and forbidden effect without simulated prerequisites. |

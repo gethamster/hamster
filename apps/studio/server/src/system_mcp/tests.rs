@@ -596,7 +596,7 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
 async fn ontology_mailed_steps() -> anyhow::Result<()> {
     let state = state().await?;
     let ontology = include_str!("ontology.md");
-    let mailed = server::invitation_handoff(&state.config, &server::InvitationOffer::Email);
+    let mailed = server::invitation_handoff(&state.config, &server::InvitationOffer::Email, true);
     for step in mailed["steps"].as_array().unwrap() {
         let step = step.as_str().unwrap().replace(ORIGIN, "{studioOrigin}");
         let numbered = ontology.lines().any(|line| {
@@ -1590,7 +1590,15 @@ async fn postgres_emailed_guidance() -> anyhow::Result<()> {
         assert_eq!(denied["result"]["isError"], false, "{denied}");
         let denied = &denied["result"]["structuredContent"];
         assert!(denied.get("create").is_none(), "{denied}");
-        assert_eq!(denied["steps"], json!([]), "{denied}");
+        assert_eq!(
+            denied["message"],
+            "Only an admin of this instance can invite people. Ask one to invite your teammate.",
+            "{denied}"
+        );
+        assert!(
+            denied["steps"].to_string().contains("An admin of this instance opens"),
+            "{denied}"
+        );
         assert!(!denied.to_string().contains(account_origin), "{denied}");
         let pending_after: Vec<Value> = sqlx::query_scalar(pending)
             .bind(tenant.owner.org_id)
@@ -1693,6 +1701,77 @@ async fn postgres_assistant_follows_the_page() -> anyhow::Result<()> {
     .await
 }
 
+/// The invitation guide offers `create invitations?email=` only to a caller the write accepts:
+/// an admin of this instance, with or without mail. A Read only member and a role with Manage
+/// access but not Manage organization get an admin's steps instead, and their write is refused.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_guide_offers_only_invitations_the_caller_can_send() -> anyhow::Result<()> {
+    const TEST: &str =
+        "system_mcp::tests::postgres_guide_offers_only_invitations_the_caller_can_send";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_guide_offers", |pool| async move {
+        let tenant = MailingTenant::new(pool.clone()).await?;
+        let (state, owner) = (&tenant.state, &tenant.owner);
+        let admin = viewer(state, owner, "Admin").await?;
+        organization_administrator(&pool, &admin).await?;
+        let reader = viewer(state, owner, "Reader").await?;
+        hold_only(&pool, &reader, "Read only").await?;
+        let access_manager = viewer(state, owner, "Access manager").await?;
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Access manager',ARRAY['manage_access'])")
+            .bind(uuid::Uuid::new_v4())
+            .bind(owner.org_id)
+            .execute(&pool)
+            .await?;
+        hold_only(&pool, &access_manager, "Access manager").await?;
+        let call = |grant: &Grant, name: &'static str, arguments: Value| {
+            let (state, grant) = (state.clone(), grant.clone());
+            async move {
+                let guard = agent_access::operation_guard(&state, grant.id).await?;
+                let response = call_as(state, grant, Some(guard), name, arguments).await?;
+                anyhow::Ok(response["result"].clone())
+            }
+        };
+        let read = json!({"path":"invitations"});
+        let invite = json!({"path":"invitations?email=new@example.test","body":"Teammate"});
+        for mail in ["none", "active"] {
+            tenant.identity(mail, true).await?;
+            let offered = call(&admin, "read", read.clone()).await?;
+            let offered = &offered["structuredContent"];
+            assert_eq!(offered["create"], "invitations?email=<address>", "{mail}: {offered}");
+            for grant in [&reader, &access_manager] {
+                let guide = call(grant, "read", read.clone()).await?;
+                assert_eq!(guide["isError"], false, "{mail}: {guide}");
+                let guide = &guide["structuredContent"];
+                assert!(guide.get("create").is_none(), "{mail}: {guide}");
+                assert!(guide.get("sendsEmail").is_none(), "{mail}: {guide}");
+                assert_eq!(
+                    guide["message"],
+                    "Only an admin of this instance can invite people. Ask one to invite your teammate.",
+                    "{mail}: {guide}"
+                );
+                let steps = guide["steps"].to_string();
+                assert!(steps.contains("An admin of this instance opens"), "{mail}: {guide}");
+                assert!(!steps.contains("Call create"), "{mail}: {guide}");
+                assert!(!guide.to_string().contains("send an email"), "{mail}: {guide}");
+
+                let refused = call(grant, "create", invite.clone()).await?;
+                let error = &refused["structuredContent"]["error"];
+                assert_eq!(error["code"], "forbidden", "{mail}: {refused}");
+                assert_eq!(
+                    error["recovery"],
+                    "Only an admin of this instance can do this, as in Settings > People. Tell the person an admin has to do it; nothing changed.",
+                    "{mail}: {refused}"
+                );
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// Makes `member` the installation's identity administrator under `issuer`.
 async fn installation_administrator(
     pool: &sqlx::PgPool,
@@ -1717,6 +1796,11 @@ async fn installation_administrator(
 
 /// Replaces `member`'s organization roles with Admin.
 async fn organization_administrator(pool: &sqlx::PgPool, member: &Grant) -> anyhow::Result<()> {
+    hold_only(pool, member, "Admin").await
+}
+
+/// Replaces `member`'s organization roles with the role named `role`.
+async fn hold_only(pool: &sqlx::PgPool, member: &Grant, role: &str) -> anyhow::Result<()> {
     let (org, user) = (member.org_id, member.actor_id);
     sqlx::query(
         "DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2",
@@ -1728,11 +1812,12 @@ async fn organization_administrator(pool: &sqlx::PgPool, member: &Grant) -> anyh
     sqlx::query(
         "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
          SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
-         WHERE org_id=$2 AND name='Admin'",
+         WHERE org_id=$2 AND name=$4",
     )
     .bind(uuid::Uuid::new_v4())
     .bind(org)
     .bind(user)
+    .bind(role)
     .execute(pool)
     .await?;
     Ok(())

@@ -98,8 +98,18 @@ const NO_MAIL: &str = "This installation sends no email. \
 const JOIN_LINK_STEP: &str = "If the result has joinUrl, Supabuild sent no email. \
     Give joinUrl to the person to send privately to the teammate. \
     It works once, only for the teammate's existing account, for 7 days.";
+/// The read handoff for a caller who cannot invite, as People says it to them.
+const ADMIN_INVITES: &str =
+    "Only an admin of this instance can invite people. Ask one to invite your teammate.";
 
-pub(super) fn invitation_handoff(config: &crate::config::Config, offer: &InvitationOffer) -> Value {
+/// The invitation guide for `offer`, as a caller who `can_invite` (`people::can_invite`)
+/// reads it. Only a caller who can invite is offered a create path; anyone else gets the steps
+/// an admin of this instance takes.
+pub(super) fn invitation_handoff(
+    config: &crate::config::Config,
+    offer: &InvitationOffer,
+    can_invite: bool,
+) -> Value {
     let open_people = |who: &str| {
         let origin = config.origin();
         format!(
@@ -115,6 +125,23 @@ pub(super) fn invitation_handoff(config: &crate::config::Config, offer: &Invitat
         Do not sign in to Supabuild for the person. Do not ask for a password. \
         Do not open a join link.";
     match offer {
+        InvitationOffer::Unavailable => serde_json::json!({
+            "message": NO_INVITATION,
+            "agentInstruction": "Do not sign in to Supabuild for the person. \
+                Do not ask for a password. Do not say an invitation was sent.",
+            "steps": [],
+        }),
+        _ if !can_invite => serde_json::json!({
+            "message": ADMIN_INVITES,
+            "agentInstruction": "Tell the person where to invite their teammate. \
+                Do not sign in to Supabuild for the person. \
+                Do not ask for a password. Do not say an invitation was sent.",
+            "steps": [
+                open_people(workspace_admin),
+                "The administrator enters the teammate's name and email.",
+                accepts,
+            ],
+        }),
         InvitationOffer::Email => serde_json::json!({
             "sendsEmail": true,
             "create": "invitations?email=<address>",
@@ -156,12 +183,6 @@ pub(super) fn invitation_handoff(config: &crate::config::Config, offer: &Invitat
                 "If the result says sent, the teammate gets an email with a join link.",
                 JOIN_LINK_STEP,
             ],
-        }),
-        InvitationOffer::Unavailable => serde_json::json!({
-            "message": NO_INVITATION,
-            "agentInstruction": "Do not sign in to Supabuild for the person. \
-                Do not ask for a password. Do not say an invitation was sent.",
-            "steps": [],
         }),
     }
 }
@@ -710,7 +731,10 @@ impl SystemMcp {
                 }
             };
             if let Some(message) = refusal {
-                return Ok(self.handoff_refusal(&offer, message));
+                return Ok(match self.can_invite(&offer, &access.grant).await {
+                    Ok(can_invite) => self.handoff_refusal(&offer, message, can_invite),
+                    Err(error) => tools::outcome(call, Err(error)),
+                });
             }
         }
         let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
@@ -754,7 +778,7 @@ impl SystemMcp {
             Err(error) => Err(error),
         };
         if let (Some((offer, message)), Err(AppError::Forbidden)) = (&needs_person, &outcome) {
-            return Ok(self.handoff_refusal(offer, message));
+            return Ok(self.handoff_refusal(offer, message, true));
         }
         // A refused organization admin was refused for delegation or the target, not for
         // lacking administration: the refusal then names no admin-only step.
@@ -770,49 +794,39 @@ impl SystemMcp {
                 refusal["error"]["recovery"] = Value::String(String::new());
                 Ok(tools::result(refusal, true))
             }
-            Err(mut refusal) if invite && email && refused => {
-                let recovery = refusal["error"]["recovery"].as_str().unwrap_or_default();
-                refusal["error"]["recovery"] =
-                    Value::String(format!("{recovery} Read invitations."));
-                Ok(tools::result(refusal, true))
-            }
             Err(refusal) => Ok(tools::result(refusal, true)),
         }
     }
 
     /// `create invitations` refused with `message` and the handoff of `read invitations` for
-    /// `offer`: a step only the person can take. Nothing changed.
-    fn handoff_refusal(&self, offer: &InvitationOffer, message: &str) -> Value {
+    /// `offer`, as a caller who `can_invite` reads it: a step only the person can take.
+    /// Nothing changed.
+    fn handoff_refusal(&self, offer: &InvitationOffer, message: &str, can_invite: bool) -> Value {
         let mut structured = tools::error("forbidden", 403, message, "");
         with_handoff(
             &mut structured,
             &Value::String(message.into()),
             "Nothing changed. Read invitations.",
-            invitation_handoff(&self.state.config, offer),
+            invitation_handoff(&self.state.config, offer, can_invite),
         );
         tools::result(structured, true)
     }
 
+    /// `read invitations`: the installation's invitation guide, with a create path only for a
+    /// caller the write accepts.
     async fn invitations(&self, grant: &Grant) -> Result<Value, AppError> {
         let offer = self.invitation_offer().await?;
-        let config = &self.state.config;
-        let (actor, org) = (grant.actor_id, grant.org_id);
-        // A private link is the person's own step, so its handoff needs no check here.
-        let checked = matches!(
-            offer,
-            InvitationOffer::Email | InvitationOffer::ExistingIdentity
-        );
-        if checked {
-            // A workspace admin invites by email; this matches `invite_by_email_as`.
-            match self.state.authz.check(actor, org, org, "manage_access").await {
-                Ok(()) => {}
-                Err(AppError::Forbidden) => {
-                    return Ok(invitation_handoff(config, &InvitationOffer::Unavailable));
-                }
-                Err(error) => return Err(error),
-            }
+        let can_invite = self.can_invite(&offer, grant).await?;
+        Ok(invitation_handoff(&self.state.config, &offer, can_invite))
+    }
+
+    /// Whether `grant` can invite where the installation offers `offer` (`people::can_invite`);
+    /// an installation that can invite nobody needs no check.
+    async fn can_invite(&self, offer: &InvitationOffer, grant: &Grant) -> Result<bool, AppError> {
+        match offer {
+            InvitationOffer::Unavailable => Ok(false),
+            _ => people::can_invite(&self.state, grant).await,
         }
-        Ok(invitation_handoff(config, &offer))
     }
 
     async fn invitation_offer(&self) -> Result<InvitationOffer, AppError> {
