@@ -15,7 +15,7 @@ export type VariableInput = Pick<ProjectVariable, 'name' | 'environment' | 'cons
   expectedRevision?: number;
 };
 export type DeliveryVariableEnvironment = { name: string; revision: number };
-export type PreviewLinks = { enabled: boolean; offered: boolean };
+export type PreviewLinks = { enabled: boolean; offered: boolean; sizePage?: string | null };
 const path = (org: string, project: string) => `/api/v1/admin/organizations/${org}/projects/${project}/variables`;
 export const loadVariables = (org: string, project: string, signal?: AbortSignal) =>
   request<{ projectId: string; buildSecretsAvailable?: boolean; variables: ProjectVariable[]; deliveryEnvironment: DeliveryVariableEnvironment; previewLinks?: PreviewLinks }>(path(org, project), { signal });

@@ -116,6 +116,7 @@ fn bundle(node_id: Option<&str>) -> Arc<CompiledRuntimeAgentBundle> {
         root_entries: vec![],
     };
     let node = Arc::new(runtime::ResolvedRuntimeAgentNode {
+        approval: None,
         agent: runtime::ResolvedAgent {
             channels: vec![],
             config: None,
@@ -174,6 +175,7 @@ fn bundle(node_id: Option<&str>) -> Arc<CompiledRuntimeAgentBundle> {
         adapter_registry: Default::default(),
         compiled_artifacts_source: runtime::RuntimeCompiledArtifactsSource::bundled(),
         graph: runtime::ResolvedAgentGraphBundle {
+            module_map: Default::default(),
             nodes_by_node_id: HashMap::from([(node.node_id.clone(), node.clone())]),
             root: node.clone(),
         },

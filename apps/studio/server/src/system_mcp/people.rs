@@ -236,7 +236,7 @@ async fn members(state: &AppState, grant: &Grant) -> AppResult<Value> {
     .fetch_all(&mut *tx)
     .await?;
     let roles: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('roleId',id,'name',name,'actions',actions) FROM authz_roles WHERE org_id=$1 AND name NOT LIKE 'Owner: %' ORDER BY name,id",
+        "SELECT jsonb_build_object('roleId',id,'name',name,'actions',actions) FROM authz_roles WHERE org_id=$1 AND tier IS NULL AND name NOT LIKE 'Owner: %' ORDER BY name,id",
     )
     .bind(org)
     .fetch_all(&mut *tx)
@@ -300,13 +300,16 @@ async fn create_grant(state: &AppState, grant: &Grant, args: &Value) -> AppResul
     let (id, created) = match existing {
         Some(id) => {
             let mut conn = state.pool.acquire().await?;
-            let actions: Vec<String> =
-                sqlx::query_scalar("SELECT actions FROM authz_roles WHERE org_id=$1 AND id=$2")
+            let (actions, tier): (Vec<String>, Option<i16>) =
+                sqlx::query_as("SELECT actions,tier FROM authz_roles WHERE org_id=$1 AND id=$2")
                     .bind(grant.org_id)
                     .bind(role)
                     .fetch_optional(&mut *conn)
                     .await?
                     .ok_or(AppError::NotFound)?;
+            // As when the grant was made: a tier below the organization does not ask for
+            // manage_org.
+            let actions = crate::authz::delegated_actions(actions, tier, resource == grant.org_id);
             state
                 .authz
                 .require_delegation_in_tx(
