@@ -5,7 +5,7 @@ import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelAddAction } from './components/PanelAddAction';
 import { ProjectSettings, type ProjectSettingsProps } from './components/ProjectSettings';
-import { SettingsRow, SettingsStatus } from './components/SettingsSection';
+import { SettingsRow, SettingsSection, SettingsStatus } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
@@ -69,6 +69,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
     if (mounted.current) setRecords(current => current?.filter(item => item.id !== record.id) ?? []);
   }
   return <div className="grid gap-4" aria-busy={busy}>
+    {(deliveryEnvironment || previewLinks) && <SettingsSection label="Delivery" className="grid gap-3">
     {deliveryEnvironment && <form className={formClass} onSubmit={event => { event.preventDefault(); void act(async () => {
       const saved = await saveDeliveryVariableEnvironment(orgId, projectId, environmentName, deliveryEnvironment.revision);
       if (mounted.current) { setDeliveryEnvironment(saved); setEnvironmentName(saved.name); }
@@ -80,7 +81,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
       <p className="text-sm text-muted-foreground">Used when a new delivery environment starts. Leave empty for project defaults. Values in the selected environment override defaults by name.</p>
       <div className="settings-form-actions"><Button type="submit" size="sm" disabled={busy || environmentName === deliveryEnvironment.name}>Save environment</Button></div>
     </form>}
-    {previewLinks && <div className="grid gap-1">
+    {previewLinks && <div className={`${formClass} grid gap-1`}>
       <label className="flex items-center gap-2 text-sm font-medium">
         <input type="checkbox" checked={previewLinks.enabled} disabled={busy || !previewLinks.offered} aria-describedby={`preview-links-${projectId}`}
           onChange={event => { const enabled = event.target.checked; void act(async () => { const saved = await savePreviewLinks(orgId, projectId, enabled); if (mounted.current) setPreviewLinks(saved); }, 'Preview link setting saved.'); }} />
@@ -90,6 +91,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
         ? <a className="underline underline-offset-2" href={previewLinks.sizePage} target="_blank" rel="noreferrer">Small or larger</a>
         : 'Small or larger'}; self-hosted installations need a preview service (STUDIO_SANDBOX_PREVIEW_URL).</>}</p>
     </div>}
+    </SettingsSection>}
     <PanelAddAction label="Add variable" open={form !== null} disabled={busy || !records} onToggle={() => form ? setForm(null) : begin()} />
     {secretsAvailable && !form && <div><Button variant="outline" size="sm" onClick={() => begin(undefined, true)} disabled={busy}>Add secret</Button></div>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
