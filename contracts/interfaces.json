@@ -122,7 +122,7 @@
       "consumers": {}
     },
     "studio-proxy": {
-      "summary": "Where STUDIO_PROXY_LISTEN is set, Studio runs its edge proxy (nginx) as a child: a public listener that refuses /internal, an optional private TLS listener, sign-in routes to STUDIO_PROXY_IDENTITY_UPSTREAM, /sandbox-previews (404 until STUDIO_SANDBOX_PREVIEW_UPSTREAM) and /git/. Tenant installations set these in place of a proxy container.",
+      "summary": "Where STUDIO_PROXY_LISTEN is set, Studio runs its edge proxy (nginx) as a child: a public listener that refuses /internal and trusts X-Forwarded-For from STUDIO_PROXY_TRUSTED_PROXIES, a private TLS listener if set, sign-in routes to STUDIO_PROXY_IDENTITY_UPSTREAM, /sandbox-previews (404 until STUDIO_SANDBOX_PREVIEW_UPSTREAM) and /git/. Tenant installations set these in place of a proxy container.",
       "provider": "studio",
       "serves": {"min": 1, "max": 1},
       "consumers": {}
