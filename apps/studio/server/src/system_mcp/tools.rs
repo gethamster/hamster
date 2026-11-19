@@ -12,9 +12,36 @@ use axum::response::IntoResponse;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
-/// The contract an agent reads: every path, what each verb does on it, and the rules.
+/// The contract an agent reads: every path, what each verb does on it, and the rules. An
+/// installation the account site does not manage serves it without `SCOPE` (`whole`).
 pub const ONTOLOGY: &str = include_str!("ontology.md");
 pub const ONTOLOGY_URI: &str = "system://ontology";
+
+/// The two sentences, on one line of the ontology's opening and first in the instructions,
+/// that tell this instance from the organization that owns its instances and billing. Only an
+/// installation the account site manages (`team_work::billed`) has that organization, so only
+/// it serves them; elsewhere they would prime a question nobody can answer.
+pub const SCOPE: &str = "People, invitations and instance-wide role grants here are for this \
+    instance, not the organization that owns your instances and billing. If it is unclear which \
+    one the person means, ask before inviting someone or changing their access.";
+
+/// `ONTOLOGY` and `INDEX` as an installation the account site does not manage serves them.
+static UNMANAGED: LazyLock<String> = LazyLock::new(|| without_scope(ONTOLOGY));
+static UNMANAGED_INDEX: LazyLock<String> = LazyLock::new(|| without_scope(&INDEX));
+
+fn without_scope(text: &str) -> String {
+    text.replacen(&format!("{SCOPE}\n"), "", 1)
+}
+
+/// The whole ontology as this installation serves it: `managed` by the account site or not.
+pub fn whole(managed: bool) -> &'static str {
+    if managed { ONTOLOGY } else { &UNMANAGED }
+}
+
+/// The `read /` index as this installation serves it: `managed` by the account site or not.
+pub fn index(managed: bool) -> &'static str {
+    if managed { &INDEX } else { &UNMANAGED_INDEX }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verb {
@@ -768,7 +795,8 @@ pub fn entity_section(name: &str) -> Option<&'static str> {
 
 /// What `read /` returns instead of the whole ontology, which is too long for some clients'
 /// tool results: the opening, how to call and the rules in full, one line per entity section
-/// (its first sentence), and the errors. Sections are read with `read ontology/<name>`.
+/// (its first sentence), and the errors. Sections are read with `read ontology/<name>`. This is
+/// the managed installation's form; `index` serves the one that fits the installation.
 pub static INDEX: LazyLock<String> = LazyLock::new(|| {
     let opening = &ONTOLOGY[..ONTOLOGY.find("\n## ").map_or(ONTOLOGY.len(), |at| at + 1)];
     let entries: Vec<String> = section_names()
@@ -889,7 +917,9 @@ impl Call {
 pub enum Resolved {
     /// `read /`: the ontology's index.
     Ontology,
-    /// `read ontology` (every section) or `read ontology/<section>` (one).
+    /// `read ontology`: every section.
+    Whole,
+    /// `read ontology/<section>`: one section.
     Section(&'static str),
     Call(Call),
 }
@@ -925,11 +955,12 @@ fn term(route: &Route, arg: &str) -> String {
 /// How many documents `read /` counts types over: `knowledge.list`'s maximum.
 pub const TYPE_SAMPLE: usize = 500;
 
-/// `read /` as a tool result: the ontology, then the knowledge types the team's published
-/// documents use, from `knowledge.list` (`None` when that read failed). Types are the team's
-/// own and written into each document, so they are marked untrusted. A full page of
-/// `TYPE_SAMPLE` documents may not be all of them, so the counts then say they are partial.
-pub fn ontology(knowledge: Option<&Value>) -> Value {
+/// `read /` as a tool result: the ontology's index as this installation serves it (`index`),
+/// then the knowledge types the team's published documents use, from `knowledge.list` (`None`
+/// when that read failed). Types are the team's own and written into each document, so they
+/// are marked untrusted. A full page of `TYPE_SAMPLE` documents may not be all of them, so the
+/// counts then say they are partial.
+pub fn ontology(knowledge: Option<&Value>, managed: bool) -> Value {
     let documents = knowledge
         .and_then(|listed| listed["documents"].as_array())
         .map_or(&[][..], Vec::as_slice);
@@ -982,7 +1013,7 @@ pub fn ontology(knowledge: Option<&Value>) -> Value {
             )
         }
     };
-    let index = INDEX.as_str();
+    let index = index(managed);
     let text = format!("{index}\n## Your team's knowledge types\n\n{section}\n");
     json!({
         "content": [{"type":"text","text":text}],

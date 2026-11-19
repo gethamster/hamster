@@ -1320,7 +1320,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             ));
         }
         return match segments[1..] {
-            [] => Ok(Resolved::Section(ONTOLOGY)),
+            [] => Ok(Resolved::Whole),
             [name] => entity_section(name).map(Resolved::Section).ok_or_else(|| {
                 let names: Vec<&str> = section_names().collect();
                 misrouted(

@@ -261,7 +261,7 @@ async fn the_ontology_is_a_resource() -> anyhow::Result<()> {
     )
     .await?;
     let contents = &read["result"]["contents"][0];
-    assert_eq!(contents["text"], tools::ONTOLOGY, "{read}");
+    assert_eq!(contents["text"], tools::whole(false), "{read}");
     assert_eq!(contents["mimeType"], "text/markdown");
     let (_, missing) = exchange(
         r#"{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"system://threads"}}"#,
@@ -294,6 +294,57 @@ async fn modern_discovery_is_accepted() -> anyhow::Result<()> {
         "{body}"
     );
     assert_eq!(result["instructions"], server::INSTRUCTIONS);
+    Ok(())
+}
+
+/// Only an installation the account site manages has an organization that owns its instances
+/// and billing, so only it reads the two sentences that tell that organization from this
+/// instance: in the handshake, discovery, the root and the whole ontology. Elsewhere neither
+/// is served, and the instructions start with `read "/"`.
+#[tokio::test]
+async fn organization_sentences_need_a_managed_installation() -> anyhow::Result<()> {
+    const OWNER: &str = "owns your instances and billing";
+    let discover = json!({"jsonrpc":"2.0","id":"d","method":"server/discover","params":
+        serde_json::from_str::<Value>(&format!("{{{MODERN_META}}}"))?});
+    let modern = [
+        ("mcp-protocol-version", "2026-07-28"),
+        ("mcp-method", "server/discover"),
+    ];
+    let ontology = json!({"jsonrpc":"2.0","id":3,"method":"resources/read",
+        "params":{"uri":"system://ontology"}});
+    let era = [("mcp-protocol-version", "2025-06-18")];
+    for managed in [false, true] {
+        let mut state = state().await?;
+        if managed {
+            Arc::make_mut(&mut state.config).federation.mode =
+                crate::auth::federation::config::Mode::Tenant;
+        }
+        let grant = grant_for("claude-code");
+        let handshake = serde_json::from_str::<Value>(INITIALIZE)?;
+        let served = [
+            request_as(state.clone(), grant.clone(), None, handshake, &[]).await?["result"]
+                ["instructions"]
+                .clone(),
+            request_as(state.clone(), grant.clone(), None, discover.clone(), &modern).await?
+                ["result"]["instructions"]
+                .clone(),
+            request_as(state.clone(), grant.clone(), None, ontology.clone(), &era).await?
+                ["result"]["contents"][0]["text"]
+                .clone(),
+            call_as(state.clone(), grant, None, "read", json!({"path":"ontology"})).await?
+                ["result"]["structuredContent"]["ontology"]
+                .clone(),
+            tools::ontology(None, managed)["content"][0]["text"].clone(),
+        ];
+        let instructions = served[0].as_str().unwrap_or_default();
+        let first = r#"At the start of each new conversation, first call read with path "/""#;
+        assert_eq!(instructions.starts_with(first), !managed, "{instructions}");
+        for text in served {
+            let text = text.as_str().unwrap_or_default();
+            assert!(!text.is_empty(), "managed {managed}");
+            assert_eq!(text.contains(OWNER), managed, "managed {managed}: {text}");
+        }
+    }
     Ok(())
 }
 

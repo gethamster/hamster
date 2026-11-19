@@ -26,6 +26,7 @@ pub use recovery::link_continuations;
 pub(crate) mod screenshot;
 mod spend;
 pub(crate) use spend::add_spend;
+pub(crate) use spend::billed;
 pub(crate) use spend::instance_settings_page;
 mod start_image;
 pub(crate) mod usage;

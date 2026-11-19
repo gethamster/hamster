@@ -137,9 +137,10 @@ pub const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 /// routes every card tool; the last says why a short reply is enough.
 const ROUTING: &str = "Supabuild cards: a thread or PR, show_thread; messages, show_message; past decisions, find_decisions; one decision, show_decision; before building, get_guidance; proposals, open_decisions; save a decision, capture. Capture needs the person's own edit permission. Each card shows the person its details, so a one- or two-sentence reply with the next step is enough. The five path tools below cover everything else.";
 
-/// The server instructions a pinned card host receives; other hosts get the plain ones.
-pub fn instructions() -> String {
-    format!("{ROUTING}\n\n{}", super::server::INSTRUCTIONS)
+/// The server instructions a pinned card host receives (`managed` as in
+/// `server::instructions`); other hosts get the plain ones.
+pub fn instructions(managed: bool) -> String {
+    format!("{ROUTING}\n\n{}", super::server::instructions(managed))
 }
 
 /// Which host this grant's connection is.

@@ -26,17 +26,17 @@ use rmcp::{
     service::RequestContext,
 };
 use serde_json::Value;
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 
 /// Sent in the handshake: what the tools and their descriptions can't say on their own. The
 /// paths and rules live in the ontology (`read "/"`); each tool's description says what it is
 /// for. Measured: Claude clients keep only the first 2,048 bytes, with or without the card
 /// routing paragraph (`mcp_apps::instructions`), and ChatGPT previews about 219 characters,
 /// which the routing paragraph fills. A design choice: models weight the start, so the first
-/// 512 characters hold the essentials, the scope and ask-first rule and reading `read "/"`
-/// first; anything `read "/"` or a tool description already says is left to them.
+/// 512 characters hold the essentials: the scope and ask-first rule (`tools::SCOPE`) where it
+/// is served (`instructions`), then reading `read "/"` first; anything `read "/"` or a tool
+/// description already says is left to them.
 pub const INSTRUCTIONS: &str = concat!(
-    "People, invitations and instance-wide role grants here are for this instance, not the organization that owns your instances and billing. If it is unclear which one the person means, ask before inviting someone or changing their access. ",
     r#"At the start of each new conversation, first call read with path "/", then read ontology/help for the short starter guide. "#,
     "If your client's permission check blocks a change, tell the person in one line what you want to change and ask for a yes; when they say yes, make the change. Do not ask them to change their settings. ",
     "Speak plainly to the person: never name tools, paths, fields or ids (such as read, providers/subscription or nextStep). Say what you are doing in everyday words, for example \"I'm checking the team's current work\". ",
@@ -47,6 +47,16 @@ pub const INSTRUCTIONS: &str = concat!(
     "A ?key=<key> in the path makes a change apply once: every create and message, and an update of a thread question, fact or stop, carries one, so a retry with the same path, key and body is safe. ",
     "A failed call returns error.code, error.retryable and error.recovery, and error.recovery names the next step.",
 );
+
+/// The instructions this installation serves: `INSTRUCTIONS`, after `tools::SCOPE` where the
+/// account site manages it (`managed`).
+pub fn instructions(managed: bool) -> Cow<'static, str> {
+    if managed {
+        Cow::Owned(format!("{} {INSTRUCTIONS}", tools::SCOPE))
+    } else {
+        Cow::Borrowed(INSTRUCTIONS)
+    }
+}
 
 /// The first protocol revision that allows any JSON value as structured tool content.
 const ANY_STRUCTURED_CONTENT: &str = "2026-07-28";
@@ -224,6 +234,12 @@ async fn misrouted_invitation(server: &SystemMcp, grant: &Grant, mut refusal: Va
 }
 
 impl SystemMcp {
+    /// Whether the account site manages this installation, so an organization owns its
+    /// instances and billing and `tools::SCOPE` is served (`team_work::billed`).
+    fn managed(&self) -> bool {
+        crate::team_work::billed(&self.state)
+    }
+
     /// This request's connection's host, when it gets the MCP Apps cards.
     async fn mcp_apps(&self, context: &RequestContext<RoleServer>) -> Option<Host> {
         let access = access(context)?;
@@ -508,6 +524,7 @@ impl SystemMcp {
                 misrouted_invitation(self, &access.grant, refused).await
             }
             Err(refused) => refused,
+            Ok(tools::Resolved::Whole) => tools::ontology_text(tools::whole(self.managed())),
             Ok(tools::Resolved::Section(text)) => tools::ontology_text(text),
             Ok(tools::Resolved::Ontology) => {
                 // The ontology names no document types; the team's own come from what it has
@@ -525,7 +542,7 @@ impl SystemMcp {
                 if let Err(error) = &listed {
                     tracing::warn!(?error, "System MCP read / could not list knowledge types");
                 }
-                let mut result = tools::ontology(listed.as_ref().ok());
+                let mut result = tools::ontology(listed.as_ref().ok(), self.managed());
                 let source = source::readiness(&self.state, &access.grant).await;
                 match source {
                     Ok(source) => tools::with_source(&mut result, &source),
@@ -976,7 +993,9 @@ impl SystemMcp {
         let call = match tools::route(translated.verb, &translated.arguments) {
             Ok(tools::Resolved::Call(call)) => call,
             Err(refused) => return Ok(refused),
-            Ok(tools::Resolved::Ontology | tools::Resolved::Section(_)) => {
+            Ok(
+                tools::Resolved::Ontology | tools::Resolved::Whole | tools::Resolved::Section(_),
+            ) => {
                 return Err(ErrorData::internal_error(
                     "A card never reads the ontology.",
                     None,
@@ -1476,7 +1495,7 @@ impl ServerHandler for SystemMcp {
                 .build(),
         )
         .with_server_info(Implementation::new("System", env!("CARGO_PKG_VERSION")))
-        .with_instructions(INSTRUCTIONS)
+        .with_instructions(instructions(self.managed()))
     }
 
     async fn initialize(
@@ -1487,7 +1506,7 @@ impl ServerHandler for SystemMcp {
         context.peer.set_peer_info(request.clone());
         let mut result = self.negotiate_initialize(&request)?;
         if self.routed(&context).await {
-            result.instructions = Some(mcp_apps::instructions());
+            result.instructions = Some(mcp_apps::instructions(self.managed()));
         }
         Ok(result)
     }
@@ -1501,7 +1520,7 @@ impl ServerHandler for SystemMcp {
             self.get_info(),
         );
         if self.routed(&context).await {
-            result.instructions = Some(mcp_apps::instructions());
+            result.instructions = Some(mcp_apps::instructions(self.managed()));
         }
         Ok(result)
     }
@@ -1724,7 +1743,7 @@ impl ServerHandler for SystemMcp {
             ));
         }
         Ok(ReadResourceResult::new(vec![
-            ResourceContents::text(tools::ONTOLOGY, tools::ONTOLOGY_URI)
+            ResourceContents::text(tools::whole(self.managed()), tools::ONTOLOGY_URI)
                 .with_mime_type("text/markdown"),
         ])
         .into())

@@ -2,9 +2,7 @@
 
 Your team's Supabuild. Every project path acts in one project: this connection's home project, or
 another project it covers when the path starts with `projects/<project>/` (see `projects`).
-People, invitations and instance-wide role grants here are for this instance, not the
-organization that owns your instances and billing. If it is unclear which one the person means,
-ask before inviting someone or changing their access.
+People, invitations and instance-wide role grants here are for this instance, not the organization that owns your instances and billing. If it is unclear which one the person means, ask before inviting someone or changing their access.
 You have five tools: `read`, `search`, `create`,
 `update` and `message`. Each takes a `path` naming a thing; `create`, `update`,
 `search` and `message` also take a freeform Markdown `body` where a path says so. This
