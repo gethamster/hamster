@@ -74,8 +74,9 @@ download that failed and each check you could not run because of it.
   `gh pr create --base "$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's#^origin/##')"`.
   Name the accepted scope by its title in the pull request, and explain what
   changed, why, and how it was validated. Leave out internal identifiers. If
-  GitHub refuses the push because the member's account is not linked, report
-  that as blocked.
+  GitHub refuses the push because the member's account is not linked or cannot
+  write to the repository, report that as blocked with GitHub's exact error,
+  and do not try to push it another way.
 - `/sandbox/app` is a local git repository with no remote: work on a branch and
   commit there.
 

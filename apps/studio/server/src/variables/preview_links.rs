@@ -20,7 +20,7 @@ pub(super) async fn set(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Setting>,
 ) -> AppResult<Json<Value>> {
-    authorize(&state, &user, org, project).await?;
+    authorize(&state, user.user_id, org, project).await?;
     let mut tx = state.pool.begin().await?;
     state
         .authz

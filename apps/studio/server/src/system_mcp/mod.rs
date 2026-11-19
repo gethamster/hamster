@@ -46,6 +46,7 @@ mod source;
 mod source_export;
 pub(crate) mod telemetry;
 mod tools;
+mod variables;
 #[cfg(test)]
 pub(crate) use tools::THREAD_LIST_UNTRUSTED;
 pub(crate) use tools::{FORBIDDEN_RECOVERY, project_path};

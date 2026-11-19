@@ -284,6 +284,12 @@ fn schemas() -> Vec<(&'static str, Value)> {
     let standing =
         || json!({"type":"string","enum":["accepted","proposed","historical","reference"]});
     let strings = || json!({"type":"array","items":{"type":"string"}});
+    // Settings > Variables and secrets checks the same limits (`variables::Input`).
+    let variable_name = || json!({"type":"string","pattern":"^[A-Z_][A-Z0-9_]{0,127}$"});
+    let environment = || json!({"type":"string","pattern":"^[A-Za-z0-9._-]{0,128}$"});
+    let variable_value = || json!({"type":"string","minLength":1,"maxLength":65536});
+    let consumers = || json!({"type":"array","uniqueItems":true,"items":{"type":"string","enum":["delivery","build","publication","deployment"]}});
+    let revision = || json!({"type":"integer","minimum":1});
     let object = |properties: Value, required: &[&str]| json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
     // A telemetry read: the page's time window and its filters, each one bounded string.
     let filters = |sets: &[&[&str]]| {
@@ -501,8 +507,11 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             crate::system_mcp::people::INVITE,
             object(
-                json!({"name": text(), "email": {"type":"string","minLength":3,"maxLength":200}}),
-                &["name"],
+                json!({
+                    "name": {"type":"string"},
+                    "email": {"type":"string","minLength":3,"maxLength":200},
+                }),
+                &[],
             ),
         ),
         (
@@ -540,6 +549,35 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(
                 json!({"memberId": uuid(), "groupId": uuid()}),
                 &["memberId", "groupId"],
+            ),
+        ),
+        (crate::system_mcp::variables::LIST, object(json!({}), &[])),
+        (
+            crate::system_mcp::variables::CREATE,
+            object(
+                json!({"operationId":key(),"name":variable_name(),"environment":environment(),"value":variable_value(),"consumers":consumers()}),
+                &["operationId", "name", "value"],
+            ),
+        ),
+        (
+            crate::system_mcp::variables::UPDATE,
+            object(
+                json!({"variableId":uuid(),"revision":revision(),"value":variable_value(),"consumers":consumers()}),
+                &["variableId", "revision", "value"],
+            ),
+        ),
+        (
+            crate::system_mcp::variables::REMOVE,
+            object(
+                json!({"variableId":uuid(),"revision":revision()}),
+                &["variableId", "revision"],
+            ),
+        ),
+        (
+            crate::system_mcp::variables::REMOVE_SECRET,
+            object(
+                json!({"secretId":uuid(),"revision":revision()}),
+                &["secretId", "revision"],
             ),
         ),
         (
@@ -819,7 +857,7 @@ pub static INDEX: LazyLock<String> = LazyLock::new(|| {
         .collect();
     format!(
         "{}\n\n{}\n\n{}\n\n## Sections\n\nEach section lists its paths, what each verb does on them and what comes back. \
-         Use the common read paths in `ontology/help` directly. Read `ontology/<section>` when you need an unfamiliar operation or a write contract. `read ontology` returns every section at once; it is long.\n\n{}\n\n{}\n",
+         Use the common read paths in `ontology/help` directly. `read ontology` returns every section at once; it is long.\n\n{}\n\n{}\n",
         opening.trim_end(),
         section("How to call"),
         section("Rules"),
@@ -1115,6 +1153,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("forbidden", _) if route.entity() == "source" => "Only an admin of this instance may change the project's source or repository choices. Read source for the current setup status and githubNextStep; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "models" => "Only an installation administrator may change the instance's models. Change the person's own choice with scope=personal, or ask an installation administrator; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "github" => "Only an admin of this instance may perform this GitHub operation. Read source for the current setup status and githubNextStep; nothing changed.".into(),
+        ("forbidden", _) if ["variables", "secrets"].contains(&route.entity()) => "Only an admin of this instance can read or change project variables and secrets, as in Settings > Variables and secrets. Tell the person an admin has to do it; nothing changed.".into(),
         ("forbidden", _) => FORBIDDEN_RECOVERY.into(),
         ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),
         ("not_found", _) if route.entity() == "memory" => "Check the factId with search memory?q=<words> or read memory. Memory is private: only your own facts are visible.".into(),
@@ -1122,6 +1161,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         // rollout) drops them along with any code already pasted.
         ("not_found", _) if route.entity() == "providers" => "This sign-in no longer exists, for example because Supabuild restarted. Tell the person the sign-in has to start again, call update providers/subscription again, and send the new authorizationUrl. A code from the old sign-in does not work.".into(),
         ("not_found", _) if route.entity() == "changes" => "Check the changeId with read changes. Only this project's changes in repositories the member can read are visible.".into(),
+        ("not_found", _) if ["variables", "secrets"].contains(&route.entity()) => "Check the ID and kind with read variables. A plain variable's paths start with variables/<variableId>, a secret's with secrets/<secretId>. Only this project's variables and secrets are visible.".into(),
         ("not_found", _) => "Check the ID. Only items in this connector's project, that you can read, are visible.".into(),
         ("rate_limited", _) if route.entity() == "feedback" => "Wait before sending another report to the project.".into(),
         ("conflict", _) if route.operation == DECIDE_OPERATION => "Nothing changed. Read knowledge/<documentId> for the current decision and revision. Only if the person intends to revise that decision, submit their action with the reviewed revision and a new key.".into(),
@@ -1129,6 +1169,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("conflict", _) if route.entity() == "feedback" => "Retry with the original report and trace ID, or use a new key for a new report.".into(),
         ("conflict", _) if route.entity() == "source" => "Nothing changed. Do what the message says in Supabuild, then read source again.".into(),
         ("conflict", _) if route.entity() == "memory" => "The fact changed since you read it. Find its current version with search memory?q=<words> or read memory, then retry with that version, or a new key if this one named a different change.".into(),
+        ("conflict", _) if ["variables", "secrets"].contains(&route.entity()) => "Nothing changed. Read variables for the current id, kind and revision, then call again with that revision. A secret is removed with secrets/<secretId>/removal. A create with a new name needs a new key.".into(),
         ("conflict", _) => "Read the current state (read threads/<threadId>, read discovery/<invocationId> or read knowledge/<documentId>) and retry with up-to-date input, or a new key if this one named a different change.".into(),
         ("gone", _) => "That conversation has ended. Start a new ask: create discovery?key=<new key> with the request in body.".into(),
         _ => "Correct the input as the message describes and call again.".into(),
@@ -1519,6 +1560,11 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "teammates.list" => &["teammates"],
         // Names members and admins wrote: people, groups and roles.
         crate::system_mcp::people::MEMBERS => &["members", "roles", "groups", "invitations"],
+        // Names and values members wrote.
+        crate::system_mcp::variables::LIST => &["variables"],
+        crate::system_mcp::variables::CREATE | crate::system_mcp::variables::UPDATE => {
+            &["variable"]
+        }
         "messages.list" => &["messages"],
         "messages.get" | "messages.respond" => &["from", "to", "body", "replies"],
         "knowledge.neighbors" => &["start", "neighbors"],

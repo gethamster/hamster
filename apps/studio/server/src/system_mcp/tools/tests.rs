@@ -356,6 +356,7 @@ fn effect(operation: &str) -> Effect {
         | "incidents.list"
         | "incidents.get"
         | "members.list"
+        | "variables.list"
         | "models.settings"
         | "models.catalog" => Effect::Read,
         // Starts the thread Discovery suggested from the project's Signals.
@@ -400,6 +401,11 @@ fn effect(operation: &str) -> Effect {
         | "members.restore"
         | "members.groups.add"
         | "members.groups.remove"
+        // Settings > Variables and secrets under the member's own admin permissions.
+        | "variables.create"
+        | "variables.update"
+        | "variables.remove"
+        | "secrets.remove"
         | crate::system_mcp::feedback::TOOLS_OPERATION
         | crate::system_mcp::feedback::PROJECT_OPERATION
         | crate::system_mcp::feedback::ENTRY_OPERATION => Effect::Records,
@@ -484,6 +490,7 @@ fn search_and_read_split_queries_from_lookups() {
             "invitations.create",
             "grants.create",
             "members.groups.add",
+            "variables.create",
             "team.retry",
             "chief.start",
             crate::system_mcp::feedback::TOOLS_OPERATION,
@@ -504,6 +511,9 @@ fn search_and_read_split_queries_from_lookups() {
             "members.suspend",
             "members.restore",
             "members.groups.remove",
+            "variables.update",
+            "variables.remove",
+            "secrets.remove",
             "team.answer",
             "team.stop",
             "chief.update",
@@ -1726,6 +1736,35 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "members.groups.remove",
             json!({"memberId":D,"groupId":T}),
+        ),
+        (Verb::Read, "variables".into(), None, "variables.list", json!({})),
+        (
+            Verb::Create,
+            "variables?key=v-1&name=API_URL&environment=staging&consumers=delivery,build".into(),
+            Some("https://api.example"),
+            "variables.create",
+            json!({"operationId":"v-1","name":"API_URL","environment":"staging","consumers":["delivery","build"],"value":"https://api.example"}),
+        ),
+        (
+            Verb::Update,
+            format!("variables/{D}?revision=2"),
+            Some("https://api.example"),
+            "variables.update",
+            json!({"variableId":D,"revision":2,"value":"https://api.example"}),
+        ),
+        (
+            Verb::Update,
+            format!("variables/{D}/removal?revision=2"),
+            None,
+            "variables.remove",
+            json!({"variableId":D,"revision":2}),
+        ),
+        (
+            Verb::Update,
+            format!("secrets/{D}/removal?revision=3"),
+            None,
+            "secrets.remove",
+            json!({"secretId":D,"revision":3}),
         ),
     ];
     let mut operations: Vec<&str> = Vec::new();
@@ -3185,4 +3224,19 @@ fn the_merged_next_step_carries_the_whole_merge_sha_at_both_lengths() {
         }));
         assert!(step.starts_with(&format!("Merged as {sha}: ")), "{step}");
     }
+}
+
+/// No body carries a secret: `create secrets` names the Supabuild page instead.
+#[test]
+fn a_secret_is_never_created_through_this_connection() {
+    let error = refused(Verb::Create, "secrets?name=TOKEN", Some("s3cret"));
+    assert_eq!(error["code"], "method_not_allowed", "{error}");
+    assert_eq!(error["allow"], json!(["read"]), "{error}");
+    assert!(
+        error["recovery"]
+            .as_str()
+            .unwrap()
+            .contains("read with path variables, then give the person its connectUrl"),
+        "{error}"
+    );
 }

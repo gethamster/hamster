@@ -727,7 +727,7 @@
     {
       "server": "instance",
       "name": "create invitations?email=<address>",
-      "description": "The body must give the teammate's name. `?email=`: returns `invitationId`, `sent` and `email`. Without mail, an existing account's result also has `joinUrl`, shown once. Read invitations for the steps.",
+      "description": "The body may give the teammate's name. `?email=`: returns `invitationId`, `sent` and `email`. Without mail, an existing account's result also has `joinUrl`, shown once. Read invitations for the steps.",
       "kind": "write",
       "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. The email route requires an admin of this instance (Manage organization and Manage access); a new account without email needs an installation administrator; a new account also needs local password sign-in and an active mail provider.",
       "journeySteps": [],
@@ -7528,7 +7528,7 @@
               "caller": "bot",
               "arguments": {"path": "invitations?email=people-one@example.com", "body": "People One"},
               "after": {"kind": "personmessage", "source": "authored", "screen": 0, "turn": 0},
-              "selection": {"result": "sent"},
+              "selection": {"result": "sent", "optionalInputs": ["body"]},
               "references": [
                 {"kind": "journey", "file": "13-invite.json", "step": "invite-marcus-and-priya"},
                 {"kind": "source", "server": "instance", "commit": "12bf079dea8db739660084ffb88db2e8a23825f5", "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs", "lines": "449"}
@@ -7548,7 +7548,7 @@
               "caller": "bot",
               "arguments": {"path": "invitations?email=people-two@example.com", "body": "People Two"},
               "after": {"kind": "personmessage", "source": "authored", "screen": 0, "turn": 0},
-              "selection": {"result": "sent"},
+              "selection": {"result": "sent", "optionalInputs": ["body"]},
               "references": [
                 {"kind": "journey", "file": "13-invite.json", "step": "invite-marcus-and-priya"},
                 {"kind": "source", "server": "instance", "commit": "12bf079dea8db739660084ffb88db2e8a23825f5", "path": "apps/studio/server/crates/studio-identity/src/auth/identity_admin.rs", "lines": "449"}
@@ -7637,7 +7637,7 @@
                 "kind": "person",
                 "actor": "you",
                 "surface": "studio",
-                "text": "Open People → Invitations → Invite a member → Create a new identity account; enter the teammate’s name and email after a recent sign-in.",
+                "text": "Open People → Invitations → Invite a member; enter the teammate’s email and, optionally, their name, after a recent sign-in.",
                 "references": [
                   {
                     "kind": "journey",
@@ -7858,7 +7858,7 @@
             "kind": "system",
             "actor": "system",
             "surface": "studio",
-            "text": "They join this instance as a Contributor: they can do everything except manage access and the workspace.",
+            "text": "They join this instance as a Contributor: they can do everything except manage access, manage the organization and delegate their access to others.",
             "id": "move-1",
             "references": [
               {"kind": "source", "server": "instance", "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b", "path": "apps/studio/server/src/system_mcp/ontology.md", "lines": "611"}
@@ -10834,7 +10834,7 @@
         "pathFields": [{"name": "email", "location": "query", "required": true, "handlerArg": "email"}],
         "routeInputs": [
           {"name": "path", "required": true, "witnessRefs": ["operations:instance:create invitations?email=<address>"]},
-          {"name": "body", "required": true, "definitionRequired": false, "routeRequired": true, "witnessRefs": ["operations:instance:create invitations?email=<address>"]}
+          {"name": "body", "required": false, "witnessRefs": ["operations:instance:create invitations?email=<address>"]}
         ],
         "resultVariants": {
           "sent": {

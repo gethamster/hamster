@@ -1349,6 +1349,52 @@ async fn postgres_hosted_tenant_environment_reaches_the_emailed_invitation() -> 
     .await
 }
 
+/// People invites by address alone: with no name, an empty one or only spaces, the new
+/// identity is named by the part of the address before the `@`. A given name is kept.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_invitation_without_a_name_is_named_by_its_address() -> anyhow::Result<()> {
+    const TEST: &str = "auth::identity::local_account_tests::\
+        postgres_invitation_without_a_name_is_named_by_its_address";
+    if private_invitation_child(TEST, "provisioned").await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("unnamed_invitation", |pool| async move {
+        let state = environment_state(pool.clone()).await?;
+        let identity = ZitadelClient::for_state(&state)?;
+        let (_, org, cookie) = instance_owner(&state, &identity).await?;
+        let path = format!("/api/v1/identity/{org}/invitations");
+
+        for (invitation, named) in [
+            (json!({"email": "absent@example.test"}), "absent"),
+            (json!({"name": "", "email": "empty@example.test"}), "empty"),
+            (
+                json!({"name": "   ", "email": "spaces@example.test"}),
+                "spaces",
+            ),
+            (
+                json!({"name": "Given Name", "email": "given@example.test"}),
+                "Given Name",
+            ),
+        ] {
+            let before = fixture_calls(&identity).await?.len();
+            let body = invitation.clone();
+            let response =
+                private_invitation_request(&state, "POST", &path, Some(&cookie), body).await?;
+            assert_eq!(response.status(), StatusCode::OK, "{invitation}");
+
+            let calls = fixture_calls(&identity).await?;
+            let created = calls_ending(&calls[before..], "/v2/users/human");
+            assert_eq!(created.len(), 1, "{invitation}: {calls:?}");
+            let profile = &created[0]["body"]["profile"];
+            assert_eq!(profile["givenName"], named, "{invitation}");
+            assert_eq!(profile["displayName"], named, "{invitation}");
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// A self-hosted install whose identity service has its own mail emails the invitation in
 /// the instance's name; the inviter is never shown a link or code.
 #[tokio::test]
@@ -2479,6 +2525,46 @@ async fn postgres_ready_address_refused() -> anyhow::Result<()> {
         );
         let calls = fixture_calls(&identity).await?;
         assert!(calls_ending(&calls, "/invite_code").is_empty(), "{calls:?}");
+        Ok(())
+    })
+    .await
+}
+
+/// Sign-up limits a name to 200 characters, counted as characters: 150 two-byte letters are
+/// accepted, 201 are refused.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_signup_name_limit_counts_characters() -> anyhow::Result<()> {
+    const TEST: &str =
+        "auth::identity::local_account_tests::postgres_signup_name_limit_counts_characters";
+    if private_invitation_child(TEST, "open_signup_mail").await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("signup_name_limit", |pool| async move {
+        let state = environment_state(pool.clone()).await?;
+        let identity = ZitadelClient::for_state(&state)?;
+        instance_owner(&state, &identity).await?;
+        let signup = |email: &str, letters: usize| {
+            json!({
+                "email": email, "name": "é".repeat(letters),
+                "password": "fixture-current-password", "loginToken": PRIVATE_INVITATION_BINDING,
+            })
+        };
+
+        let fits = signup("fits@example.test", 150);
+        let accepted =
+            private_invitation_request(&state, "POST", "/auth/signup", None, fits).await?;
+        assert_eq!(accepted.status(), StatusCode::OK);
+
+        let over = signup("over@example.test", 201);
+        let refused =
+            private_invitation_request(&state, "POST", "/auth/signup", None, over).await?;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        let refusal = private_invitation_json(refused).await?;
+        assert_eq!(
+            refusal["error"], "Enter an email and password.",
+            "{refusal}"
+        );
         Ok(())
     })
     .await

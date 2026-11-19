@@ -2,7 +2,7 @@
 //! Studio operation with its arguments.
 
 use super::*;
-use crate::system_mcp::{people, signals};
+use crate::system_mcp::{people, signals, variables};
 
 /// Calls an agent is likely to guess on a path another verb serves, with the call that serves
 /// it. Checked before routing.
@@ -16,7 +16,7 @@ pub const CHANGES_SUBMIT: &str = "changes.submit";
 pub const CHANGES_APPROVE: &str = "changes.approve";
 pub const CHANGES_REJECT: &str = "changes.reject";
 
-pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 17] = [
+pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 21] = [
     // `delete` is no longer a listed tool: ending a thing is an update to its end state.
     (
         Verb::Delete,
@@ -123,6 +123,31 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 17] = [
         ],
         None,
         "create with path source/our-git/repositories?key=<key> and the repository name as body",
+    ),
+    // A secret's value never passes through this connection: the person adds it in Supabuild.
+    (
+        Verb::Create,
+        &[Seg::Lit("secrets")],
+        None,
+        "read with path variables, then give the person its connectUrl to add the secret in Supabuild",
+    ),
+    (
+        Verb::Update,
+        &[Seg::Lit("variables")],
+        None,
+        "update with path variables/<variableId>?revision=<n> and the new value as body; read variables for the id and revision",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("variables"), VARIABLE],
+        None,
+        "update with path variables/<variableId>/removal?revision=<n>",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("secrets"), SECRET],
+        None,
+        "update with path secrets/<secretId>/removal?revision=<n>",
     ),
 ];
 
@@ -265,6 +290,14 @@ const JOB: Seg = Seg::Name {
     name: "job",
     arg: "job",
 };
+const VARIABLE: Seg = Seg::Id {
+    name: "variableId",
+    arg: "variableId",
+};
+const SECRET: Seg = Seg::Id {
+    name: "secretId",
+    arg: "secretId",
+};
 const START_AT: Query = Query::Text("start", "start");
 const END_AT: Query = Query::Text("end", "end");
 const SCOPE: Query = Query::Text("scope", "scope");
@@ -277,6 +310,8 @@ const VERSION: Query = Query::Int("version", "expectedVersion");
 const LIMIT: Query = Query::Int("limit", "limit");
 const REVISION: Query = Query::Text("revision", "revision");
 const STANDING: Query = Query::Text("standing", "standing");
+const VARIABLE_REVISION: Query = Query::Int("revision", "revision");
+const CONSUMERS: Query = Query::List("consumers", "consumers");
 
 /// A `read` route with no key, body or query: the base every route overrides.
 const fn base(path: &'static [Seg], operation: &'static str) -> Route {
@@ -292,13 +327,13 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 95] = [
+pub(super) static ROUTES: [Route; 100] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
     Route {
         verb: Verb::Create,
-        body: Body::Required("name"),
+        body: Body::Optional("name"),
         query: &[Query::Text("email", "email")],
         ..base(&[Seg::Lit("invitations")], people::INVITE)
     },
@@ -362,6 +397,42 @@ pub(super) static ROUTES: [Route; 95] = [
                 Seg::Lit("removal"),
             ],
             people::REMOVE_FROM_GROUP,
+        )
+    },
+    // Settings > Variables and secrets for an organization admin's agent (`variables.rs`). A
+    // secret's value is never a body: the person adds or replaces it in Supabuild.
+    base(&[Seg::Lit("variables")], variables::LIST),
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("value"),
+        query: &[Query::Text("name", "name"), ENVIRONMENT, CONSUMERS],
+        requires: Some("name"),
+        ..base(&[Seg::Lit("variables")], variables::CREATE)
+    },
+    Route {
+        verb: Verb::Update,
+        body: Body::Required("value"),
+        query: &[VARIABLE_REVISION, CONSUMERS],
+        requires: Some("revision"),
+        ..base(&[Seg::Lit("variables"), VARIABLE], variables::UPDATE)
+    },
+    Route {
+        verb: Verb::Update,
+        query: &[VARIABLE_REVISION],
+        requires: Some("revision"),
+        ..base(
+            &[Seg::Lit("variables"), VARIABLE, Seg::Lit("removal")],
+            variables::REMOVE,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        query: &[VARIABLE_REVISION],
+        requires: Some("revision"),
+        ..base(
+            &[Seg::Lit("secrets"), SECRET, Seg::Lit("removal")],
+            variables::REMOVE_SECRET,
         )
     },
     base(&[Seg::Lit("features"), DOCUMENT], "collaboration.feature"),

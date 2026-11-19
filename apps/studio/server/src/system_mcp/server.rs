@@ -4,7 +4,7 @@
 //! their view (`mcp_apps.rs`).
 use super::{
     Access, feedback, links, mcp_apps, models, people, prompts, setup, signals, source,
-    source_export, tools,
+    source_export, tools, variables,
 };
 use crate::{
     AppState,
@@ -126,10 +126,10 @@ pub(super) fn invitation_handoff(
     };
     let workspace_admin = "An admin of this instance";
     let installation_admin = "An installation administrator";
-    let enters = "The administrator enters the teammate's name and email.";
+    let enters = "The administrator enters the teammate's email and, optionally, their name.";
     let accepts = "The teammate opens the link and sets a password. \
-        They join this instance as a Contributor: they can do everything \
-        except manage access and the workspace.";
+        They join this instance as a Contributor: they can do everything except manage access, \
+        manage the organization and delegate their access to others.";
     let agent_instruction = "Say an invitation was sent only when its result says sent. \
         Do not sign in to Supabuild for the person. Do not ask for a password. \
         Do not open a join link.";
@@ -175,12 +175,13 @@ pub(super) fn invitation_handoff(
             "create": "invitations?email=<address>",
             "agentInstruction": agent_instruction,
             "steps": [
-                "Call create invitations?email=<address> with the teammate's name as body.",
+                "Call create invitations?email=<address>, with the teammate's name as body \
+                 when the person gave one.",
                 JOIN_LINK_STEP,
                 "If the address has no account, the call is refused. \
                  Then the person invites the teammate with a private invitation link:",
                 open_people(installation_admin),
-                "The administrator enters the teammate's name and email. \
+                "The administrator enters the teammate's email and, optionally, their name. \
                  Creating the identity requires a sign-in within the last five minutes.",
                 "Supabuild returns a private invitation link. No email is sent. \
                  Share the link privately with the teammate.",
@@ -199,7 +200,8 @@ pub(super) fn invitation_handoff(
             "create": "invitations?email=<address>",
             "agentInstruction": agent_instruction,
             "steps": [
-                "Call create invitations?email=<address> with the teammate's name as body. \
+                "Call create invitations?email=<address>, with the teammate's name as body \
+                 when the person gave one. \
                  Only an address that already has an account can be invited.",
                 "If the result says sent, the teammate gets an email with a join link.",
                 JOIN_LINK_STEP,
@@ -700,6 +702,11 @@ impl SystemMcp {
                 .contains(&call.operation()) =>
             {
                 tools::outcome(&call, self.changes(&call, access).await?)
+            }
+            Ok(tools::Resolved::Call(call))
+                if variables::OPERATIONS.contains(&call.operation()) =>
+            {
+                self.variables(&call, access).await?
             }
             Ok(tools::Resolved::Call(call)) if signals::OPERATIONS.contains(&call.operation()) => {
                 tools::outcome(&call, self.signals(&call, access).await?)
@@ -1359,6 +1366,44 @@ impl SystemMcp {
         Ok(match recorded {
             Ok(()) => guard.commit().await.and(outcome),
             Err(error) => Err(error),
+        })
+    }
+
+    /// `variables` and `secrets` (`variables.rs`): Settings > Variables and secrets under the
+    /// member's own `manage_org`, for the grant's project only, audited as an agent operation.
+    /// A create that finds the name taken names the path that changes it instead.
+    async fn variables(&self, call: &tools::Call, access: &Access) -> Result<Value, ErrorData> {
+        let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
+        let outcome = variables::execute(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+        )
+        .await;
+        let recorded = agent_access::audit_operation(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+            outcome.is_ok(),
+        )
+        .await;
+        let outcome = match recorded {
+            Ok(()) => guard
+                .commit()
+                .await
+                .map_err(variables::Refusal::App)
+                .and(outcome),
+            Err(error) => Err(variables::Refusal::App(error)),
+        };
+        Ok(match outcome {
+            Ok(body) => tools::outcome(call, Ok(body)),
+            Err(variables::Refusal::App(error)) => tools::outcome(call, Err(error)),
+            Err(taken) => {
+                let (message, recovery) = taken.taken().unwrap_or_default();
+                tools::result(tools::error("conflict", 409, &message, &recovery), true)
+            }
         })
     }
 

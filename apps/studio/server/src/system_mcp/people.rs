@@ -151,8 +151,9 @@ const JOIN_LINK_GUIDANCE: &str = "Supabuild sent no email. Give the person joinU
     It works once, only for the teammate's existing account, for 7 days. \
     Do not open the link.";
 
-/// `create invitations?email=`: People's invitation by email (`invite_by_email_as`). Only an
-/// invitation that needs the person's own step comes back as more than `Created`.
+/// `create invitations?email=`: People's invitation by email (`invite_by_email_as`), with the
+/// teammate's name if given (`member_name`). Only an invitation that needs the person's own
+/// step comes back as more than `Created`.
 pub(super) async fn invite(
     state: &AppState,
     grant: &Grant,
@@ -164,12 +165,14 @@ pub(super) async fn invite(
         return Err(AppError::Forbidden);
     }
     identity_service()?;
-    let name = args["name"].as_str().unwrap_or_default().trim();
-    if name.is_empty() || name.len() > 200 {
+    let given = args["name"].as_str().map(str::trim);
+    if given.is_some_and(|name| name.chars().count() > 200) {
         return Err(AppError::Invalid(
-            "Give the teammate's name, at most 200 characters, as body.".into(),
+            "The teammate's name is at most 200 characters. Give a shorter one as body, or no body."
+                .into(),
         ));
     }
+    let name = crate::auth::identity::member_name(given, email);
     let (actor, org) = (grant.actor_id, grant.org_id);
     let invited =
         crate::auth::identity_admin::invite_by_email_as(state, actor, org, email, name).await?;

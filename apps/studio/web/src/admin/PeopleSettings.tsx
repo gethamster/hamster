@@ -209,7 +209,6 @@ export function PeopleSettings({
       {!canInvite && <p className="text-sm text-muted-foreground">Only a workspace administrator can invite people. Ask one to invite your teammate.</p>}
       {canInvite && <FormSection label="Invite a member" onSubmit={invite} aria-label="Invite a member">
         <fieldset className="grid min-w-0 gap-3" disabled={busy}>
-          <Field label="Name"><Input name="name" autoComplete="off" maxLength={200} required /></Field>
           <Field label="Email">
             <Input ref={emailInput} name="email" type="email" autoComplete="off"
               aria-invalid={!!emailError || undefined}
@@ -218,6 +217,7 @@ export function PeopleSettings({
           </Field>
           {emailError &&
             <p id={emailErrorId} role="alert" className="text-sm text-destructive">{emailError}</p>}
+          <Field label="Name (optional)"><Input name="name" autoComplete="off" maxLength={200} /></Field>
           <Button type="submit" className="justify-self-start">Create</Button>
         </fieldset>
       </FormSection>}

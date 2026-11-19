@@ -316,13 +316,14 @@ async fn create_user(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Invite {
-    name: String,
+    name: Option<String>,
     email: Option<String>,
 }
-/// `POST /api/v1/identity/{org}/invitations`: People invites a teammate by email. An address
-/// whose account can already sign in gets a join link: mailed where the identity service
-/// sends mail, otherwise returned once to the administrator. A new identity is mailed an
-/// invite code where the service sends mail, otherwise the administrator gets a private link.
+/// `POST /api/v1/identity/{org}/invitations`: People invites a teammate by email, with their
+/// name if given (`member_name`). An address whose account can already sign in gets a join
+/// link: mailed where the identity service sends mail, otherwise returned once to the
+/// administrator. A new identity is mailed an invite code where the service sends mail,
+/// otherwise the administrator gets a private link.
 async fn invite(
     State(s): State<AppState>,
     u: CurrentUser,
@@ -334,7 +335,8 @@ async fn invite(
     // password code, so it needs the installation admin's own recent sign-in.
     let z = authorize_actor(&s, u.user_id, org).await?;
     let email = invited_address(i.email.as_deref())?;
-    match invite_by_email_as(&s, u.user_id, org, email, &i.name).await? {
+    let name = super::identity::member_name(i.name.as_deref(), email);
+    match invite_by_email_as(&s, u.user_id, org, email, name).await? {
         Invitation::Created(invited) => Ok(Json(invited)),
         Invitation::NeedsLocalPasswords => Err(AppError::Invalid(
             super::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED.into(),
@@ -342,7 +344,7 @@ async fn invite(
         Invitation::NeedsPrivateLink if !manages_identity(&s, &u, &z).await? => {
             Err(AppError::Invalid(NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN.into()))
         }
-        Invitation::NeedsPrivateLink => private_link(&s, &u, org, email, &i.name).await,
+        Invitation::NeedsPrivateLink => private_link(&s, &u, org, email, name).await,
     }
 }
 /// What a workspace admin who is not the installation administrator reads when the instance
