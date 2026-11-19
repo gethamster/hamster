@@ -12,7 +12,7 @@ const session = { user: { id: 'member', name: 'Member', email: 'member@example.t
 const config = { configured: true, identityMode: 'local', mode: 'off', loginToken: 'binding', setupAvailable: false, signupAvailable: false, providers: [] };
 const failures = [];
 
-async function fixture(reply, { authConfig = config, hash = '', signup } = {}) {
+async function fixture(reply, { authConfig = config, hash = '', signup, recovery } = {}) {
   const context = await browser.newContext();
   const page = await context.newPage();
   await page.clock.install();
@@ -24,6 +24,7 @@ async function fixture(reply, { authConfig = config, hash = '', signup } = {}) {
     if (path === '/auth/session') return reply(route);
     if (path === '/auth/config') return route.fulfill({ json: authConfig });
     if (path === '/auth/password/policy') return route.fulfill({ json: { minLength: 8, hasUppercase: true, hasLowercase: true, hasNumber: true, hasSymbol: true } });
+    if (path === '/auth/recovery/finish' && recovery) return recovery(route);
     if (path === '/auth/signup' && signup) return signup(route);
     if (path === '/auth/session/end') return route.fulfill({ json: {} });
     return route.fulfill({ status: 404, json: {} });
@@ -118,6 +119,30 @@ try {
     assert.equal(await refused.page.getByRole('heading', { name: 'Workspace for Member' }).count(), 0);
     console.log('PASS a refused provider sign-in remains visible with an existing session');
   } finally { await refused.context.close(); }
+  // A finished link step ends: the workspace shows and later session checks leave it there.
+  let reset = false;
+  const invited = { id: 'invited', name: 'Invited', email: 'invited@example.test' };
+  const resetSession = { ...session, user: invited };
+  const finished = await fixture(route => route.fulfill({ json: reset ? resetSession : session }), {
+    hash: '#reset=invited:fixture-link',
+    recovery: route => { reset = true; return route.fulfill({ json: {} }); },
+  });
+  try {
+    const { page } = finished;
+    const resetTitle = page.getByRole('heading', { name: 'Reset password', exact: true });
+    const workspace = page.getByRole('heading', { name: 'Workspace for Invited' });
+    await resetTitle.waitFor();
+    await page.getByLabel('New password', { exact: true }).fill('Invited-password1!');
+    await page.getByRole('button', { name: 'Set password and sign in', exact: true }).click();
+    await workspace.waitFor();
+
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.clock.runFor(5 * 60_000);
+
+    await workspace.waitFor();
+    assert.equal(await resetTitle.count(), 0);
+    console.log('PASS a finished link step leaves the workspace through later session checks');
+  } finally { await finished.context.close(); }
   const hostedConfig = { ...config, identityMode: 'hosted', mode: 'dashboard', setupAvailable: true, signupAvailable: false, setupTokenRequired: true };
   const setupToken = 'first-owner-token';
   for (const hash of ['', `#setup=${setupToken}`]) {

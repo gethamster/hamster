@@ -11,6 +11,7 @@ export type { Session } from '../api'
 
 const REFRESH_INTERVAL = 5 * 60_000
 const MAX_RETRY_DELAY = 30_000
+const LINK_STEP = /(?:^#|&)(?:invite|reset|join)=/
 
 type AuthContextValue = { session: Session; refresh: () => Promise<void>; logout: () => Promise<void> }
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -26,6 +27,8 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   const [checked, setChecked] = useState(false)
   const [error, setError] = useState('')
   const [expired, setExpired] = useState(false)
+  // Login removes an opened link from the address; its step holds until it is finished.
+  const [linkStep, setLinkStep] = useState(() => LINK_STEP.test(window.location.hash))
   const generation = useRef(0)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const retryDelay = useRef(1000)
@@ -130,6 +133,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
     } finally { signingOut.current = false }
   }, [session, refresh])
   const authenticated = () => {
+    setLinkStep(false)
     ++generation.current
     pending.current?.controller.abort()
     pending.current = null
@@ -137,7 +141,8 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   }
   if (loading) return <main className="flex min-h-screen items-center justify-center"><LoadingPulse label={error || 'Loading…'} /></main>
   if (!checked && !session) return <main className="flex min-h-screen flex-col items-center justify-center gap-4"><AuthMessage tone="error" icon={CircleAlert}>{error}</AuthMessage><Button variant="outline" onClick={() => void refresh()}>Try again</Button></main>
-  const loginRequested = ['authRequest', 'mfa', 'identityError'].some(key => new URLSearchParams(window.location.search).has(key)) || /(?:^#|&)(?:invite|reset|join)=/.test(window.location.hash)
+  const search = new URLSearchParams(window.location.search)
+  const loginRequested = linkStep || ['authRequest', 'mfa', 'identityError'].some(key => search.has(key))
   if (!session || loginRequested) return <Login onAuthenticated={authenticated} sessionError={error || (expired ? SESSION_EXPIRED_MESSAGE : '')} />
   return <AuthContext.Provider value={{ session, refresh, logout }}><Fragment key={session.user.id}>{children}</Fragment></AuthContext.Provider>
 }

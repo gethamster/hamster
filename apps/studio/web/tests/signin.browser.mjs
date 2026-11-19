@@ -34,6 +34,7 @@ async function fixture(conditional = false, hosted = false, options = {}) {
     const body = request.method() === 'POST' ? request.postDataJSON() : undefined;
     requests.push({ path, body });
     if (path === '/auth/config' && configFailures-- > 0) return route.fulfill({ status: 503, json: {} });
+    if (path === '/auth/session' && options.session) return route.fulfill({ json: options.session });
     if (path === '/auth/password/policy') return route.fulfill({ json: {
       minLength: 8, hasUppercase: true, hasLowercase: false, hasNumber: false, hasSymbol: false,
     } });
@@ -236,6 +237,53 @@ try {
       assert.ok(attempts[0].body.subject === attempts[1].body.subject);
     }
     await context.close();
+  }
+  // A browser already signed in to this instance keeps an opened link's step through a
+  // session check, after the link has left the address bar.
+  const signedIn = {
+    user: { id: 'member', name: 'Member', email: 'member@example.test' },
+    csrfToken: 'csrf', organizations: [], projects: [], canManageInstance: false,
+  };
+  for (const [path, heading, field] of [
+    [`/#invite=${invitation(false)}`, 'You’re invited to Example workspace', 'New password'],
+    ['/#reset=person:fixture-link', 'Reset password', 'New password'],
+    ['/#join=user-12:MAILED7', 'Join Example workspace', 'Password'],
+  ]) {
+    const { context, page, requests } = await fixture(false, false, {
+      path, ready: false, session: signedIn, passwordReturn: '/join-complete',
+    });
+    const title = page.getByRole('heading', { name: heading, exact: true });
+    const input = page.getByLabel(field, { exact: true });
+    await title.waitFor();
+    await input.waitFor();
+    assert.equal(new URL(page.url()).hash, '', path);
+
+    const checked = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/auth/session');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await checked;
+    await page.evaluate(() => new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+    assert.equal(await title.isVisible(), true, `${path}: the step stays`);
+    assert.equal(await input.isVisible(), true, `${path}: its password field stays`);
+
+    if (path.startsWith('/#join=')) {
+      await page.getByLabel('Email', { exact: true }).fill('person@example.test');
+      await input.fill('fixture-password');
+
+      const signIn = requests.length;
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await page.getByText('Complete', { exact: true }).waitFor();
+
+      const held = requests.slice(signIn).filter(request => request.path === '/auth/join');
+      assert.ok(held.length >= 1, 'the sign-in carries the held code');
+      const carried = { subject: 'user-12', code: 'MAILED7', loginToken: 'binding' };
+      assert.deepEqual(held.at(-1).body, carried);
+    }
+    await context.close();
+    const kind = path.slice(2, path.indexOf('='));
+    console.log(`PASS a signed-in browser keeps the ${kind} step through a session check`);
   }
   for (const conditional of [false, true]) {
     const { context, page, requests } = await fixture(conditional);
