@@ -355,7 +355,8 @@ impl Placement for Scripted {
             return Err(crate::openshell::rpc::status_error(
                 "OpenShell access returned",
                 &tonic::Status::failed_precondition(
-                    "request is admitted but has no confirmed replayable success",
+                    "request has no confirmed replayable success: \
+                     sandbox has no schedulable capacity",
                 ),
             ));
         }
@@ -834,14 +835,14 @@ async fn start_statuses(system: &MockServer) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn workspace_refused_create_reports_generation_zero_and_actual_backoff() {
-    let h = Harness::holding(
+async fn untagged_capacity_reports_failure() {
+    let harness = Harness::holding(
         Held::Nothing,
         None,
         vec![lifecycle("workspace_start_status", 200)],
     )
     .await;
-    *h.placement.create_refused.lock().unwrap() = true;
+    *harness.placement.create_refused.lock().unwrap() = true;
     Mock::given(method("POST"))
         .and(path(LIFECYCLE))
         .and(body_partial_json(json!({"action":"desired"})))
@@ -851,7 +852,7 @@ async fn workspace_refused_create_reports_generation_zero_and_actual_backoff() {
                 "want":"run","phase":"requested","generation":0
             }]})),
         )
-        .mount(&h.system)
+        .mount(&harness.system)
         .await;
     let Harness {
         owner,
@@ -859,7 +860,7 @@ async fn workspace_refused_create_reports_generation_zero_and_actual_backoff() {
         system,
         _identity,
         _root,
-    } = h;
+    } = harness;
     let task = tokio::spawn(owner.run());
     tokio::time::sleep(Duration::from_millis(700)).await;
     task.abort();
@@ -883,6 +884,16 @@ async fn workspace_refused_create_reports_generation_zero_and_actual_backoff() {
             .count(),
         1
     );
+    let journal = std::fs::read_to_string(_root.path().join("owner-journal.jsonl")).unwrap();
+    let failure = journal
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|entry| entry["event"] == "failed" && entry["subject"] == "project-1")
+        .expect("untagged capacity wording is journaled as a failure");
+    let reason = failure["error"].as_str().unwrap();
+    assert!(reason.contains("sandbox has no schedulable capacity"));
+    let elapsed = failure["retryAfterMs"].as_u64().unwrap();
+    assert!((2500..5000).contains(&elapsed), "{failure}");
     assert!(!failed.to_string().contains("replayable"));
 }
 
