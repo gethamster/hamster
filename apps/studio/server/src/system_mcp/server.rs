@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     AppState,
-    agent_access::{self, Host},
+    agent_access::{self, Grant, Host},
     error::AppError,
     integrations::external_agents,
     knowledge_files::acceptance,
@@ -166,19 +166,34 @@ fn with_handoff(structured: &mut Value, message: &Value, first: &str, handoff: V
 /// administrator: the generic forbidden answer, with what is required as a field.
 fn installation_administrator_required() -> Value {
     let message = AppError::Forbidden.to_string();
-    let mut structured = tools::error("forbidden", 403, &message, "Nothing changed.");
+    let mut structured = tools::error(
+        "forbidden",
+        403,
+        &message,
+        "Nothing changed. Read invitations.",
+    );
     structured["error"]["requires"] = serde_json::json!("installationAdministrator");
     tools::result(structured, true)
 }
 
-/// A verb `invitations` does not take, refused with the person's steps. Where the
-/// installation mails invitations the handoff carries no refusal sentence; the route's own
-/// stays.
-fn misrouted_invitation(mut structured: Value, handoff: Value) -> Value {
+async fn misrouted_invitation(server: &SystemMcp, grant: &Grant, mut refusal: Value) -> Value {
+    let handoff = match server.invitations(grant).await {
+        Ok(handoff) => handoff,
+        Err(error) => {
+            tracing::warn!(
+                ?error,
+                organization = %grant.org_id,
+                actor = %grant.actor_id,
+                "System MCP invitation handoff could not enrich the wrong-verb refusal"
+            );
+            return refusal;
+        }
+    };
+    let mut structured = refusal["structuredContent"].take();
     let route = structured["error"]["message"].clone();
     let message = handoff.get("message").cloned().unwrap_or(route);
     with_handoff(&mut structured, &message, "Read invitations.", handoff);
-    structured
+    tools::result(structured, true)
 }
 
 impl SystemMcp {
@@ -457,30 +472,13 @@ impl SystemMcp {
             crate::tenant_activity::note_mcp(&access.grant, call.operation(), &call.arguments);
         }
         Ok(match tools::route(verb, arguments) {
-            Err(mut refused)
+            Err(refused)
                 if refused["structuredContent"]["error"]["code"] == "method_not_allowed"
                     && refused["structuredContent"]["error"]["ontology"]
                         .as_str()
                         .is_some_and(|text| text.starts_with("## invitations\n")) =>
             {
-                match self.invitations().await {
-                    Ok(handoff) => {
-                        let structured = refused["structuredContent"].take();
-                        tools::result(misrouted_invitation(structured, handoff), true)
-                    }
-                    Err(error) => {
-                        let (status, message) = tools::failure(error);
-                        tools::result(
-                            tools::error(
-                                tools::code(status),
-                                status,
-                                &message,
-                                "Ask the instance administrator to check the identity configuration.",
-                            ),
-                            true,
-                        )
-                    }
-                }
+                misrouted_invitation(self, &access.grant, refused).await
             }
             Err(refused) => refused,
             Ok(tools::Resolved::Section(text)) => tools::ontology_text(text),
@@ -533,7 +531,7 @@ impl SystemMcp {
                 result
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == "invitations.help" => {
-                tools::outcome(&call, self.invitations().await)
+                tools::outcome(&call, self.invitations(&access.grant).await)
             }
             Ok(tools::Resolved::Call(call)) if people::OPERATIONS.contains(&call.operation()) => {
                 self.people(&call, access).await?
@@ -724,7 +722,7 @@ impl SystemMcp {
             with_handoff(
                 &mut structured,
                 &Value::String(message.into()),
-                "Nothing changed.",
+                "Nothing changed. Read invitations.",
                 invitation_handoff(&self.state.config, &offer),
             );
             return Ok(tools::result(structured, true));
@@ -759,18 +757,57 @@ impl SystemMcp {
             delegating && refused && authz.check(actor, org, org, "manage_org").await.is_ok();
         match tools::settle(call, outcome) {
             Ok(body) => Ok(tools::result(body, false)),
-            Err(mut refusal) => {
-                if admin {
-                    refusal["error"]["recovery"] = Value::String(String::new());
-                }
+            Err(mut refusal) if admin => {
+                refusal["error"]["recovery"] = Value::String(String::new());
                 Ok(tools::result(refusal, true))
             }
+            Err(mut refusal) if invite && email && refused => {
+                let recovery = refusal["error"]["recovery"].as_str().unwrap_or_default();
+                refusal["error"]["recovery"] =
+                    Value::String(format!("{recovery} Read invitations."));
+                Ok(tools::result(refusal, true))
+            }
+            Err(refusal) => Ok(tools::result(refusal, true)),
         }
     }
 
-    async fn invitations(&self) -> Result<Value, AppError> {
+    async fn invitations(&self, grant: &Grant) -> Result<Value, AppError> {
         let offer = self.invitation_offer().await?;
-        Ok(invitation_handoff(&self.state.config, &offer))
+        let config = &self.state.config;
+        let (actor, org) = (grant.actor_id, grant.org_id);
+        if matches!(
+            offer,
+            InvitationOffer::Email | InvitationOffer::ExistingIdentity
+        ) {
+            match self.state.authz.check(actor, org, org, "manage_org").await {
+                Ok(()) => {}
+                Err(AppError::Forbidden) => {
+                    return Ok(invitation_handoff(config, &InvitationOffer::Unavailable));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let email_needs_admin = matches!(offer, InvitationOffer::Email)
+            && !crate::auth::identity::installation_administrator(&self.state.pool, actor).await?;
+        let handoff_offer = if email_needs_admin {
+            &InvitationOffer::Unavailable
+        } else {
+            &offer
+        };
+
+        let mut handoff = invitation_handoff(config, handoff_offer);
+        if email_needs_admin || matches!(offer, InvitationOffer::ExistingIdentity) {
+            handoff["create"] = serde_json::json!("invitations?subject=<Account ID>");
+            handoff["steps"] = serde_json::json!([
+                "Ask the teammate to sign in to Supabuild, open Settings > Security \
+                 and send the person the Account ID shown there.",
+                "Then call create invitations?subject=<that Account ID> \
+                 with the teammate's name as body.",
+                "Supabuild sends no email. Tell the person to send the teammate signInUrl. \
+                 The teammate signs in there with their existing identity account within seven days."
+            ]);
+        }
+        Ok(handoff)
     }
 
     async fn invitation_offer(&self) -> Result<InvitationOffer, AppError> {

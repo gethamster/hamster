@@ -529,12 +529,16 @@ pub async fn invite_existing_as(
     name: &str,
 ) -> AppResult<Value> {
     let z = authorize_actor(s, actor, org).await?;
-    let subject = segment(subject)?;
+    let subject = segment(subject).map_err(|_| AppError::NotFound)?;
     let remote = z
         .request(HttpMethod::GET, &format!("/v2/users/{subject}"), None)
-        .await?;
+        .await
+        .map_err(|error| match error {
+            AppError::Forbidden | AppError::Invalid(_) => AppError::NotFound,
+            error => error,
+        })?;
     if remote["user"]["details"]["resourceOwner"].as_str() != Some(z.config.org_id.as_str()) {
-        return Err(AppError::Forbidden);
+        return Err(AppError::NotFound);
     }
     let id = store_invitation(
         s,

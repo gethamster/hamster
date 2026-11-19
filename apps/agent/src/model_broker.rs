@@ -396,7 +396,7 @@ pub(crate) fn ask_for_output(selection: &mut adam::ModelSelection, tokens: u64) 
 }
 
 /// Removes this agent's namespace from `request` and returns the output its selection asks for.
-pub(crate) fn take_selected_output(request: &mut ModelRequest) -> Option<u64> {
+fn take_selected_output(request: &mut ModelRequest) -> Option<u64> {
     let options = request.provider_options.as_mut()?;
     let selected = options.remove(SYSTEM_OPTIONS)?;
     if options.is_empty() {
@@ -405,20 +405,20 @@ pub(crate) fn take_selected_output(request: &mut ModelRequest) -> Option<u64> {
     selected.get(OUTPUT_OPTION)?.as_u64()
 }
 
-fn selected_output(request: &ModelRequest) -> Option<u64> {
-    request
-        .provider_options
-        .as_ref()?
-        .get(SYSTEM_OPTIONS)?
-        .get(OUTPUT_OPTION)?
-        .as_u64()
+/// Turns what the model selection asks for into the request's own output limit, unless the
+/// request names one. Every model call does this first: the request is then validated,
+/// hashed and sent without this agent's namespace, which a bounded call would refuse.
+pub(crate) fn apply_selected_output(request: &mut ModelRequest) {
+    let selected = take_selected_output(request);
+    if request.max_output_tokens.is_none() {
+        request.max_output_tokens = selected;
+    }
 }
 
-/// A limit the request names, else the one its model selection asks for, else the default.
+/// A limit the request names (its own, or its model selection's), else the default.
 fn requested_output_tokens(request: &ModelRequest) -> u64 {
     request
         .max_output_tokens
-        .or_else(|| selected_output(request))
         .unwrap_or(DEFAULT_OUTPUT_TOKENS)
         .min(MAX_REQUESTED_OUTPUT_TOKENS)
 }
@@ -778,7 +778,6 @@ async fn reserve_and_send_with(
     // Sending consumes the request, and a broker 503 sends again with a fresh permit, so
     // only an admitted reservation pays for a copy.
     let mut request = request.clone();
-    take_selected_output(&mut request);
     request.max_output_tokens = Some(receipt.output_tokens);
     let abort = CancelToken::any(request.abort.clone());
     request.abort = Some(abort.clone());
@@ -933,12 +932,11 @@ mod tests {
             ),
             ..ModelRequest::default()
         };
+        // Until it is applied, the request names no limit of its own.
+        assert_eq!(requested_output_tokens(&request), 16_384);
+        apply_selected_output(&mut request);
         assert_eq!(requested_output_tokens(&request), 32_768);
-        // A limit the request itself names still wins.
-        request.max_output_tokens = Some(1_800);
-        assert_eq!(requested_output_tokens(&request), 1_800);
         // Nothing of this agent's namespace is left for a provider to read.
-        assert_eq!(take_selected_output(&mut request), Some(32_768));
         assert!(request.provider_options.is_none());
         assert_eq!(take_selected_output(&mut request), None);
     }

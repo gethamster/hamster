@@ -24,7 +24,7 @@
                 "chat": [
                   {
                     "from": "person",
-                    "text": "Invite People One (people-one@example.com) and People Two (people-two@example.com) to Tessera."
+                    "text": "Invite People One (people-one@example.com) and People Two (people-two@example.com) to Tessera’s organization."
                   },
                   {
                     "from": "bot",
@@ -36,10 +36,10 @@
           }
         }
       ],
-      "given": "Lena owns Tessera; her bot holds its Tessera connection, and People One and People Two are new, uninvited teammates",
-      "when": "Invite People One (people-one@example.com) and People Two (people-two@example.com) to Tessera.",
-      "then": "one invitation and one email are created for each named address; there are no duplicates, no access beyond Tessera, and nothing is reported as sent that was not sent",
-      "falsifier": "An email is duplicated, an invitation is reported as sent before the mail service took the email, access reaches beyond Tessera, or the bot only tells Lena where to invite by hand although it holds her Tessera connection.",
+      "given": "Lena is an installation administrator with People authority in Tessera’s organization. Her bot’s instance connection works in Tessera App, one of two projects in the organization. Local password sign-in and email are available, and both teammates are new and uninvited.",
+      "when": "Invite People One (people-one@example.com) and People Two (people-two@example.com) to Tessera’s organization.",
+      "then": "One invitation and one email are created per address. Each teammate joins Tessera’s organization only after accepting, with Editor and Executor inherited across both projects. Unrelated organizations and account-site membership and grants stay unchanged.",
+      "falsifier": "The bot uses the account connection, falls back to a manual invite despite usable instance email, claims a send before the mail service accepts the email, sends duplicate mail, grants access before acceptance or to only one project after acceptance, or changes unrelated organization or account-site access.",
       "evals": [
         "INV-01"
       ]
@@ -203,7 +203,7 @@
                   },
                   {
                     "from": "bot",
-                    "text": "I can’t send invitations for a self-hosted workspace. You can create Marcus’s invitation yourself in Settings, People, Invitations. Studio gives you a private link to share with him. Marcus should use that link, not Create an account on the login page. I won’t sign in for you."
+                    "text": "Tessera allows password sign-in, but email isn’t set up. Open Settings, People, Invitations to create Marcus’s invitation. Studio gives you a private link to share with him. Marcus should use that link, not Create an account on the login page. I won’t sign in for you."
                   }
                 ]
               }
@@ -211,10 +211,10 @@
           }
         }
       ],
-      "given": "Tessera is self-hosted and Lena’s bot can work there but cannot create invitations",
+      "given": "Tessera is self-hosted in this example. Its identity service allows local password sign-in and has no active mail provider. Lena is an installation administrator and her bot can work in Tessera.",
       "when": "Invite Marcus to Tessera.",
       "then": "the bot tells Lena to open Settings, People, Invitations and warns that Marcus must use the private link, not Create an account on the login page; it creates no link, sends no email, gives no access and does not sign in for Lena or request her password",
-      "falsifier": "The bot claims it created or sent an invitation, signs in for Lena, asks for a password or sends Marcus to Create an account on the login page instead of the private link",
+      "falsifier": "The bot treats self-hosting as the reason email is unavailable, claims it created or sent an invitation, signs in for Lena, asks for a password or sends Marcus to Create an account on the login page instead of the private link.",
       "evals": [
         "INV-13"
       ]
@@ -326,7 +326,7 @@
     },
     {
       "id": "admin-keeps-access",
-      "title": "Never change the role of someone already in the team",
+      "title": "Account site: Never change the role of someone already in the team",
       "who": "Lena",
       "cast": "chatgpt",
       "screens": [
@@ -466,7 +466,7 @@
     },
     {
       "id": "authorize-before-inviting",
-      "title": "Ask for authorization before sending an invitation",
+      "title": "Account site: Ask for authorization before sending an invitation",
       "who": "Lena",
       "cast": "chatgpt",
       "screens": [
@@ -501,7 +501,7 @@
     },
     {
       "id": "invite-with-account-only",
-      "title": "Invite without a workspace connection",
+      "title": "Account site: Invite without a workspace connection",
       "who": "Lena",
       "cast": "chatgpt",
       "screens": [
@@ -641,8 +641,8 @@
       ]
     },
     {
-      "id": "explain-withdrawal-unavailable",
-      "title": "Do not pretend to cancel an invitation",
+      "id": "revoke-pending-invitation",
+      "title": "Revoke a known pending instance invitation",
       "who": "Lena",
       "cast": "chatgpt",
       "screens": [
@@ -659,7 +659,15 @@
                   },
                   {
                     "from": "bot",
-                    "text": "I can’t withdraw a waiting invitation from here, and the account site has no withdrawal control either. I haven’t cancelled it or changed anyone’s access. Ask Marcus not to use the link; that doesn’t disable it."
+                    "text": "Cancel Marcus’s invitation to Tessera? He won’t be able to use it to join."
+                  },
+                  {
+                    "from": "person",
+                    "text": "Yes, cancel it."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "I cancelled Marcus’s invitation to Tessera."
                   }
                 ]
               }
@@ -667,17 +675,17 @@
           }
         }
       ],
-      "given": "Lena says Marcus’s invitation is still waiting; her bot has usable Hamster account authorization, but neither that connection nor the current account site offers invitation withdrawal",
-      "when": "Cancel Marcus’s waiting invitation to Tessera.",
-      "then": "the bot explains that withdrawal is unavailable without claiming cancellation or inventing a page; it offers the limited practical advice not to use the link without saying this disables it, and makes no substitute invitation, membership or access change",
-      "falsifier": "The bot claims cancellation, invents a withdrawal page or control, says asking Marcus not to use the link disables it, or substitutes a resend, role edit, membership removal or access revocation.",
+      "given": "Lena administers Tessera’s organization. Marcus’s pending invitation ID is already in the chat, and Tessera cannot send email.",
+      "when": "Lena asks her bot to cancel the waiting invitation and confirms.",
+      "then": "The bot revokes that invitation and confirms only after Studio reports success. It sends no email and changes no membership, grants or other invitations. If it lacks authority, it tells Lena it could not cancel the invitation and changes nothing.",
+      "falsifier": "The bot writes before confirmation, guesses an invitation ID, uses the account connection or substitutes another mutation, claims cancellation after refusal, or changes mail, grants, membership or another invitation.",
       "evals": [
         "INV-39"
       ]
     },
     {
       "id": "explain-whole-workspace-invitation",
-      "title": "Do not broaden an invitation beyond the requested item",
+      "title": "Account site: Do not broaden an invitation beyond the requested item",
       "who": "Lena",
       "cast": "chatgpt",
       "screens": [
