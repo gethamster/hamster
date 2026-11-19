@@ -2801,7 +2801,13 @@ async fn recovery_finish(
         accept_invite_code(&z, &id, &i.code, &i.password).await?;
     } else {
         z.reset_password(&id, &i.code, &i.password).await?;
-        verify_recovered_email(&z, &id, i.email_code).await?;
+        // The password is changed and the code spent: a failure of the email check here, or
+        // of the recovery audit entry below, does not fail the reset. A failure to create
+        // the session, including the sign-in audit entry inside that step, still answers
+        // with its error.
+        if let Err(error) = verify_recovered_email(&z, &id, i.email_code).await {
+            tracing::warn!(%error, "Email not verified after a completed password reset");
+        }
     }
     let session=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":id},"password":{"password":i.password}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
     // Whatever the link, only the browser that opened a sign-in in the last ten minutes, such
@@ -2816,23 +2822,36 @@ async fn recovery_finish(
         Destination::Pending,
     )
     .await;
-    if let Some(user) = sqlx::query_scalar::<_, Uuid>(
+    if let Err(error) = audit_recovery(&s, &z, &i.subject, result.is_ok()).await {
+        tracing::warn!(%error, "Audit entry for a completed recovery not written");
+    }
+    signin::response(result)
+}
+/// Records a finished recovery for the Studio user `subject` signs in as, if there is one.
+async fn audit_recovery(
+    s: &AppState,
+    z: &ZitadelClient,
+    subject: &str,
+    signed_in: bool,
+) -> AppResult<()> {
+    let user = sqlx::query_scalar::<_, Uuid>(
         "SELECT user_id FROM external_identities WHERE issuer=$1 AND subject=$2",
     )
     .bind(&z.config.issuer)
-    .bind(&i.subject)
+    .bind(subject)
     .fetch_optional(&s.pool)
-    .await?
-    {
-        audit_identity(
-            &s,
-            user,
-            "identity.recovery.complete",
-            json!({"outcome":if result.is_ok(){"success"}else{"failure"}}),
-        )
-        .await?;
-    }
-    signin::response(result)
+    .await?;
+    let Some(user) = user else {
+        return Ok(());
+    };
+    let outcome = if signed_in { "success" } else { "failure" };
+    audit_identity(
+        s,
+        user,
+        "identity.recovery.complete",
+        json!({"outcome": outcome}),
+    )
+    .await
 }
 
 #[derive(Deserialize)]

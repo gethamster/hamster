@@ -1770,6 +1770,17 @@ async fn finish_mailed_reset(state: &AppState, subject: &str) -> anyhow::Result<
     private_invitation_request(state, "POST", "/auth/recovery/finish", None, body).await
 }
 
+/// [`finish_mailed_reset`]'s status, whether it set a session cookie, and its body.
+async fn reset_outcome(
+    state: &AppState,
+    subject: &str,
+) -> anyhow::Result<(StatusCode, bool, Value)> {
+    let reset = finish_mailed_reset(state, subject).await?;
+    let status = reset.status();
+    let session = reset.headers().contains_key(header::SET_COOKIE);
+    Ok((status, session, private_invitation_json(reset).await?))
+}
+
 #[path = "identity_recovery_return_tests.rs"]
 mod recovery_return_tests;
 
@@ -1824,6 +1835,87 @@ async fn postgres_mailed_reset_admits() -> anyhow::Result<()> {
             .fetch_one(&pool)
             .await?;
         assert_eq!(pending, 0, "the sign-in consumed the invitation");
+        Ok(())
+    })
+    .await
+}
+
+/// Once the password is changed, a reset is done: when verifying the address afterwards
+/// fails, or its audit entry cannot be written, the person is still signed in. The spent link
+/// is dead and the new password signs in.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_reset_done_signs_in_despite_later_failures() -> anyhow::Result<()> {
+    const TEST: &str =
+        "auth::identity::local_account_tests::postgres_reset_done_signs_in_despite_later_failures";
+    if private_invitation_child(TEST, "provisioned").await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("reset_done_signs_in", |pool| async move {
+        let state = environment_state(pool.clone()).await?;
+        let identity = ZitadelClient::for_state(&state)?;
+        let (_, org, _) = instance_owner(&state, &identity).await?;
+        let email = "member@example.test";
+        let person = json!({"email": {"email": email}, "profile": {"givenName": "Member"},
+            "password": {"password": "fixture-current-password"}});
+        let created = identity
+            .request(HttpMethod::POST, "/v2/users/human", Some(person))
+            .await?;
+        let subject = created["userId"].as_str().unwrap().to_owned();
+        let issuer = identity.config.issuer.clone();
+        team_member(&pool, org, &issuer, &subject, "Member", email).await?;
+
+        // Verifying the address after the password change fails.
+        let path = "/fixture/email-send";
+        let refused = json!({"status": 503});
+        identity
+            .request(HttpMethod::POST, path, Some(refused))
+            .await?;
+        let (status, session, body) = reset_outcome(&state, &subject).await?;
+
+        let (again_status, _, again) = reset_outcome(&state, &subject).await?;
+        assert_eq!(again_status, StatusCode::BAD_REQUEST);
+        assert_eq!(again["code"], "code_invalid_or_expired", "{again}");
+        let password = join_tests::password_sign_in(&state, email).await?;
+        assert_eq!(password.status(), StatusCode::OK);
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(session, "the reset signs the person in");
+        let account = identity
+            .request(HttpMethod::GET, &format!("/v2/users/{subject}"), None)
+            .await?;
+        assert_eq!(account["user"]["human"]["email"]["isVerified"], false);
+
+        // The audit entry of a later reset cannot be written.
+        let restored = json!({"status": 200});
+        identity
+            .request(HttpMethod::POST, path, Some(restored))
+            .await?;
+        sqlx::query(
+            "CREATE FUNCTION refuse_recovery_audit() RETURNS trigger LANGUAGE plpgsql \
+             AS $$BEGIN RAISE EXCEPTION 'audit unavailable'; END$$",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "CREATE TRIGGER refuse_recovery_audit BEFORE INSERT ON audit_events FOR EACH ROW \
+             WHEN (NEW.action='identity.recovery.complete') \
+             EXECUTE FUNCTION refuse_recovery_audit()",
+        )
+        .execute(&pool)
+        .await?;
+
+        let start = json!({"loginName": email, "loginToken": PRIVATE_INVITATION_BINDING});
+        let mailed =
+            private_invitation_request(&state, "POST", "/auth/recovery/start", None, start).await?;
+        assert_eq!(mailed.status(), StatusCode::OK);
+        let (status, session, body) = reset_outcome(&state, &subject).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(session, "the reset signs the person in");
+
+        let account = identity
+            .request(HttpMethod::GET, &format!("/v2/users/{subject}"), None)
+            .await?;
+        assert_eq!(account["user"]["human"]["email"]["isVerified"], true);
         Ok(())
     })
     .await
@@ -2997,6 +3089,7 @@ async fn signup_fixture_with_policy(
     let fixture = users.clone();
     let policy_status = Arc::new(tokio::sync::Mutex::new(StatusCode::OK));
     let invite_status = Arc::new(tokio::sync::Mutex::new(StatusCode::OK));
+    let email_send_status = Arc::new(tokio::sync::Mutex::new(StatusCode::OK));
     let generator_status = Arc::new(tokio::sync::Mutex::new(StatusCode::OK));
     let fail_next_password = Arc::new(tokio::sync::Mutex::new(None));
     let calls = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
@@ -3005,6 +3098,7 @@ async fn signup_fixture_with_policy(
             let fixture = fixture.clone();
             let policy_status = policy_status.clone();
             let invite_status = invite_status.clone();
+            let email_send_status = email_send_status.clone();
             let generator_status = generator_status.clone();
             let fail_next_password = fail_next_password.clone();
             let calls = calls.clone();
@@ -3073,6 +3167,10 @@ async fn signup_fixture_with_policy(
                     }
                     ("POST", "/fixture/login-policy") => {
                         *policy_status.lock().await = StatusCode::from_u16(body["status"].as_u64().unwrap() as u16).unwrap();
+                        json!({})
+                    }
+                    ("POST", "/fixture/email-send") => {
+                        *email_send_status.lock().await = StatusCode::from_u16(body["status"].as_u64().unwrap() as u16).unwrap();
                         json!({})
                     }
                     ("POST", "/fixture/invite-code") => {
@@ -3207,6 +3305,10 @@ async fn signup_fixture_with_policy(
                         json!({"details":{}})
                     }
                     _ if method == axum::http::Method::POST && path.ends_with("/email/send") => {
+                        let status = *email_send_status.lock().await;
+                        if !status.is_success() {
+                            return (status, Json(json!({"message":"fixture email code unavailable"})));
+                        }
                         let id = path.trim_start_matches("/v2/users/").trim_end_matches("/email/send");
                         let user = users.iter_mut().find(|user| user["id"] == id).unwrap();
                         // As the identity service does: `sendCode` mails the code and returns
@@ -3306,13 +3408,14 @@ fn fixture_password_write(
     let user = users.iter_mut().find(|user| user["id"] == id).unwrap();
     if let Some(code) = body.get("verificationCode") {
         // As the identity service does: a newer reset code replaces the earlier one, which
-        // then fails as a wrong code.
+        // then fails as a wrong code, and a code that set the password is spent.
         let latest = user
             .get("resetCode")
             .cloned()
             .unwrap_or(json!("fixture-reset-code"));
         let replaced = (*code != latest).then_some("CODE-woT0xc");
-        if let Some(id) = dead_reset_code(code).or(replaced) {
+        let spent = (user["spentResetCode"] == *code).then_some("COMMAND-2M9fs");
+        if let Some(id) = dead_reset_code(code).or(spent).or(replaced) {
             let detail = json!({"@type":"type.googleapis.com/zitadel.v1.ErrorDetail","id":id});
             return (
                 StatusCode::BAD_REQUEST,
@@ -3320,6 +3423,7 @@ fn fixture_password_write(
             );
         }
         assert_eq!(body["newPassword"]["password"], "fixture-current-password");
+        user["spentResetCode"] = code.clone();
     } else if user["inviteVerified"] == true && user["password"] != true {
         let invited = json!({
             "newPassword": {"password":"fixture-current-password","changeRequired":false}
@@ -3646,6 +3750,7 @@ fn reset_response(users: &mut [Value], path: &str, body: Value) -> Value {
     };
     user["resetCodes"] = json!(issued);
     user["resetCode"] = json!(code);
+    user["spentResetCode"] = Value::Null;
     json!({"verificationCode":code})
 }
 
