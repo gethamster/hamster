@@ -29,6 +29,14 @@ const IDENTITY_REQUEST_REJECTED: &str =
 pub(super) fn member_profile(name: &str) -> Value {
     json!({"givenName": name, "familyName": "Member", "displayName": name})
 }
+/// The name of a person Studio creates an identity for: the name given, without surrounding
+/// spaces, or else the part of their email address before the `@`. Sign-up and invitations
+/// both name a person by it.
+pub fn member_name<'a>(name: Option<&'a str>, email: &'a str) -> &'a str {
+    name.map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| email.split('@').next().unwrap_or(email))
+}
 /// The methods that let a person sign in on their own: the identity service's own rule for
 /// whether a user may still be invited (`UserV2InviteWriteModel.CreationAllowed` counts only
 /// password, passkey and provider link). Second factors (TOTP, U2F, one-time SMS or email
@@ -101,20 +109,50 @@ fn local_authentication_allowed(policy: &Value) -> bool {
         .or_else(|| policy["allowUsernamePassword"].as_bool())
         .unwrap_or(false)
 }
+/// What `retire_former_owners` removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RetiredOwners {
+    /// Installation authority rows (`identity_administrators`).
+    pub installation_authority: i64,
+    /// Grants with source `bootstrap`.
+    pub bootstrap_grants: i64,
+}
 /// Centrally provisioned hosted instances retain only their bootstrap owner's
 /// installation authority. Operator-commissioned recovery administrators remain
 /// authoritative while setup is configured and no bootstrap owner is configured.
-pub async fn retire_former_owners(pool: &sqlx::PgPool, config: &IdentityConfig) -> AppResult<u64> {
+/// Where the account site sets roles (`role_sync`), the same people also lose every
+/// grant with source `bootstrap`, in every organization of the instance.
+pub async fn retire_former_owners(
+    pool: &sqlx::PgPool,
+    config: &IdentityConfig,
+    role_sync: bool,
+) -> AppResult<RetiredOwners> {
     if !config.hosted {
-        return Ok(0);
+        return Ok(RetiredOwners::default());
     }
-    Ok(sqlx::query("DELETE FROM identity_administrators a USING external_identities e WHERE a.identity_id=e.id AND e.issuer=$1 AND e.subject IS DISTINCT FROM $2 AND NOT ($3 AND e.recovery)")
+    let retire = "WITH former AS (SELECT id,user_id FROM external_identities \
+            WHERE issuer=$1 AND subject IS DISTINCT FROM $2 AND NOT ($3 AND recovery)), \
+        bootstrap AS (DELETE FROM authz_grants g USING former f \
+            WHERE $4 AND g.subject_type='user' AND g.subject_id=f.user_id \
+            AND g.source='bootstrap' RETURNING g.org_id), \
+        changed AS (UPDATE organizations SET auth_revision=auth_revision+1 \
+            WHERE id IN (SELECT org_id FROM bootstrap) RETURNING id,auth_revision), \
+        invalidated AS (INSERT INTO authz_invalidation_outbox(org_id,revision) \
+            SELECT id,auth_revision FROM changed), \
+        authority AS (DELETE FROM identity_administrators a USING former f \
+            WHERE a.identity_id=f.id RETURNING a.identity_id) \
+        SELECT (SELECT count(*) FROM authority),(SELECT count(*) FROM bootstrap)";
+    let (installation_authority, bootstrap_grants) = sqlx::query_as(retire)
         .bind(&config.issuer)
         .bind(config.bootstrap_subject.as_deref())
         .bind(config.permits_owner_setup())
-        .execute(pool)
-        .await?
-        .rows_affected())
+        .bind(role_sync)
+        .fetch_one(pool)
+        .await?;
+    Ok(RetiredOwners {
+        installation_authority,
+        bootstrap_grants,
+    })
 }
 /// An installation administrator holds the configured issuer's administrator binding
 /// and signed in to this session through that identity.
@@ -1458,12 +1496,7 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
         return Err(AppError::Forbidden);
     }
     let email = email_address(&i.email)?;
-    let name = i
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| email.split('@').next().unwrap_or(&email));
+    let name = member_name(i.name.as_deref(), &email);
     if name.len() > 200 || i.password.is_empty() || i.password.len() > 1024 {
         return Err(AppError::Invalid("Enter an email and password.".into()));
     }
@@ -1826,7 +1859,8 @@ async fn complete_at(
     .await?;
     let recovery = known.as_ref().is_some_and(|r| r.get::<bool, _>("recovery"));
     let bootstrap = z.config.bootstrap_subject.as_deref() == Some(sub);
-    let invitations = format!("SELECT org_id FROM identity_invitations WHERE {ADMITTING}");
+    let invitations =
+        format!("SELECT id,org_id,invited_by FROM identity_invitations WHERE {ADMITTING}");
     let invitations = sqlx::query(&invitations)
         .bind(&z.config.issuer)
         .bind(sub)
@@ -1879,23 +1913,20 @@ async fn complete_at(
         sqlx::query("INSERT INTO identity_administrators(identity_id) SELECT id FROM external_identities WHERE user_id=$1 AND issuer=$2 ON CONFLICT DO NOTHING").bind(user).bind(&z.config.issuer).execute(&mut *tx).await?;
     }
     super::tenant_roles::synchronize(s, &mut tx, user, tenant_role).await?;
+    let mut admitted = Vec::new();
     for inv in invitations {
-        let org = inv.get::<Uuid, _>("org_id");
-        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
-            .bind(org)
-            .bind(user)
-            .execute(&mut *tx)
-            .await?;
-        s.authz
-            .grant_invited_member_in_tx(&mut tx, org, user)
-            .await?;
+        if admit_invited(s, &mut tx, &inv, user).await? {
+            admitted.push(inv.get::<Uuid, _>("id"));
+        }
     }
+    // An invitation whose organization still holds the person suspended stays pending.
     sqlx::query(&format!(
-        "DELETE FROM identity_invitations WHERE {ADMITTING}"
+        "DELETE FROM identity_invitations WHERE {ADMITTING} AND id=ANY($4)"
     ))
     .bind(&z.config.issuer)
     .bind(sub)
     .bind(&carried)
+    .bind(&admitted)
     .execute(&mut *tx)
     .await?;
     let active: bool =
@@ -1948,6 +1979,41 @@ async fn complete_at(
     )?;
     tx.commit().await?;
     Ok(r)
+}
+/// Admits `user` to the invitation's organization and answers whether they are an active
+/// member there now: already active, restored, or newly added. A membership suspended
+/// before the invitation was issued is restored as its sender would restore it from People;
+/// a sender who may not leaves the suspension in place, and the log says why.
+async fn admit_invited(
+    s: &AppState,
+    tx: &mut sqlx::PgConnection,
+    invitation: &sqlx::postgres::PgRow,
+    user: Uuid,
+) -> AppResult<bool> {
+    let id = invitation.get::<Uuid, _>("id");
+    let org = invitation.get::<Uuid, _>("org_id");
+    let sender = invitation.get::<Uuid, _>("invited_by");
+    let restore = crate::authz::restore_invited_in_tx(s, tx, id, sender, org, user).await?;
+    if let crate::authz::InvitedRestore::Refused(reason) = restore {
+        tracing::warn!(
+            organization = %org,
+            invitation = %id,
+            reason,
+            "Invitation did not restore a suspended member"
+        );
+    }
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
+        .bind(org)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    s.authz.grant_invited_member_in_tx(tx, org, user).await?;
+    let active = "SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2";
+    Ok(sqlx::query_scalar(active)
+        .bind(org)
+        .bind(user)
+        .fetch_one(&mut *tx)
+        .await?)
 }
 async fn finish_auth_request(
     z: &ZitadelClient,
@@ -2738,7 +2804,13 @@ async fn recovery_finish(
         accept_invite_code(&z, &id, &i.code, &i.password).await?;
     } else {
         z.reset_password(&id, &i.code, &i.password).await?;
-        verify_recovered_email(&z, &id, i.email_code).await?;
+        // The password is changed and the code spent: a failure of the email check here, or
+        // of the recovery audit entry below, does not fail the reset. A failure to create
+        // the session, including the sign-in audit entry inside that step, still answers
+        // with its error.
+        if let Err(error) = verify_recovered_email(&z, &id, i.email_code).await {
+            tracing::warn!(%error, "Email not verified after a completed password reset");
+        }
     }
     let session=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":id},"password":{"password":i.password}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
     // Whatever the link, only the browser that opened a sign-in in the last ten minutes, such
@@ -2753,23 +2825,36 @@ async fn recovery_finish(
         Destination::Pending,
     )
     .await;
-    if let Some(user) = sqlx::query_scalar::<_, Uuid>(
+    if let Err(error) = audit_recovery(&s, &z, &i.subject, result.is_ok()).await {
+        tracing::warn!(%error, "Audit entry for a completed recovery not written");
+    }
+    signin::response(result)
+}
+/// Records a finished recovery for the Studio user `subject` signs in as, if there is one.
+async fn audit_recovery(
+    s: &AppState,
+    z: &ZitadelClient,
+    subject: &str,
+    signed_in: bool,
+) -> AppResult<()> {
+    let user = sqlx::query_scalar::<_, Uuid>(
         "SELECT user_id FROM external_identities WHERE issuer=$1 AND subject=$2",
     )
     .bind(&z.config.issuer)
-    .bind(&i.subject)
+    .bind(subject)
     .fetch_optional(&s.pool)
-    .await?
-    {
-        audit_identity(
-            &s,
-            user,
-            "identity.recovery.complete",
-            json!({"outcome":if result.is_ok(){"success"}else{"failure"}}),
-        )
-        .await?;
-    }
-    signin::response(result)
+    .await?;
+    let Some(user) = user else {
+        return Ok(());
+    };
+    let outcome = if signed_in { "success" } else { "failure" };
+    audit_identity(
+        s,
+        user,
+        "identity.recovery.complete",
+        json!({"outcome": outcome}),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -3230,6 +3315,15 @@ mod creation_tests {
         );
         server.abort();
         Ok(())
+    }
+    #[test]
+    fn a_person_without_a_given_name_is_named_by_their_address() {
+        let email = "cloak+1119@example.test";
+        for missing in [None, Some(""), Some("   ")] {
+            assert_eq!(member_name(missing, email), "cloak+1119", "{missing:?}");
+        }
+        assert_eq!(member_name(Some("Ada Lovelace"), email), "Ada Lovelace");
+        assert_eq!(member_name(Some("  Ada  "), email), "Ada");
     }
     #[test]
     fn federation_fills_missing_display_names_without_changing_identity_authority() {

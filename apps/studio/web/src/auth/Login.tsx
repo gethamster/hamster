@@ -77,10 +77,17 @@ function joinFragment(): Join | 'invalid' | null {
   if (!keys.has('join')) return null;
   return subjectAndCode(keys.get('join')) ?? 'invalid';
 }
-/** The server's codes that end a held join link: the next sign-in is an ordinary one. */
-const JOIN_ENDED_CODES: Record<string, true> = { invitation_link_dead: true, invitation_other_account: true };
+/** The server's codes that end a held join link: the next sign-in is an ordinary one. A
+ * sign-in as another account keeps it, so the invited account's sign-in carries it again. */
+const JOIN_ENDED_CODES: Record<string, true> = { invitation_link_dead: true };
 function clearFragment() {
   const url = new URL(window.location.href); url.hash = ''; window.history.replaceState(null, '', url);
+}
+/** Removes search parameters from the address without a new history entry. */
+function dropFromAddress(...keys: string[]) {
+  const url = new URL(window.location.href);
+  for (const key of keys) url.searchParams.delete(key);
+  window.history.replaceState(null, '', url);
 }
 // The local installer opens `#setup=CODE`; a fragment never reaches server logs.
 function setupLink(): string {
@@ -92,7 +99,9 @@ function callbackFlow(): Flow | null {
   const id = params.get('mfa');
   return id ? { id, token: '', enrollment: params.get('enroll') === '1', expiresAt: expiry() } : null;
 }
-export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated: () => Promise<void>; sessionError?: string }) {
+export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }: {
+  onAuthenticated: () => Promise<void>; sessionError?: string; expiredNotice?: string;
+}) {
   const [config, setConfig] = useState<LoginConfig | null>(null);
   const [providerFailure, setProviderFailure] = useState(() => new URLSearchParams(window.location.search).get('identityError') || '');
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState(() => providerFailureMessage(new URLSearchParams(window.location.search).get('identityError') || '')), [notice, setNotice] = useState('');
@@ -131,6 +140,8 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     alive.current = true;
     void reload();
     if (!openLink() && setupToken) clearFragment();
+    // The provider failure is now held in state, so reloading the page does not show it again.
+    dropFromAddress('identityError');
     // A link pasted into this open tab changes only the fragment.
     const openPastedLink = () => { openLink(); };
     window.addEventListener('hashchange', openPastedLink);
@@ -158,9 +169,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     setPasswordError('');
     setCodeError('');
 
-    const url = new URL(window.location.href);
-    url.searchParams.delete('mfa'); url.searchParams.delete('enroll'); url.searchParams.delete('identityError');
-    window.history.replaceState(null, '', url);
+    dropFromAddress('mfa', 'enroll', 'identityError');
   }
   useEffect(() => {
     if (!flow) return;
@@ -296,6 +305,9 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     });
   }
   const normalLogin = !flow && !recovery && screen === 'login';
+  // The ended session's notice belongs to sign-in itself, not to account creation, recovery or a
+  // link's step.
+  const sessionMessage = sessionError || (normalLogin && !joining ? expiredNotice : '');
   const passwordEnabled = Boolean(config?.configured && config.methods?.password !== false);
   const passkeyEnabled = Boolean(config?.configured && config.methods?.passkey !== false);
   const accessDenied = providerFailure === 'accessDenied';
@@ -354,9 +366,9 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       <h1 tabIndex={-1} className="text-title-compact font-semibold tracking-tight text-balance">{title}</h1>
       {subtitle && <p className="text-sm text-muted-foreground text-pretty">{subtitle}</p>}
     </header>
-    {!passwordError && !codeError && (error || sessionError) &&
+    {!passwordError && !codeError && (error || sessionMessage) &&
       <AuthMessage id="signin-error" tone="error" icon={CircleAlert}>
-        {error || sessionError}
+        {error || sessionMessage}
       </AuthMessage>}
     {notice && <AuthMessage tone="notice" icon={CircleCheck}>{notice}</AuthMessage>}
     {invalidJoin && !error && <AuthMessage tone="error" icon={CircleAlert}>{INVITATION_LINK_DEAD}</AuthMessage>}
@@ -373,7 +385,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       {showForm && <form onSubmit={submit} aria-label={flow ? 'Verify sign-in' : recovery ? 'Reset password' : screen === 'setup' ? 'Sign up' : screen === 'recover' ? 'Recover password' : 'Sign in'}>
         <fieldset
           disabled={busy}
-          aria-describedby={!passwordError && !codeError && (error || sessionError)
+          aria-describedby={!passwordError && !codeError && (error || sessionMessage)
             ? 'signin-error' : undefined}
           className="grid min-w-0 gap-4">
           {flow ? <>

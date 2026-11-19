@@ -1,5 +1,5 @@
 //! `variables` and `secrets`: what Settings > Variables and secrets shows and changes, for an
-//! organization admin's agent, in the grant's project, through the code that page uses
+//! agent of an admin of this instance, in the grant's project, through the code that page uses
 //! (`variables::agent`). A plain variable's value passes through this connection. A secret's
 //! value never does: `read variables` gives the page where the person adds or replaces one.
 use crate::{

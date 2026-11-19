@@ -26,17 +26,17 @@ use rmcp::{
     service::RequestContext,
 };
 use serde_json::Value;
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 
 /// Sent in the handshake: what the tools and their descriptions can't say on their own. The
 /// paths and rules live in the ontology (`read "/"`); each tool's description says what it is
 /// for. Measured: Claude clients keep only the first 2,048 bytes, with or without the card
 /// routing paragraph (`mcp_apps::instructions`), and ChatGPT previews about 219 characters,
 /// which the routing paragraph fills. A design choice: models weight the start, so the first
-/// 512 characters hold the essentials, the scope and ask-first rule and reading `read "/"`
-/// first; anything `read "/"` or a tool description already says is left to them.
+/// 512 characters hold the essentials: the scope and ask-first rule (`tools::SCOPE`) where it
+/// is served (`instructions`), then reading `read "/"` first; anything `read "/"` or a tool
+/// description already says is left to them.
 pub const INSTRUCTIONS: &str = concat!(
-    "People, invitations and instance-wide role grants here are for this instance, not the organization that owns your instances and billing. If it is unclear which one the person means, ask before inviting someone or changing their access. ",
     r#"At the start of each new conversation, first call read with path "/", then read ontology/help for the short starter guide. "#,
     "If your client's permission check blocks a change, tell the person in one line what you want to change and ask for a yes; when they say yes, make the change. Do not ask them to change their settings. ",
     "Speak plainly to the person: never name tools, paths, fields or ids (such as read, providers/subscription or nextStep). Say what you are doing in everyday words, for example \"I'm checking the team's current work\". ",
@@ -47,6 +47,16 @@ pub const INSTRUCTIONS: &str = concat!(
     "A ?key=<key> in the path makes a change apply once: every create and message, and an update of a thread question, fact or stop, carries one, so a retry with the same path, key and body is safe. ",
     "A failed call returns error.code, error.retryable and error.recovery, and error.recovery names the next step.",
 );
+
+/// The instructions this installation serves: `INSTRUCTIONS`, after `tools::SCOPE` where the
+/// account site manages it (`managed`).
+pub fn instructions(managed: bool) -> Cow<'static, str> {
+    if managed {
+        Cow::Owned(format!("{} {INSTRUCTIONS}", tools::SCOPE))
+    } else {
+        Cow::Borrowed(INSTRUCTIONS)
+    }
+}
 
 /// The first protocol revision that allows any JSON value as structured tool content.
 const ANY_STRUCTURED_CONTENT: &str = "2026-07-28";
@@ -102,8 +112,9 @@ const ADMIN_INVITES: &str =
     "Only an admin of this instance can invite people. Ask one to invite your teammate.";
 
 /// The invitation guide for `offer`, as a caller who `can_invite` (`people::can_invite`)
-/// reads it. Only a caller who can invite is offered a create path; anyone else gets the steps
-/// an admin of this instance takes.
+/// reads it: for each way this installation invites, who may use it and the steps they take.
+/// Only a caller who can invite is offered a create path; anyone else gets the steps an admin
+/// of this instance takes here, ending with what People then says where they differ.
 pub(super) fn invitation_handoff(
     config: &crate::config::Config,
     offer: &InvitationOffer,
@@ -115,12 +126,31 @@ pub(super) fn invitation_handoff(
     };
     let workspace_admin = "An admin of this instance";
     let installation_admin = "An installation administrator";
+    let enters = "The administrator enters the teammate's email and, optionally, their name.";
     let accepts = "The teammate opens the link and sets a password. \
         They join this instance as a Contributor: they can do everything \
-        except manage access and the workspace.";
+        except manage access, manage the organization and delegate.";
     let agent_instruction = "Say an invitation was sent only when its result says sent. \
         Do not sign in to Supabuild for the person. Do not ask for a password. \
         Do not open a join link.";
+    let email_steps = || {
+        serde_json::json!([
+            open_people(workspace_admin),
+            enters,
+            accepts,
+            "If the address already has an account, the email has a join link instead. \
+             The teammate opens it within seven days and signs in with that account.",
+        ])
+    };
+    let ask_an_admin = |steps: Value| {
+        serde_json::json!({
+            "message": ADMIN_INVITES,
+            "agentInstruction": "Tell the person where to invite their teammate. \
+                Do not sign in to Supabuild for the person. \
+                Do not ask for a password. Do not say an invitation was sent.",
+            "steps": steps,
+        })
+    };
     match offer {
         InvitationOffer::Unavailable => serde_json::json!({
             "message": NO_INVITATION,
@@ -128,40 +158,30 @@ pub(super) fn invitation_handoff(
                 Do not ask for a password. Do not say an invitation was sent.",
             "steps": [],
         }),
-        _ if !can_invite => serde_json::json!({
-            "message": ADMIN_INVITES,
-            "agentInstruction": "Tell the person where to invite their teammate. \
-                Do not sign in to Supabuild for the person. \
-                Do not ask for a password. Do not say an invitation was sent.",
-            "steps": [
-                open_people(workspace_admin),
-                "The administrator enters the teammate's name and email.",
-                accepts,
-            ],
-        }),
+        InvitationOffer::Email if !can_invite => ask_an_admin(email_steps()),
         InvitationOffer::Email => serde_json::json!({
             "sendsEmail": true,
             "create": "invitations?email=<address>",
             "agentInstruction": agent_instruction,
-            "steps": [
-                open_people(workspace_admin),
-                "The administrator enters the teammate's name and email.",
-                accepts,
-                "If the address already has an account, the email has a join link instead. \
-                 The teammate opens it within seven days and signs in with that account.",
-            ],
+            "steps": email_steps(),
         }),
+        InvitationOffer::PrivateLink if !can_invite => ask_an_admin(serde_json::json!([
+            open_people(workspace_admin),
+            enters,
+            crate::auth::identity_admin::NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN,
+        ])),
         InvitationOffer::PrivateLink => serde_json::json!({
             "message": NO_MAIL,
             "create": "invitations?email=<address>",
             "agentInstruction": agent_instruction,
             "steps": [
-                "Call create invitations?email=<address> with the teammate's name as body.",
+                "Call create invitations?email=<address>, with the teammate's name as body \
+                 if the person gave it.",
                 JOIN_LINK_STEP,
                 "If the address has no account, the call is refused. \
                  Then the person invites the teammate with a private invitation link:",
                 open_people(installation_admin),
-                "The administrator enters the teammate's name and email. \
+                "The administrator enters the teammate's email and, optionally, their name. \
                  Creating the identity requires a sign-in within the last five minutes.",
                 "Supabuild returns a private invitation link. No email is sent. \
                  Share the link privately with the teammate.",
@@ -170,12 +190,18 @@ pub(super) fn invitation_handoff(
                  Use the private invitation link.",
             ],
         }),
+        InvitationOffer::ExistingIdentity if !can_invite => ask_an_admin(serde_json::json!([
+            open_people(workspace_admin),
+            enters,
+            crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED,
+        ])),
         InvitationOffer::ExistingIdentity => serde_json::json!({
             "message": crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED,
             "create": "invitations?email=<address>",
             "agentInstruction": agent_instruction,
             "steps": [
-                "Call create invitations?email=<address> with the teammate's name as body. \
+                "Call create invitations?email=<address>, with the teammate's name as body \
+                 if the person gave it. \
                  Only an address that already has an account can be invited.",
                 "If the result says sent, the teammate gets an email with a join link.",
                 JOIN_LINK_STEP,
@@ -222,6 +248,12 @@ async fn misrouted_invitation(server: &SystemMcp, grant: &Grant, mut refusal: Va
 }
 
 impl SystemMcp {
+    /// Whether the account site manages this installation, so an organization owns its
+    /// instances and billing and `tools::SCOPE` is served (`team_work::billed`).
+    fn managed(&self) -> bool {
+        crate::team_work::billed(&self.state)
+    }
+
     /// This request's connection's host, when it gets the MCP Apps cards.
     async fn mcp_apps(&self, context: &RequestContext<RoleServer>) -> Option<Host> {
         let access = access(context)?;
@@ -506,6 +538,7 @@ impl SystemMcp {
                 misrouted_invitation(self, &access.grant, refused).await
             }
             Err(refused) => refused,
+            Ok(tools::Resolved::Whole) => tools::ontology_text(tools::whole(self.managed())),
             Ok(tools::Resolved::Section(text)) => tools::ontology_text(text),
             Ok(tools::Resolved::Ontology) => {
                 // The ontology names no document types; the team's own come from what it has
@@ -523,7 +556,7 @@ impl SystemMcp {
                 if let Err(error) = &listed {
                     tracing::warn!(?error, "System MCP read / could not list knowledge types");
                 }
-                let mut result = tools::ontology(listed.as_ref().ok());
+                let mut result = tools::ontology(listed.as_ref().ok(), self.managed());
                 let source = source::readiness(&self.state, &access.grant).await;
                 match source {
                     Ok(source) => tools::with_source(&mut result, &source),
@@ -594,7 +627,13 @@ impl SystemMcp {
                 }
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == feedback::TOOLS_OPERATION => {
-                self.feedback(&call.arguments, access, context).await?
+                self.feedback(
+                    &call.arguments,
+                    access,
+                    context,
+                    feedback::EntryPoint::Canonical,
+                )
+                .await?
             }
             Ok(tools::Resolved::Call(call))
                 if [
@@ -979,7 +1018,9 @@ impl SystemMcp {
         let call = match tools::route(translated.verb, &translated.arguments) {
             Ok(tools::Resolved::Call(call)) => call,
             Err(refused) => return Ok(refused),
-            Ok(tools::Resolved::Ontology | tools::Resolved::Section(_)) => {
+            Ok(
+                tools::Resolved::Ontology | tools::Resolved::Whole | tools::Resolved::Section(_),
+            ) => {
                 return Err(ErrorData::internal_error(
                     "A card never reads the ontology.",
                     None,
@@ -1456,15 +1497,14 @@ impl SystemMcp {
         })
     }
 
-    /// `submit_feedback`: a report about System's own tools, recorded as the grant's and
-    /// audited as an agent operation. The client's name and version come from the request's own
-    /// metadata (2026-07-28): a stateless connection-era call carries none, and the SDK's
-    /// fallback for it is a placeholder, not the client.
+    /// Record tool feedback under the grant and audit it as an agent operation.
+    /// Client metadata comes from the request; older stateless calls provide none.
     async fn feedback(
         &self,
         arguments: &Value,
         access: &Access,
         context: &RequestContext<RoleServer>,
+        entry_point: feedback::EntryPoint,
     ) -> Result<Value, ErrorData> {
         let report = match feedback::request(arguments) {
             Ok(report) => report,
@@ -1485,7 +1525,7 @@ impl SystemMcp {
             Ok(()) => guard.commit().await.and(outcome),
             Err(error) => Err(error),
         };
-        Ok(feedback::outcome(outcome))
+        Ok(feedback::outcome(outcome, entry_point))
     }
 }
 
@@ -1517,7 +1557,7 @@ impl ServerHandler for SystemMcp {
                 .build(),
         )
         .with_server_info(Implementation::new("System", env!("CARGO_PKG_VERSION")))
-        .with_instructions(INSTRUCTIONS)
+        .with_instructions(instructions(self.managed()))
     }
 
     async fn initialize(
@@ -1528,7 +1568,7 @@ impl ServerHandler for SystemMcp {
         context.peer.set_peer_info(request.clone());
         let mut result = self.negotiate_initialize(&request)?;
         if self.routed(&context).await {
-            result.instructions = Some(mcp_apps::instructions());
+            result.instructions = Some(mcp_apps::instructions(self.managed()));
         }
         Ok(result)
     }
@@ -1542,7 +1582,7 @@ impl ServerHandler for SystemMcp {
             self.get_info(),
         );
         if self.routed(&context).await {
-            result.instructions = Some(mcp_apps::instructions());
+            result.instructions = Some(mcp_apps::instructions(self.managed()));
         }
         Ok(result)
     }
@@ -1616,7 +1656,8 @@ impl ServerHandler for SystemMcp {
                         &format!("mcp.{}", request.name),
                         &arguments,
                     );
-                    self.feedback(&arguments, access, &context).await?
+                    self.feedback(&arguments, access, &context, feedback::EntryPoint::Legacy)
+                        .await?
                 }
                 None if request.name == mcp_apps::DECIDE => {
                     let access = access(&context).ok_or_else(unknown)?;
@@ -1765,7 +1806,7 @@ impl ServerHandler for SystemMcp {
             ));
         }
         Ok(ReadResourceResult::new(vec![
-            ResourceContents::text(tools::ONTOLOGY, tools::ONTOLOGY_URI)
+            ResourceContents::text(tools::whole(self.managed()), tools::ONTOLOGY_URI)
                 .with_mime_type("text/markdown"),
         ])
         .into())

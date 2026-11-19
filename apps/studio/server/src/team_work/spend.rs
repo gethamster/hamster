@@ -51,8 +51,9 @@ fn env(name: &str) -> Option<String> {
     studio_core::env::var(name).ok()
 }
 
-/// Whether the account site bills this instance, so a dollar figure means anything.
-pub(super) fn billed(state: &AppState) -> bool {
+/// Whether the account site manages and bills this instance: a dollar figure means anything,
+/// and an organization owns the instance and its billing.
+pub(crate) fn billed(state: &AppState) -> bool {
     is_billed(&state.config.federation, env)
 }
 

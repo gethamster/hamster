@@ -328,10 +328,10 @@ async fn postgres_standalone_first_owner_setup_survives_restart() -> anyhow::Res
             .bind(former).execute(&mut *tx).await?;
         tx.commit().await?;
         let restarted = ZitadelClient::new(z.config.clone())?;
-        assert_eq!(retire_former_owners(&pool, &restarted.config).await?, 1);
+        assert_eq!(retire_former_owners(&pool, &restarted.config, false).await?.installation_authority, 1);
         assert!(installation_admin(&pool, &owner, &restarted.config.issuer).await?,
             "startup must preserve the setup owner's real session authority");
-        assert_eq!(retire_former_owners(&pool, &restarted.config).await?, 0);
+        assert_eq!(retire_former_owners(&pool, &restarted.config, false).await?.installation_authority, 0);
         let former_admin: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id WHERE e.user_id=$1)",
         ).bind(former).fetch_one(&pool).await?;
@@ -348,7 +348,7 @@ async fn postgres_standalone_first_owner_setup_survives_restart() -> anyhow::Res
             setup_token_file: None,
             ..restarted.config.clone()
         };
-        assert_eq!(retire_former_owners(&pool, &without_setup).await?, 1,
+        assert_eq!(retire_former_owners(&pool, &without_setup, false).await?.installation_authority, 1,
             "recovery administrators are preserved only for a setup-enabled installation");
         sqlx::query("INSERT INTO identity_administrators(identity_id) SELECT id FROM external_identities WHERE user_id IN ($1,$2)")
             .bind(owner.user_id).bind(former).execute(&pool).await?;
@@ -356,13 +356,21 @@ async fn postgres_standalone_first_owner_setup_survives_restart() -> anyhow::Res
             bootstrap_subject: Some("former-owner".into()),
             ..restarted.config.clone()
         };
-        assert_eq!(retire_former_owners(&pool, &upstream_owned).await?, 1);
+        assert_eq!(retire_former_owners(&pool, &upstream_owned, false).await?.installation_authority, 1);
         assert!(!installation_admin(&pool, &returning, &upstream_owned.issuer).await?,
             "a configured upstream bootstrap subject must retire the former setup owner");
         let retained: Vec<Uuid> = sqlx::query_scalar(
             "SELECT e.user_id FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id",
         ).fetch_all(&pool).await?;
         assert_eq!(retained, vec![former]);
+        // Standalone has no account-site role to fall back on, so the setup owner stays Admin.
+        let sources: Vec<String> = sqlx::query_scalar(
+            "SELECT source FROM authz_grants WHERE subject_id=$1 AND org_id=$2",
+        ).bind(owner.user_id).bind(org).fetch_all(&pool).await?;
+        assert!(sources.iter().any(|source| source == "bootstrap"),
+            "the setup owner keeps the bootstrap Admin grant: {sources:?}");
+        let kept = state.authz.check(owner.user_id, org, org, "manage_org").await;
+        assert!(kept.is_ok(), "the setup owner keeps manage_org: {kept:?}");
         Ok(())
     }).await
 }
@@ -725,6 +733,19 @@ async fn private_invitation_link(
     cookie: &str,
     email: &str,
 ) -> anyhow::Result<Value> {
+    let payload = private_invitation_issue(state, org, cookie, email).await?;
+    assert_eq!(payload["code"], "fixture-reset-code");
+    assert_eq!(payload["emailCode"], "fixture-email-code");
+    Ok(payload)
+}
+
+/// The private link's payload for `email`, as the owner's invitation answers it.
+async fn private_invitation_issue(
+    state: &AppState,
+    org: Uuid,
+    cookie: &str,
+    email: &str,
+) -> anyhow::Result<Value> {
     let response = private_invitation_request(
         state,
         "POST",
@@ -749,8 +770,6 @@ async fn private_invitation_link(
         .1;
     let payload: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(encoded)?)?;
     assert!(payload["subject"].as_str().is_some());
-    assert_eq!(payload["code"], "fixture-reset-code");
-    assert_eq!(payload["emailCode"], "fixture-email-code");
     Ok(payload)
 }
 
@@ -826,7 +845,7 @@ async fn postgres_standalone_private_invitation_accepts_and_returns_without_auth
         assert!(calls_ending(&calls, "/invite_code/verify").is_empty(), "{calls:?}");
 
         let restarted = ZitadelClient::new(z.config.clone())?;
-        assert_eq!(retire_former_owners(&pool, &restarted.config).await?, 0);
+        assert_eq!(retire_former_owners(&pool, &restarted.config, false).await?.installation_authority, 0);
         let returned = private_invitation_request(&state, "POST", "/auth/password", None, json!({
             "loginName":"teammate@example.test","password":"fixture-current-password",
             "loginToken":PRIVATE_INVITATION_BINDING,
@@ -855,6 +874,115 @@ async fn postgres_standalone_private_invitation_accepts_and_returns_without_auth
         assert_eq!(suspended.status(), StatusCode::FORBIDDEN);
         Ok(())
     }).await
+}
+
+/// A second private link for a person who has not used the first one invites the same
+/// unfinished identity again. The identity service keeps only its newest reset code, so the
+/// first link stops working and the second one joins.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_standalone_private_invitation_issued_again_joins_with_the_new_link()
+-> anyhow::Result<()> {
+    const TEST: &str = "auth::identity::local_account_tests::postgres_standalone_private_invitation_issued_again_joins_with_the_new_link";
+    if private_invitation_child(TEST, "lifecycle").await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("private_invitation_again", |pool| async move {
+        let state = environment_state(pool.clone()).await?;
+        let z = ZitadelClient::for_state(&state)?;
+        let (_, org, cookie) = instance_owner(&state, &z).await?;
+        let email = "teammate@example.test";
+
+        let first = private_invitation_link(&state, org, &cookie, email).await?;
+        let second = private_invitation_issue(&state, org, &cookie, email).await?;
+        assert_eq!(
+            second["subject"], first["subject"],
+            "the unfinished identity is invited again"
+        );
+        assert_ne!(second["code"], first["code"]);
+        let pending: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM identity_invitations WHERE org_id=$1 AND revoked_at IS NULL",
+        )
+        .bind(org)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(pending, 1);
+
+        let stale = private_invitation_accept(&state, &first).await?;
+        assert_eq!(
+            stale.status(),
+            StatusCode::BAD_REQUEST,
+            "the first link no longer works"
+        );
+        assert_eq!(
+            private_invitation_json(stale).await?["code"],
+            "code_invalid_or_expired"
+        );
+        let accepted = private_invitation_accept(&state, &second).await?;
+        assert_eq!(accepted.status(), StatusCode::OK, "the new link joins");
+        assert_joined(&pool, org, accepted).await
+    })
+    .await
+}
+
+/// A withdrawn private invitation can be made again for the same address, and its new link
+/// joins.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_standalone_private_invitation_withdrawn_then_invited_again_joins()
+-> anyhow::Result<()> {
+    const TEST: &str = "auth::identity::local_account_tests::postgres_standalone_private_invitation_withdrawn_then_invited_again_joins";
+    if private_invitation_child(TEST, "lifecycle").await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("private_invitation_withdrawn", |pool| async move {
+        let state = environment_state(pool.clone()).await?;
+        let z = ZitadelClient::for_state(&state)?;
+        let (_, org, cookie) = instance_owner(&state, &z).await?;
+        let email = "teammate@example.test";
+
+        let first = private_invitation_link(&state, org, &cookie, email).await?;
+        let invitation: Uuid = sqlx::query_scalar(
+            "SELECT id FROM identity_invitations WHERE org_id=$1 AND subject=$2",
+        )
+        .bind(org)
+        .bind(first["subject"].as_str().unwrap())
+        .fetch_one(&pool)
+        .await?;
+        let path = format!("/api/v1/identity/{org}/invitations/{invitation}");
+        let withdrawn =
+            private_invitation_request(&state, "DELETE", &path, Some(&cookie), Value::Null).await?;
+        assert_eq!(withdrawn.status(), StatusCode::OK);
+
+        let again = private_invitation_issue(&state, org, &cookie, email).await?;
+        assert_eq!(
+            again["subject"], first["subject"],
+            "the unfinished identity is invited again"
+        );
+        let accepted = private_invitation_accept(&state, &again).await?;
+        assert_eq!(accepted.status(), StatusCode::OK, "the new link joins");
+        assert_joined(&pool, org, accepted).await
+    })
+    .await
+}
+
+/// The accepted invitation's person is a member of `org` and nothing is left pending there.
+async fn assert_joined(pool: &sqlx::PgPool, org: Uuid, accepted: Response) -> anyhow::Result<()> {
+    let user: Uuid =
+        serde_json::from_value(private_invitation_json(accepted).await?["userId"].clone())?;
+    let memberships: Vec<Uuid> =
+        sqlx::query_scalar("SELECT org_id FROM memberships WHERE user_id=$1 AND active")
+            .bind(user)
+            .fetch_all(pool)
+            .await?;
+    assert_eq!(memberships, vec![org]);
+    let pending: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM identity_invitations WHERE org_id=$1")
+            .bind(org)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(pending, 0);
+    Ok(())
 }
 
 #[tokio::test]
@@ -1216,6 +1344,52 @@ async fn postgres_hosted_tenant_environment_reaches_the_emailed_invitation() -> 
 
         let sent = fixture_calls(&identity).await?;
         assert_eq!(calls_ending(&sent, "/invite_code").len(), 1, "{sent:?}");
+        Ok(())
+    })
+    .await
+}
+
+/// People invites by address alone: with no name, an empty one or only spaces, the new
+/// identity is named by the part of the address before the `@`. A given name is kept.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_invitation_without_a_name_is_named_by_its_address() -> anyhow::Result<()> {
+    const TEST: &str = "auth::identity::local_account_tests::\
+        postgres_invitation_without_a_name_is_named_by_its_address";
+    if private_invitation_child(TEST, "provisioned").await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("unnamed_invitation", |pool| async move {
+        let state = environment_state(pool.clone()).await?;
+        let identity = ZitadelClient::for_state(&state)?;
+        let (_, org, cookie) = instance_owner(&state, &identity).await?;
+        let path = format!("/api/v1/identity/{org}/invitations");
+
+        for (invitation, named) in [
+            (json!({"email": "absent@example.test"}), "absent"),
+            (json!({"name": "", "email": "empty@example.test"}), "empty"),
+            (
+                json!({"name": "   ", "email": "spaces@example.test"}),
+                "spaces",
+            ),
+            (
+                json!({"name": "Given Name", "email": "given@example.test"}),
+                "Given Name",
+            ),
+        ] {
+            let before = fixture_calls(&identity).await?.len();
+            let body = invitation.clone();
+            let response =
+                private_invitation_request(&state, "POST", &path, Some(&cookie), body).await?;
+            assert_eq!(response.status(), StatusCode::OK, "{invitation}");
+
+            let calls = fixture_calls(&identity).await?;
+            let created = calls_ending(&calls[before..], "/v2/users/human");
+            assert_eq!(created.len(), 1, "{invitation}: {calls:?}");
+            let profile = &created[0]["body"]["profile"];
+            assert_eq!(profile["givenName"], named, "{invitation}");
+            assert_eq!(profile["displayName"], named, "{invitation}");
+        }
         Ok(())
     })
     .await
@@ -1642,6 +1816,17 @@ async fn finish_mailed_reset(state: &AppState, subject: &str) -> anyhow::Result<
     private_invitation_request(state, "POST", "/auth/recovery/finish", None, body).await
 }
 
+/// [`finish_mailed_reset`]'s status, whether it set a session cookie, and its body.
+async fn reset_outcome(
+    state: &AppState,
+    subject: &str,
+) -> anyhow::Result<(StatusCode, bool, Value)> {
+    let reset = finish_mailed_reset(state, subject).await?;
+    let status = reset.status();
+    let session = reset.headers().contains_key(header::SET_COOKIE);
+    Ok((status, session, private_invitation_json(reset).await?))
+}
+
 #[path = "identity_recovery_return_tests.rs"]
 mod recovery_return_tests;
 
@@ -1696,6 +1881,87 @@ async fn postgres_mailed_reset_admits() -> anyhow::Result<()> {
             .fetch_one(&pool)
             .await?;
         assert_eq!(pending, 0, "the sign-in consumed the invitation");
+        Ok(())
+    })
+    .await
+}
+
+/// Once the password is changed, a reset is done: when verifying the address afterwards
+/// fails, or its audit entry cannot be written, the person is still signed in. The spent link
+/// is dead and the new password signs in.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_reset_done_signs_in_despite_later_failures() -> anyhow::Result<()> {
+    const TEST: &str =
+        "auth::identity::local_account_tests::postgres_reset_done_signs_in_despite_later_failures";
+    if private_invitation_child(TEST, "provisioned").await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("reset_done_signs_in", |pool| async move {
+        let state = environment_state(pool.clone()).await?;
+        let identity = ZitadelClient::for_state(&state)?;
+        let (_, org, _) = instance_owner(&state, &identity).await?;
+        let email = "member@example.test";
+        let person = json!({"email": {"email": email}, "profile": {"givenName": "Member"},
+            "password": {"password": "fixture-current-password"}});
+        let created = identity
+            .request(HttpMethod::POST, "/v2/users/human", Some(person))
+            .await?;
+        let subject = created["userId"].as_str().unwrap().to_owned();
+        let issuer = identity.config.issuer.clone();
+        team_member(&pool, org, &issuer, &subject, "Member", email).await?;
+
+        // Verifying the address after the password change fails.
+        let path = "/fixture/email-send";
+        let refused = json!({"status": 503});
+        identity
+            .request(HttpMethod::POST, path, Some(refused))
+            .await?;
+        let (status, session, body) = reset_outcome(&state, &subject).await?;
+
+        let (again_status, _, again) = reset_outcome(&state, &subject).await?;
+        assert_eq!(again_status, StatusCode::BAD_REQUEST);
+        assert_eq!(again["code"], "code_invalid_or_expired", "{again}");
+        let password = join_tests::password_sign_in(&state, email).await?;
+        assert_eq!(password.status(), StatusCode::OK);
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(session, "the reset signs the person in");
+        let account = identity
+            .request(HttpMethod::GET, &format!("/v2/users/{subject}"), None)
+            .await?;
+        assert_eq!(account["user"]["human"]["email"]["isVerified"], false);
+
+        // The audit entry of a later reset cannot be written.
+        let restored = json!({"status": 200});
+        identity
+            .request(HttpMethod::POST, path, Some(restored))
+            .await?;
+        sqlx::query(
+            "CREATE FUNCTION refuse_recovery_audit() RETURNS trigger LANGUAGE plpgsql \
+             AS $$BEGIN RAISE EXCEPTION 'audit unavailable'; END$$",
+        )
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            "CREATE TRIGGER refuse_recovery_audit BEFORE INSERT ON audit_events FOR EACH ROW \
+             WHEN (NEW.action='identity.recovery.complete') \
+             EXECUTE FUNCTION refuse_recovery_audit()",
+        )
+        .execute(&pool)
+        .await?;
+
+        let start = json!({"loginName": email, "loginToken": PRIVATE_INVITATION_BINDING});
+        let mailed =
+            private_invitation_request(&state, "POST", "/auth/recovery/start", None, start).await?;
+        assert_eq!(mailed.status(), StatusCode::OK);
+        let (status, session, body) = reset_outcome(&state, &subject).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(session, "the reset signs the person in");
+
+        let account = identity
+            .request(HttpMethod::GET, &format!("/v2/users/{subject}"), None)
+            .await?;
+        assert_eq!(account["user"]["human"]["email"]["isVerified"], true);
         Ok(())
     })
     .await
@@ -2869,6 +3135,7 @@ async fn signup_fixture_with_policy(
     let fixture = users.clone();
     let policy_status = Arc::new(tokio::sync::Mutex::new(StatusCode::OK));
     let invite_status = Arc::new(tokio::sync::Mutex::new(StatusCode::OK));
+    let email_send_status = Arc::new(tokio::sync::Mutex::new(StatusCode::OK));
     let generator_status = Arc::new(tokio::sync::Mutex::new(StatusCode::OK));
     let fail_next_password = Arc::new(tokio::sync::Mutex::new(None));
     let calls = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
@@ -2877,6 +3144,7 @@ async fn signup_fixture_with_policy(
             let fixture = fixture.clone();
             let policy_status = policy_status.clone();
             let invite_status = invite_status.clone();
+            let email_send_status = email_send_status.clone();
             let generator_status = generator_status.clone();
             let fail_next_password = fail_next_password.clone();
             let calls = calls.clone();
@@ -2945,6 +3213,10 @@ async fn signup_fixture_with_policy(
                     }
                     ("POST", "/fixture/login-policy") => {
                         *policy_status.lock().await = StatusCode::from_u16(body["status"].as_u64().unwrap() as u16).unwrap();
+                        json!({})
+                    }
+                    ("POST", "/fixture/email-send") => {
+                        *email_send_status.lock().await = StatusCode::from_u16(body["status"].as_u64().unwrap() as u16).unwrap();
                         json!({})
                     }
                     ("POST", "/fixture/invite-code") => {
@@ -3044,7 +3316,7 @@ async fn signup_fixture_with_policy(
                     }
                     // Here rather than its own route so the call log records it.
                     _ if method == axum::http::Method::POST && path.ends_with("/password_reset") => {
-                        reset_response(body)
+                        reset_response(&mut users, &path, body)
                     }
                     _ if method == axum::http::Method::POST && path.ends_with("/email/verify") => {
                         assert_eq!(body["verificationCode"], "fixture-email-code");
@@ -3079,6 +3351,10 @@ async fn signup_fixture_with_policy(
                         json!({"details":{}})
                     }
                     _ if method == axum::http::Method::POST && path.ends_with("/email/send") => {
+                        let status = *email_send_status.lock().await;
+                        if !status.is_success() {
+                            return (status, Json(json!({"message":"fixture email code unavailable"})));
+                        }
                         let id = path.trim_start_matches("/v2/users/").trim_end_matches("/email/send");
                         let user = users.iter_mut().find(|user| user["id"] == id).unwrap();
                         // As the identity service does: `sendCode` mails the code and returns
@@ -3177,15 +3453,23 @@ fn fixture_password_write(
         .trim_end_matches("/password");
     let user = users.iter_mut().find(|user| user["id"] == id).unwrap();
     if let Some(code) = body.get("verificationCode") {
-        if let Some(id) = dead_reset_code(code) {
+        // As the identity service does: a newer reset code replaces the earlier one, which
+        // then fails as a wrong code, and a code that set the password is spent.
+        let latest = user
+            .get("resetCode")
+            .cloned()
+            .unwrap_or(json!("fixture-reset-code"));
+        let replaced = (*code != latest).then_some("CODE-woT0xc");
+        let spent = (user["spentResetCode"] == *code).then_some("COMMAND-2M9fs");
+        if let Some(id) = dead_reset_code(code).or(spent).or(replaced) {
             let detail = json!({"@type":"type.googleapis.com/zitadel.v1.ErrorDetail","id":id});
             return (
                 StatusCode::BAD_REQUEST,
                 Json(json!({"code":9,"details":[detail]})),
             );
         }
-        assert_eq!(code, "fixture-reset-code");
         assert_eq!(body["newPassword"]["password"], "fixture-current-password");
+        user["spentResetCode"] = code.clone();
     } else if user["inviteVerified"] == true && user["password"] != true {
         let invited = json!({
             "newPassword": {"password":"fixture-current-password","changeRequired":false}
@@ -3490,12 +3774,30 @@ async fn security_settings_read_only_the_subject_factors() -> anyhow::Result<()>
     Ok(())
 }
 
-fn reset_response(body: Value) -> Value {
+/// A reset code for the user `path` names. As the identity service does, each code replaces
+/// the user's earlier one. A mailed code keeps one text, since tests cannot read the mail.
+fn reset_response(users: &mut [Value], path: &str, body: Value) -> Value {
     let emailed = json!({"sendLink": {
         "urlTemplate": "http://localhost:18410/#reset={{.UserID}}:{{.Code}}"
     }});
-    assert!(body == json!({"returnCode":{}}) || body == emailed);
-    json!({"verificationCode":"fixture-reset-code"})
+    let returned = body == json!({"returnCode":{}});
+    assert!(returned || body == emailed);
+    let id = path
+        .trim_start_matches("/v2/users/")
+        .trim_end_matches("/password_reset");
+    let Some(user) = users.iter_mut().find(|user| user["id"] == id) else {
+        return json!({"verificationCode":"fixture-reset-code"});
+    };
+    let issued = user["resetCodes"].as_u64().unwrap_or(0) + 1;
+    let code = if returned && issued > 1 {
+        format!("fixture-reset-code-{issued}")
+    } else {
+        "fixture-reset-code".to_owned()
+    };
+    user["resetCodes"] = json!(issued);
+    user["resetCode"] = json!(code);
+    user["spentResetCode"] = Value::Null;
+    json!({"verificationCode":code})
 }
 
 #[tokio::test]

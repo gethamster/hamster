@@ -6,32 +6,97 @@ use axum::{
 };
 use std::{
     collections::HashMap,
-    net::SocketAddr,
-    sync::{Mutex, OnceLock},
+    net::{IpAddr, Ipv6Addr, SocketAddr},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
+use subtle::ConstantTimeEq;
+
+/// The header Studio's own nginx sends its secret in.
+pub const PROXY_SECRET_HEADER: &str = "x-studio-proxy-secret";
+
+/// Studio's own nginx (`proxy_child`), on every request when Studio started it. That nginx
+/// sets `X-Real-IP` to the client address it worked out and [`PROXY_SECRET_HEADER`] to
+/// this run's secret, replacing whatever a client sent. Another process that reaches
+/// Studio over loopback does not know the secret.
+#[derive(Clone)]
+pub struct OwnProxy {
+    secret: Arc<str>,
+}
+
+impl OwnProxy {
+    pub fn new(secret: String) -> Self {
+        assert!(!secret.is_empty(), "the proxy secret is never empty");
+        Self {
+            secret: secret.into(),
+        }
+    }
+
+    /// Whether Studio's own nginx sent `request`.
+    fn sent(&self, request: &Request) -> bool {
+        request
+            .headers()
+            .get(PROXY_SECRET_HEADER)
+            .is_some_and(|value| bool::from(value.as_bytes().ct_eq(self.secret.as_bytes())))
+    }
+}
+
+/// The secret stays out of logs.
+impl std::fmt::Debug for OwnProxy {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("OwnProxy")
+    }
+}
+
+/// The address Studio's request limits count a request against, or `None` for a request
+/// that did not come over a socket. It is `X-Real-IP` only when the peer is loopback and
+/// the request carries the secret of the nginx Studio started ([`OwnProxy`]): another
+/// process or proxy on loopback may pass a client's header through. Otherwise, and when
+/// the header is not one address, it is the peer. An IPv6 address counts as its /64,
+/// which one household or device commonly holds whole.
+pub fn client_address(request: &Request) -> Option<IpAddr> {
+    let ConnectInfo(peer) = request.extensions().get::<ConnectInfo<SocketAddr>>()?;
+    let peer = peer.ip().to_canonical();
+    let own_proxy = peer.is_loopback()
+        && request
+            .extensions()
+            .get::<OwnProxy>()
+            .is_some_and(|own_proxy| own_proxy.sent(request));
+    let forwarded = own_proxy
+        .then(|| request.headers().get("x-real-ip"))
+        .flatten()
+        .and_then(|value| value.to_str().ok()?.parse::<IpAddr>().ok());
+    let address = forwarded.map_or(peer, |address| address.to_canonical());
+    Some(match address {
+        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & IPV6_NETWORK)),
+        IpAddr::V4(_) => address,
+    })
+}
+
+/// The /64 network part of an IPv6 address.
+const IPV6_NETWORK: u128 = u128::MAX << 64;
 
 struct Window {
     started: Instant,
     count: u32,
 }
-static WINDOWS: OnceLock<Mutex<HashMap<std::net::IpAddr, Window>>> = OnceLock::new();
+static WINDOWS: OnceLock<Mutex<HashMap<IpAddr, Window>>> = OnceLock::new();
 
 pub async fn boundary(request: Request, next: Next) -> Response {
     let consent = request.uri().path() == "/agent-consent";
     let api =
         request.uri().path().starts_with("/api/") || request.uri().path().starts_with("/internal/");
-    if let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<SocketAddr>>() {
+    if let Some(client) = client_address(&request) {
         let now = Instant::now();
         let admitted = match WINDOWS.get_or_init(|| Mutex::new(HashMap::new())).lock() {
             Ok(mut windows) => {
                 windows.retain(|_, window| {
                     now.duration_since(window.started) < Duration::from_secs(60)
                 });
-                if windows.len() >= 4096 && !windows.contains_key(&peer.ip()) {
+                if windows.len() >= 4096 && !windows.contains_key(&client) {
                     false
                 } else {
-                    let window = windows.entry(peer.ip()).or_insert(Window {
+                    let window = windows.entry(client).or_insert(Window {
                         started: now,
                         count: 0,
                     });
@@ -81,3 +146,7 @@ pub async fn boundary(request: Request, next: Next) -> Response {
     );
     response
 }
+
+#[cfg(test)]
+#[path = "http_tests.rs"]
+mod tests;

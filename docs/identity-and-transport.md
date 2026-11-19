@@ -119,6 +119,7 @@ nginx as a child process. It starts nginx again when nginx stops.
 | `STUDIO_PROXY_TLS_LISTEN`, `STUDIO_PROXY_TLS_CERT`, `STUDIO_PROXY_TLS_KEY` | The private TLS listener and its certificate files. Set all three or none. |
 | `STUDIO_PROXY_IDENTITY_UPSTREAM` | The identity service, such as `http://tenant-identity.<namespace>.svc.cluster.local:8080`. Both listeners send the identity routes there and refuse its administration APIs. |
 | `STUDIO_SANDBOX_PREVIEW_UPSTREAM` | The preview service for `/sandbox-previews` on the plain listener. While it is unset, that path answers 404. |
+| `STUDIO_PROXY_TRUSTED_PROXIES` | Every proxy that appends to `X-Forwarded-For` before the plain listener, as addresses or ranges separated by commas, such as `10.0.0.0/8,192.0.2.0/24,2001:db8::/32,198.51.100.7`. The plain listener takes the client address from that header, and Studio's request limits count it. While it is unset, the client address is whoever connects. |
 
 Every other path goes to Studio with the host from `STUDIO_PUBLIC_ORIGIN`. Where Our
 Git is on (`STUDIO_GIT_AUTH_URL`), the plain listener also streams `/git/`. A setting

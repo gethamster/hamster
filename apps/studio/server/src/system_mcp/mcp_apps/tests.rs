@@ -165,20 +165,32 @@ fn card_tools_are_complete_and_explicit() {
 
 #[test]
 fn chatgpt_instructions_route_in_the_preview() {
-    let instructions = instructions();
-    let preview: String = instructions.chars().take(PREVIEW_CHARS).collect();
-    for card in Card::ALL {
-        assert!(preview.contains(card.name()), "{}: {preview}", card.name());
+    for managed in [false, true] {
+        let instructions = instructions(managed);
+        let preview: String = instructions.chars().take(PREVIEW_CHARS).collect();
+        for card in Card::ALL {
+            assert!(preview.contains(card.name()), "{}: {preview}", card.name());
+        }
+        let plain = crate::system_mcp::server::instructions(managed);
+        assert!(instructions.ends_with(plain.as_ref()), "managed {managed}");
+        assert!(instructions.starts_with(&format!("{ROUTING}\n\n")));
     }
-    assert!(instructions.ends_with(crate::system_mcp::server::INSTRUCTIONS));
-    assert!(instructions.starts_with(&format!("{ROUTING}\n\n")));
 }
 
+/// Both texts fit on every installation: with `tools::SCOPE` where the account site manages
+/// it, without it elsewhere.
 #[test]
 fn instruction_texts_fit_the_claude_client_limit() {
-    let (plain, card_host) = (crate::system_mcp::server::INSTRUCTIONS, instructions());
-    for (caller, text) in [("plain", plain), ("card host", card_host.as_str())] {
-        assert!(text.len() <= CLIENT_LIMIT, "{caller}: {} bytes", text.len());
+    for managed in [false, true] {
+        let plain = crate::system_mcp::server::instructions(managed);
+        let card_host = instructions(managed);
+        for (caller, text) in [("plain", plain.as_ref()), ("card host", card_host.as_str())] {
+            let bytes = text.len();
+            assert!(
+                bytes <= CLIENT_LIMIT,
+                "{caller}, managed {managed}: {bytes} bytes"
+            );
+        }
     }
 }
 
@@ -240,7 +252,7 @@ fn translated(card: Card, arguments: Value) -> Translated {
 fn routed(translated: &Translated) -> tools::Call {
     match tools::route(translated.verb, &translated.arguments) {
         Ok(tools::Resolved::Call(call)) => call,
-        Ok(tools::Resolved::Ontology | tools::Resolved::Section(_)) => {
+        Ok(tools::Resolved::Ontology | tools::Resolved::Whole | tools::Resolved::Section(_)) => {
             panic!("cards never read the ontology")
         }
         Err(refusal) => panic!("{} did not route: {refusal}", translated.arguments),
@@ -847,7 +859,7 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
             recovery(AppError::Forbidden),
             (json!(false), json!(forbidden))
         );
-        // A pull request's approval needs an organization admin, as the card says.
+        // A pull request's approval needs an admin of this instance, as the card says.
         let pull_request = action.outcome(true, Err(AppError::Forbidden));
         fits(&pull_request);
         assert_eq!(
@@ -855,7 +867,7 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
             match action {
                 ChangeAction::Approve => {
                     json!(
-                        "Approving a pull request here needs organization admin access in Supabuild."
+                        "Approving a pull request here needs an admin of this instance in Supabuild."
                     )
                 }
                 _ => json!(forbidden),
@@ -1077,7 +1089,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
         "{read}"
     );
     let handshake = rpc(chatgpt(), "initialize", initialize.clone()).await?;
-    assert_eq!(handshake["result"]["instructions"], instructions());
+    assert_eq!(handshake["result"]["instructions"], instructions(false));
     served_fits(&handshake, "pinned ChatGPT");
     let invalid = call_as(
         state.clone(),
@@ -1121,7 +1133,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
     let handshake = rpc(claude(), "initialize", initialize.clone()).await?;
     assert_eq!(
         handshake["result"]["instructions"],
-        instructions(),
+        instructions(false),
         "a pinned card host gets the routing paragraph, which says each card shows its details"
     );
     served_fits(&handshake, "pinned Claude");
@@ -1208,7 +1220,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
         }
     };
     let discovered = discover(chatgpt()).await?;
-    assert_eq!(discovered["result"]["instructions"], instructions());
+    assert_eq!(discovered["result"]["instructions"], instructions(false));
     served_fits(&discovered, "pinned ChatGPT discovery");
     let discovered = discover(other()).await?;
     assert_eq!(

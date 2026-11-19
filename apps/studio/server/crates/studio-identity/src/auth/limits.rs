@@ -1,7 +1,7 @@
 //! Small bounded admission guard before provider calls and authentication database work.
 use axum::{
     Json,
-    extract::{ConnectInfo, Request},
+    extract::Request,
     http::{StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -10,7 +10,6 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    net::SocketAddr,
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -38,8 +37,10 @@ const DOCUMENT_FETCH: Budget = Budget {
     client: 10,
     global: 60,
 };
-// Repository traffic is independent of interactive sign-in. All edge requests
-// arrive over loopback, so use the presented credential as the per-client key.
+// Repository traffic is independent of interactive sign-in. Clients behind one
+// address (an office, or every client behind a proxy Studio does not run) share
+// it, so the presented credential is the per-client key; without one, the client
+// address is.
 const GIT: Budget = Budget {
     client: 1200,
     global: 12000,
@@ -164,8 +165,8 @@ async fn limit(
             "credential:{}",
             hex::encode(Sha256::digest(value.as_bytes()))
         )
-    } else if let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<SocketAddr>>() {
-        format!("socket:{}", peer.ip())
+    } else if let Some(client) = studio_core::http::client_address(&request) {
+        format!("client:{client}")
     } else if let Some(cookie) = request.headers().get(header::COOKIE) {
         // A fallback for in-process routers; the global cap prevents arbitrary-cookie churn.
         if cookie.as_bytes().len() > 8192 {
@@ -192,3 +193,7 @@ async fn limit(
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     response
 }
+
+#[cfg(test)]
+#[path = "limits_tests.rs"]
+mod tests;

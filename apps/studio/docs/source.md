@@ -409,7 +409,15 @@ Thread commits are authored as the member who started the thread, for both
 providers. A member with a linked GitHub account commits as their GitHub
 `id+login@users.noreply.github.com` identity, so Our Git commits mirrored to
 GitHub attribute to the same account. Otherwise Studio uses the member's name
-and email. Without either, Our Git commits use `System delivery`.
+and email. Without either, Our Git commits use `System delivery`. On GitHub,
+the thread pushes its branch and opens the pull request with that member's own
+GitHub account, so they need write access to the repository on GitHub; Studio
+asks GitHub whether that member can push to each repository the thread lists.
+When the member can push to none of the repositories a delivery run would check
+out, the run stops before any checkout and asks the member; when GitHub does not
+answer, the work runs and a refused push is reported as blocked. A team whose
+members cannot have write access on GitHub can use Our Git with a copy on GitHub
+instead.
 
 ## Merged revisions
 

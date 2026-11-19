@@ -261,7 +261,7 @@ async fn the_ontology_is_a_resource() -> anyhow::Result<()> {
     )
     .await?;
     let contents = &read["result"]["contents"][0];
-    assert_eq!(contents["text"], tools::ONTOLOGY, "{read}");
+    assert_eq!(contents["text"], tools::whole(false), "{read}");
     assert_eq!(contents["mimeType"], "text/markdown");
     let (_, missing) = exchange(
         r#"{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"system://threads"}}"#,
@@ -294,6 +294,57 @@ async fn modern_discovery_is_accepted() -> anyhow::Result<()> {
         "{body}"
     );
     assert_eq!(result["instructions"], server::INSTRUCTIONS);
+    Ok(())
+}
+
+/// Only an installation the account site manages has an organization that owns its instances
+/// and billing, so only it reads the two sentences that tell that organization from this
+/// instance: in the handshake, discovery, the root and the whole ontology. Elsewhere neither
+/// is served, and the instructions start with `read "/"`.
+#[tokio::test]
+async fn organization_sentences_need_a_managed_installation() -> anyhow::Result<()> {
+    const OWNER: &str = "owns your instances and billing";
+    let discover = json!({"jsonrpc":"2.0","id":"d","method":"server/discover","params":
+        serde_json::from_str::<Value>(&format!("{{{MODERN_META}}}"))?});
+    let modern = [
+        ("mcp-protocol-version", "2026-07-28"),
+        ("mcp-method", "server/discover"),
+    ];
+    let ontology = json!({"jsonrpc":"2.0","id":3,"method":"resources/read",
+        "params":{"uri":"system://ontology"}});
+    let era = [("mcp-protocol-version", "2025-06-18")];
+    for managed in [false, true] {
+        let mut state = state().await?;
+        if managed {
+            Arc::make_mut(&mut state.config).federation.mode =
+                crate::auth::federation::config::Mode::Tenant;
+        }
+        let grant = grant_for("claude-code");
+        let handshake = serde_json::from_str::<Value>(INITIALIZE)?;
+        let served = [
+            request_as(state.clone(), grant.clone(), None, handshake, &[]).await?["result"]
+                ["instructions"]
+                .clone(),
+            request_as(state.clone(), grant.clone(), None, discover.clone(), &modern).await?
+                ["result"]["instructions"]
+                .clone(),
+            request_as(state.clone(), grant.clone(), None, ontology.clone(), &era).await?
+                ["result"]["contents"][0]["text"]
+                .clone(),
+            call_as(state.clone(), grant, None, "read", json!({"path":"ontology"})).await?
+                ["result"]["structuredContent"]["ontology"]
+                .clone(),
+            tools::ontology(None, managed)["content"][0]["text"].clone(),
+        ];
+        let instructions = served[0].as_str().unwrap_or_default();
+        let first = r#"At the start of each new conversation, first call read with path "/""#;
+        assert_eq!(instructions.starts_with(first), !managed, "{instructions}");
+        for text in served {
+            let text = text.as_str().unwrap_or_default();
+            assert!(!text.is_empty(), "managed {managed}");
+            assert_eq!(text.contains(OWNER), managed, "managed {managed}: {text}");
+        }
+    }
     Ok(())
 }
 
@@ -991,17 +1042,22 @@ fn mailing_identity_answer(
         ("GET", "/v2/users/foreign-account") => {
             json!({"user":{"details":{"resourceOwner":"foreign-org"}}})
         }
+        // A search by address, or by user IDs as a list of profiles asks.
         ("POST", "/v2/users") => {
-            let wanted = &body["queries"][0]["emailQuery"]["emailAddress"];
-            let holds = |user: &&Value| user["human"]["email"]["email"] == *wanted;
+            let query = &body["queries"][0];
+            let wanted = &query["emailQuery"]["emailAddress"];
+            let ids = query["inUserIdsQuery"]["userIds"].as_array();
+            let holds = |user: &&Value| match ids {
+                Some(ids) => ids.contains(&user["userId"]),
+                None => user["human"]["email"]["email"] == *wanted,
+            };
             json!({"result": users.iter().filter(holds).cloned().collect::<Vec<_>>()})
         }
         ("POST", "/v2/users/human") => {
             let id = uuid::Uuid::new_v4().to_string();
             let password = body.get("password").is_some();
-            users.push(
-                json!({"userId": id, "human": {"email": body["email"]}, "password": password}),
-            );
+            let human = json!({"email": body["email"], "profile": body["profile"]});
+            users.push(json!({"userId": id, "human": human, "password": password}));
             json!({"userId": id})
         }
         _ => json!({}),
@@ -1113,10 +1169,15 @@ async fn postgres_agent_invites_by_email() -> anyhow::Result<()> {
         let handoff = call(&admin, "read", json!({"path":"invitations"})).await?;
         assert_eq!(handoff["isError"], false, "{handoff}");
         let guidance = &handoff["structuredContent"];
-        assert_eq!(guidance["create"], "invitations?email=<address>", "{handoff}");
+        assert_eq!(
+            guidance["create"], "invitations?email=<address>",
+            "{handoff}"
+        );
         assert_eq!(guidance["sendsEmail"], true, "{handoff}");
         assert!(
-            guidance["steps"].to_string().contains("An admin of this instance opens"),
+            guidance["steps"]
+                .to_string()
+                .contains("An admin of this instance opens"),
             "{handoff}"
         );
         let guidance = guidance.to_string();
@@ -1221,10 +1282,14 @@ async fn postgres_agent_invites_by_email() -> anyhow::Result<()> {
         assert_eq!(by_admin["isError"], false, "{by_admin}");
         assert_eq!(by_admin["structuredContent"]["sent"], true, "{by_admin}");
         let member = viewer(&state, &owner, "Viewer").await?;
-        let attempt = json!({"path":"invitations?email=viewer-sent@example.test","body":"By viewer"});
+        let attempt =
+            json!({"path":"invitations?email=viewer-sent@example.test","body":"By viewer"});
         let refused = call(&member, "create", attempt).await?;
         assert_eq!(refused["isError"], true, "{refused}");
-        assert_eq!(refused["structuredContent"]["error"]["code"], "forbidden", "{refused}");
+        assert_eq!(
+            refused["structuredContent"]["error"]["code"], "forbidden",
+            "{refused}"
+        );
         Ok(())
     })
     .await
@@ -1455,7 +1520,8 @@ async fn postgres_invitations_outlive_mail() -> anyhow::Result<()> {
     .await
 }
 
-/// `read members` lists the instance's pending invitations independently of mail or policy.
+/// `read members` lists the instance's pending invitations independently of mail or policy,
+/// each with the person's name and email as People shows them.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
 async fn postgres_instance_invitation_list() -> anyhow::Result<()> {
@@ -1481,8 +1547,106 @@ async fn postgres_instance_invitation_list() -> anyhow::Result<()> {
                 members["invitations"][0]["invitationId"], id,
                 "{mail}: {listed}"
             );
+            let invitation = &members["invitations"][0];
+            assert_eq!(
+                invitation["email"], "noted@example.test",
+                "{mail}: {listed}"
+            );
+            assert_eq!(invitation["name"], "Teammate", "{mail}: {listed}");
             assert!(members.get("invitationsNote").is_none(), "{mail}: {listed}");
         }
+        Ok(())
+    })
+    .await
+}
+
+/// `create invitations` needs only the address: with no name, an empty one or only spaces,
+/// the pending list names the teammate by the part of the address before the `@`. A given
+/// name over 200 characters is still refused.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_instance_invitation_without_a_name() -> anyhow::Result<()> {
+    const TEST: &str = "system_mcp::tests::postgres_instance_invitation_without_a_name";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_unnamed_invitations", |pool| async move {
+        let tenant = MailingTenant::new(pool).await?;
+        let path = |local: &str| format!("invitations?email={local}@example.test");
+
+        for (local, body) in [
+            ("absent", None),
+            ("empty", Some("")),
+            ("spaces", Some("   ")),
+        ] {
+            let mut invite = json!({"path": path(local)});
+            if let Some(body) = body {
+                invite["body"] = json!(body);
+            }
+            let invited = tenant.call("create", invite).await?;
+            assert_eq!(invited["isError"], false, "{local}: {invited}");
+        }
+        let long = json!({"path": path("long"), "body": "n".repeat(201)});
+        let refused = tenant.call("create", long).await?;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(
+            refused["structuredContent"]["error"]["message"],
+            "Give the teammate's name, at most 200 characters, as body.",
+            "{refused}"
+        );
+
+        let listed = tenant.call("read", json!({"path":"members"})).await?;
+        let pending = listed["structuredContent"]["invitations"]
+            .as_array()
+            .unwrap();
+        let mut named: Vec<(&str, &str)> = pending
+            .iter()
+            .map(|row| {
+                let email = row["email"].as_str().unwrap();
+                (email, row["name"].as_str().unwrap())
+            })
+            .collect();
+        named.sort();
+        assert_eq!(
+            named,
+            [
+                ("absent@example.test", "absent"),
+                ("empty@example.test", "empty"),
+                ("spaces@example.test", "spaces"),
+            ],
+            "{listed}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// A given name is limited to 200 characters, as People's field and the identity service
+/// count them: 150 two-byte letters are accepted, 201 are refused.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_instance_invitation_name_limit_counts_characters() -> anyhow::Result<()> {
+    const TEST: &str =
+        "system_mcp::tests::postgres_instance_invitation_name_limit_counts_characters";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_invitation_name_limit", |pool| async move {
+        let tenant = MailingTenant::new(pool).await?;
+        let accented = "é".repeat(150);
+        let fits = json!({"path":"invitations?email=fits@example.test","body":accented});
+        let invited = tenant.call("create", fits).await?;
+        assert_eq!(invited["isError"], false, "{invited}");
+
+        let long = "é".repeat(201);
+        let over = json!({"path":"invitations?email=over@example.test","body":long});
+        let refused = tenant.call("create", over).await?;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(
+            refused["structuredContent"]["error"]["message"],
+            "Give the teammate's name, at most 200 characters, as body.",
+            "{refused}"
+        );
         Ok(())
     })
     .await
@@ -1702,8 +1866,11 @@ async fn postgres_assistant_follows_the_page() -> anyhow::Result<()> {
 }
 
 /// The invitation guide offers `create invitations?email=` only to a caller the write accepts:
-/// an admin of this instance, with or without mail. A Read only member and a role with Manage
-/// access but not Manage organization get an admin's steps instead, and their write is refused.
+/// an admin of this instance, on every installation. A Read only member and a role with Manage
+/// access but not Manage organization get the steps an admin of this instance takes on this
+/// installation instead, and their write is refused: a teammate who sets a password where mail
+/// is sent, an installation administrator for a new account where none is, and only an
+/// existing account where local passwords are off.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
 async fn postgres_guide_offers_only_invitations_the_caller_can_send() -> anyhow::Result<()> {
@@ -1736,8 +1903,16 @@ async fn postgres_guide_offers_only_invitations_the_caller_can_send() -> anyhow:
         };
         let read = json!({"path":"invitations"});
         let invite = json!({"path":"invitations?email=new@example.test","body":"Teammate"});
-        for mail in ["none", "active"] {
-            tenant.identity(mail, true).await?;
+        let sets_password = "The teammate opens the link and sets a password.";
+        let new_account = crate::auth::identity_admin::NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN;
+        let no_passwords = crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED;
+        for (mail, local, says, never) in [
+            ("active", true, sets_password, new_account),
+            ("none", true, new_account, sets_password),
+            ("none", false, no_passwords, sets_password),
+        ] {
+            tenant.identity(mail, local).await?;
+            let mail = format!("mail {mail}, local passwords {local}");
             let offered = call(&admin, "read", read.clone()).await?;
             let offered = &offered["structuredContent"];
             assert_eq!(offered["create"], "invitations?email=<address>", "{mail}: {offered}");
@@ -1755,6 +1930,8 @@ async fn postgres_guide_offers_only_invitations_the_caller_can_send() -> anyhow:
                 let steps = guide["steps"].to_string();
                 assert!(steps.contains("An admin of this instance opens"), "{mail}: {guide}");
                 assert!(!steps.contains("Call create"), "{mail}: {guide}");
+                assert!(steps.contains(says), "{mail}: {guide}");
+                assert!(!steps.contains(never), "{mail}: {guide}");
                 assert!(!guide.to_string().contains("send an email"), "{mail}: {guide}");
 
                 let refused = call(grant, "create", invite.clone()).await?;

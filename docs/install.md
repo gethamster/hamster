@@ -52,7 +52,7 @@ account (for example, through single sign-on) can still be invited.
 
 1. Sign in as the installation administrator.
 2. Open Settings → People → Invitations → Invite a member, then enter the
-   teammate's name and email.
+   teammate's email and, optionally, their name.
 3. Create the invitation. If the identity service sends mail, People shows
    "Invitation sent." and the teammate receives the link by email. Otherwise,
    People shows a link to share privately with the teammate:
@@ -70,6 +70,17 @@ account (for example, through single sign-on) can still be invited.
 5. On later visits, the teammate signs in at the same Studio origin with their
    email and password. Do not use the first-owner setup capability or ordinary
    account creation to join the team.
+
+### Request limits behind a proxy
+
+Studio limits requests for each client address. Where Studio runs its own proxy
+(`STUDIO_PROXY_LISTEN`), set `STUDIO_PROXY_TRUSTED_PROXIES` to every proxy that
+appends to `X-Forwarded-For` between the client and that proxy, as addresses or
+ranges separated by commas, such as `10.0.0.0/8,192.0.2.0/24,2001:db8::/32,198.51.100.7`.
+That proxy then takes the client address from `X-Forwarded-For`. With a proxy
+missing from the list, everyone behind that proxy shares one budget. Without the
+setting, or behind a proxy Studio does not run, the limits count the proxy's
+address, so everyone behind it shares them.
 
 ## Retained portable installer
 

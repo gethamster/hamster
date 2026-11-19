@@ -43,7 +43,7 @@ await page.route('**/oauth/authorize?**', async route => {
         userName: 'Fixture admin', projects: [], createProjectIn: [{ id: 'org-a', name: 'Acme' }, { id: 'org-b', name: 'Beta' }], request, csrfToken: 'fixture-csrf' }
     : mode === 'one-project' ? { client: { name: 'Example agent', verified: true, redirectHost: 'client.example' },
         userName: 'Fixture member', projects: [{ id: 'project-a', name: 'Project A', orgId: 'org-a' }], request, csrfToken: 'fixture-csrf' }
-    : mode === 'forbidden' ? { error: "You aren't in a project yet. An organization admin has to add you to one before you can connect an agent." }
+    : mode === 'forbidden' ? { error: "You aren't in a project yet. An admin of this instance has to add you to one before you can connect an agent." }
       : { client: { name: 'Example <b>agent</b>', verified: false, redirectHost: 'client.example' },
           userName: 'Fixture member', projects: [{ id: 'project-a', name: 'Project A', orgId: 'org-a' }, { id: 'project-b', name: 'Project B', orgId: 'org-a' }, { id: 'project-c', name: 'Project C', orgId: 'org-b' }],
           request, csrfToken: 'fixture-csrf' };
@@ -270,7 +270,7 @@ try {
 
   mode = 'forbidden';
   await page.goto(url);
-  await page.getByRole('alert').filter({ hasText: "You aren't in a project yet. An organization admin has to add you to one before you can connect an agent." }).waitFor();
+  await page.getByRole('alert').filter({ hasText: "You aren't in a project yet. An admin of this instance has to add you to one before you can connect an agent." }).waitFor();
   assert.equal(await page.getByRole('combobox').count(), 0);
   assert.equal(workspaceSessionReads, 0, 'Consent does not mount workspace session or storage flows.');
   assert.deepEqual(errors, []);

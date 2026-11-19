@@ -15,6 +15,8 @@ pub mod local;
 mod local_link;
 pub(crate) mod tenant_roles;
 
+pub use tenant_roles::role_sync;
+
 use crate::{
     AppState,
     error::{AppError, AppResult},

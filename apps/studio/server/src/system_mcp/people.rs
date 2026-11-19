@@ -151,8 +151,9 @@ const JOIN_LINK_GUIDANCE: &str = "Supabuild sent no email. Give the person joinU
     It works once, only for the teammate's existing account, for 7 days. \
     Do not open the link.";
 
-/// `create invitations?email=`: People's invitation by email (`invite_by_email_as`). Only an
-/// invitation that needs the person's own step comes back as more than `Created`.
+/// `create invitations?email=`: People's invitation by email (`invite_by_email_as`), with the
+/// teammate's name if given (`member_name`). Only an invitation that needs the person's own
+/// step comes back as more than `Created`.
 pub(super) async fn invite(
     state: &AppState,
     grant: &Grant,
@@ -164,12 +165,13 @@ pub(super) async fn invite(
         return Err(AppError::Forbidden);
     }
     identity_service()?;
-    let name = args["name"].as_str().unwrap_or_default().trim();
-    if name.is_empty() || name.len() > 200 {
+    let given = args["name"].as_str().map(str::trim);
+    if given.is_some_and(|name| name.chars().count() > 200) {
         return Err(AppError::Invalid(
             "Give the teammate's name, at most 200 characters, as body.".into(),
         ));
     }
+    let name = crate::auth::identity::member_name(given, email);
     let (actor, org) = (grant.actor_id, grant.org_id);
     let invited =
         crate::auth::identity_admin::invite_by_email_as(state, actor, org, email, name).await?;
@@ -233,7 +235,7 @@ fn id(args: &Value, name: &str) -> AppResult<Uuid> {
 
 /// `read members`: the organization's members as Settings > People lists them, each with the
 /// groups they belong to and the grants that reach them on resources whose access the reader
-/// manages, with the roles and groups a grant can name and the pending invitations.
+/// manages, with the roles and groups a grant can name and People's pending invitations.
 async fn members(state: &AppState, grant: &Grant) -> AppResult<Value> {
     let org = grant.org_id;
     let mut tx = state.pool.begin().await?;
@@ -291,14 +293,10 @@ async fn members(state: &AppState, grant: &Grant) -> AppResult<Value> {
     .bind(grant.actor_id)
     .fetch_all(&mut *tx)
     .await?;
-    let pending = "SELECT jsonb_build_object('invitationId',id,'subject',subject,\
-        'expiresAt',expires_at,'existingAccount',proof_required) FROM identity_invitations WHERE org_id=$1 AND revoked_at IS NULL \
-        AND (expires_at IS NULL OR expires_at>now()) ORDER BY expires_at,id";
-    let invitations: Vec<Value> = sqlx::query_scalar(pending)
-        .bind(org)
-        .fetch_all(&mut *tx)
-        .await?;
     tx.commit().await?;
+    let invitations =
+        crate::auth::identity_admin::pending_invitations_as(state, grant.actor_id, org).await?;
+    let invitations: Vec<Value> = invitations.into_iter().map(invitation_id_named).collect();
     Ok(json!({
         "organizationId": org,
         "projectId": grant.project_id,
@@ -308,6 +306,14 @@ async fn members(state: &AppState, grant: &Grant) -> AppResult<Value> {
         "groups": groups,
         "invitations": invitations,
     }))
+}
+
+/// People's invitation row, its `id` named `invitationId` as this server's paths name it.
+fn invitation_id_named(mut invitation: Value) -> Value {
+    if let Some(id) = invitation.as_object_mut().and_then(|row| row.remove("id")) {
+        invitation["invitationId"] = id;
+    }
+    invitation
 }
 
 /// `create grants`: one role on one resource (this project unless `resource` names another)

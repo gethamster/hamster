@@ -1552,7 +1552,7 @@ mod tests {
             for (progress, status) in [
                 (Progress::Waiting, "waiting"),
                 (Progress::Expired, "expired"),
-                (Progress::Failed("Ask an organization admin to check GitHub access.".into()), "failed"),
+                (Progress::Failed("Ask an admin of this instance to check GitHub access.".into()), "failed"),
             ] {
                 set_progress_for_test(&pool, org, member, Some(progress)).await?;
                 let read = execute_with(&state, Ok(&app), &grant, READINESS_OPERATION, &Value::Null).await;
@@ -1605,11 +1605,11 @@ mod tests {
                         assert!(next.contains("update github/installations"), "{next}");
                     }
                     "failed" => {
-                        assert_eq!(read["githubDeviceDetail"], "Ask an organization admin to check GitHub access.");
+                        assert_eq!(read["githubDeviceDetail"], "Ask an admin of this instance to check GitHub access.");
                         assert_eq!(read["githubNextStep"]["tool"], "update");
                         assert_eq!(read["githubNextStep"]["path"], "github/installations");
                         assert!(next.contains("update github/installations"), "{next}");
-                        assert!(next.contains("Ask an organization admin to check GitHub access."), "{next}");
+                        assert!(next.contains("Ask an admin of this instance to check GitHub access."), "{next}");
                     }
                     _ => unreachable!(),
                 }

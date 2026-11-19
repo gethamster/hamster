@@ -154,7 +154,7 @@ const PENDING_INVITATIONS: &str = "SELECT i.id,i.issuer,i.subject,i.expires_at,i
     LEFT JOIN external_identities e ON e.issuer=i.issuer AND e.subject=i.subject \
     LEFT JOIN users u ON u.id=e.user_id \
     WHERE i.org_id=$1 AND i.revoked_at IS NULL AND (i.expires_at IS NULL OR i.expires_at>now()) \
-    ORDER BY i.expires_at";
+    ORDER BY i.expires_at,i.id";
 
 /// Pending invitations, each naming its person as Members does: from the Studio user the
 /// identity already belongs to, otherwise from the identity service's profile, the fields
@@ -197,6 +197,15 @@ async fn pending_invitations(s: &AppState, z: &ZitadelClient, org: Uuid) -> AppR
         })
     });
     Ok(pending.collect())
+}
+/// The pending invitations People lists, for the agent of `actor`, an organization admin
+/// (`manage_org`, People's own check). An installation without an identity service holds none.
+pub async fn pending_invitations_as(s: &AppState, actor: Uuid, org: Uuid) -> AppResult<Vec<Value>> {
+    s.authz.check(actor, org, org, "manage_org").await?;
+    match super::identity::IdentityConfig::from_env()? {
+        Some(config) => pending_invitations(s, &ZitadelClient::new(config)?, org).await,
+        None => Ok(Vec::new()),
+    }
 }
 /// Display name and email of each identity in `subjects`, in one identity service request.
 async fn identity_profiles(
@@ -307,13 +316,14 @@ async fn create_user(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Invite {
-    name: String,
+    name: Option<String>,
     email: Option<String>,
 }
-/// `POST /api/v1/identity/{org}/invitations`: People invites a teammate by email. An address
-/// whose account can already sign in gets a join link: mailed where the identity service
-/// sends mail, otherwise returned once to the administrator. A new identity is mailed an
-/// invite code where the service sends mail, otherwise the administrator gets a private link.
+/// `POST /api/v1/identity/{org}/invitations`: People invites a teammate by email, with their
+/// name if given (`member_name`). An address whose account can already sign in gets a join
+/// link: mailed where the identity service sends mail, otherwise returned once to the
+/// administrator. A new identity is mailed an invite code where the service sends mail,
+/// otherwise the administrator gets a private link.
 async fn invite(
     State(s): State<AppState>,
     u: CurrentUser,
@@ -325,7 +335,8 @@ async fn invite(
     // password code, so it needs the installation admin's own recent sign-in.
     let z = authorize_actor(&s, u.user_id, org).await?;
     let email = invited_address(i.email.as_deref())?;
-    match invite_by_email_as(&s, u.user_id, org, email, &i.name).await? {
+    let name = super::identity::member_name(i.name.as_deref(), email);
+    match invite_by_email_as(&s, u.user_id, org, email, name).await? {
         Invitation::Created(invited) => Ok(Json(invited)),
         Invitation::NeedsLocalPasswords => Err(AppError::Invalid(
             super::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED.into(),
@@ -333,14 +344,15 @@ async fn invite(
         Invitation::NeedsPrivateLink if !manages_identity(&s, &u, &z).await? => {
             Err(AppError::Invalid(NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN.into()))
         }
-        Invitation::NeedsPrivateLink => private_link(&s, &u, org, email, &i.name).await,
+        Invitation::NeedsPrivateLink => private_link(&s, &u, org, email, name).await,
     }
 }
 /// What a workspace admin who is not the installation administrator reads when the instance
 /// sends no email and the address has no account.
 pub const NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN: &str = "This instance sends no email. Ask an installation administrator to invite a new person, or invite an address that already has an account.";
-/// A new identity for `email` with a link that sets its password, for an installation that
-/// sends no mail. The link goes to the administrator, who shares it privately.
+/// An identity for `email` with a link that sets its password, for an installation that
+/// sends no mail. The link goes to the administrator, who shares it privately. Each link
+/// carries a fresh reset code, so a lost or withdrawn link can be issued again.
 async fn private_link(
     s: &AppState,
     u: &CurrentUser,
@@ -349,14 +361,28 @@ async fn private_link(
     name: &str,
 ) -> AppResult<Json<Value>> {
     let z = authorize_identity(s, u, org).await?;
-    // The private link creates a new identity; an address with an account is refused first.
-    unfinished_identity(&z, email).await?;
-    let v=z.request(HttpMethod::POST,"/v2/users/human",Some(json!({"username":email,"organization":{"orgId":z.config.org_id},"profile":member_profile(name),"email":{"email":email,"returnCode":{}}}))).await?;
-    let email_code = v["emailCode"].as_str().map(str::to_owned);
-    let subject = v["userId"]
-        .as_str()
-        .ok_or(AppError::Unauthorized)?
-        .to_owned();
+    // An address with an account is refused first. An earlier invitation's unfinished
+    // identity is reused, since the identity service refuses a second user with its username.
+    // Its link has no email code: `verify_recovered_email` issues one on acceptance.
+    let (subject, email_code) = match unfinished_identity(&z, email).await? {
+        Some(unfinished) => (unfinished, None),
+        None => {
+            let user = json!({
+                "username": email,
+                "organization": {"orgId": z.config.org_id},
+                "profile": member_profile(name),
+                "email": {"email": email, "returnCode": {}},
+            });
+            let created = z
+                .request(HttpMethod::POST, "/v2/users/human", Some(user))
+                .await?;
+            let subject = created["userId"]
+                .as_str()
+                .ok_or(AppError::Unauthorized)?
+                .to_owned();
+            (subject, created["emailCode"].as_str().map(str::to_owned))
+        }
+    };
     let id = store_invitation(
         s,
         u.user_id,
@@ -568,7 +594,8 @@ async fn unfinished_identity(z: &ZitadelClient, email: &str) -> AppResult<Option
 const INVITATION_LIFETIME: i64 = 7 * 24 * 60 * 60;
 /// Record an invitation, or renew the pending one for the same identity, for `lifetime`
 /// seconds. A renewal takes the new invitation's terms whole: whether it needs a mailed link
-/// (`proof_required`, with the hash of its join token) and the address it went to.
+/// (`proof_required`, with the hash of its join token), the address it went to and when it
+/// was issued.
 #[allow(clippy::too_many_arguments)]
 async fn store_invitation(
     s: &AppState,
@@ -590,7 +617,8 @@ async fn store_invitation(
         VALUES($1,$2,$3,$4,$5,now()+make_interval(secs=>$6),$7,$8,$9) \
         ON CONFLICT(org_id,issuer,subject) DO UPDATE SET invited_by=excluded.invited_by,\
         expires_at=excluded.expires_at,revoked_at=NULL,proof_required=excluded.proof_required,\
-        email=excluded.email,join_token_hash=excluded.join_token_hash RETURNING id";
+        email=excluded.email,join_token_hash=excluded.join_token_hash,issued_at=now() \
+        RETURNING id";
     let id: Uuid = sqlx::query_scalar(store)
         .bind(Uuid::new_v4())
         .bind(org)
@@ -636,7 +664,7 @@ async fn set_active(
     s.authz
         .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
         .await?;
-    let changed = sqlx::query("UPDATE memberships SET active=$3 WHERE org_id=$1 AND user_id=$2")
+    let changed = sqlx::query(crate::authz::SET_MEMBERSHIP_ACTIVE)
         .bind(org)
         .bind(user)
         .bind(i.active)

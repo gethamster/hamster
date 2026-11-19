@@ -10,12 +10,38 @@ pub(crate) fn account_site_tier(role: &str) -> Option<i16> {
     }
 }
 
+/// Removes the Studio-set tiers (`$3`) of user `$2` that no longer fit instance `$1`. The base
+/// is the highest of the account-site tier `$4` and the person's unexpired invitation,
+/// first-owner (`bootstrap`) and ownership (`owner`) grants, counting only grants on the
+/// instance itself (`ensure_within_account_site` caps at the account-site tier alone, on
+/// purpose); a tier above the base goes, and every tier goes when there is no base. A raise
+/// above the previous account-site tier `$5`, or above the kept grants when there was none,
+/// also removes a tier on the instance itself at or below that previous ceiling.
+const STALE_STUDIO_TIERS: &str = "WITH kept AS (
+    SELECT max(kept_role.tier) AS tier FROM authz_grants kept_grant
+    JOIN authz_roles kept_role
+      ON kept_role.org_id=kept_grant.org_id AND kept_role.id=kept_grant.role_id
+    WHERE kept_grant.org_id=$1 AND kept_grant.resource_id=$1
+    AND kept_grant.subject_type='user' AND kept_grant.subject_id=$2
+    AND kept_grant.effect='allow'
+    AND (kept_grant.expires_at IS NULL OR kept_grant.expires_at>now())
+    AND kept_grant.source IN ('invitation','bootstrap','owner')
+  ), ceiling AS (SELECT kept.tier AS kept, COALESCE($5::smallint, kept.tier) AS previous FROM kept)
+  DELETE FROM authz_grants g USING authz_roles r, ceiling
+  WHERE g.org_id=$1 AND g.subject_type='user' AND g.subject_id=$2 AND g.source=$3
+  AND r.org_id=g.org_id AND r.id=g.role_id
+  AND ((r.tier<=GREATEST($4::smallint, ceiling.kept)) IS NOT TRUE
+    OR (g.resource_id=$1 AND $4::smallint>ceiling.previous AND r.tier<=ceiling.previous))";
+
 impl Authorization {
     /// Apply the tenant identity role through the same membership/grant authority as local policy.
     ///
-    /// The account site sets a hosted member's base tier. A tier an admin set in Studio
-    /// (`source='role'`) can only lower it, so it is cleared when the account-site role
-    /// changes and when the person loses access to the instance.
+    /// The account site sets a hosted member's account-site tier. When it changes, a tier an
+    /// admin set in Studio (`source='role'`) stays only while it is no higher than the base:
+    /// the highest of the account-site tier and the person's invitation, first-owner and
+    /// ownership grants, counting only grants on the instance itself. A raise also removes a
+    /// tier set on the instance itself at or below the previous account-site tier, or at or
+    /// below those kept grants when there was no account-site tier before.
     pub(crate) async fn synchronize_identity_role_in_tx(
         &self,
         conn: &mut PgConnection,
@@ -45,12 +71,21 @@ impl Authorization {
             return Ok(());
         }
         sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2 AND source='tenant_identity'").bind(org).bind(user).execute(&mut *conn).await?;
-        // A first sign-in has no earlier role, so nothing set here can be stale yet; the same
-        // role on a restored membership keeps what was set here.
+        let tier = expected.first().copied().flatten();
+        let previous = existing.last().copied().flatten();
+        // The same role on a restored membership keeps every tier set here.
         if existing != expected {
-            sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2 AND source=$3").bind(org).bind(user).bind(TIER_SOURCE).execute(&mut *conn).await?;
+            sqlx::query(STALE_STUDIO_TIERS)
+                .bind(org)
+                .bind(user)
+                .bind(TIER_SOURCE)
+                .bind(tier)
+                .bind(previous)
+                .execute(&mut *conn)
+                .await?;
         }
-        let Some(tier) = expected.first().copied().flatten() else {
+
+        let Some(tier) = tier else {
             return Self::bump_in_tx(conn, org, user, org, "identity.role.revoked", json!({}))
                 .await;
         };

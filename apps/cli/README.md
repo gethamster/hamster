@@ -189,7 +189,8 @@ override the retained values. Keep this file private and outside Git. Project
 bindings and provider selections remain in the existing database. The path in
 `STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE` is retained in `studio-integrations.json`
 as well, so the hosted feedback route stays on in later starts after the variable is
-unset.
+unset. To turn it off, remove that key from `studio-integrations.json`; setting it to an
+empty value keeps the route on and makes it answer `unavailable`.
 
 Private state lives in `~/.local/share/supabuild/dev` (override with
 `SUPABUILD_DEV_HOME`), never in the checkout. Ports are loopback-only in the

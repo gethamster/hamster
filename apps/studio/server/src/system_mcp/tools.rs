@@ -12,9 +12,36 @@ use axum::response::IntoResponse;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
-/// The contract an agent reads: every path, what each verb does on it, and the rules.
+/// The contract an agent reads: every path, what each verb does on it, and the rules. An
+/// installation the account site does not manage serves it without `SCOPE` (`whole`).
 pub const ONTOLOGY: &str = include_str!("ontology.md");
 pub const ONTOLOGY_URI: &str = "system://ontology";
+
+/// The two sentences, on one line of the ontology's opening and first in the instructions,
+/// that tell this instance from the organization that owns its instances and billing. Only an
+/// installation the account site manages (`team_work::billed`) has that organization, so only
+/// it serves them; elsewhere they would prime a question nobody can answer.
+pub const SCOPE: &str = "People, invitations and instance-wide role grants here are for this \
+    instance, not the organization that owns your instances and billing. If it is unclear which \
+    one the person means, ask before inviting someone or changing their access.";
+
+/// `ONTOLOGY` and `INDEX` as an installation the account site does not manage serves them.
+static UNMANAGED: LazyLock<String> = LazyLock::new(|| without_scope(ONTOLOGY));
+static UNMANAGED_INDEX: LazyLock<String> = LazyLock::new(|| without_scope(&INDEX));
+
+fn without_scope(text: &str) -> String {
+    text.replacen(&format!("{SCOPE}\n"), "", 1)
+}
+
+/// The whole ontology as this installation serves it: `managed` by the account site or not.
+pub fn whole(managed: bool) -> &'static str {
+    if managed { ONTOLOGY } else { &UNMANAGED }
+}
+
+/// The `read /` index as this installation serves it: `managed` by the account site or not.
+pub fn index(managed: bool) -> &'static str {
+    if managed { &INDEX } else { &UNMANAGED_INDEX }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verb {
@@ -223,6 +250,7 @@ const REPLACED: [(&str, &str); 14] = [
 mod route;
 use super::signals;
 pub(super) use route::percent_encode;
+pub(super) use route::reported_template;
 use route::{Body, Empty, Retry, Route, Seg};
 pub use route::{
     CHANGES_APPROVE, CHANGES_GET, CHANGES_LIST, CHANGES_REJECT, CHANGES_SUBMIT, DECIDE_OPERATION,
@@ -479,8 +507,11 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             crate::system_mcp::people::INVITE,
             object(
-                json!({"name": text(), "email": {"type":"string","minLength":3,"maxLength":200}}),
-                &["name"],
+                json!({
+                    "name": {"type":"string"},
+                    "email": {"type":"string","minLength":3,"maxLength":200},
+                }),
+                &[],
             ),
         ),
         (
@@ -803,7 +834,8 @@ pub fn entity_section(name: &str) -> Option<&'static str> {
 
 /// What `read /` returns instead of the whole ontology, which is too long for some clients'
 /// tool results: the opening, how to call and the rules in full, one line per entity section
-/// (its first sentence), and the errors. Sections are read with `read ontology/<name>`.
+/// (its first sentence), and the errors. Sections are read with `read ontology/<name>`. This is
+/// the managed installation's form; `index` serves the one that fits the installation.
 pub static INDEX: LazyLock<String> = LazyLock::new(|| {
     let opening = &ONTOLOGY[..ONTOLOGY.find("\n## ").map_or(ONTOLOGY.len(), |at| at + 1)];
     let entries: Vec<String> = section_names()
@@ -924,7 +956,9 @@ impl Call {
 pub enum Resolved {
     /// `read /`: the ontology's index.
     Ontology,
-    /// `read ontology` (every section) or `read ontology/<section>` (one).
+    /// `read ontology`: every section.
+    Whole,
+    /// `read ontology/<section>`: one section.
     Section(&'static str),
     Call(Call),
 }
@@ -960,11 +994,12 @@ fn term(route: &Route, arg: &str) -> String {
 /// How many documents `read /` counts types over: `knowledge.list`'s maximum.
 pub const TYPE_SAMPLE: usize = 500;
 
-/// `read /` as a tool result: the ontology, then the knowledge types the team's published
-/// documents use, from `knowledge.list` (`None` when that read failed). Types are the team's
-/// own and written into each document, so they are marked untrusted. A full page of
-/// `TYPE_SAMPLE` documents may not be all of them, so the counts then say they are partial.
-pub fn ontology(knowledge: Option<&Value>) -> Value {
+/// `read /` as a tool result: the ontology's index as this installation serves it (`index`),
+/// then the knowledge types the team's published documents use, from `knowledge.list` (`None`
+/// when that read failed). Types are the team's own and written into each document, so they
+/// are marked untrusted. A full page of `TYPE_SAMPLE` documents may not be all of them, so the
+/// counts then say they are partial.
+pub fn ontology(knowledge: Option<&Value>, managed: bool) -> Value {
     let documents = knowledge
         .and_then(|listed| listed["documents"].as_array())
         .map_or(&[][..], Vec::as_slice);
@@ -1017,7 +1052,7 @@ pub fn ontology(knowledge: Option<&Value>) -> Value {
             )
         }
     };
-    let index = INDEX.as_str();
+    let index = index(managed);
     let text = format!("{index}\n## Your team's knowledge types\n\n{section}\n");
     json!({
         "content": [{"type":"text","text":text}],
@@ -1103,7 +1138,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
             format!("Call {label} again with the same input; repeating it has no further effect.")
         }
         ("forbidden", _) if route.operation == crate::system_mcp::setup::PROJECT_CREATE => {
-            "Only an organization admin can create a project. Tell the person an admin has to do it."
+            "Only an admin of this instance can create a project. Tell the person an admin has to do it."
                 .into()
         }
         ("forbidden", _) if ["members", "invitations"].contains(&route.entity()) => "Only an admin of this instance can do this, as in Settings > People. Tell the person an admin has to do it; nothing changed.".into(),
@@ -1113,12 +1148,12 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("forbidden", _) if route.entity() == "knowledge" && route.verb == Verb::Create => {
             KNOWLEDGE_EDIT_RECOVERY.into()
         }
-        ("forbidden", _) if route.operation == route::CHANGES_APPROVE => "Approval was refused under the person's own Git permissions. Read access.approve and project state. Request a project role with teammates?grantors=git_merge only when Our Git lacks Merge Git on this project and has no separate repository access project, after the person's yes. The Contributor role grants Merge Git; explain its other actions before confirmation. If the repository belongs to another access project, or the right is still missing after a project grant, do not ask again: this route does not apply. An administrator of that access project must change access in Settings > Access. A GitHub pull request instead requires organization administration. Nothing changed.".into(),
-        ("forbidden", _) if route.entity() == "changes" => "The member's own Git permissions do not allow this: reading needs Read Git, submitting or rejecting Write Git, approving Merge Git on the project and the repository (organization admin for a GitHub pull request). Tell the person who can grant it; nothing changed.".into(),
-        ("forbidden", _) if route.entity() == "source" => "Only an organization admin may change the project's source or repository choices. Read source for the current setup status and githubNextStep; nothing changed.".into(),
+        ("forbidden", _) if route.operation == route::CHANGES_APPROVE => "Approval was refused under the person's own Git permissions. Read access.approve and project state. Request a project role with teammates?grantors=git_merge only when Our Git lacks Merge Git on this project and has no separate repository access project, after the person's yes. The Contributor role grants Merge Git; explain its other actions before confirmation. If the repository belongs to another access project, or the right is still missing after a project grant, do not ask again: this route does not apply. An administrator of that access project must change access in Settings > Access. A GitHub pull request instead requires an admin of this instance. Nothing changed.".into(),
+        ("forbidden", _) if route.entity() == "changes" => "The member's own Git permissions do not allow this: reading needs Read Git, submitting or rejecting Write Git, approving Merge Git on the project and the repository (admin of this instance for a GitHub pull request). Tell the person who can grant it; nothing changed.".into(),
+        ("forbidden", _) if route.entity() == "source" => "Only an admin of this instance may change the project's source or repository choices. Read source for the current setup status and githubNextStep; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "models" => "Only an installation administrator may change the instance's models. Change the person's own choice with scope=personal, or ask an installation administrator; nothing changed.".into(),
-        ("forbidden", _) if route.entity() == "github" => "Only an organization admin may perform this GitHub operation. Read source for the current setup status and githubNextStep; nothing changed.".into(),
-        ("forbidden", _) if ["variables", "secrets"].contains(&route.entity()) => "Only an organization admin can read or change project variables and secrets, as in Settings > Variables and secrets. Tell the person an admin has to do it; nothing changed.".into(),
+        ("forbidden", _) if route.entity() == "github" => "Only an admin of this instance may perform this GitHub operation. Read source for the current setup status and githubNextStep; nothing changed.".into(),
+        ("forbidden", _) if ["variables", "secrets"].contains(&route.entity()) => "Only an admin of this instance can read or change project variables and secrets, as in Settings > Variables and secrets. Tell the person an admin has to do it; nothing changed.".into(),
         ("forbidden", _) => FORBIDDEN_RECOVERY.into(),
         ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),
         ("not_found", _) if route.entity() == "memory" => "Check the factId with search memory?q=<words> or read memory. Memory is private: only your own facts are visible.".into(),
@@ -1255,7 +1290,7 @@ pub fn thread_next_step(status: &Value) -> String {
         )),
         Some("pending") if change["access"]["approve"] == true => attention(),
         Some("pending") if change["provider"] == "github" => with_links(format!(
-            "The change is awaiting approval by someone with organization admin access in Supabuild: {review}"
+            "The change is awaiting approval by an admin of this instance in Supabuild: {review}"
         )),
         Some("pending") => with_links(format!(
             "The change is awaiting approval by someone with merge access: {review}"

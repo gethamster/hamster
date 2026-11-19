@@ -16,6 +16,8 @@ const reply = (route, body, status = 200) => route.fulfill({ status, contentType
 let canManageOrganization = true, canManageIdentity = true, canInviteNewIdentity = true, canInviteMembers = true, identityUnavailable = false, identityMode = 'local';
 let invitationPolicyError = null, identityActionFailure = null, identityReloadFailsAfterWrite = false, invitationEmailed = false;
 let invitationRefusal = null, invitationExistingAccount = false, invitationJoinLink = false;
+// A private link as the server answers it: the invitation joins the pending list under its id.
+let invitationPrivateLink = false, privateLinks = 0;
 const joinUrl = 'http://studio.example.test/#join=400064141877876230:fixture-only-token';
 let failOrganizationAfterIdentityWrite = 0, organizationFailure = 0, identityHold = null;
 
@@ -71,8 +73,18 @@ await page.route('**/api/**', route => {
     invitations.push({ id: 'join-link', subject: '400064141877876230', name, email, expiresAt: '2026-12-01T02:00:00Z', existingAccount: true });
     return reply(route, { invitationId: 'join-link', sent: false, email, existingAccount: true, joinUrl });
   }
+  if (path === '/api/v1/identity/org-1/invitations' && method === 'POST' && invitationPrivateLink) {
+    const { name, email } = route.request().postDataJSON();
+    const id = `private-${++privateLinks}`;
+    invitations.push({ id, subject: `40006414187787630${privateLinks}`, name, email, expiresAt: '2026-12-01T03:00:00Z' });
+    return reply(route, { invitationId: id, signInUrl: `https://identity.example.test/invitation/${id}` });
+  }
   if (path === '/api/v1/identity/org-1/invitations' && method === 'POST') return reply(route, invitationEmailed ? { invitationId: 'emailed', sent: true, email: 'emailed@example.test' } : { signInUrl: 'https://identity.example.test/invitation/fixture-only' });
   if (path === '/api/v1/identity/org-1/invitations/invite' && method === 'DELETE') { invitations.splice(0); return reply(route, {}); }
+  if (path.startsWith('/api/v1/identity/org-1/invitations/private-') && method === 'DELETE') {
+    invitations.splice(invitations.findIndex(invitation => path.endsWith(`/${invitation.id}`)), 1);
+    return reply(route, {});
+  }
   if (path === '/api/v1/identity/org-1/providers' && method === 'POST') { providers.push({ id: `new-sso-${providers.length}`, name: route.request().postDataJSON().name }); return reply(route, {}); }
   // The shape `github::repositories::overview_with` sends when no GitHub App is configured.
   if (path === '/api/v1/admin/organizations/org-1/github') return reply(route, { configured: false, unusable: null, projects: [{ id: 'project-1', name: 'Example project' }], appSlug: null, installUrl: null, installations: [], repositories: [], repositoriesUnavailable: false, linkToListRepositories: false, githubWaitingAuthorizations: [], projectRepositories: [] });
@@ -123,12 +135,12 @@ try {
   assert.equal(await invite.getByLabel('Invite by', { exact: true }).count(), 0);
   assert.equal(await page.getByText('Account ID', { exact: false }).count(), 0);
 
-  await invite.getByLabel('Name', { exact: true }).fill('Invited person');
+  await invite.getByLabel('Name (optional)', { exact: true }).fill('Invited person');
   await invite.getByLabel('Email', { exact: true }).fill('invited-person@example.test');
   await invite.getByRole('button', { name: 'Create', exact: true }).click();
   await page.getByLabel('Invitation link', { exact: true }).waitFor();
   identityActionFailure = { error: 'An invitation for this identity is already pending.' };
-  await invite.getByLabel('Name', { exact: true }).fill('Invited again');
+  await invite.getByLabel('Name (optional)', { exact: true }).fill('Invited again');
   await invite.getByLabel('Email', { exact: true }).fill('invited-person@example.test');
   await invite.getByRole('button', { name: 'Create', exact: true }).click();
   await page.getByRole('alert').getByText(identityActionFailure.error, { exact: true }).waitFor();
@@ -230,7 +242,7 @@ try {
     await open('people');
     await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
     assert.equal(await invite.getByLabel('Account ID', { exact: true }).count(), 0);
-    await invite.getByLabel('Name', { exact: true }).fill(`${mode} invitee`);
+    await invite.getByLabel('Name (optional)', { exact: true }).fill(`${mode} invitee`);
     await invite.getByLabel('Email', { exact: true }).fill(`${mode}@example.test`);
     await invite.getByRole('button', { name: 'Create', exact: true }).click();
     await page.getByLabel('Invitation link', { exact: true }).waitFor();
@@ -242,7 +254,7 @@ try {
     // Without mail, an address that already has an account is refused on the Email field, in
     // the words the sign-in page already uses for it; the form-level line stays empty.
     invitationRefusal = { error: 'An account with this email already exists.', code: 'existingAccount' };
-    await invite.getByLabel('Name', { exact: true }).fill('Registered person');
+    await invite.getByLabel('Name (optional)', { exact: true }).fill('Registered person');
     await invite.getByLabel('Email', { exact: true }).fill('registered@example.test');
     await invite.getByRole('button', { name: 'Create', exact: true }).click();
     const email = invite.getByLabel('Email', { exact: true });
@@ -260,7 +272,7 @@ try {
     // Without mail, an address that already has an account gets a one-time join link,
     // shown once in the link panel for the administrator to send privately.
     invitationJoinLink = true;
-    await invite.getByLabel('Name', { exact: true }).fill('Ada Lovelace');
+    await invite.getByLabel('Name (optional)', { exact: true }).fill('Ada Lovelace');
     await invite.getByLabel('Email', { exact: true }).fill('ada@example.test');
     await invite.getByRole('button', { name: 'Create', exact: true }).click();
     await page.getByLabel('Join link', { exact: true }).waitFor();
@@ -282,7 +294,7 @@ try {
     await invite.getByLabel('Email', { exact: true }).waitFor();
     assert.equal(await invite.getByLabel('Account ID', { exact: true }).count(), 0);
     assert.equal(await invite.getByLabel('Invite by', { exact: true }).count(), 0);
-    await invite.getByLabel('Name', { exact: true }).fill('Emailed invitee');
+    await invite.getByLabel('Name (optional)', { exact: true }).fill('Emailed invitee');
     await invite.getByLabel('Email', { exact: true }).fill('emailed@example.test');
 
     const sent = writes.length;
@@ -300,10 +312,19 @@ try {
     assert.equal(await page.getByText('Invitation created.', { exact: true }).count(), 0);
     await page.getByRole('status').getByText('Invitation sent.', { exact: true }).waitFor();
 
+    // The name is optional: an email alone creates the invitation.
+    await invite.getByLabel('Email', { exact: true }).fill('unnamed@example.test');
+    const isInvitation = request => request.method() === 'POST' && request.url().endsWith('/invitations');
+    const unnamed = page.waitForRequest(isInvitation);
+    await create.click();
+    assert.deepEqual((await unnamed).postDataJSON(), { name: '', email: 'unnamed@example.test' });
+    await create.and(page.locator(':enabled')).waitFor();
+    await settle();
+
     // An address that already has an account is invited by email too: the email carries a
     // join link, and the pending list marks the invitation.
     invitationExistingAccount = true;
-    await invite.getByLabel('Name', { exact: true }).fill('Registered person');
+    await invite.getByLabel('Name (optional)', { exact: true }).fill('Registered person');
     await invite.getByLabel('Email', { exact: true }).fill('registered@example.test');
     await create.click();
     const joinNotice = 'Invitation sent. Registered person already has an account; they join when they open the email and sign in.';
@@ -372,7 +393,7 @@ try {
   await invite.getByLabel('Email', { exact: true }).waitFor();
   assert.equal(await invite.getByLabel('Account ID', { exact: true }).count(), 0);
   invitationJoinLink = true;
-  await invite.getByLabel('Name', { exact: true }).fill('Provisioned invitee');
+  await invite.getByLabel('Name (optional)', { exact: true }).fill('Provisioned invitee');
   await invite.getByLabel('Email', { exact: true }).fill('provisioned@example.test');
   await invite.getByRole('button', { name: 'Create', exact: true }).click();
   await page.getByLabel('Join link', { exact: true }).waitFor();
@@ -444,7 +465,7 @@ try {
     [async () => page.getByRole('button', { name: 'Issue recovery link', exact: true }).first().click(), 'Recovery link for Owner', 'https://identity.example.test/recovery/fixture-only'],
     [async () => {
       await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
-      await invite.getByLabel('Name', { exact: true }).fill('Invited before refusal');
+      await invite.getByLabel('Name (optional)', { exact: true }).fill('Invited before refusal');
       await invite.getByLabel('Email', { exact: true }).fill('refusal@example.test');
       await invite.getByRole('button', { name: 'Create', exact: true }).click();
     }, 'Invitation link', 'https://identity.example.test/invitation/fixture-only'],
@@ -474,6 +495,67 @@ try {
   await settle();
   assert.equal(await toastWith(page, accountCreated).count(), 0, 'No success toast beside the reload warning');
   failOrganizationAfterIdentityWrite = 0; organizationFailure = 0;
+  {
+    // A one-time link and its sentences belong to the invitation just created, while it is pending.
+    invitationPrivateLink = true;
+    const shareNotice = 'Invitation created. Share the link privately with the invited member.';
+    const linkWarning = 'This link grants account access. Share it only with its intended recipient.';
+    const shownLink = page.getByLabel('Invitation link', { exact: true });
+    const pendingRow = name => page.getByRole('listitem').filter({ hasText: name });
+    const linkFor = id => `https://identity.example.test/invitation/${id}`;
+    async function createPrivate(name, email) {
+      await invite.getByLabel('Name (optional)', { exact: true }).fill(name);
+      await invite.getByLabel('Email', { exact: true }).fill(email);
+      await invite.getByRole('button', { name: 'Create', exact: true }).click();
+      await pendingRow(name).waitFor();
+      await shownLink.waitFor();
+    }
+    async function revoke(name) {
+      await pendingRow(name).getByRole('button', { name: 'Revoke invitation', exact: true }).click();
+      const confirm = page.getByRole('region', { name: `Revoke invitation for ${name}`, exact: true });
+      await confirm.getByRole('button', { name: 'Revoke', exact: true }).click();
+      await pendingRow(name).waitFor({ state: 'detached' });
+    }
+
+    await open('people');
+    await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
+    await createPrivate('Pat Private', 'pat@example.test');
+    assert.equal(await shownLink.inputValue(), linkFor('private-1'));
+    await page.getByRole('status').getByText(shareNotice, { exact: true }).waitFor();
+    await page.getByRole('tab', { name: 'Members', exact: true }).click();
+    await page.getByRole('button', { name: 'Suspend Morgan Member', exact: true }).waitFor();
+    assert.equal(await shownLink.count(), 0, 'leaving the tab hides the link');
+    assert.equal(await page.getByText(shareNotice, { exact: true }).count(), 0, 'no share sentence once its link is gone');
+
+    await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
+    await createPrivate('Quinn Private', 'quinn@example.test');
+    assert.equal(await shownLink.inputValue(), linkFor('private-2'), 'a new invitation replaces the earlier link');
+    await revoke('Pat Private');
+    assert.equal(await shownLink.inputValue(), linkFor('private-2'), 'revoking another invitation keeps the link');
+    await page.getByRole('status').getByText(shareNotice, { exact: true }).waitFor();
+    await revoke('Quinn Private');
+    assert.equal(await shownLink.count(), 0, 'a revoked invitation takes its link with it');
+    assert.equal(await page.getByText(linkWarning, { exact: true }).count(), 0);
+    assert.equal(await page.getByText(shareNotice, { exact: true }).count(), 0);
+
+    // Returning to the tab or coming back online reads People again; the link stays while pending.
+    await createPrivate('Rae Private', 'rae@example.test');
+    const reread = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/identity/org-1');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await reread;
+    await settle();
+    assert.equal(await shownLink.inputValue(), linkFor('private-3'), 'a pending invitation keeps its link through a reload');
+    invitations.splice(invitations.findIndex(invitation => invitation.id === 'private-3'), 1);
+    members.push({ id: 'rae', name: 'Rae Private', email: 'rae@example.test', active: true, kind: 'person' });
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.getByText('No pending invitations', { exact: true }).waitFor();
+    assert.equal(await shownLink.count(), 0, 'an accepted invitation takes its link with it');
+    assert.equal(await page.getByText(shareNotice, { exact: true }).count(), 0);
+    await page.getByRole('tab', { name: 'Members', exact: true }).click();
+    await page.getByRole('button', { name: 'Suspend Rae Private', exact: true }).waitFor();
+    members.pop();
+    invitationPrivateLink = false;
+  }
   canManageOrganization = false;
   await open('identity');
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();

@@ -19,9 +19,15 @@ export class IdentityError extends Error {
   constructor(message: string, public status: number, public code?: string) { super(message); }
 }
 export type PasswordPolicy = { minLength: number; hasUppercase: boolean; hasLowercase: boolean; hasNumber: boolean; hasSymbol: boolean };
+/** A limited read (429) shows Studio's own sentence; any other failure, the caller's. */
+export async function failureMessage(response: Response, fallback: string): Promise<string> {
+  if (response.status !== 429) return fallback;
+  const body = await response.json().catch(() => ({}));
+  return typeof body?.error === 'string' ? body.error : fallback;
+}
 export async function loadPasswordPolicy(): Promise<PasswordPolicy> {
   const response = await fetch('/auth/password/policy', { credentials: 'same-origin', cache: 'no-store' });
-  if (!response.ok) throw new Error('Password requirements are unavailable. Try again.');
+  if (!response.ok) throw new Error(await failureMessage(response, 'Password requirements are unavailable. Try again.'));
   const policy = await response.json();
   if (!Number.isSafeInteger(policy.minLength) || policy.minLength < 1 || ['hasUppercase', 'hasLowercase', 'hasNumber', 'hasSymbol'].some(field => typeof policy[field] !== 'boolean')) throw new Error('Password requirements are unavailable. Try again.');
   return policy;
@@ -35,7 +41,7 @@ export function loadConfiguration(): Promise<LoginConfig> {
   // Coalesce StrictMode mounts so simultaneous config reads cannot race the binding cookie.
   return configuration ??= (async () => {
     const response = await fetch('/auth/config', { credentials: 'same-origin', cache: 'no-store' });
-    if (!response.ok) throw new Error('Could not load sign-in settings. Try again.');
+    if (!response.ok) throw new Error(await failureMessage(response, 'Could not load sign-in settings. Try again.'));
     const value = await response.json();
     if (typeof value.configured !== 'boolean' || typeof value.loginToken !== 'string' || !Array.isArray(value.providers)
       || !['off', 'dashboard', 'tenant'].includes(value.mode) || typeof value.setupAvailable !== 'boolean'

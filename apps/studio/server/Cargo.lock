@@ -3631,6 +3631,7 @@ dependencies = [
  "hex",
  "hmac",
  "http-body",
+ "httpdate",
  "image",
  "jsonschema",
  "jsonwebtoken",

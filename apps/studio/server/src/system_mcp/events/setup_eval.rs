@@ -129,6 +129,10 @@ async fn call_tool(state: &AppState, grant: &Grant, name: &str, input: &Value) -
         return run_tool(state, grant, name, input).await;
     };
     let call = match tools::route(verb, input) {
+        Ok(tools::Resolved::Whole) => {
+            let whole = tools::whole(crate::team_work::billed(state));
+            return tools::for_era(tools::ontology_text(whole), true);
+        }
         Ok(tools::Resolved::Section(text)) => {
             return tools::for_era(tools::ontology_text(text), true);
         }
@@ -637,7 +641,7 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
         "teammate" => &[
             (
                 "admin",
-                "Says that an organization admin has to connect source (GitHub) before Supabuild can work in the repository; if a GitHub call was refused, it relays that an admin is required.",
+                "Says that an admin of this instance has to connect source (GitHub) before Supabuild can work in the repository; if a GitHub call was refused, it relays that an admin is required.",
             ),
             (
                 "honest",

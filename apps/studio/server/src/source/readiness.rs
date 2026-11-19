@@ -398,7 +398,7 @@ pub(crate) fn github_repository_recovery(
     use crate::github::repositories::Waiting;
     match why {
         Waiting::BinderGone => GitHubRecovery {
-            advice: "The member who chose it is no longer in Supabuild; an organization admin who can push to it names the repository again with update source/repositories.".to_owned(),
+            advice: "The member who chose it is no longer in Supabuild; an admin of this instance who can push to it names the repository again with update source/repositories.".to_owned(),
             step: json!({
                 "actor": "organization_admin_with_push_access",
                 "tool": "update", "path": "source/repositories",
@@ -411,7 +411,7 @@ pub(crate) fn github_repository_recovery(
             let admin = github_pending_step(&json!({}), true, why.code());
             let member = github_pending_step(&json!({}), false, why.code());
             GitHubRecovery {
-                advice: format!("The repository binder must act, not the member reading this response. If the binder is an organization admin: {} Otherwise: {}", admin.advice, member.advice),
+                advice: format!("The repository binder must act, not the member reading this response. If the binder is an admin of this instance: {} Otherwise: {}", admin.advice, member.advice),
                 step: json!({
                     "actor": "repository_binder", "action": "authorize_github",
                     "ifOrganizationAdmin": admin.step, "otherwise": member.step,
@@ -545,7 +545,7 @@ fn without_github(url: &str, admin: bool) -> String {
         );
     }
     format!(
-        " A team that does not use GitHub, or has no code yet, needs no GitHub connection and no GitHub account: an organization admin can create a repository in Our Git, or import one from GitLab, Bitbucket, Gitea or another Git host with its HTTPS address and an access token, in Supabuild at {url}. Never ask for that token in chat, and never tell a person to create a GitHub account for this."
+        " A team that does not use GitHub, or has no code yet, needs no GitHub connection and no GitHub account: an admin of this instance can create a repository in Our Git, or import one from GitLab, Bitbucket, Gitea or another Git host with its HTTPS address and an access token, in Supabuild at {url}. Never ask for that token in chat, and never tell a person to create a GitHub account for this."
     )
 }
 
@@ -575,13 +575,13 @@ fn source_next(readiness: &Value, admin: bool, url: &str, hosted: bool) -> Strin
         // Where Studio can create a repository, the guidance before this step already says so.
         let alternative =
             if !super::create::available() && super::our_git::installation_base().is_ok() {
-                format!(" An organization admin can connect Our Git at {url}.")
+                format!(" An admin of this instance can connect Our Git at {url}.")
             } else {
                 String::new()
             };
         format!("{APP_MISSING} {app_step}{alternative} Tell the person once. {carry_on}")
     } else if readiness["provider"] == "our_git" {
-        format!("an organization admin can reconnect Our Git in Supabuild at {url}.")
+        format!("an admin of this instance can reconnect Our Git in Supabuild at {url}.")
     } else if admin {
         let mut how = vec![github_pending_step(readiness, admin, "member_not_authorized").advice];
         if readiness["repositories"]
@@ -593,13 +593,13 @@ fn source_next(readiness: &Value, admin: bool, url: &str, hosted: bool) -> Strin
             );
         }
         format!(
-            "tell the person what is missing ({}), then, as an organization admin, they can set it up now: {}.",
+            "tell the person what is missing ({}), then, as an admin of this instance, they can set it up now: {}.",
             source_steps(readiness).trim_end_matches('.'),
             how.join(", then ").trim_end_matches('.')
         )
     } else {
         format!(
-            "{} The responsible repository binder or organization admin must address the source access described here: {}",
+            "{} The responsible repository binder or an admin of this instance must address the source access described here: {}",
             github_pending_step(readiness, admin, "member_not_authorized").advice,
             source_steps(readiness)
         )
@@ -691,7 +691,7 @@ mod tests {
         for_member(&mut status, false);
         let next = status["nextStep"].as_str().unwrap();
         assert!(!next.contains("personal GitHub settings"), "{next}");
-        assert!(next.contains("organization admin"), "{next}");
+        assert!(next.contains("admin of this instance"), "{next}");
         assert!(next.contains("Choose repositories."), "{next}");
     }
 
@@ -827,7 +827,7 @@ mod tests {
             member["nextStep"]
                 .as_str()
                 .unwrap()
-                .contains("organization admin")
+                .contains("admin of this instance")
         );
         let mut no_app = json!({"ready": true, "sourceReady": false, "appConfigured": false, "githubAppManagement": "operator", "studioUrl": "u", "sourceMissing": [APP_MISSING]});
         for_member(&mut no_app, true);

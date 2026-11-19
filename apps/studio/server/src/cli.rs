@@ -174,7 +174,7 @@ async fn serve() -> anyhow::Result<()> {
     let config = Arc::new(Config::from_env()?);
     // The proxy also carries Studio's own token checks to the identity service, so it
     // starts before anything that makes them.
-    let proxy_child = crate::proxy_child::start(config.bind)?;
+    let (proxy_child, own_proxy) = crate::proxy_child::start(config.bind)?.unzip();
     studio_identity::sandbox_access::require()?;
     crate::github::start(config.origin())?;
     crate::team_work::capacity::require()?;
@@ -191,10 +191,19 @@ async fn serve() -> anyhow::Result<()> {
         .await?;
     studio_db::prepare(&pool, mode).await?;
     if let Ok(Some(identity)) = studio_identity::auth::identity::IdentityConfig::from_env() {
-        let retired =
-            studio_identity::auth::identity::retire_former_owners(&pool, &identity).await?;
-        if retired > 0 {
-            tracing::info!(target: LOG_TARGET, retired, "Removed installation authority from former owners");
+        let role_sync = studio_identity::auth::role_sync();
+        let studio_identity::auth::identity::RetiredOwners {
+            installation_authority,
+            bootstrap_grants,
+        } = studio_identity::auth::identity::retire_former_owners(&pool, &identity, role_sync)
+            .await?;
+        if installation_authority > 0 || bootstrap_grants > 0 {
+            tracing::info!(
+                target: LOG_TARGET,
+                installation_authority,
+                bootstrap_grants,
+                "Removed installation authority and first-owner Admin grants from former owners"
+            );
         }
     }
     let state = AppState {
@@ -203,6 +212,7 @@ async fn serve() -> anyhow::Result<()> {
         authz: Arc::new(Authorization::new(pool.clone()).await?),
     };
     let tenant_activity = crate::tenant_activity::start(state.clone())?;
+    let hosted_feedback = crate::tenant_activity::hosted_feedback::start(state.clone())?;
     let platform_telemetry = crate::platform_telemetry::start(pool.clone());
     crate::telemetry::retire_installation_projects(&state).await?;
     let team_state = state.clone();
@@ -309,6 +319,12 @@ async fn serve() -> anyhow::Result<()> {
     // answered during an update.
     let listener = listener::bind_shared(config.bind)?;
     tracing::info!(target: LOG_TARGET, address = %config.bind, installation = %config.installation, "Studio listening");
+    let mut app = crate::router(state);
+    // Studio's own proxy replaces `X-Real-IP` and sends its secret, so the request limits
+    // may count the header on requests that carry the secret.
+    if let Some(own_proxy) = own_proxy {
+        app = app.layer(axum::Extension(own_proxy));
+    }
     // Open requests finish after a stop request, but a stream that never ends (an event
     // stream, a transcript) must not hold the process until the platform kills it: the
     // telemetry flush below would be lost and the port would stay shared for that long.
@@ -317,7 +333,7 @@ async fn serve() -> anyhow::Result<()> {
             shutdown::grace(),
             axum::serve(
                 listener,
-                crate::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
             )
             .with_graceful_shutdown(shutdown.requested()),
         )
@@ -336,6 +352,9 @@ async fn serve() -> anyhow::Result<()> {
     }
     if let Some(reporter) = tenant_activity {
         reporter.abort();
+    }
+    if let Some(sender) = hosted_feedback {
+        sender.abort();
     }
     team_dispatch.abort();
     chief_dispatch.abort();

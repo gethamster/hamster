@@ -1171,7 +1171,8 @@ CREATE TABLE public.identity_invitations (
     revoked_at timestamp with time zone,
     proof_required boolean DEFAULT false NOT NULL,
     email text,
-    join_token_hash text
+    join_token_hash text,
+    issued_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -1922,6 +1923,7 @@ CREATE TABLE public.memberships (
     user_id uuid NOT NULL,
     kind text DEFAULT 'member'::text NOT NULL,
     active boolean DEFAULT true NOT NULL,
+    suspended_at timestamp with time zone,
     CONSTRAINT memberships_kind_check CHECK ((kind = ANY (ARRAY['member'::text, 'guest'::text])))
 );
 
@@ -5495,6 +5497,12 @@ CREATE INDEX intelligence_hosted_feedback_admission ON public.intelligence_event
 --
 
 CREATE UNIQUE INDEX intelligence_hosted_feedback_identity ON public.intelligence_events USING btree (operation_id) WHERE ((producer = 'studio:feedback.tools'::text) AND (kind = 'feedback.tool.reported'::text) AND (thread_key IS NOT NULL));
+
+--
+-- Name: intelligence_hosted_feedback_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX intelligence_hosted_feedback_pending ON public.intelligence_events USING btree (thread_key, created_at, id) WHERE ((producer = 'studio:hosted-tool-feedback'::text) AND (kind = 'hosted-tool-feedback.send'::text) AND (direction = 'outbox'::text) AND (state = ANY (ARRAY['queued'::text, 'leased'::text])));
 
 --
 -- Name: intelligence_native_inputs_pending; Type: INDEX; Schema: public; Owner: -

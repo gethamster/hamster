@@ -845,15 +845,7 @@ pub async fn change_membership_as(
         .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
     if active {
-        let grants=sqlx::query("SELECT g.resource_id,r.actions,r.tier FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND (g.subject_type='user' AND g.subject_id=$2 OR g.subject_type='group' AND EXISTS(SELECT 1 FROM authz_group_members gm WHERE gm.org_id=$1 AND gm.user_id=$2 AND gm.group_id=g.subject_id))").bind(org).bind(user).fetch_all(&mut *tx).await?;
-        for grant in grants {
-            let resource: Uuid = grant.get("resource_id");
-            let actions =
-                delegated_actions(grant.get("actions"), grant.get("tier"), resource == org);
-            s.authz
-                .require_delegation_in_tx(&mut tx, actor, org, resource, &actions)
-                .await?;
-        }
+        require_restore_delegation(s, &mut tx, actor, org, user).await?;
     }
     let current: Option<bool> =
         sqlx::query_scalar("SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2")
@@ -866,26 +858,113 @@ pub async fn change_membership_as(
         Some(current) if current == active => return Ok(()),
         Some(_) => {}
     }
-    let had_admin = has_admin(&mut tx, org).await?;
-    sqlx::query("UPDATE memberships SET active=$3 WHERE org_id=$1 AND user_id=$2")
+    set_membership_active(&mut tx, actor, org, user, active).await?;
+    tx.commit().await?;
+    Ok(())
+}
+/// What an accepted invitation did to its member's suspension.
+pub(crate) enum InvitedRestore {
+    /// The membership was not suspended before the invitation was issued.
+    Untouched,
+    Restored,
+    /// The invitation's sender may not restore the member, for the logged reason.
+    Refused(&'static str),
+}
+/// Restores `user`'s membership of `org`, in the caller's transaction, when invitation
+/// `invitation` was issued after the suspension, as `sender` restoring them from People
+/// would: the same checks and audit entry. The check and the restore hold the organization
+/// lock that People's suspend and restore take, so neither can come between them.
+pub(crate) async fn restore_invited_in_tx(
+    s: &AppState,
+    tx: &mut PgConnection,
+    invitation: Uuid,
+    sender: Uuid,
+    org: Uuid,
+    user: Uuid,
+) -> AppResult<InvitedRestore> {
+    lock_org(&mut *tx, org).await?;
+    let suspended_before: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM memberships m JOIN identity_invitations i \
+         ON i.org_id=m.org_id WHERE i.id=$1 AND m.user_id=$2 AND NOT m.active \
+         AND m.suspended_at<i.issued_at)",
+    )
+    .bind(invitation)
+    .bind(user)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !suspended_before {
+        return Ok(InvitedRestore::Untouched);
+    }
+    let manages = s
+        .authz
+        .check_in_tx(&mut *tx, sender, org, org, "manage_org")
+        .await;
+    if let Err(AppError::Forbidden) = manages {
+        return Ok(InvitedRestore::Refused(
+            "sender may not manage the organization",
+        ));
+    }
+    manages?;
+    let delegates = require_restore_delegation(s, &mut *tx, sender, org, user).await;
+    if let Err(AppError::Forbidden) = delegates {
+        return Ok(InvitedRestore::Refused(
+            "sender may not pass on the member's access",
+        ));
+    }
+    delegates?;
+    set_membership_active(&mut *tx, sender, org, user, true).await?;
+    Ok(InvitedRestore::Restored)
+}
+/// Restoring `user` needs `actor`'s delegation of each grant stored for them.
+async fn require_restore_delegation(
+    s: &AppState,
+    tx: &mut PgConnection,
+    actor: Uuid,
+    org: Uuid,
+    user: Uuid,
+) -> AppResult<()> {
+    let grants=sqlx::query("SELECT g.resource_id,r.actions,r.tier FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND (g.subject_type='user' AND g.subject_id=$2 OR g.subject_type='group' AND EXISTS(SELECT 1 FROM authz_group_members gm WHERE gm.org_id=$1 AND gm.user_id=$2 AND gm.group_id=g.subject_id))").bind(org).bind(user).fetch_all(&mut *tx).await?;
+    for grant in grants {
+        let resource: Uuid = grant.get("resource_id");
+        let actions = delegated_actions(grant.get("actions"), grant.get("tier"), resource == org);
+        s.authz
+            .require_delegation_in_tx(&mut *tx, actor, org, resource, &actions)
+            .await?;
+    }
+    Ok(())
+}
+/// Suspends or restores a membership that is not yet as asked, keeping an admin and writing
+/// the `membership.status` audit entry.
+async fn set_membership_active(
+    tx: &mut PgConnection,
+    actor: Uuid,
+    org: Uuid,
+    user: Uuid,
+    active: bool,
+) -> AppResult<()> {
+    let had_admin = has_admin(&mut *tx, org).await?;
+    sqlx::query(SET_MEMBERSHIP_ACTIVE)
         .bind(org)
         .bind(user)
         .bind(active)
         .execute(&mut *tx)
         .await?;
-    ensure_admin_remains(&mut tx, org, had_admin).await?;
+    ensure_admin_remains(&mut *tx, org, had_admin).await?;
     Authorization::bump_in_tx(
-        &mut tx,
+        &mut *tx,
         org,
         actor,
         org,
         "membership.status",
         json!({"userId":user,"active":active}),
     )
-    .await?;
-    tx.commit().await?;
-    Ok(())
+    .await
 }
+/// Sets a membership's `active` (`$3`), stamping when it was suspended and clearing that on
+/// restore. An accepted invitation restores only a suspension from before it was issued.
+pub(crate) const SET_MEMBERSHIP_ACTIVE: &str = "UPDATE memberships SET active=$3,\
+    suspended_at=CASE WHEN $3 THEN NULL WHEN active THEN now() ELSE suspended_at END \
+    WHERE org_id=$1 AND user_id=$2";
 
 async fn update_role(
     State(s): State<AppState>,

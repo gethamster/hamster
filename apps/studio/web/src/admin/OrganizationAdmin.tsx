@@ -6,6 +6,7 @@ import { runAction } from '../run-action';
 import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { LoadingPulse } from '@/components/LoadingPulse';
+import { useRefreshOnReturn } from '@/hooks/useRefreshOnReturn';
 import { PeopleSettings, type PrivateLink } from './PeopleSettings';
 import { BasicPages } from './BasicPages';
 import { GroupsPage, RolesPage } from './GroupsRolesPages';
@@ -26,7 +27,8 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
   const [error, setError] = useState('');
   const [retryable, setRetryable] = useState(false);
   const [busy, setBusy] = useState(false);
-  // A once-shown invitation or recovery link stays until hidden or the page is left, whatever a reload does.
+  // A once-shown link stays through reloads until hidden or the page is left; People also ends an
+  // invitation's link once that invitation is no longer pending.
   const [privateLink, setPrivateLink] = useState<PrivateLink | null>(null);
   const base = `/api/v1/admin/organizations/${encodeURIComponent(orgId)}`;
   const refresh = useCallback(async (signal?: AbortSignal) => {
@@ -55,12 +57,22 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     void load(abort.signal);
     return () => { mounted.current = false; abort.abort(); };
   }, [load]);
+  function showRefusal(failure: unknown) {
+    setData(null); setError(userMessage(failure)); setRetryable(false);
+  }
+  // A reload nobody started keeps the page through a failure, unless access itself was refused.
+  useRefreshOnReturn(() => {
+    if (!data) return;
+    void refresh().catch(failure => {
+      if (mounted.current && isAccessRefusal(failure)) showRefusal(failure);
+    });
+  });
   // After a saved change: a failed reload only means the page may be out of date, unless access itself was refused. Resolves whether it loaded.
   async function reloadAfterChange() {
     try { await refresh(); return true; }
     catch (failure) {
       if (!mounted.current) return false;
-      if (isAccessRefusal(failure)) { setData(null); setError(userMessage(failure)); setRetryable(false); }
+      if (isAccessRefusal(failure)) showRefusal(failure);
       else reloadWarning('organization settings', ADMIN_RELOAD_TOAST, failure);
       return false;
     }
@@ -79,11 +91,14 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     } finally { if (mounted.current) setBusy(false); }
   };
   const props = data?.kind === 'organization' ? { data: data.data, base, busy, mutate } : null;
-  const linkPanel = privateLink && <div className={formClass}>
-    <Field label={privateLink.label}><Input readOnly value={privateLink.url} onFocus={e => e.currentTarget.select()} autoComplete="off" /></Field>
-    <p className="text-sm text-muted-foreground">{privateLink.note ?? 'This link grants account access. Share it only with its intended recipient.'}</p>
-    <Button variant="ghost" className="justify-self-start" onClick={() => setPrivateLink(null)}>Hide link</Button>
-  </div>;
+  const linkPanel = privateLink && <>
+    {privateLink.notice && <p role="status" className="text-sm">{privateLink.notice}</p>}
+    <div className={formClass}>
+      <Field label={privateLink.label}><Input readOnly value={privateLink.url} onFocus={e => e.currentTarget.select()} autoComplete="off" /></Field>
+      <p className="text-sm text-muted-foreground">{privateLink.note ?? 'This link grants account access. Share it only with its intended recipient.'}</p>
+      <Button variant="ghost" className="justify-self-start" onClick={() => setPrivateLink(null)}>Hide link</Button>
+    </div>
+  </>;
   return <section aria-label={`${pageTitles[page]} settings`} className="grid gap-5">
     {!data && <PanelContentHeader title={pageTitles[page]} />}
     {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">
@@ -93,7 +108,7 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     {!props && linkPanel}
     {!data && !error && <LoadingPulse label={`Loading ${pageTitles[page].toLowerCase()}…`} />}
     {props && <>
-      {page === 'people' && <PeopleSettings {...props} orgId={orgId} onChanged={reloadAfterChange} linkPanel={linkPanel} setPrivateLink={setPrivateLink} />}
+      {page === 'people' && <PeopleSettings {...props} orgId={orgId} onChanged={reloadAfterChange} linkPanel={linkPanel} privateLink={privateLink} setPrivateLink={setPrivateLink} />}
       {(page === 'units' || page === 'projects') && <BasicPages {...props} page={page} />}
       {page === 'groups' && <GroupsPage {...props} />}
       {page === 'roles' && <RolesPage {...props} />}

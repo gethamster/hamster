@@ -501,7 +501,7 @@
       "name": "create feedback/tools?kind=broken|confusing|missing|idea[&tool=<tool and path>]",
       "description": "Reports a problem with Studio’s own tools to the installation operators rather than submitting project feedback. The report identifies the person and grant, and the installation controls its maintenance destination. A report requires a body and a kind of broken, confusing, missing or idea, with an optional tool. The same report within a day is recorded once. The former submit_feedback tool is still served for older clients but is no longer listed. Each person may submit 20 reports per hour, and decoded screenshots are limited to 512 KiB. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Any authenticated connection may report a problem.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Any authenticated connection may report a problem.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -514,7 +514,7 @@
       "name": "open_decisions",
       "description": "Displays proposals and captures before accepted decisions. Requires an OpenAI, Claude, Cursor or Grok host, whether pinned or unpinned. The optional project argument may select a covered project. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires knowledge read permission in the covered project.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires knowledge read permission in the covered project.",
       "journeySteps": [],
       "surface": "tool",
       "cardOnly": false,
@@ -525,7 +525,7 @@
       "name": "find_decisions",
       "description": "Displays decision documents matching a search. Requires a card-capable OpenAI, Claude, Cursor or Grok host. A covered project may be selected explicitly. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires knowledge read permission in the covered project.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires knowledge read permission in the covered project.",
       "journeySteps": [],
       "surface": "tool",
       "cardOnly": false,
@@ -536,7 +536,7 @@
       "name": "show_decision",
       "description": "Displays a full decision or proposed scope. Requires a card-capable host, pinned when acting on a proposal. A notification alone does not authorize opening the card. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires knowledge read permission in the covered project; acting on a proposal also requires your own approve permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires knowledge read permission in the covered project; acting on a proposal also requires your own approve permission.",
       "journeySteps": [
         {
           "flow": "collaboration-choices",
@@ -576,7 +576,7 @@
       "name": "capture",
       "description": "Asks Chief to draft a decision or intent as a proposal rather than accepted guidance. Requires a card-capable host. A covered project may be selected explicitly. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires your Chief authority in the covered project.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires your Chief authority in the covered project.",
       "journeySteps": [],
       "surface": "tool",
       "cardOnly": false,
@@ -587,7 +587,7 @@
       "name": "show_thread",
       "description": "Displays one delivery thread or a list of threads. Requires a card-capable host. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires permission to read the thread in the covered project and the corresponding Git permission for Source details.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires permission to read the thread in the covered project and the corresponding Git permission for Source details.",
       "journeySteps": [],
       "surface": "tool",
       "cardOnly": false,
@@ -598,7 +598,7 @@
       "name": "get_guidance",
       "description": "Displays applicable accepted decisions and methods alongside open proposals and questions. Requires a card-capable host. A covered project may be selected explicitly. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires knowledge read permission in the covered project.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires knowledge read permission in the covered project.",
       "journeySteps": [],
       "surface": "tool",
       "cardOnly": false,
@@ -609,7 +609,7 @@
       "name": "show_message",
       "description": "Displays a message with its recipients’ states and replies. Requires a card-capable host. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires project read permission and visibility as the message’s sender or recipient.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project read permission and visibility as the message’s sender or recipient.",
       "journeySteps": [],
       "surface": "tool",
       "cardOnly": false,
@@ -620,7 +620,7 @@
       "name": "decide_proposal",
       "description": "Accepts, rejects or retires a proposal at the reviewed revision from an app card. Only a pinned OpenAI, Claude, Cursor or Grok host with routed decisions supports this action. A covered project may be selected explicitly. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires your own member approve permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires your own member approve permission.",
       "journeySteps": [],
       "surface": "tool",
       "cardOnly": true,
@@ -631,7 +631,7 @@
       "name": "submit_change",
       "description": "Submits the exact reviewed version of a delivery change for approval from an app card. Requires a pinned card-capable host. A covered project may be selected explicitly. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires your member Write Git permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires your member Write Git permission.",
       "journeySteps": [],
       "surface": "tool",
       "cardOnly": true,
@@ -642,7 +642,7 @@
       "name": "approve_change",
       "description": "Approves the exact reviewed version of a change and starts its Source merge from an app card. Requires a pinned card-capable host. A covered project may be selected explicitly. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires Merge Git permission for Our Git, or organization admin authority for a GitHub pull request.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires Merge Git permission for Our Git, or the authority of an admin of this instance for a GitHub pull request.",
       "journeySteps": [],
       "surface": "tool",
       "cardOnly": true,
@@ -653,7 +653,7 @@
       "name": "ask_for_changes",
       "description": "Sends a review message to an existing delivery thread without rejecting or deleting the Source change. Requires a pinned card-capable host. A covered project may be selected explicitly. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires your member permission to message the thread.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires your member permission to message the thread.",
       "journeySteps": [],
       "surface": "tool",
       "cardOnly": true,
@@ -664,7 +664,7 @@
       "name": "read /",
       "description": "Shows the project’s published types, setup guidance, readiness and pending work. Source readiness, your connection help and your pending-message count are attempted separately, with failed ancillary reads logged and omitted. The instance bearer token must be valid, unexpired and unrevoked. This does not grant admin access or widen any data permission.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. No extra permission is needed for the ontology; document listings remain limited by project read permission and your grant.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. No extra permission is needed for the ontology; document listings remain limited by project read permission and your grant.",
       "journeySteps": [
         {
           "flow": "sign-up",
@@ -696,9 +696,9 @@
     {
       "server": "instance",
       "name": "read projects",
-      "description": "Lists covered projects you can currently read with the home project first and waiting questions and proposals included. Only unarchived projects in the same organization that this connection covers and you can currently read are listed. The instance bearer token must be valid, unexpired and unrevoked.",
+      "description": "Lists covered projects you can currently read with the home project first and waiting questions and proposals included. Only unarchived projects in this instance that this connection covers and you can currently read are listed. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Connection coverage does not grant read permission; organization management permission is not required.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Connection coverage does not grant read permission; organization management permission is not required.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -711,7 +711,7 @@
       "name": "read invitations",
       "description": "Returns this instance's invitation guidance and the available invitation handoff. Nothing is sent or changed.",
       "kind": "handoff",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. The email route requires a workspace administrator (manage access); a new account without email needs an installation administrator.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. The email route requires an admin of this instance (Manage organization and Manage access); a new account without email needs an installation administrator.",
       "journeySteps": [
         {
           "flow": "invite",
@@ -727,9 +727,9 @@
     {
       "server": "instance",
       "name": "create invitations?email=<address>",
-      "description": "The body must give the teammate's name. `?email=`: returns `invitationId`, `sent` and `email`. Without mail, an existing account's result also has `joinUrl`, shown once. Read invitations for the steps.",
+      "description": "The body may give the teammate's name. `?email=`: returns `invitationId`, `sent` and `email`. Without mail, an existing account's result also has `joinUrl`, shown once. Read invitations for the steps.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. The email route requires a workspace administrator (manage access); a new account without email needs an installation administrator; a new account also needs local password sign-in and an active mail provider.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. The email route requires an admin of this instance (Manage organization and Manage access); a new account without email needs an installation administrator; a new account also needs local password sign-in and an active mail provider.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -742,7 +742,7 @@
       "name": "update invitations/<invitationId>/revocation",
       "description": "Revokes a pending invitation to this instance from `read members`; it cannot be undone. Confirm with the person first. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "destructive",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization management permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires organization management permission.",
       "journeySteps": [
         {
           "flow": "invite",
@@ -760,7 +760,7 @@
       "name": "read members",
       "description": "Lists this instance's members, groups and roles with grants only for resources whose access you manage. Results include at most 500 members. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization admin management permission; grants are included only for resources whose access you may manage.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only admins of this instance; grants are included only for resources whose access you may manage.",
       "journeySteps": [
         {
           "flow": "invite",
@@ -782,7 +782,7 @@
       "name": "create grants?role=<roleId>[&member=<memberId>][&group=<groupId>][&resource=<resourceId>]",
       "description": "Gives one member or group a role on the selected resource. Exactly one member or group is required, and the current project is the default resource. No body or key is accepted, and repeats return an existing active grant. The instance bearer token must be valid, unexpired and unrevoked. The documented guest work-item restriction still applies. This operation is not restricted to organization admins as a blanket rule.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires resource access-management authority and permission to delegate every action in the role.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires resource access-management authority and permission to delegate every action in the role.",
       "journeySteps": [
         {
           "flow": "teammate",
@@ -800,7 +800,7 @@
       "name": "update grants/<grantId>/removal",
       "description": "Removes a role grant immediately. No body or request key is accepted.",
       "kind": "destructive",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. On the resource whose grant you remove, you must be allowed to manage access, delegate permissions, and perform every action included in that grant.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. On the resource whose grant you remove, you must be allowed to manage access, delegate permissions, and perform every action included in that grant.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -813,7 +813,7 @@
       "name": "read features/<documentId>",
       "description": "Shows a feature or scope’s guidance, linked delivery, differences, questions and evidence freshness. The document must be a feature or scope that passes the same per-document visibility filtering as knowledge reads. Unreadable linked threads are omitted. The instance bearer token must be valid, unexpired and unrevoked. Related thread state requires its own live grant and project and thread read checks. Approve, execute and organization management permissions are not required.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires a matching live identity, organization and project grant, plus read access to the document and any related thread.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires a matching live identity, organization and project grant, plus read access to the document and any related thread.",
       "journeySteps": [
         {
           "flow": "collaboration-return",
@@ -879,7 +879,7 @@
       "name": "read threads",
       "description": "Lists project delivery summaries with the most recently updated first. Parent resources, discussions, documents and forwarded-message sources are each filtered separately, hiding unreadable provenance. The instance bearer token must be valid, unexpired and unrevoked. Project read permission does not make every thread visible.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires current read permission on each thread within the connection’s scope, not organization admin status.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires current read permission on each thread within the connection’s scope, not being an admin of this instance.",
       "journeySteps": [
         {
           "flow": "collaboration-events",
@@ -909,7 +909,7 @@
       "name": "read threads/<threadId>",
       "description": "Shows a delivery thread’s status, baseline, attempts, validation, deliveries, questions and authorized evidence. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires thread read permission within the project and grant’s scope, plus additional Git permission for Git details.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires thread read permission within the project and grant’s scope, plus additional Git permission for Git details.",
       "journeySteps": [
         {
           "flow": "deliver",
@@ -1007,7 +1007,7 @@
       "name": "read threads/<threadId>/questions",
       "description": "Lists a delivery thread’s pending, answered and withdrawn questions. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires thread read permission in the current covered project.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires thread read permission in the current covered project.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -1020,7 +1020,7 @@
       "name": "read threads/<threadId>/deliveries",
       "description": "Lists a delivery thread’s deliveries. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires thread read permission in the current covered project.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires thread read permission in the current covered project.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -1033,7 +1033,7 @@
       "name": "message threads/<threadId>?key=<key>",
       "description": "Sends a message to steer an existing thread without answering its open questions. A message body is required. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires permission to comment on the thread and queue a follow-up in the current covered project.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires permission to comment on the thread and queue a follow-up in the current covered project.",
       "journeySteps": [
         {
           "flow": "collaboration-start",
@@ -1107,7 +1107,7 @@
       "name": "update threads/<threadId>/questions/<questionId>?key=<key>",
       "description": "Records the assigned respondent’s answer without reopening a completed thread for a late nonblocking answer. An answer body is required. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only the assigned respondent with thread comment permission may answer, and the owner’s grant must remain valid where required.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only the assigned respondent with thread comment permission may answer, and the owner’s grant must remain valid where required.",
       "journeySteps": [
         {
           "flow": "collaboration-outreach",
@@ -1129,7 +1129,7 @@
       "name": "create threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>",
       "description": "Retries an exhausted or authority-blocked delivery, or a failed execution. No body is accepted. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires thread comment and execute permissions, and the thread owner’s connection must still be active.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires thread comment and execute permissions, and the thread owner’s connection must still be active.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -1142,7 +1142,7 @@
       "name": "update threads/<threadId>/cancellation?key=<key>",
       "description": "Permanently stops a thread’s work, withdraws unsent messages and questions, and retires its sandbox. Completed threads cannot be stopped, and repeating a stopped request is safe. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "destructive",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires thread comment and execute permissions.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires thread comment and execute permissions.",
       "journeySteps": [
         {
           "flow": "collaboration-return",
@@ -1164,7 +1164,7 @@
       "name": "create discovery?key=<key>",
       "description": "Starts a new Chief research, knowledge or delivery request. Creates a private Chief conversation that you then own. A private Chief research request does not itself authorize execution on delivery threads it later proposes or starts. A requested-work body is required. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Sending requires conversation comment permission and current permission for its sources, not project create, project execute or organization management permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Sending requires conversation comment permission and current permission for its sources, not project create, project execute or organization management permission.",
       "journeySteps": [
         {
           "flow": "deliver",
@@ -1346,7 +1346,7 @@
       "name": "message discovery/<invocationId>?key=<key>",
       "description": "Continues a finished request in the same Chief conversation. The previous request must have settled unless the exact derived follow-up already exists for a retry. A follow-up body is required. The instance bearer token must be valid, unexpired and unrevoked. The conversation must match the grant’s organization and project. A teammate receiving a routed question cannot continue the private request.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only the MCP conversation’s creator with conversation read/comment and current source permissions may continue it.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only the MCP conversation’s creator with conversation read/comment and current source permissions may continue it.",
       "journeySteps": [
         {
           "flow": "collaboration-outreach",
@@ -1388,7 +1388,7 @@
       "name": "create feedback?key=<key>[&traceId=<traceId>]",
       "description": "Submits project feedback with an optional link to a telemetry trace from the same project. Project read permission is checked again within the report transaction after locking writes for your identity. The receipt belongs to the project, person and request key, and the report is attributed to you and queued in the same project under a per-person, per-project hourly quota. A body of up to 4,000 characters is required, and an optional trace ID must contain 32 hexadecimal characters. This is separate from reporting a problem with Studio’s own tools. The instance bearer token must be valid, unexpired and unrevoked. An optional trace lookup stays within the project and does not grant arbitrary telemetry access.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. No comment, create, edit, execute or admin permission is required.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. No comment, create, edit, execute or admin permission is required.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -1401,7 +1401,7 @@
       "name": "read discovery/requests",
       "description": "Lists teammates’ requests waiting for your answer, limited to questions shared with you. Each route must still be live, unexpired and uncancelled. Other people’s private Chief requests are not exposed. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only questions routed to you in the selected project are accessible, with current route and source permissions; this grants no owner-level read access.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only questions routed to you in the selected project are accessible, with current route and source permissions; this grants no owner-level read access.",
       "journeySteps": [
         {
           "flow": "ask",
@@ -1495,7 +1495,7 @@
       "name": "read discovery/<invocationId>",
       "description": "Shows a stored Chief request’s state to its owner or a limited shared-question view to an authorized teammate. Only when the ownership lookup returns NotFound may a recipient view their currently authorized routed questions and allowed outcomes. The recipient never receives the private transcript, progress or result, and other owner errors do not fall through to recipient access. The /requests view contains only the permitted inputRequests from this result. The instance bearer token must be valid, unexpired and unrevoked. The owner must be the creator of an MCP-created conversation in the grant’s organization and project, with conversation read permission and current permission for its provenance and sources.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires conversation ownership and read/source permissions, or current authorization as a routed-question recipient.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires conversation ownership and read/source permissions, or current authorization as a routed-question recipient.",
       "journeySteps": [
         {
           "flow": "ask",
@@ -1589,7 +1589,7 @@
       "name": "read discovery/<invocationId>/requests",
       "description": "Lists the open questions in a Chief request that you are allowed to see. Only when the ownership lookup returns NotFound may a recipient view their currently authorized routed questions and allowed outcomes. The recipient never receives the private transcript, progress or result, and other owner errors do not fall through to recipient access. The /requests view contains only the permitted inputRequests from this result. The instance bearer token must be valid, unexpired and unrevoked. The owner must be the creator of an MCP-created conversation in the grant’s organization and project, with conversation read permission and current permission for its provenance and sources.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires conversation ownership and read/source permissions, or current authorization as a routed-question recipient.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires conversation ownership and read/source permissions, or current authorization as a routed-question recipient.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -1602,7 +1602,7 @@
       "name": "read discovery/<invocationId>/requests/<requestId>",
       "description": "Shows one routed question with its committed answer and delivery state without revealing the private Chief request. This is a recipient view with outcomes, not an owner transcript view. The instance bearer token must be valid, unexpired and unrevoked. Route and source permissions remain required after answering. Knowing identifiers or being another project approver or admin does not expose the private request.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only the routed question’s named respondent with current route and source permissions may view it.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only the routed question’s named respondent with current route and source permissions may view it.",
       "journeySteps": [
         {
           "flow": "collaboration-events",
@@ -1632,7 +1632,7 @@
       "name": "update discovery/<invocationId>/requests/<requestId>[?option=<optionId>]",
       "description": "Records a question’s first committed answer with attribution and retry recovery. Target, session and source state must remain valid. The first committed answer is retained, and receipt delivery may wait for other answers in the batch. Supply either answer text in the body or an option query, without a key. The instance bearer token must be valid, unexpired and unrevoked. An owner must have conversation or target comment permission and satisfy the question’s input policy. A nonowner gains no private conversation read or comment permission.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only the assigned owner-respondent with comment authority or the specifically routed nonowner may answer.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only the assigned owner-respondent with comment authority or the specifically routed nonowner may answer.",
       "journeySteps": [
         {
           "flow": "ask",
@@ -1702,7 +1702,7 @@
       "name": "update discovery/<invocationId>/cancellation",
       "description": "Returns finished Chief requests unchanged and refuses cancellation of active work. Completed, failed or cancelled requests return unchanged, while other states conflict without stopping active work. The instance bearer token must be valid, unexpired and unrevoked. The conversation must be in the same organization and project. Recipients cannot cancel.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only the MCP conversation’s creator with full conversation read and current source permissions may request cancellation.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only the MCP conversation’s creator with full conversation read and current source permissions may request cancellation.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -1715,7 +1715,7 @@
       "name": "search knowledge?q=<words>[&type=<type>,<type>][&standing=<standing>][&limit=1-50][&revision=<revision>]",
       "description": "Searches published documents with optional type, standing, result-limit and revision filters. Project read permission is rechecked before and after the published graph is derived. Every linked resource must be an OKF document. Unreadable nodes are filtered before searches, listings, context and links are produced. A requested document or explicit context seed outside the visible graph returns NotFound. The instance bearer token must be valid, unexpired and unrevoked. Linked resources must be readable documents in the same organization and project. Published files without linked resources use project read permission.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires a matching live identity/organization/project grant and per-document read access, not approve, edit or admin authority.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires a matching live identity/organization/project grant and per-document read access, not approve, edit or admin authority.",
       "journeySteps": [
         {
           "flow": "teammate",
@@ -1785,7 +1785,7 @@
       "name": "read knowledge[?type=<type>,<type>][&standing=<standing>][&proposed=any][&limit=1-500][&revision=<revision>]",
       "description": "Lists documents with their standing, snippet, rationale and proposer. Project read permission is rechecked before and after the published graph is derived. Every linked resource must be an OKF document. Unreadable nodes are filtered before searches, listings, context and links are produced. A requested document or explicit context seed outside the visible graph returns NotFound. The instance bearer token must be valid, unexpired and unrevoked. Linked resources must be readable documents in the same organization and project. Published files without linked resources use project read permission.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires a matching live identity/organization/project grant and per-document read access, not approve, edit or admin authority.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires a matching live identity/organization/project grant and per-document read access, not approve, edit or admin authority.",
       "journeySteps": [
         {
           "flow": "collaboration-start",
@@ -1815,7 +1815,7 @@
       "name": "search knowledge/context[?seed=<documentId>,<documentId>][&term=<phrase>,<phrase>][&revision=<revision>]",
       "description": "Finds accepted decisions and methods applicable to a requested feature while distinguishing supporting context from binding guidance. Project read permission is rechecked before and after the published graph is derived. Every linked resource must be an OKF document. Unreadable nodes are filtered before searches, listings, context and links are produced. A requested document or explicit context seed outside the visible graph returns NotFound. The instance bearer token must be valid, unexpired and unrevoked. Linked resources must be readable documents in the same organization and project. Published files without linked resources use project read permission.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires a matching live identity/organization/project grant and per-document read access, not approve, edit or admin authority.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires a matching live identity/organization/project grant and per-document read access, not approve, edit or admin authority.",
       "journeySteps": [
         {
           "flow": "teammate",
@@ -1913,7 +1913,7 @@
       "name": "read knowledge/<documentId>/links[?depth=1-4][&rel=<rel>,<rel>][&direction=in|out|both][&limit=1-100][&revision=<revision>]",
       "description": "Follows a document’s typed relationships to neighboring documents. Project read permission is rechecked before and after the published graph is derived. Every linked resource must be an OKF document. Unreadable nodes are filtered before searches, listings, context and links are produced. A requested document or explicit context seed outside the visible graph returns NotFound. The instance bearer token must be valid, unexpired and unrevoked. Linked resources must be readable documents in the same organization and project. Published files without linked resources use project read permission.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires a matching live identity/organization/project grant and per-document read access, not approve, edit or admin authority.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires a matching live identity/organization/project grant and per-document read access, not approve, edit or admin authority.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -1926,7 +1926,7 @@
       "name": "read knowledge/<documentId>[?revision=<revision>]",
       "description": "Shows a document identified by its unique ID with its content, standing, links and decision history. Project read permission is rechecked before and after the published graph is derived. Every linked resource must be an OKF document. Unreadable nodes are filtered before searches, listings, context and links are produced. A requested document or explicit context seed outside the visible graph returns NotFound. The instance bearer token must be valid, unexpired and unrevoked. Linked resources must be readable documents in the same organization and project. Published files without linked resources use project read permission.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires a matching live identity/organization/project grant and per-document read access, not approve, edit or admin authority.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires a matching live identity/organization/project grant and per-document read access, not approve, edit or admin authority.",
       "journeySteps": [
         {
           "flow": "sign-up",
@@ -2012,7 +2012,7 @@
       "name": "read knowledge/<document path>[?revision=<revision>]",
       "description": "Shows a document identified by its path. Project read permission is rechecked before and after the published graph is derived. Every linked resource must be an OKF document. Unreadable nodes are filtered before searches, listings, context and links are produced. A requested document or explicit context seed outside the visible graph returns NotFound. The instance bearer token must be valid, unexpired and unrevoked. Linked resources must be readable documents in the same organization and project. Published files without linked resources use project read permission.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires a matching live identity/organization/project grant and per-document read access, not approve, edit or admin authority.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires a matching live identity/organization/project grant and per-document read access, not approve, edit or admin authority.",
       "journeySteps": [
         {
           "flow": "sign-up",
@@ -2086,7 +2086,7 @@
       "name": "update knowledge/<documentId>/decision?key=<key>&revision=<revision>",
       "description": "Accepts, rejects or retires a document at the reviewed revision with an optional reason. Current document-standing rules apply. The body must say accept, reject or retire, with an optional reason after a blank line. The reviewed revision is required and a stale revision conflicts. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires your own member approve permission and any applicable named-decider authorization.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires your own member approve permission and any applicable named-decider authorization.",
       "journeySteps": [
         {
           "flow": "sign-up",
@@ -2196,7 +2196,7 @@
       "name": "create knowledge/<document path>?key=<key>",
       "description": "Creates a new knowledge document exactly as supplied, without a Chief turn. Existing documents cannot be overwritten and accepted status cannot be published. Full OKF Markdown is required. Only proposed or reference documents may be published. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires project edit permission through a live connection covering the current project.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project edit permission through a live connection covering the current project.",
       "journeySteps": [
         {
           "flow": "sign-up",
@@ -2254,7 +2254,7 @@
       "name": "read decisions[?group=mine|waitingOnOthers|recent][&limit=1-100][&offset=<offset>][&snapshot=<snapshot>]",
       "description": "Lists outstanding and recent proposals and questions with stable pagination and direct evidence references. Project read permission is checked before and after aggregation. Knowledge uses the filtered graph, and permission to decide is distinct from being an explicitly awaited participant. Delivery questions use the pending-questions view. Other people’s private requests and unrelated delivery state are not exposed. The instance bearer token must be valid, unexpired and unrevoked. Private Chief questions are limited to their owner or a currently authorized routed recipient’s view. Delivery questions require thread read permission.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires a matching live identity/organization/project grant and each item’s read/action permissions, not approver status.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires a matching live identity/organization/project grant and each item’s read/action permissions, not approver status.",
       "journeySteps": [
         {
           "flow": "collaboration-start",
@@ -2348,7 +2348,7 @@
       "name": "read changes",
       "description": "Lists authorized open and recent Source changes with their exact versions, blockers, checks and available actions. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires Read Git permission on the project or repository; GitHub pull requests also require organization admin authority.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires Read Git permission on the project or repository; GitHub pull requests also require the authority of an admin of this instance.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -2361,7 +2361,7 @@
       "name": "read changes/<changeId>",
       "description": "Shows one Source change with its changed files and diff. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires Read Git permission on the project or repository; GitHub pull requests also require organization admin authority.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires Read Git permission on the project or repository; GitHub pull requests also require the authority of an admin of this instance.",
       "journeySteps": [
         {
           "flow": "deliver",
@@ -2419,7 +2419,7 @@
       "name": "update changes/<changeId>/submission?key=<key>&head=<headSha>",
       "description": "Freezes the exact available commit of a live thread change as a pending submission. No body is accepted. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires your own member Write Git permission on the project or repository.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires your own member Write Git permission on the project or repository.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -2432,7 +2432,7 @@
       "name": "update changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash|merge|rebase]",
       "description": "Approves a pending submission and starts its Source merge. A pull request also requires the exact reviewed base and an allowed merge method. Read the receipt again to establish that the merge completed. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires your own member Merge Git permission, or organization admin authority for a GitHub pull request; you may approve a change written by your own agent.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires your own member Merge Git permission, or the authority of an admin of this instance for a GitHub pull request; you may approve a change written by your own agent.",
       "journeySteps": [
         {
           "flow": "deliver",
@@ -2454,7 +2454,7 @@
       "name": "update changes/<changeId>/rejection?key=<key>&head=<headSha>",
       "description": "Rejects an unapproved change and deletes its thread branch only while it remains at the reviewed version. Approved or merged changes cannot be rejected. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "destructive",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires your own member Write Git permission on the project or repository.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires your own member Write Git permission on the project or repository.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -2467,7 +2467,7 @@
       "name": "read source",
       "description": "Shows delivery, Source and your own coding readiness with the next setup step. Coding readiness concerns your own subscription, not another teammate’s or an administrator’s shared credential. Setup is complete only when both Source readiness and your coding subscription are satisfied. The instance bearer token must be valid, unexpired and unrevoked. Organization management permission controls admin setup guidance and GitHub connection details rather than denying nonadmins. Nonadmins see repository names and branches only when their repository Read Git check succeeds.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. No extra permission is needed for readiness; admin setup needs organization management, repository details need Read Git.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. No extra permission is needed for readiness; admin setup needs organization management, repository details need Read Git.",
       "journeySteps": [
         {
           "flow": "deliver",
@@ -2493,7 +2493,7 @@
       "name": "read source/repositories",
       "description": "Lists available GitHub repositories, selections, base branches and reconnection guidance. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization management permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires organization management permission.",
       "journeySteps": [
         {
           "flow": "sign-up",
@@ -2511,7 +2511,7 @@
       "name": "update source/repositories",
       "description": "Replaces the selected repositories and disconnects any omitted from the new selection. Branches are validated. Supply one repository as owner/name[@branch] per body line from one account, up to 10 repositories. Repeating the same body is safe without a key. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization management permission and, for newly selected repositories, push access when GitHub was connected.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires organization management permission and, for newly selected repositories, push access when GitHub was connected.",
       "journeySteps": [
         {
           "flow": "sign-up",
@@ -2529,7 +2529,7 @@
       "name": "update github/installations",
       "description": "Starts connecting GitHub with device authorization, with a one-use browser redirect as a fallback. The redirect expires after 10 minutes, and installing the GitHub app alone does not connect Studio. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "handoff",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization management permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires organization management permission.",
       "journeySteps": [
         {
           "flow": "sign-up",
@@ -2547,7 +2547,7 @@
       "name": "update providers/subscription",
       "description": "Starts connecting your own coding subscription through browser authorization. The body must select Claude, Codex or Cursor. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "handoff",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. You may connect only your own coding subscription, identified by your actor ID, not an organization-wide or administrator’s shared subscription.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. You may connect only your own coding subscription, identified by your actor ID, not an instance-wide or administrator’s shared subscription.",
       "journeySteps": [
         {
           "flow": "sign-up",
@@ -2565,7 +2565,7 @@
       "name": "read providers/subscription/<attemptId>",
       "description": "Shows the state of your coding subscription connection attempt. Cursor has no short code, so poll after browser sign-in. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only the person who owns the connection attempt may access it.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only the person who owns the connection attempt may access it.",
       "journeySteps": [
         {
           "flow": "sign-up",
@@ -2583,7 +2583,7 @@
       "name": "update providers/subscription/code?attempt=<attemptId>",
       "description": "Submits a pasted short code to finish connecting your coding subscription. A pasted short-code body is required. Accepted pending attempts are still finishing, and retries provide a new authorization URL and code flow. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "handoff",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only the person who owns the connection attempt may access it.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only the person who owns the connection attempt may access it.",
       "journeySteps": [
         {
           "flow": "sign-up",
@@ -2601,7 +2601,7 @@
       "name": "read models",
       "description": "Lists the model each job (Default, Discovery, Delivery) runs on for you and for the instance, your usable providers, connected providers that cannot serve the agent and why, and whether you may change the instance's defaults. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Shows only instance providers and your own personal providers.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Shows only instance providers and your own personal providers.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -2614,7 +2614,7 @@
       "name": "read models/connections/<connectionId>/catalog",
       "description": "Lists the model IDs a provider connection offers; empty when the connection takes any exact model ID. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. The connection must be an instance provider or your own personal provider.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. The connection must be an instance provider or your own personal provider.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -2627,7 +2627,7 @@
       "name": "update models/defaults/<job>?scope=personal|instance&connection=<connectionId>",
       "description": "Sets the model a job runs on, with the exact model ID as body. The provider must take that model ID; an instance default needs an instance provider. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Any member may set their own personal model. Instance defaults require the installation administrator role.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Any member may set their own personal model. Instance defaults require the installation administrator role.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -2640,7 +2640,7 @@
       "name": "update models/defaults/<job>/removal?scope=personal|instance",
       "description": "Clears a job's model, so the job falls back to Default, then the instance's choice, then the installation default. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Any member may clear their own personal model. Instance defaults require the installation administrator role.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Any member may clear their own personal model. Instance defaults require the installation administrator role.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -2651,9 +2651,9 @@
     {
       "server": "instance",
       "name": "create source/project",
-      "description": "Creates an organization project and covers it with this connection, or returns an existing same-named project without widening coverage. A name body is required. The instance bearer token must be valid, unexpired and unrevoked.",
+      "description": "Creates a project in this instance and covers it with this connection, or returns an existing same-named project without widening coverage. A name body is required. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "handoff",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization management permission; only a person in Settings > Agents may add connection coverage for an existing project.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires organization management permission; only a person in Settings > Agents may add connection coverage for an existing project.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -2666,7 +2666,7 @@
       "name": "read help",
       "description": "Explains how this client can hear when work needs input or finishes, including without MCP Events. Subscriptions belong to this connection, not other connections using the same member or project. Host kind changes the explanation, not data permissions. Each connection can use one event webhook. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only this grant’s client classification, held event subscriptions and webhooks are accessible; admin and access-management permissions are not required.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only this grant’s client classification, held event subscriptions and webhooks are accessible; admin and access-management permissions are not required.",
       "journeySteps": [
         {
           "flow": "sign-up",
@@ -2696,7 +2696,7 @@
       "name": "read webhook",
       "description": "Shows this connection’s event webhook and its latest delivery or error without returning its secret authorization value. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. You may access only the current connection’s webhook, not another connection’s webhook.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. You may access only the current connection’s webhook, not another connection’s webhook.",
       "journeySteps": [
         {
           "flow": "sign-up",
@@ -2726,7 +2726,7 @@
       "name": "update webhook?url=<url>[&events=<event>,<event>]",
       "description": "Sets this connection’s event webhook after a signed test succeeds. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. You may change only the current connection’s webhook.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. You may change only the current connection’s webhook.",
       "journeySteps": [
         {
           "flow": "sign-up",
@@ -2752,7 +2752,7 @@
       "name": "update webhook/removal",
       "description": "Stops event deliveries to this connection’s webhook. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "destructive",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. You may change only the current connection’s webhook.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. You may change only the current connection’s webhook.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -2765,7 +2765,7 @@
       "name": "read vocabulary[?standing=<standing>][&limit=1-500][&revision=<revision>]",
       "description": "Lists preferred project terms with their aliases, names to avoid, definitions and code anchors. Terms come only from documents you can currently read, and a term outside the visible graph returns NotFound. Searching only accepted terms reflects their standing, not an additional permission grant. The instance bearer token must be valid, unexpired and unrevoked. Current project read permission is required even for an empty corpus.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires the same live-grant and per-document read access as knowledge reads, not approve, edit or admin authority.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires the same live-grant and per-document read access as knowledge reads, not approve, edit or admin authority.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -2778,7 +2778,7 @@
       "name": "search vocabulary?q=<text>[&limit=1-64][&revision=<revision>]",
       "description": "Finds accepted vocabulary terms mentioned in text, including matches through aliases. Terms come only from documents you can currently read, and a term outside the visible graph returns NotFound. Searching only accepted terms reflects their standing, not an additional permission grant. The instance bearer token must be valid, unexpired and unrevoked. Current project read permission is required even for an empty corpus.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires the same live-grant and per-document read access as knowledge reads, not approve, edit or admin authority.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires the same live-grant and per-document read access as knowledge reads, not approve, edit or admin authority.",
       "journeySteps": [
         {
           "flow": "project-learning",
@@ -2816,7 +2816,7 @@
       "name": "read vocabulary/<termId>[?revision=<revision>]",
       "description": "Shows one vocabulary term with its links and code-anchor validity. Terms come only from documents you can currently read, and a term outside the visible graph returns NotFound. Searching only accepted terms reflects their standing, not an additional permission grant. The instance bearer token must be valid, unexpired and unrevoked. Current project read permission is required even for an empty corpus.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires the same live-grant and per-document read access as knowledge reads, not approve, edit or admin authority.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires the same live-grant and per-document read access as knowledge reads, not approve, edit or admin authority.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -2829,7 +2829,7 @@
       "name": "read memory[?limit=1-50]",
       "description": "Recalls your own facts within the recall budget and explicitly reports completeness. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only your own organization-scoped private memory is accessible regardless of the selected project, with current membership and policy rechecked.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only your own organization-scoped private memory is accessible regardless of the selected project, with current membership and policy rechecked.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -2842,7 +2842,7 @@
       "name": "search memory?q=<words>[&limit=1-50][&offset=<n>]",
       "description": "Searches your private facts with pagination. The same facts are available across projects. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only your own private memory is accessible.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only your own private memory is accessible.",
       "journeySteps": [
         {
           "flow": "private-memory",
@@ -2888,7 +2888,7 @@
       "name": "create memory?key=<key>",
       "description": "Remembers a fact you requested or a retained request waiting for setup. The same memory is available across projects. A fact body is required. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only your own private memory is accessible.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only your own private memory is accessible.",
       "journeySteps": [
         {
           "flow": "private-memory",
@@ -2910,7 +2910,7 @@
       "name": "update memory/<factId>?key=<key>&version=<n>",
       "description": "Corrects a remembered fact using its expected current version. A corrected fact body and the expected current version are required. A stale version conflicts. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only your own private memory is accessible.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only your own private memory is accessible.",
       "journeySteps": [
         {
           "flow": "private-memory",
@@ -2928,7 +2928,7 @@
       "name": "update memory/<factId>/removal?key=<key>&version=<n>",
       "description": "Forgets a fact and prevents relearning it until you explicitly ask to remember it again. The expected current version is required. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "destructive",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only your own private memory is accessible.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only your own private memory is accessible.",
       "journeySteps": [
         {
           "flow": "private-memory",
@@ -2946,7 +2946,7 @@
       "name": "read teammates",
       "description": "Lists project teammates with their connection and message reception status. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires current project read permission and membership visibility.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires current project read permission and membership visibility.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -2959,7 +2959,7 @@
       "name": "message teammates/<memberId>?key=<key>",
       "description": "Sends your exact words directly to a teammate without a Chief turn. The recipient must belong to the project. The required body contains the exact words to send, up to 4,000 characters. Saving a message does not mean it was read. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires current project read permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires current project read permission.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -2972,7 +2972,7 @@
       "name": "message teammates?key=<key>&to=<memberId>,<memberId>",
       "description": "Sends your exact words to a group of project teammates, sending nothing if any recipient is invalid. Every recipient must be a project member. The required body contains the exact words to send, up to 4,000 characters, for 1–20 project recipients. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires current project read permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires current project read permission.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -2985,7 +2985,7 @@
       "name": "read messages[?box=inbox|sent][&state=pending|replied|acknowledged][&limit=1-100][&offset=<offset>]",
       "description": "Lists your sent or received messages, defaulting to the inbox. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires project read permission and visibility as the sender or a recipient.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project read permission and visibility as the sender or a recipient.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -2998,7 +2998,7 @@
       "name": "read messages/<messageId>",
       "description": "Shows one message you sent or received with its replies. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only the sender or a recipient with project read permission may view the message.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only the sender or a recipient with project read permission may view the message.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -3011,7 +3011,7 @@
       "name": "update messages/<messageId>?key=<key>",
       "description": "Replies to a message’s sender and other recipients, or acknowledges it when no reply is supplied. A pending recipient state changes only once, but later replies are still sent. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Only a recipient with project read permission may reply or acknowledge.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only a recipient with project read permission may reply or acknowledge.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -3024,7 +3024,7 @@
       "name": "read signals",
       "description": "Lists the project’s telemetry sources with their scope and environment. Requires a configured Signals binding without conflicts. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires project read permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project read permission.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -3037,7 +3037,7 @@
       "name": "read signals/traces?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&q=<words-or-trace-id>][&service=<service>][&status=error|ok|unset][&min_duration_ms=<n>][&cursor=<cursor>]",
       "description": "Lists traces in the requested time window, newest first. Requires a configured Signals binding. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires project read permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project read permission.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -3050,7 +3050,7 @@
       "name": "read signals/traces/<traceId>?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&cursor=<cursor>]",
       "description": "Shows a trace’s spans, including model inference spans. Requires a configured Signals binding. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires project read permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project read permission.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -3063,7 +3063,7 @@
       "name": "read signals/metrics?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&q=<words>][&service=<service>][&cursor=<cursor>]",
       "description": "Lists metric descriptors in the requested time window. Requires a configured Signals binding. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires project read permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project read permission.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -3076,7 +3076,7 @@
       "name": "read signals/metrics/series?name=<metric>&type=<type>&start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&unit=<unit>][&service=<service>][&aggregation=<aggregation>][&attribute=<name>][&attribute_value=<value>][&group_by=<attribute>]",
       "description": "Shows metric points, timing and attributes with the selected aggregation. Requires a configured Signals binding. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires project read permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project read permission.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -3089,7 +3089,7 @@
       "name": "read signals/errors?start=<time>&end=<time>[&scope=<scope>][&environment=<environment>][&service=<service>][&operation=<operation>][&fingerprint=<fingerprint>][&cohort=<cohort>][&track=<track>][&code=<code>][&cursor=<cursor>]",
       "description": "Shows grouped telemetry errors in the requested time window. Requires a configured Signals binding. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires project read permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project read permission.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -3102,7 +3102,7 @@
       "name": "read signals/inference",
       "description": "Lists model inference calls from the last 30 minutes, newest first. Requires a configured Signals binding. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires project read permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project read permission.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -3115,7 +3115,7 @@
       "name": "read signals/issues",
       "description": "Lists issues found in project telemetry. Requires a configured Signals binding. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires project read permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project read permission.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -3128,7 +3128,7 @@
       "name": "read signals/issues/<issueId>",
       "description": "Shows an issue’s finding, occurrences, incidents, investigations and resolutions. Requires a configured Signals binding. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires project read permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project read permission.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -3141,7 +3141,7 @@
       "name": "read signals/credentials",
       "description": "Shows telemetry collection endpoints and credential metadata without returning tokens. Requires a configured Signals binding. Credentials may be created only in the interface. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires project read permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project read permission.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -3154,7 +3154,7 @@
       "name": "update signals/credentials/<credentialId>/revocation?key=<key>",
       "description": "Permanently revokes a telemetry credential and stops its token immediately. Requires a configured Signals binding. Platform-managed sources cannot be revoked here. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "destructive",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires project read and access-management permissions.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project read and access-management permissions.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -3167,7 +3167,7 @@
       "name": "read signals/suggestions",
       "description": "Lists Discovery’s suggested telemetry work with its status and linked thread. Unlike other Signals routes, this operation does not require the Signals binding check. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires your member permissions for project suggestions, enforced by suggestions_for.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires your member permissions for project suggestions, enforced by suggestions_for.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -3180,7 +3180,7 @@
       "name": "create signals/suggestions/<suggestionId>/thread",
       "description": "Starts a suggested thread as you or returns the thread already started for that suggestion. This operation does not require the Signals binding check. No key or body is needed, and a request conflicts before the Discovery suggestion exists. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires your member project create permission, enforced by start_suggested.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires your member project create permission, enforced by start_suggested.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -3193,7 +3193,7 @@
       "name": "read incidents[?status=open|recovered|closed]",
       "description": "Lists project incidents with telemetry, service, environment, timestamps and closure reasons. Requires a configured Signals binding. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires project read permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project read permission.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -3206,7 +3206,7 @@
       "name": "read incidents/<incidentId>",
       "description": "Shows an incident with its linked work thread and available release evidence. Requires a configured Signals binding. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires project read permission.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project read permission.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -3219,7 +3219,7 @@
       "name": "update incidents/<incidentId>/closure?key=<key>",
       "description": "Closes an incident with a supplied reason. Requires a configured Signals binding. A reason body of up to 2,048 characters is required. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires project read and access-management permissions.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project read and access-management permissions.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,

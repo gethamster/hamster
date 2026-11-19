@@ -67,7 +67,7 @@ import { jobsFor, handoffContext } from "./jobs.mjs";
 import { normalizeThreadView } from "./thread-view.mjs";
 import { signalsHash } from "./signals.mjs";
 import { threadChangeLinks } from "./work-summary-text.mjs";
-import { isSessionExpired, keepExpiredDraft, takeExpiredDraft, SESSION_EXPIRED_MESSAGE } from "./session-expiry.mjs";
+import { isSessionExpired, keepDraftForSignIn, takeExpiredDraft, SESSION_EXPIRED_MESSAGE } from "./session-expiry.mjs";
 import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { Button } from "@/components/ui/button";
@@ -368,7 +368,7 @@ export function Detail({
   function failed(error: unknown, sentText: string) {
     if (!isSessionExpired(error)) return;
     // The sign-in screen replaces this page; keep the message, and what was typed since, for after sign-in.
-    keepExpiredDraft(sessionStorage, apiSession()?.user.id, conversation.id, joinDrafts(sentText, latestDraft.current));
+    keepDraftForSignIn(sessionStorage, apiSession()?.user.id, conversation.id, joinDrafts(sentText, latestDraft.current));
     setComposerError({ message: SESSION_EXPIRED_MESSAGE });
   }
   // The message joins the list and the field empties in the same commit; the server answers later.

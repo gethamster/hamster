@@ -16,7 +16,7 @@ pub fn list() -> Vec<Prompt> {
     vec![
         Prompt::new(
             SETUP,
-            Some("Set up this instance for you: GitHub and repositories for an organization admin, and optionally your own coding subscription, guided by read /."),
+            Some("Set up this instance for you: GitHub and repositories for an admin of this instance, and optionally your own coding subscription, guided by read /."),
             None,
         )
         .with_title("Set up this instance"),

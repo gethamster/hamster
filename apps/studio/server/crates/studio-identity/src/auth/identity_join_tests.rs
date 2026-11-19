@@ -400,3 +400,343 @@ async fn postgres_unmailed_join_link_admits_only_the_invited_account_once() -> a
     })
     .await
 }
+
+/// The token of the join link inviting `subject` gave: the one in the result where the
+/// instance sends no mail, otherwise the one it asked the identity service to mail.
+async fn join_token(
+    identity: &ZitadelClient,
+    subject: &str,
+    sent: &Value,
+) -> anyhow::Result<String> {
+    let Some(url) = sent["joinUrl"].as_str() else {
+        return mailed_join_token(identity, subject).await;
+    };
+    let prefix = format!("{INSTANCE_ORIGIN}/#join={subject}:");
+    Ok(url
+        .strip_prefix(&prefix)
+        .expect("a join link for the account")
+        .to_owned())
+}
+
+/// Whether `user`'s membership of `org` is active.
+async fn active_member(pool: &sqlx::PgPool, org: Uuid, user: Uuid) -> anyhow::Result<bool> {
+    let active = "SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2";
+    Ok(sqlx::query_scalar(active)
+        .bind(org)
+        .bind(user)
+        .fetch_one(pool)
+        .await?)
+}
+
+/// Who restored `user`'s membership of `org`, from the audit log, oldest first.
+async fn restorations(pool: &sqlx::PgPool, org: Uuid, user: Uuid) -> anyhow::Result<Vec<Uuid>> {
+    let restored = "SELECT actor_id FROM audit_events WHERE org_id=$1 \
+        AND action='membership.status' AND data->>'userId'=$2 AND data->>'active'='true' \
+        ORDER BY id";
+    Ok(sqlx::query_scalar(restored)
+        .bind(org)
+        .bind(user.to_string())
+        .fetch_all(pool)
+        .await?)
+}
+
+/// A suspended member invited again joins with the new link and is active again, restored
+/// once by the inviting administrator. An invitation from before the suspension, or from an
+/// administrator who can no longer restore the member, leaves the suspension in place; an
+/// active member accepting an invitation is left as they are.
+async fn suspended_member_invited_again(test: &str, case: &str) -> anyhow::Result<()> {
+    if private_invitation_child(test, case).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("suspended_invited_again", |pool| async move {
+        let state = environment_state(pool.clone()).await?;
+        let identity = ZitadelClient::for_state(&state)?;
+        let (owner, org, cookie) = instance_owner(&state, &identity).await?;
+        let ada = "ada@example.test";
+        let invited = ready_account(&identity, ada).await?;
+        let invite = || async {
+            let sent = tenant_invite(&state, org, &cookie, "Ada", ada).await?;
+            join_token(&identity, &invited, &sent).await
+        };
+        let joined = invite().await?;
+        hold(&state, &invited, &joined).await?;
+        assert_eq!(
+            password_sign_in(&state, ada).await?.status(),
+            StatusCode::OK
+        );
+        let user: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email=$1")
+            .bind(ada)
+            .fetch_one(&pool)
+            .await?;
+
+        // An invitation pending when the member is suspended restores nothing.
+        let before = invite().await?;
+        crate::authz::change_membership_as(&state, owner.user_id, org, user, false).await?;
+        hold(&state, &invited, &before).await?;
+        let refused = password_sign_in(&state, ada).await?;
+        refusal(refused, StatusCode::FORBIDDEN, "access_denied").await?;
+        assert!(!active_member(&pool, org, user).await?);
+        assert_eq!(
+            invitation_state(&pool, org, &invited, &before).await?,
+            Some((true, false))
+        );
+
+        let after = invite().await?;
+        hold(&state, &invited, &after).await?;
+        let restored = password_sign_in(&state, ada).await?;
+        let status = restored.status();
+        let body = private_invitation_json(restored).await?;
+        let pending = invitation_state(&pool, org, &invited, &after).await?;
+        assert_eq!(status, StatusCode::OK, "{body}; invitation {pending:?}");
+        assert!(active_member(&pool, org, user).await?);
+        assert_eq!(pending, None);
+        assert_eq!(restorations(&pool, org, user).await?, vec![owner.user_id]);
+
+        // An active member accepting an invitation is not restored again.
+        let active = invite().await?;
+        hold(&state, &invited, &active).await?;
+        assert_eq!(
+            password_sign_in(&state, ada).await?.status(),
+            StatusCode::OK
+        );
+        assert_eq!(restorations(&pool, org, user).await?, vec![owner.user_id]);
+
+        // An inviter who can no longer restore the member restores nothing: here the
+        // suspended member herself.
+        crate::authz::change_membership_as(&state, owner.user_id, org, user, false).await?;
+        let unauthorized = invite().await?;
+        sqlx::query("UPDATE identity_invitations SET invited_by=$1 WHERE org_id=$2")
+            .bind(user)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        hold(&state, &invited, &unauthorized).await?;
+        let refused = password_sign_in(&state, ada).await?;
+        refusal(refused, StatusCode::FORBIDDEN, "access_denied").await?;
+        assert!(!active_member(&pool, org, user).await?);
+        assert_eq!(restorations(&pool, org, user).await?, vec![owner.user_id]);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_hosted_suspended_member_invited_again_joins() -> anyhow::Result<()> {
+    const TEST: &str = "auth::identity::local_account_tests::join_tests::\
+        postgres_hosted_suspended_member_invited_again_joins";
+    suspended_member_invited_again(TEST, "provisioned").await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_standalone_suspended_member_invited_again_joins() -> anyhow::Result<()> {
+    const TEST: &str = "auth::identity::local_account_tests::join_tests::\
+        postgres_standalone_suspended_member_invited_again_joins";
+    suspended_member_invited_again(TEST, "lifecycle").await
+}
+
+/// A log written to a temporary file for the rest of the calling thread's test.
+fn capture_log() -> anyhow::Result<(tempfile::NamedTempFile, tracing::subscriber::DefaultGuard)> {
+    let log = tempfile::NamedTempFile::new()?;
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(log.reopen()?)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    Ok((log, guard))
+}
+
+/// The lines of `log` that record an invitation which did not restore its suspended member.
+fn refused_restores(log: &tempfile::NamedTempFile) -> anyhow::Result<Vec<String>> {
+    let captured = std::fs::read_to_string(log.path())?;
+    let refused = captured
+        .lines()
+        .filter(|line| line.contains("Invitation did not restore a suspended member"))
+        .map(str::to_owned);
+    Ok(refused.collect())
+}
+
+/// A suspended member who is still active in another organization signs in there. An
+/// invitation that did not readmit them stays pending: one from before the suspension, one
+/// whose sender may not manage the organization, and one carrying the very time of the
+/// suspension, as the migration that added these times writes for earlier rows.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_suspended_member_kept_out_keeps_the_invitation() -> anyhow::Result<()> {
+    const TEST: &str = "auth::identity::local_account_tests::join_tests::\
+        postgres_suspended_member_kept_out_keeps_the_invitation";
+    if private_invitation_child(TEST, "lifecycle").await? {
+        return Ok(());
+    }
+    let (log, _capture) = capture_log()?;
+    studio_db::test_util::isolated("suspended_kept_out", |pool| async move {
+        let state = environment_state(pool.clone()).await?;
+        let identity = ZitadelClient::for_state(&state)?;
+        let (owner, org, cookie) = instance_owner(&state, &identity).await?;
+        let ada = "ada@example.test";
+        let invited = ready_account(&identity, ada).await?;
+        let invite = || async {
+            let sent = tenant_invite(&state, org, &cookie, "Ada", ada).await?;
+            let id: Uuid = serde_json::from_value(sent["invitationId"].clone())?;
+            anyhow::Ok((id, join_token(&identity, &invited, &sent).await?))
+        };
+        let (_, joined) = invite().await?;
+        hold(&state, &invited, &joined).await?;
+        assert_eq!(
+            password_sign_in(&state, ada).await?.status(),
+            StatusCode::OK
+        );
+        let user: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email=$1")
+            .bind(ada)
+            .fetch_one(&pool)
+            .await?;
+        let elsewhere = Uuid::new_v4();
+        sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Other','other')")
+            .bind(elsewhere)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(elsewhere)
+            .bind(user)
+            .execute(&pool)
+            .await?;
+
+        let (state, invited, pool) = (&state, &invited, &pool);
+        // Signs in carrying `token` and answers whether the invitation is still pending.
+        let kept_out = |token: String| async move {
+            hold(state, invited, &token).await?;
+            let signed_in = password_sign_in(state, ada).await?;
+            assert_eq!(signed_in.status(), StatusCode::OK, "active elsewhere");
+            assert!(!active_member(pool, org, user).await?);
+            let pending = invitation_state(pool, org, invited, &token).await?;
+            anyhow::Ok(pending == Some((true, false)))
+        };
+
+        let (_, before) = invite().await?;
+        crate::authz::change_membership_as(&state, owner.user_id, org, user, false).await?;
+        let before = kept_out(before).await?;
+
+        let (unmanaged_id, unmanaged) = invite().await?;
+        sqlx::query("UPDATE identity_invitations SET invited_by=$1 WHERE org_id=$2")
+            .bind(user)
+            .bind(org)
+            .execute(pool)
+            .await?;
+        let unmanaged = kept_out(unmanaged).await?;
+
+        let (_, same_time) = invite().await?;
+        sqlx::query(
+            "UPDATE identity_invitations i SET issued_at=m.suspended_at FROM memberships m \
+             WHERE m.org_id=i.org_id AND m.user_id=$1 AND i.org_id=$2",
+        )
+        .bind(user)
+        .bind(org)
+        .execute(pool)
+        .await?;
+        let same_time = kept_out(same_time).await?;
+        assert_eq!(
+            [before, unmanaged, same_time],
+            [true; 3],
+            "still pending: before the suspension, unmanaged sender, same time"
+        );
+        assert!(restorations(&pool, org, user).await?.is_empty());
+
+        let refused = refused_restores(&log)?;
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        let line = &refused[0];
+        assert!(line.contains(&format!("organization={org}")), "{line}");
+        assert!(
+            line.contains(&format!("invitation={unmanaged_id}")),
+            "{line}"
+        );
+        assert!(
+            line.contains("sender may not manage the organization"),
+            "{line}"
+        );
+        assert!(
+            !line.contains(ada) && !line.contains(invited.as_str()),
+            "{line}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// A sender who manages the organization but may not pass on the suspended member's access
+/// (here the owner grant of the member's own private thread) restores nothing: the member
+/// stays suspended, the invitation pending, and the log names that reason.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_hosted_restore_needs_the_senders_delegation() -> anyhow::Result<()> {
+    const TEST: &str = "auth::identity::local_account_tests::join_tests::\
+        postgres_hosted_restore_needs_the_senders_delegation";
+    if private_invitation_child(TEST, "provisioned").await? {
+        return Ok(());
+    }
+    let (log, _capture) = capture_log()?;
+    studio_db::test_util::isolated("restore_needs_delegation", |pool| async move {
+        let state = environment_state(pool.clone()).await?;
+        let identity = ZitadelClient::for_state(&state)?;
+        let (owner, org, cookie) = instance_owner(&state, &identity).await?;
+        let ada = "ada@example.test";
+        let invited = ready_account(&identity, ada).await?;
+        let sent = tenant_invite(&state, org, &cookie, "Ada", ada).await?;
+        hold(
+            &state,
+            &invited,
+            &join_token(&identity, &invited, &sent).await?,
+        )
+        .await?;
+        assert_eq!(
+            password_sign_in(&state, ada).await?.status(),
+            StatusCode::OK
+        );
+        let user: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email=$1")
+            .bind(ada)
+            .fetch_one(&pool)
+            .await?;
+        let thread = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO resources(id,org_id,parent_id,kind,private,creator_id) \
+             VALUES($1,$2,$2,'thread',true,$3)",
+        )
+        .bind(thread)
+        .bind(org)
+        .bind(user)
+        .execute(&pool)
+        .await?;
+        let mut tx = pool.begin().await?;
+        state
+            .authz
+            .grant_owner_in_tx(&mut tx, org, thread, user)
+            .await?;
+        tx.commit().await?;
+        crate::authz::change_membership_as(&state, owner.user_id, org, user, false).await?;
+
+        let sent = tenant_invite(&state, org, &cookie, "Ada", ada).await?;
+        let id: Uuid = serde_json::from_value(sent["invitationId"].clone())?;
+        let token = join_token(&identity, &invited, &sent).await?;
+        hold(&state, &invited, &token).await?;
+        let refused = password_sign_in(&state, ada).await?;
+        refusal(refused, StatusCode::FORBIDDEN, "access_denied").await?;
+        assert!(!active_member(&pool, org, user).await?);
+        assert_eq!(
+            invitation_state(&pool, org, &invited, &token).await?,
+            Some((true, false))
+        );
+        assert!(restorations(&pool, org, user).await?.is_empty());
+
+        let refused = refused_restores(&log)?;
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        let line = &refused[0];
+        assert!(line.contains(&format!("organization={org}")), "{line}");
+        assert!(line.contains(&format!("invitation={id}")), "{line}");
+        assert!(
+            line.contains("sender may not pass on the member's access"),
+            "{line}"
+        );
+        Ok(())
+    })
+    .await
+}

@@ -49,7 +49,10 @@ fn without_a_listener_studio_runs_no_proxy() {
 
 #[test]
 fn the_plain_listener_faces_the_public_and_the_tls_listener_stays_private() {
-    let config = proxy(FULL).unwrap().unwrap().render("/tmp/studio-proxy");
+    let config = proxy(FULL)
+        .unwrap()
+        .unwrap()
+        .render("/tmp/studio-proxy", SECRET);
     let (plain, tls) = servers(&config);
     for rule in [
         "location ~ ^/internal(?:/|$) { return 404; }",
@@ -80,7 +83,7 @@ fn optional_routes_stay_out_until_their_setting_is_set() {
     let config = proxy(&FULL[..5])
         .unwrap()
         .unwrap()
-        .render("/tmp/studio-proxy");
+        .render("/tmp/studio-proxy", SECRET);
     assert!(config.contains("location ^~ /sandbox-previews { return 404; }"));
     assert!(!config.contains("resolver "));
     assert!(!config.contains("location /git/"));
@@ -127,6 +130,101 @@ fn settings_that_would_change_the_configuration_are_refused() {
         .filter(|(n, _)| *n != "STUDIO_PUBLIC_ORIGIN")
         .collect();
     assert!(proxy(&no_origin).is_err());
+}
+
+const TRUSTED: &str = "10.160.0.0/14, 35.191.0.0/16,130.211.0.0/22, 2400:cb00::/32 ,136.81.1.2";
+const SECRET: &str = "9a8b7c6d5e4f30211203f4e5d6c7b8a99a8b7c6d5e4f30211203f4e5d6c7b8a9";
+
+fn render_with_trusted(trusted: Option<&str>) -> String {
+    let mut settings = FULL.to_vec();
+    settings.extend(trusted.map(|value| ("STUDIO_PROXY_TRUSTED_PROXIES", value)));
+    proxy(&settings)
+        .unwrap()
+        .unwrap()
+        .render("/tmp/studio-proxy", SECRET)
+}
+
+/// Every location block that sends requests to Studio.
+fn studio_locations(config: &str) -> Vec<&str> {
+    config
+        .match_indices("proxy_pass http://127.0.0.1:8080;")
+        .map(|(at, _)| {
+            let start = config[..at].rfind("location").expect("location");
+            let end = at + config[at..].find('}').expect("end of location");
+            &config[start..end]
+        })
+        .collect()
+}
+
+/// Studio believes `X-Real-IP` only from its own proxy, which it knows by the secret, so
+/// the proxy sets both on every request it sends Studio, replacing what a client sent.
+/// The secret goes nowhere else.
+fn assert_studio_gets_the_proxys_headers(config: &str) {
+    let locations = studio_locations(config);
+    assert_eq!(
+        locations.len(),
+        3,
+        "/git/ and / on the plain listener, / on TLS"
+    );
+    let headers = format!(
+        "proxy_set_header X-Real-IP $remote_addr; proxy_set_header x-studio-proxy-secret {SECRET};"
+    );
+    for location in &locations {
+        assert!(location.contains(&headers), "{location}");
+    }
+    assert_eq!(config.matches(SECRET).count(), locations.len());
+}
+
+#[test]
+fn the_public_listener_believes_x_forwarded_for_only_from_trusted_hops() {
+    let config = render_with_trusted(Some(TRUSTED));
+    let (plain, tls) = servers(&config);
+    let real_ip = "
+  set_real_ip_from 10.160.0.0/14;
+  set_real_ip_from 35.191.0.0/16;
+  set_real_ip_from 130.211.0.0/22;
+  set_real_ip_from 2400:cb00::/32;
+  set_real_ip_from 136.81.1.2;
+  real_ip_header X-Forwarded-For;
+  real_ip_recursive on;
+";
+    let directives = plain.find(real_ip).expect("real IP directives");
+    assert!(directives < plain.find("location").expect("a location"));
+    assert!(
+        !tls.contains("real_ip_"),
+        "the private listener trusts no hop"
+    );
+    assert_studio_gets_the_proxys_headers(&config);
+}
+
+#[test]
+fn without_trusted_hops_the_proxy_believes_no_forwarded_address() {
+    for trusted in [None, Some(""), Some("  ")] {
+        let config = render_with_trusted(trusted);
+        assert!(!config.contains("real_ip_"), "{trusted:?}");
+        assert_studio_gets_the_proxys_headers(&config);
+    }
+}
+
+#[test]
+fn a_trusted_hop_list_that_is_not_addresses_stops_the_start() {
+    for trusted in [
+        "10.0.0.0/33",
+        "2001:db8::/129",
+        "10.0.0.0/",
+        "10.0.0.1;",
+        "10.0.0.1 10.0.0.2",
+        "10.0.0.0/8; real_ip_header X-Real-IP",
+        "proxy.example",
+        "unix:",
+        "10.0.0.1,,10.0.0.2",
+        "10.0.0.1,",
+    ] {
+        let mut settings = FULL.to_vec();
+        settings.push(("STUDIO_PROXY_TRUSTED_PROXIES", trusted));
+        let error = proxy(&settings).expect_err(trusted).to_string();
+        assert!(error.contains("STUDIO_PROXY_TRUSTED_PROXIES"), "{error}");
+    }
 }
 
 #[test]
@@ -178,7 +276,7 @@ async fn nginx_is_started_with_its_configuration_and_started_again_when_it_stops
 
 #[test]
 fn studio_hears_the_scheme_the_public_uses() {
-    let https = proxy(FULL).unwrap().unwrap().render("/tmp/p");
+    let https = proxy(FULL).unwrap().unwrap().render("/tmp/p", SECRET);
     assert!(
         https.contains("X-Forwarded-Proto https;") && !https.contains("X-Forwarded-Proto http;")
     );
@@ -188,7 +286,7 @@ fn studio_hears_the_scheme_the_public_uses() {
     ])
     .unwrap()
     .unwrap()
-    .render("/tmp/p");
+    .render("/tmp/p", SECRET);
     assert!(
         local.contains("X-Forwarded-Proto http;")
             && local.contains("server_name localhost;")
