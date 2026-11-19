@@ -276,6 +276,17 @@ export interface ThreadBackend {
   [field: string]: unknown;
 }
 
+/** The open thread's detail, kept for reload (`tab-cache.mjs`). Raise `version` when
+ * `ThreadDetail` changes in a way an older kept copy cannot render (a new required field, a
+ * renamed or retyped one), so a deploy drops older copies; a change that keeps old copies
+ * renderable keeps it. */
+export const THREAD_SLOT = {
+  name: "thread",
+  version: 1,
+  valid: (kept: ThreadDetail) => typeof kept.orgId === "string" && Array.isArray(kept.messages) && Array.isArray(kept.discussions)
+    && Array.isArray(kept.members) && Array.isArray(kept.records?.artifacts),
+};
+
 /** A thread as its own read, a command or a create gives it. */
 export interface ThreadDetail extends ThreadFields {
   approvedRevision: number | null;
