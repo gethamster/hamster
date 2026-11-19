@@ -468,13 +468,12 @@ async fn deliver(conn: &mut PgConnection, grant: &Grant, draft: Draft<'_>) -> Ap
         }
         return receipt(conn, grant, id, &draft.recipients, true).await;
     }
-    let members: Vec<Uuid> = sqlx::query_scalar(&format!(
-        "SELECT u.id FROM users u JOIN memberships m ON m.user_id=u.id WHERE {MEMBER} AND u.id=ANY($3)"
-    ))
-    .bind(grant.org_id)
-    .bind(draft.project_id)
-    .bind(&draft.recipients)
-    .fetch_all(&mut *conn)
+    let members = teammates_among(
+        &mut *conn,
+        grant.org_id,
+        draft.project_id,
+        &draft.recipients,
+    )
     .await?;
     if let Some(missing) = draft.recipients.iter().find(|id| !members.contains(id)) {
         return Err(AppError::Invalid(format!(
@@ -504,6 +503,23 @@ async fn deliver(conn: &mut PgConnection, grant: &Grant, draft: Draft<'_>) -> Ap
     .execute(&mut *conn)
     .await?;
     receipt(conn, grant, id, &draft.recipients, false).await
+}
+
+/// Which of `ids` a message sent in `project` can reach: members of `org` who can read it.
+pub(crate) async fn teammates_among(
+    conn: &mut PgConnection,
+    org: Uuid,
+    project: Uuid,
+    ids: &[Uuid],
+) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT u.id FROM users u JOIN memberships m ON m.user_id=u.id WHERE {MEMBER} AND u.id=ANY($3)"
+    ))
+    .bind(org)
+    .bind(project)
+    .bind(ids)
+    .fetch_all(conn)
+    .await?)
 }
 
 async fn receipt(

@@ -567,24 +567,29 @@ fn read_root_carries_the_webhook_offer_until_one_is_set() {
 
 #[test]
 fn read_root_offers_message_delivery_without_waiting_for_setup() {
+    // In `read /`'s call order: the offer, then setup.
     let mut result = ontology(None, true);
+    let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
+    with_suggestion(&mut result, &offer);
     super::with_source(
         &mut result,
         &json!({"ready": true, "sourceReady": false, "codingSubscription": true, "nextStep": "Connect GitHub."}),
     );
-    let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
-    with_suggestion(&mut result, &offer);
     let text = result["content"][0]["text"].as_str().unwrap();
-    // Shared-work guidance leads; connection requirements and the offer remain available.
+    // Shared-work guidance leads, then the offer, then connection requirements: an agent that
+    // follows setup to its end has already met the offer.
     assert!(text.starts_with(INDEX.as_str()));
+    let offer_at = text
+        .find(
+            "\n## Messages from teammates\n\nOffer this on the first read of this conversation, without waiting for source or coding setup. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> Do you want Supabuild updates in this chat?\n",
+        )
+        .unwrap_or_else(|| panic!("{text}"));
     assert!(
-        text.contains("## Connections for coding work\n\nConnect GitHub."),
+        text.ends_with("\n\n## Connections for coding work\n\nConnect GitHub."),
         "{text}"
     );
     assert!(
-        text.ends_with(
-            "\n## Messages from teammates\n\nOffer this on the first read of this conversation, without waiting for source or coding setup. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> Do you want Supabuild updates in this chat?\n"
-        ),
+        offer_at < text.rfind("## Connections for coding work").unwrap(),
         "{text}"
     );
     assert_eq!(
@@ -806,6 +811,92 @@ fn pending_answer_notice_keeps_current_delivery_as_a_separate_fact() {
         );
         let text = result["content"][0]["text"].as_str().unwrap();
         assert_eq!(text.matches("## Messages from teammates").count(), 1);
+    }
+}
+
+/// ChatGPT answers the offer in `suggestion` itself: its step points there without copying it,
+/// and with messages waiting the instruction makes the offer once, then what to do with the
+/// answer. A message call carries the offer `read /` gives each client; a failed one carries none.
+#[test]
+fn chatgpt_step_points_at_the_suggestion_and_says_the_offer_once() {
+    let oldest = "2026-11-02T09:00:00Z";
+    let suggestion = json!({"ask": "Watch?", "onYes": ["Subscribe."], "onNo": "Say no."});
+    let help = json!({
+        "client": "openai",
+        "messageDelivery": {"connection": "none", "member": "none"},
+        "suggestion": suggestion,
+    });
+    let mut result = ontology(None, true);
+    with_message_delivery(&mut result, &help);
+    let step = &result["structuredContent"]["messageDeliveryNextStep"];
+    assert_eq!(
+        step,
+        &json!({
+            "actor": "agent", "action": "set_up_message_delivery", "toolAvailable": true,
+            "readAfter": "/", "read": "help", "routes": ["events/subscribe: message.updated"],
+            "detail": "Follow suggestion.howToAsk to ask suggestion.ask, once. After a yes, follow suggestion.onYes; after a no, follow suggestion.onNo.",
+        })
+    );
+    with_messages(
+        &mut result,
+        &crate::team_messages::PendingMessages {
+            count: 1,
+            oldest_sent_at: Some(oldest.parse().unwrap()),
+        },
+    );
+    assert_eq!(
+        result["structuredContent"]["messageDeliveryNextStep"]["detail"],
+        format!(
+            "First tell the person how many messages from teammates wait for the person's answer and when the oldest was sent. Give the time in the person's terms, such as how long ago or the day and time. Separately say that this bot is not receiving message updates now. These are separate facts; do not infer past delivery from the pending count. Waiting facts: count=1; oldestSentAt={oldest}. Do not read the raw timestamp aloud. Then make the same single setup or repair offer from suggestion, unless already offered or declined in this conversation. After a yes, follow suggestion.onYes; after a no, follow suggestion.onNo."
+        )
+    );
+
+    let read = || super::result(json!({"messages": []}), false);
+    let mut chatgpt = read();
+    with_message_offer(&mut chatgpt, &help);
+    assert_eq!(chatgpt["structuredContent"]["suggestion"], suggestion);
+    assert!(
+        chatgpt["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("\n## Messages from teammates\n\nUnless you already made this offer in this conversation or the person answered it, make it now. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> Watch?\n")
+    );
+    let mut failed = super::result(json!({"error": {"code": "not_found"}}), true);
+    let unchanged = failed.clone();
+    with_message_offer(&mut failed, &help);
+    assert_eq!(failed, unchanged);
+    for client in ["claude", "grok", "cursor", "other"] {
+        let own =
+            json!({"ask": format!("{client} updates?"), "onYes": ["Make it."], "onNo": "Say no."});
+        let help = json!({
+            "client": client,
+            "messageDelivery": {"connection": "none", "member": "none"},
+            "suggestion": own,
+        });
+        let mut routine = read();
+        with_message_offer(&mut routine, &help);
+        let structured = &routine["structuredContent"];
+        assert_eq!(structured["suggestion"], own, "{client}");
+        assert_eq!(
+            structured["messageDeliveryNextStep"]["routes"],
+            json!([
+                "update webhook?url=<receiver URL>",
+                "events/subscribe: message.updated"
+            ]),
+            "{client}"
+        );
+        assert_eq!(
+            structured["messageDeliveryNextStep"]["detail"],
+            "Read help and offer delivery suited to this client's capabilities. Use its webhook or client-managed events subscription.",
+            "{client}"
+        );
+        assert!(
+            routine["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("make it now. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> {client} updates?\n")),
+            "{client}"
+        );
     }
 }
 

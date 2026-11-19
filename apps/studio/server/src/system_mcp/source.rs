@@ -265,7 +265,7 @@ pub(super) async fn readiness(state: &AppState, grant: &Grant) -> AppResult<Valu
 }
 
 /// The member's own `manage_org`, not the grant's project ceiling.
-async fn is_admin(state: &AppState, grant: &Grant) -> AppResult<bool> {
+pub(super) async fn is_admin(state: &AppState, grant: &Grant) -> AppResult<bool> {
     match state
         .authz
         .check(grant.actor_id, grant.org_id, grant.org_id, "manage_org")
