@@ -1,4 +1,4 @@
--- Retire the eight earlier built-in roles (contract step after 0154). Every organization now
+-- Retire the eight earlier built-in roles (contract step after 0156). Every organization now
 -- offers three default roles, the access tiers Read only, Contributor and Admin, plus the
 -- custom roles its admins make. Studio no longer seeds the earlier roles.
 --

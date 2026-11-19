@@ -1,10 +1,10 @@
 //! The three access tiers: Read only, Contributor and Admin.
 //!
-//! A tier is a built-in role with `authz_roles.tier` set (migration 0155). A member's tier on
+//! A tier is a built-in role with `authz_roles.tier` set (migration 0156). A member's tier on
 //! the organization or a project is one grant with `source='role'`; `authz_scope_grants`
 //! applies nearest-scope-wins to these grants and lets an Admin delegate within its scope.
-//! The tier roles are seeded beside the earlier built-in roles and stay out of role pickers
-//! until the writers move to them.
+//! They are the only built-in roles an organization offers (migration 0158 removed the
+//! earlier ones); custom roles add actions on top and never hold `ADMIN_ONLY_ACTIONS`.
 use super::ACTIONS;
 use crate::error::AppResult;
 use sqlx::{PgConnection, PgPool};
@@ -92,7 +92,7 @@ async fn name_collisions(pool: &PgPool) -> AppResult<Vec<(Uuid, String)>> {
     .await?)
 }
 
-/// Startup step: seed the tier roles in organizations created before migration 0155. Each run
+/// Startup step: seed the tier roles in organizations created before migration 0156. Each run
 /// adds only what is missing, so it is idempotent and safe on every pod.
 pub async fn converge_tier_roles(pool: PgPool) {
     const TARGET: &str = "studio::authz::tiers";
