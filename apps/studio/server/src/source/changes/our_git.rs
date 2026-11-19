@@ -12,6 +12,8 @@ use uuid::Uuid;
 mod metadata;
 #[path = "our_git_reconcile.rs"]
 pub(super) mod reconcile;
+#[path = "our_git_status.rs"]
+pub(super) mod status;
 
 pub(super) async fn recorded(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Change>> {
     let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',s.id,'thread',s.thread_id,'head',s.head_sha,'base',s.base_sha,'merge',s.merge_sha,'state',s.state,'repositoryId',s.repository_id,'repository',g.full_name,'baseBranch',g.base_branch,'title',COALESCE(w.title,r.data->>'title',s.thread_id::text),'author',u.name,'url',(SELECT x.url FROM source_export_pulls x WHERE x.repository_id=s.repository_id AND x.thread_id=s.thread_id)) FROM source_submissions s JOIN projects p ON p.id=s.project_id JOIN resources r ON r.id=s.thread_id JOIN our_git_repositories g ON g.id=s.repository_id JOIN users u ON u.id=s.requested_by LEFT JOIN workspace_threads w ON w.id=s.thread_id WHERE s.project_id=$1 AND p.org_id=$2 ORDER BY s.updated_at DESC LIMIT 50")
@@ -594,6 +596,21 @@ async fn attach_diff(change: &mut Change, checkout: &Checkout) -> AppResult<()> 
             None,
         )
         .await?;
+    change.files = Some(numstat(checkout, base, &change.head_sha).await?);
+    change.diff = Some(diff);
+    Ok(())
+}
+
+/// The per-file line counts of `head` against where it last met `base` (as `attach_diff`
+/// counts them), without the patch.
+pub(in crate::source) async fn file_stats(checkout: &Checkout, base: &str, head: &str) -> AppResult<Vec<Value>> {
+    let merge_base = checkout
+        .run(&["merge-base", base, head], None, None)
+        .await?;
+    numstat(checkout, &merge_base, head).await
+}
+
+async fn numstat(checkout: &Checkout, from: &str, head: &str) -> AppResult<Vec<Value>> {
     let stats = checkout
         .run(
             &[
@@ -603,17 +620,15 @@ async fn attach_diff(change: &mut Change, checkout: &Checkout) -> AppResult<()> 
                 "--numstat",
                 "--no-renames",
                 "-z",
-                base,
-                &change.head_sha,
+                from,
+                head,
                 "--",
             ],
             None,
             None,
         )
         .await?;
-    change.files = Some(parse_stats(&stats));
-    change.diff = Some(diff);
-    Ok(())
+    Ok(parse_stats(&stats))
 }
 
 pub(super) fn parse_stats(stats: &str) -> Vec<Value> {
