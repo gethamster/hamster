@@ -6,6 +6,7 @@ import { runAction } from '../run-action';
 import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { LoadingPulse } from '@/components/LoadingPulse';
+import { useRefreshOnReturn } from '@/hooks/useRefreshOnReturn';
 import { PeopleSettings, type PrivateLink } from './PeopleSettings';
 import { BasicPages } from './BasicPages';
 import { GroupsPage, RolesPage } from './GroupsRolesPages';
@@ -56,12 +57,22 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
     void load(abort.signal);
     return () => { mounted.current = false; abort.abort(); };
   }, [load]);
+  function showRefusal(failure: unknown) {
+    setData(null); setError(userMessage(failure)); setRetryable(false);
+  }
+  // A reload nobody started keeps the page through a failure, unless access itself was refused.
+  useRefreshOnReturn(() => {
+    if (!data) return;
+    void refresh().catch(failure => {
+      if (mounted.current && isAccessRefusal(failure)) showRefusal(failure);
+    });
+  });
   // After a saved change: a failed reload only means the page may be out of date, unless access itself was refused. Resolves whether it loaded.
   async function reloadAfterChange() {
     try { await refresh(); return true; }
     catch (failure) {
       if (!mounted.current) return false;
-      if (isAccessRefusal(failure)) { setData(null); setError(userMessage(failure)); setRetryable(false); }
+      if (isAccessRefusal(failure)) showRefusal(failure);
       else reloadWarning('organization settings', ADMIN_RELOAD_TOAST, failure);
       return false;
     }

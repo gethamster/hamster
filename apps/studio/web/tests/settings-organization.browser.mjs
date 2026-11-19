@@ -528,6 +528,23 @@ try {
     assert.equal(await shownLink.count(), 0, 'a revoked invitation takes its link with it');
     assert.equal(await page.getByText(linkWarning, { exact: true }).count(), 0);
     assert.equal(await page.getByText(shareNotice, { exact: true }).count(), 0);
+
+    // Returning to the tab or coming back online reads People again; the link stays while pending.
+    await createPrivate('Rae Private', 'rae@example.test');
+    const reread = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/identity/org-1');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await reread;
+    await settle();
+    assert.equal(await shownLink.inputValue(), linkFor('private-3'), 'a pending invitation keeps its link through a reload');
+    invitations.splice(invitations.findIndex(invitation => invitation.id === 'private-3'), 1);
+    members.push({ id: 'rae', name: 'Rae Private', email: 'rae@example.test', active: true, kind: 'person' });
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.getByText('No pending invitations', { exact: true }).waitFor();
+    assert.equal(await shownLink.count(), 0, 'an accepted invitation takes its link with it');
+    assert.equal(await page.getByText(shareNotice, { exact: true }).count(), 0);
+    await page.getByRole('tab', { name: 'Members', exact: true }).click();
+    await page.getByRole('button', { name: 'Suspend Rae Private', exact: true }).waitFor();
+    members.pop();
     invitationPrivateLink = false;
   }
   canManageOrganization = false;

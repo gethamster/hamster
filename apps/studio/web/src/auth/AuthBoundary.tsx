@@ -7,6 +7,7 @@ import { AuthMessage } from './AuthField'
 import { LoadingPulse } from '../components/LoadingPulse'
 import { Button } from '../components/ui/button'
 import { isTransientError, NetworkError, userMessage } from '../api-errors.mjs'
+import { useRefreshOnReturn } from '../hooks/useRefreshOnReturn'
 export type { Session } from '../api'
 
 const REFRESH_INTERVAL = 5 * 60_000
@@ -96,17 +97,11 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
       pending.current = null
     }
   }, [refresh])
+  useRefreshOnReturn(() => void refresh())
   useEffect(() => {
-    const check = () => { if (document.visibilityState === 'visible') void refresh() }
     const expired = () => { setExpired(true); void refresh() }
-    document.addEventListener('visibilitychange', check)
-    window.addEventListener('online', check)
     window.addEventListener('studio-session-expired', expired)
-    return () => {
-      document.removeEventListener('visibilitychange', check)
-      window.removeEventListener('online', check)
-      window.removeEventListener('studio-session-expired', expired)
-    }
+    return () => window.removeEventListener('studio-session-expired', expired)
   }, [refresh])
   const logout = useCallback(async () => {
     if (!session || signingOut.current) return

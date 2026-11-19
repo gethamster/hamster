@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, request } from '@/api';
 import { toast } from '@/components/ui/sonner';
 import { runAction } from '../run-action';
+import { useRefreshOnReturn } from '@/hooks/useRefreshOnReturn';
 import { ADMIN_RELOAD_TOAST, reloadWarning } from './AdminControls';
 import { failedReadOutcome, userMessage } from "../api-errors.mjs";
 
@@ -28,6 +29,7 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boo
   const readFailed = useCallback((e: unknown, shown: boolean, started: boolean) => {
     if (!alive.current) return;
     const outcome = failedReadOutcome(e, { shown, started });
+    if (outcome === 'silent') return;
     if (outcome === 'toast') reloadWarning('identity settings', ADMIN_RELOAD_TOAST, e);
     else { setData(null); setError(userMessage(e, 'Identity settings could not be loaded. Refresh the page.')); setRefused(outcome === 'refused'); }
   }, []);
@@ -37,6 +39,9 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boo
     void refresh().catch(e => readFailed(e, false, false));
     return () => { alive.current = false; };
   }, [refresh, readFailed]);
+  useRefreshOnReturn(() => {
+    if (data) void refresh().catch(e => readFailed(e, true, false));
+  });
   /** `work` may return its success sentence; it is toasted only once every reload after the change has loaded. */
   async function act(work: () => Promise<string | void>, { toastId, onError }: {
     toastId?: string;
