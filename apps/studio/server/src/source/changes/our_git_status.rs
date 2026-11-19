@@ -3,7 +3,8 @@
 //! (`ls-remote`, which downloads nothing) and downloads a branch only for counts it has not
 //! read before. Counts depend only on the two commits they are taken between, so they are
 //! kept by those commits: on the submission row for a submission, in memory for a live
-//! branch. A held change reads in full, since that read may bring its thread up to date.
+//! branch. A held change reads in full, since that read may bring its thread up to date,
+//! except a live branch's conflict that nobody accepted: it stays until either commit moves.
 use super::{
     AppError, AppResult, Change, metadata, project_thread_change, recorded_submission, submission,
     thread,
@@ -30,6 +31,8 @@ const LIVE_LIMIT: usize = 2048;
 struct Live {
     state: metadata::State,
     files: Vec<Value>,
+    /// The read itself, for a conflict nobody accepted.
+    conflict: Option<Change>,
 }
 
 /// Submission `id` with its file counts, as `submission(.., true)` reads it without the patch.
@@ -152,16 +155,20 @@ pub(in crate::source::changes) async fn thread_status(
     let live = match cached {
         Some(live) => live,
         None => {
-            let change = thread(state, org, project, thread_id, Some(repository), true).await?;
-            // A held read may have brought the thread up to date, so it is not kept.
-            if change.state == "held"
+            let change = Change {
+                diff: None,
+                ..thread(state, org, project, thread_id, Some(repository), true).await?
+            };
+            // A held read may have brought the thread up to date or asked it to resolve a
+            // conflict, so it is not kept. A conflict nobody accepted is the same for as long
+            // as both commits are: the read asks no thread, so it is kept.
+            let conflict =
+                change.state == "held" && change.held_reason.as_deref() == Some("conflict");
+            if (change.state == "held" && !conflict)
                 || change.head_sha != head
                 || change.base_sha.as_deref() != Some(base.as_str())
             {
-                return Ok(Change {
-                    diff: None,
-                    ..change
-                });
+                return Ok(change);
             }
             let live = Live {
                 state: if change.state == "merged" {
@@ -170,18 +177,19 @@ pub(in crate::source::changes) async fn thread_status(
                     metadata::State::Available
                 },
                 files: change.files.clone().unwrap_or_default(),
+                conflict: conflict.then(|| change.clone()),
             };
             let mut cache = LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if cache.len() >= LIVE_LIMIT {
                 cache.clear();
             }
-            cache.insert(key, live.clone());
-            return Ok(Change {
-                diff: None,
-                ..change
-            });
+            cache.insert(key, live);
+            return Ok(change);
         }
     };
+    if let Some(conflict) = live.conflict {
+        return Ok(conflict);
+    }
     let title: String = sqlx::query_scalar("SELECT COALESCE(w.title,r.data->>'title',r.id::text) FROM resources r LEFT JOIN workspace_threads w ON w.id=r.id WHERE r.id=$1 AND r.project_id=$2")
         .bind(thread_id).bind(project).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     let mut change = project_thread_change(
