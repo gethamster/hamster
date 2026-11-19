@@ -1398,7 +1398,7 @@ async fn password_login(
             value_string(&v, "/sessionToken")?,
             i.auth_request.as_deref(),
             &i.login_token,
-            return_path,
+            Destination::Given(return_path),
         )
         .await,
     )
@@ -1584,7 +1584,7 @@ async fn passkey_finish(
             value_string(&v, "/sessionToken")?,
             flow.get::<Option<String>, _>("auth_request").as_deref(),
             &i.login_token,
-            flow.get::<Option<String>, _>("return_path").as_deref(),
+            Destination::Given(flow.get::<Option<String>, _>("return_path").as_deref()),
         )
         .await,
     )
@@ -1640,9 +1640,41 @@ pub(super) async fn complete(
         session_token,
         auth_request,
         login_token,
-        None,
+        Destination::Given(None),
     )
     .await
+}
+/// Where a completed sign-in sends the browser.
+#[derive(Clone, Copy)]
+enum Destination<'a> {
+    Given(Option<&'a str>),
+    /// The live destination this browser's sign-in saved, spent by the transaction that
+    /// issues its session or records its second-factor flow.
+    Pending,
+}
+impl<'a> Destination<'a> {
+    async fn take(
+        self,
+        tx: &mut sqlx::PgConnection,
+        login_token: &str,
+    ) -> AppResult<Option<std::borrow::Cow<'a, str>>> {
+        let path: Option<String> = match self {
+            Self::Given(path) => return Ok(path.map(std::borrow::Cow::Borrowed)),
+            Self::Pending => {
+                sqlx::query_scalar(
+                    "DELETE FROM browser_logins \
+                     WHERE binding_hash = $1 AND expires_at > now() AND return_path IS NOT NULL \
+                     RETURNING return_path",
+                )
+                .bind(hash(login_token))
+                .fetch_optional(tx)
+                .await?
+            }
+        };
+
+        signin::return_path(path.as_deref())?;
+        Ok(path.map(std::borrow::Cow::Owned))
+    }
 }
 async fn complete_at(
     s: &AppState,
@@ -1651,9 +1683,11 @@ async fn complete_at(
     session_token: &str,
     auth_request: Option<&str>,
     login_token: &str,
-    return_path: Option<&str>,
+    destination: Destination<'_>,
 ) -> AppResult<Response> {
-    let return_path = signin::return_path(return_path)?;
+    if let Destination::Given(path) = destination {
+        signin::return_path(path)?;
+    }
     let result = z.get_session(session_id).await?;
     let session = &result["session"];
     if session["expirationDate"]
@@ -1705,7 +1739,23 @@ async fn complete_at(
         && session.pointer("/factors/totp").is_none()
     {
         let flow = random()?;
-        sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request,return_path) VALUES($1,$2,$3,$4,$5,$6)").bind(hash(&flow)).bind(hash(login_token)).bind(session_id).bind(session_token).bind(auth_request).bind(return_path).execute(&s.pool).await?;
+        let mut tx = s.pool.begin().await?;
+        let return_path = destination.take(&mut tx, login_token).await?;
+        sqlx::query(
+            "INSERT INTO identity_login_flows \
+             (id_hash, binding_hash, provider_session_id, provider_session_token, \
+              auth_request, return_path) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(hash(&flow))
+        .bind(hash(login_token))
+        .bind(session_id)
+        .bind(session_token)
+        .bind(auth_request)
+        .bind(return_path.as_deref())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         return Ok(response(
             StatusCode::ACCEPTED,
             json!({"mfaRequired":true,"mfaEnrollmentRequired":!enrolled_totp,"flowId":flow,"expiresIn":300,"returnPath":return_path}),
@@ -1845,8 +1895,26 @@ async fn complete_at(
     let token = random()?;
     let csrf = random()?;
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at,identity_id,provider_session_id,provider_verified_at,authentication_time) SELECT $1,$2,$3,$4,$5,to_timestamp($9),id,$6,now(),now() FROM external_identities WHERE user_id=$2 AND issuer=$7 AND subject=$8")
-      .bind(id).bind(user).bind(hash(&token)).bind(csrf).bind(if recovery{"recovery"}else{"oidc"}).bind(session_id).bind(&z.config.issuer).bind(sub).bind(expires as f64).execute(&s.pool).await?;
+    let mut tx = s.pool.begin().await?;
+    let return_path = destination.take(&mut tx, login_token).await?;
+    sqlx::query(
+        "INSERT INTO browser_sessions \
+         (id, user_id, session_hash, csrf_token, login_kind, expires_at, identity_id, \
+          provider_session_id, provider_verified_at, authentication_time) \
+         SELECT $1, $2, $3, $4, $5, to_timestamp($9), id, $6, now(), now() \
+         FROM external_identities WHERE user_id = $2 AND issuer = $7 AND subject = $8",
+    )
+    .bind(id)
+    .bind(user)
+    .bind(hash(&token))
+    .bind(csrf)
+    .bind(if recovery { "recovery" } else { "oidc" })
+    .bind(session_id)
+    .bind(&z.config.issuer)
+    .bind(sub)
+    .bind(expires as f64)
+    .execute(&mut *tx)
+    .await?;
     let mut r = response(
         StatusCode::OK,
         json!({"userId":user,"redirectUrl":return_path}),
@@ -1858,6 +1926,7 @@ async fn complete_at(
         &token,
         expires - chrono::Utc::now().timestamp(),
     )?;
+    tx.commit().await?;
     Ok(r)
 }
 async fn finish_auth_request(
@@ -2149,7 +2218,7 @@ async fn oidc_callback_inner(
         "",
         None,
         &binding,
-        return_path.as_deref(),
+        Destination::Given(return_path.as_deref()),
     )
     .await?;
     redirect_completion(completed).await
@@ -2307,7 +2376,7 @@ async fn provider_callback_inner(
         value_string(&session, "/sessionToken")?,
         row.get::<Option<String>, _>("auth_request").as_deref(),
         &binding,
-        return_path.as_deref(),
+        Destination::Given(return_path.as_deref()),
     )
     .await
     .inspect_err(|_| {
@@ -2497,7 +2566,7 @@ async fn mfa_finish(
             value_string(&v, "/sessionToken")?,
             row.get::<Option<String>, _>("auth_request").as_deref(),
             &i.login_token,
-            row.get::<Option<String>, _>("return_path").as_deref(),
+            Destination::Given(row.get::<Option<String>, _>("return_path").as_deref()),
         )
         .await,
     )
@@ -2530,11 +2599,21 @@ struct RecoveryFinish {
     code: String,
     password: String,
     login_token: String,
-    email_code: Option<String>,
+    /// Private invitations carry `emailCode` even when null; plain resets omit it.
+    #[serde(default, deserialize_with = "provided_email_code")]
+    email_code: Option<Option<String>>,
     /// `code` is the identity service's emailed invite code, not a reset code.
     #[serde(default)]
     invite: bool,
 }
+
+fn provided_email_code<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::deserialize(deserializer).map(Some)
+}
+
 /// A completed recovery proves the member's address, as an invitation does: its reset code
 /// was emailed there or issued by an identity administrator. An invitation link carries its
 /// own email code; a recovery link does not, and an invitation's email code can expire before
@@ -2625,6 +2704,7 @@ async fn recovery_finish(
     preauth(&s, &h, &i.login_token)?;
     let z = ZitadelClient::for_state(&s)?;
     let id = segment(&i.subject)?;
+    let resumes_sign_in = !i.invite && i.email_code.is_none();
     if i.invite {
         // Studio mails every invite code for an invitation of its own; once that invitation
         // is revoked, expired or consumed, its code admits nobody.
@@ -2643,16 +2723,22 @@ async fn recovery_finish(
         accept_invite_code(&z, &id, &i.code, &i.password).await?;
     } else {
         z.reset_password(&id, &i.code, &i.password).await?;
-        verify_recovered_email(&z, &id, i.email_code).await?;
+        verify_recovered_email(&z, &id, i.email_code.flatten()).await?;
     }
     let session=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":id},"password":{"password":i.password}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
-    let result = complete(
+    let destination = if resumes_sign_in {
+        Destination::Pending
+    } else {
+        Destination::Given(None)
+    };
+    let result = complete_at(
         &s,
         &z,
         value_string(&session, "/sessionId")?,
         value_string(&session, "/sessionToken")?,
         None,
         &i.login_token,
+        destination,
     )
     .await;
     if let Some(user) = sqlx::query_scalar::<_, Uuid>(

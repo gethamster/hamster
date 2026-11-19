@@ -127,7 +127,7 @@ async fn postgres_hosted_instance_credentials_require_membership_and_keep_return
             "proof",
             None,
             "binding",
-            Some("/projects/team?view=active"),
+            Destination::Given(Some("/projects/team?view=active")),
         )
         .await.map_err(|error| anyhow::anyhow!("initial hosted completion: {error:?}"))?;
         assert_eq!(response.status(), StatusCode::OK);
@@ -135,7 +135,7 @@ async fn postgres_hosted_instance_credentials_require_membership_and_keep_return
         assert_eq!(result["redirectUrl"], "/projects/team?view=active");
         assert_eq!(result["userId"], member.to_string());
         fixture.users.lock().await[0]["totp"] = json!(true);
-        let verification = complete_at(&state, z, subject, "proof", None, "binding", Some("/projects/team?view=active")).await?;
+        let verification = complete_at(&state, z, subject, "proof", None, "binding", Destination::Given(Some("/projects/team?view=active"))).await?;
         assert_eq!(verification.status(), StatusCode::ACCEPTED);
         let verification = private_invitation_json(verification).await?;
         let flow = sqlx::query("SELECT return_path,provider_session_id FROM identity_login_flows WHERE id_hash=$1 AND binding_hash=$2")
@@ -161,7 +161,7 @@ async fn postgres_hosted_instance_credentials_require_membership_and_keep_return
                 "proof",
                 None,
                 "binding",
-                Some("/projects/team")
+                Destination::Given(Some("/projects/team"))
             )
             .await,
             Err(AppError::Forbidden)
@@ -191,7 +191,7 @@ async fn postgres_hosted_instance_credentials_require_membership_and_keep_return
                 "proof",
                 None,
                 "binding",
-                None
+                Destination::Given(None)
             )
             .await,
             Err(AppError::Forbidden)
@@ -1641,6 +1641,9 @@ async fn finish_mailed_reset(state: &AppState, subject: &str) -> anyhow::Result<
     });
     private_invitation_request(state, "POST", "/auth/recovery/finish", None, body).await
 }
+
+#[path = "identity_recovery_return_tests.rs"]
+mod recovery_return_tests;
 
 /// A mailed invitee who loses the invitation and resets by mail: the reset code came back
 /// from the mailbox, so the address is verified, a session is issued and the pending
