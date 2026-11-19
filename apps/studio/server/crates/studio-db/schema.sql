@@ -1171,7 +1171,8 @@ CREATE TABLE public.identity_invitations (
     revoked_at timestamp with time zone,
     proof_required boolean DEFAULT false NOT NULL,
     email text,
-    join_token_hash text
+    join_token_hash text,
+    issued_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -1922,6 +1923,7 @@ CREATE TABLE public.memberships (
     user_id uuid NOT NULL,
     kind text DEFAULT 'member'::text NOT NULL,
     active boolean DEFAULT true NOT NULL,
+    suspended_at timestamp with time zone,
     CONSTRAINT memberships_kind_check CHECK ((kind = ANY (ARRAY['member'::text, 'guest'::text])))
 );
 

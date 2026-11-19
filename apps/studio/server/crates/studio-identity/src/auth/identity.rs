@@ -1856,7 +1856,8 @@ async fn complete_at(
     .await?;
     let recovery = known.as_ref().is_some_and(|r| r.get::<bool, _>("recovery"));
     let bootstrap = z.config.bootstrap_subject.as_deref() == Some(sub);
-    let invitations = format!("SELECT org_id FROM identity_invitations WHERE {ADMITTING}");
+    let invitations =
+        format!("SELECT id,org_id,invited_by FROM identity_invitations WHERE {ADMITTING}");
     let invitations = sqlx::query(&invitations)
         .bind(&z.config.issuer)
         .bind(sub)
@@ -1909,23 +1910,20 @@ async fn complete_at(
         sqlx::query("INSERT INTO identity_administrators(identity_id) SELECT id FROM external_identities WHERE user_id=$1 AND issuer=$2 ON CONFLICT DO NOTHING").bind(user).bind(&z.config.issuer).execute(&mut *tx).await?;
     }
     super::tenant_roles::synchronize(s, &mut tx, user, tenant_role).await?;
+    let mut admitted = Vec::new();
     for inv in invitations {
-        let org = inv.get::<Uuid, _>("org_id");
-        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
-            .bind(org)
-            .bind(user)
-            .execute(&mut *tx)
-            .await?;
-        s.authz
-            .grant_invited_member_in_tx(&mut tx, org, user)
-            .await?;
+        if admit_invited(s, &mut tx, &inv, user).await? {
+            admitted.push(inv.get::<Uuid, _>("id"));
+        }
     }
+    // An invitation whose organization still holds the person suspended stays pending.
     sqlx::query(&format!(
-        "DELETE FROM identity_invitations WHERE {ADMITTING}"
+        "DELETE FROM identity_invitations WHERE {ADMITTING} AND id=ANY($4)"
     ))
     .bind(&z.config.issuer)
     .bind(sub)
     .bind(&carried)
+    .bind(&admitted)
     .execute(&mut *tx)
     .await?;
     let active: bool =
@@ -1978,6 +1976,41 @@ async fn complete_at(
     )?;
     tx.commit().await?;
     Ok(r)
+}
+/// Admits `user` to the invitation's organization and answers whether they are an active
+/// member there now: already active, restored, or newly added. A membership suspended
+/// before the invitation was issued is restored as its sender would restore it from People;
+/// a sender who may not leaves the suspension in place, and the log says why.
+async fn admit_invited(
+    s: &AppState,
+    tx: &mut sqlx::PgConnection,
+    invitation: &sqlx::postgres::PgRow,
+    user: Uuid,
+) -> AppResult<bool> {
+    let id = invitation.get::<Uuid, _>("id");
+    let org = invitation.get::<Uuid, _>("org_id");
+    let sender = invitation.get::<Uuid, _>("invited_by");
+    let restore = crate::authz::restore_invited_in_tx(s, tx, id, sender, org, user).await?;
+    if let crate::authz::InvitedRestore::Refused(reason) = restore {
+        tracing::warn!(
+            organization = %org,
+            invitation = %id,
+            reason,
+            "Invitation did not restore a suspended member"
+        );
+    }
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
+        .bind(org)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    s.authz.grant_invited_member_in_tx(tx, org, user).await?;
+    let active = "SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2";
+    Ok(sqlx::query_scalar(active)
+        .bind(org)
+        .bind(user)
+        .fetch_one(&mut *tx)
+        .await?)
 }
 async fn finish_auth_request(
     z: &ZitadelClient,

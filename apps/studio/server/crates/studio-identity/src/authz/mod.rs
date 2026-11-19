@@ -14,6 +14,7 @@ pub use admin::{
     change_membership_as, create_grant_as, create_project_in_tx, create_unit_in_tx,
     remove_grant_as, rename_in_tx,
 };
+pub(crate) use admin::{InvitedRestore, SET_MEMBERSHIP_ACTIVE, restore_invited_in_tx};
 pub use people_access::{MEMBER_ACCESS, tiers as tier_role_list};
 pub use tiers::{
     ADMIN_TIER, CONTRIBUTOR_TIER, READ_ONLY_TIER, TIER_SOURCE, converge_tier_roles,

@@ -592,7 +592,8 @@ async fn unfinished_identity(z: &ZitadelClient, email: &str) -> AppResult<Option
 const INVITATION_LIFETIME: i64 = 7 * 24 * 60 * 60;
 /// Record an invitation, or renew the pending one for the same identity, for `lifetime`
 /// seconds. A renewal takes the new invitation's terms whole: whether it needs a mailed link
-/// (`proof_required`, with the hash of its join token) and the address it went to.
+/// (`proof_required`, with the hash of its join token), the address it went to and when it
+/// was issued.
 #[allow(clippy::too_many_arguments)]
 async fn store_invitation(
     s: &AppState,
@@ -614,7 +615,8 @@ async fn store_invitation(
         VALUES($1,$2,$3,$4,$5,now()+make_interval(secs=>$6),$7,$8,$9) \
         ON CONFLICT(org_id,issuer,subject) DO UPDATE SET invited_by=excluded.invited_by,\
         expires_at=excluded.expires_at,revoked_at=NULL,proof_required=excluded.proof_required,\
-        email=excluded.email,join_token_hash=excluded.join_token_hash RETURNING id";
+        email=excluded.email,join_token_hash=excluded.join_token_hash,issued_at=now() \
+        RETURNING id";
     let id: Uuid = sqlx::query_scalar(store)
         .bind(Uuid::new_v4())
         .bind(org)
@@ -660,7 +662,7 @@ async fn set_active(
     s.authz
         .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
         .await?;
-    let changed = sqlx::query("UPDATE memberships SET active=$3 WHERE org_id=$1 AND user_id=$2")
+    let changed = sqlx::query(crate::authz::SET_MEMBERSHIP_ACTIVE)
         .bind(org)
         .bind(user)
         .bind(i.active)

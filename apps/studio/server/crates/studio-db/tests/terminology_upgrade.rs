@@ -96,6 +96,8 @@ async fn snapshot_history_upgrade_preserves_project_thread_sources_and_evidence(
         assert_eq!(retained_snapshot_records(&pool).await?, before, "upgrade preserves identities, source bindings, historical images, trials and transcript/audit evidence");
         let archived: i64 = sqlx::query_scalar("SELECT count(*) FROM projects WHERE archived_at IS NOT NULL").fetch_one(&pool).await?;
         assert_eq!(archived, 0, "the upgrade archives no retained project");
+        let suspended: i64 = sqlx::query_scalar("SELECT count(*) FROM memberships WHERE suspended_at IS NOT NULL").fetch_one(&pool).await?;
+        assert_eq!(suspended, 0, "the upgrade suspends no active member");
         let after_receipts: Vec<(i64, Vec<u8>)> = sqlx::query_as("SELECT version,checksum FROM _sqlx_migrations WHERE version<114 ORDER BY version").fetch_all(&pool).await?;
         assert_eq!(receipts, after_receipts, "historical migration receipts remain unchanged");
         let requests: i64 = sqlx::query_scalar("SELECT count(*) FROM project_dependency_preparations").fetch_one(&pool).await?;
@@ -110,7 +112,8 @@ async fn snapshot_history_upgrade_preserves_project_thread_sources_and_evidence(
 
 /// Columns later migrations added to a compared table. The modeled previous schema lacks
 /// them, so they are left out of the row JSON; each is asserted separately where it matters.
-const ADDED_AFTER_PREVIOUS_SCHEMA: &[(&str, &str)] = &[("projects", "archived_at")];
+const ADDED_AFTER_PREVIOUS_SCHEMA: &[(&str, &str)] =
+    &[("projects", "archived_at"), ("memberships", "suspended_at")];
 
 async fn retained_snapshot_records(pool: &sqlx::PgPool) -> anyhow::Result<Vec<(String, String)>> {
     let mut records = Vec::new();
