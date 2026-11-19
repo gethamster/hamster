@@ -220,6 +220,15 @@ pub(super) async fn submit_as(
     let tree = checkout
         .run(&["rev-parse", &format!("{head}^{{tree}}")], None, None)
         .await?;
+    // The counts the change's status shows, kept now so its first read downloads nothing.
+    // A held change is brought up to date first, and a count that fails is read later.
+    let file_stats = match submitted {
+        "pending" => super::changes::our_git::file_stats(&checkout, &base, &head)
+            .await
+            .ok()
+            .map(|files| json!({"base": base, "head": head, "files": files})),
+        _ => None,
+    };
     let mut tx = state.pool.begin().await?;
     state
         .authz
@@ -228,9 +237,9 @@ pub(super) async fn submit_as(
     super::require_repository_access_in(state, &mut tx, actor, org, project, &binding, "git_write")
         .await?;
     require_live(&mut tx, org, project, &binding).await?;
-    let inserted = sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO NOTHING")
+    let inserted = sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,file_stats) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(id) DO NOTHING")
         .bind(input.operation_id).bind(project).bind(input.thread_id).bind(repository_id)
-        .bind(base).bind(&head).bind(tree).bind(actor).bind(submitted).execute(&mut *tx).await?;
+        .bind(base).bind(&head).bind(tree).bind(actor).bind(submitted).bind(file_stats).execute(&mut *tx).await?;
     if inserted.rows_affected() == 0 {
         let matches: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_submissions WHERE id=$1 AND project_id=$2 AND thread_id=$3 AND repository_id=$4 AND head_sha=$5)")
             .bind(input.operation_id).bind(project).bind(input.thread_id).bind(repository_id)

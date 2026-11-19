@@ -19,7 +19,7 @@ mod github;
 pub(crate) use github::thread_merge as github_thread_merge;
 #[cfg(test)]
 mod merge_fixtures;
-mod our_git;
+pub(super) mod our_git;
 mod rejection;
 pub(super) use rejection::reject;
 

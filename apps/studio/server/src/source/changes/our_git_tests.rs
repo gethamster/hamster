@@ -176,6 +176,17 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .await?,
         1
     );
+    // The submission keeps its counts as it is recorded, so its first status read downloads
+    // nothing.
+    assert_eq!(
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT file_stats->>'head' FROM source_submissions WHERE id=$1"
+        )
+        .bind(operation)
+        .fetch_one(&pool)
+        .await?,
+        Some(head.clone())
+    );
     // Two repositories can have exactly the same branch and head commit. Each
     // review still uses its own repository and operation identity.
     let sibling = tempfile::tempdir()?;
@@ -189,7 +200,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             second_repo.to_str().unwrap(),
         ],
     )?;
-    let (second_remote, second_server, _) =
+    let (second_remote, second_server, second_requests) =
         http_fixture(sibling.path().to_path_buf(), second_repo, "other").await?;
     let second = Uuid::new_v4();
     sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$2,$2,$5,'active')")
@@ -280,6 +291,24 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(
         polled["files"][0]["path"], "kept.txt",
         "a poll reads the kept counts"
+    );
+    // A poll after both branches were counted asks each repository only for its heads (one
+    // request), and downloads nothing.
+    let requests = || {
+        (
+            network_requests.load(std::sync::atomic::Ordering::SeqCst),
+            second_requests.load(std::sync::atomic::Ordering::SeqCst),
+        )
+    };
+    let before = requests();
+    changes::thread_changes(&state, actor, org, project, thread, &[])
+        .await?
+        .0?;
+    let after = requests();
+    assert_eq!(
+        (after.0 - before.0, after.1 - before.1),
+        (1, 1),
+        "a repeated poll reads heads only"
     );
     // A merged submission whose thread branch has not moved stands for the thread, with the
     // same kept counts.

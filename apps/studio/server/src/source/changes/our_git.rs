@@ -603,7 +603,7 @@ async fn attach_diff(change: &mut Change, checkout: &Checkout) -> AppResult<()> 
 
 /// The per-file line counts of `head` against where it last met `base` (as `attach_diff`
 /// counts them), without the patch.
-async fn file_stats(checkout: &Checkout, base: &str, head: &str) -> AppResult<Vec<Value>> {
+pub(in crate::source) async fn file_stats(checkout: &Checkout, base: &str, head: &str) -> AppResult<Vec<Value>> {
     let merge_base = checkout
         .run(&["merge-base", base, head], None, None)
         .await?;
