@@ -328,10 +328,10 @@ async fn postgres_standalone_first_owner_setup_survives_restart() -> anyhow::Res
             .bind(former).execute(&mut *tx).await?;
         tx.commit().await?;
         let restarted = ZitadelClient::new(z.config.clone())?;
-        assert_eq!(retire_former_owners(&pool, &restarted.config).await?, 1);
+        assert_eq!(retire_former_owners(&pool, &restarted.config, false).await?.installation_authority, 1);
         assert!(installation_admin(&pool, &owner, &restarted.config.issuer).await?,
             "startup must preserve the setup owner's real session authority");
-        assert_eq!(retire_former_owners(&pool, &restarted.config).await?, 0);
+        assert_eq!(retire_former_owners(&pool, &restarted.config, false).await?.installation_authority, 0);
         let former_admin: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id WHERE e.user_id=$1)",
         ).bind(former).fetch_one(&pool).await?;
@@ -348,7 +348,7 @@ async fn postgres_standalone_first_owner_setup_survives_restart() -> anyhow::Res
             setup_token_file: None,
             ..restarted.config.clone()
         };
-        assert_eq!(retire_former_owners(&pool, &without_setup).await?, 1,
+        assert_eq!(retire_former_owners(&pool, &without_setup, false).await?.installation_authority, 1,
             "recovery administrators are preserved only for a setup-enabled installation");
         sqlx::query("INSERT INTO identity_administrators(identity_id) SELECT id FROM external_identities WHERE user_id IN ($1,$2)")
             .bind(owner.user_id).bind(former).execute(&pool).await?;
@@ -356,13 +356,21 @@ async fn postgres_standalone_first_owner_setup_survives_restart() -> anyhow::Res
             bootstrap_subject: Some("former-owner".into()),
             ..restarted.config.clone()
         };
-        assert_eq!(retire_former_owners(&pool, &upstream_owned).await?, 1);
+        assert_eq!(retire_former_owners(&pool, &upstream_owned, false).await?.installation_authority, 1);
         assert!(!installation_admin(&pool, &returning, &upstream_owned.issuer).await?,
             "a configured upstream bootstrap subject must retire the former setup owner");
         let retained: Vec<Uuid> = sqlx::query_scalar(
             "SELECT e.user_id FROM identity_administrators a JOIN external_identities e ON e.id=a.identity_id",
         ).fetch_all(&pool).await?;
         assert_eq!(retained, vec![former]);
+        // Standalone has no account-site role to fall back on, so the setup owner stays Admin.
+        let sources: Vec<String> = sqlx::query_scalar(
+            "SELECT source FROM authz_grants WHERE subject_id=$1 AND org_id=$2",
+        ).bind(owner.user_id).bind(org).fetch_all(&pool).await?;
+        assert!(sources.iter().any(|source| source == "bootstrap"),
+            "the setup owner keeps the bootstrap Admin grant: {sources:?}");
+        let kept = state.authz.check(owner.user_id, org, org, "manage_org").await;
+        assert!(kept.is_ok(), "the setup owner keeps manage_org: {kept:?}");
         Ok(())
     }).await
 }
@@ -826,7 +834,7 @@ async fn postgres_standalone_private_invitation_accepts_and_returns_without_auth
         assert!(calls_ending(&calls, "/invite_code/verify").is_empty(), "{calls:?}");
 
         let restarted = ZitadelClient::new(z.config.clone())?;
-        assert_eq!(retire_former_owners(&pool, &restarted.config).await?, 0);
+        assert_eq!(retire_former_owners(&pool, &restarted.config, false).await?.installation_authority, 0);
         let returned = private_invitation_request(&state, "POST", "/auth/password", None, json!({
             "loginName":"teammate@example.test","password":"fixture-current-password",
             "loginToken":PRIVATE_INVITATION_BINDING,

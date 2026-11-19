@@ -101,20 +101,50 @@ fn local_authentication_allowed(policy: &Value) -> bool {
         .or_else(|| policy["allowUsernamePassword"].as_bool())
         .unwrap_or(false)
 }
+/// What `retire_former_owners` removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RetiredOwners {
+    /// Installation authority rows (`identity_administrators`).
+    pub installation_authority: i64,
+    /// Grants with source `bootstrap`.
+    pub bootstrap_grants: i64,
+}
 /// Centrally provisioned hosted instances retain only their bootstrap owner's
 /// installation authority. Operator-commissioned recovery administrators remain
 /// authoritative while setup is configured and no bootstrap owner is configured.
-pub async fn retire_former_owners(pool: &sqlx::PgPool, config: &IdentityConfig) -> AppResult<u64> {
+/// Where the account site sets roles (`role_sync`), the same people also lose every
+/// grant with source `bootstrap`, in every organization of the instance.
+pub async fn retire_former_owners(
+    pool: &sqlx::PgPool,
+    config: &IdentityConfig,
+    role_sync: bool,
+) -> AppResult<RetiredOwners> {
     if !config.hosted {
-        return Ok(0);
+        return Ok(RetiredOwners::default());
     }
-    Ok(sqlx::query("DELETE FROM identity_administrators a USING external_identities e WHERE a.identity_id=e.id AND e.issuer=$1 AND e.subject IS DISTINCT FROM $2 AND NOT ($3 AND e.recovery)")
+    let retire = "WITH former AS (SELECT id,user_id FROM external_identities \
+            WHERE issuer=$1 AND subject IS DISTINCT FROM $2 AND NOT ($3 AND recovery)), \
+        bootstrap AS (DELETE FROM authz_grants g USING former f \
+            WHERE $4 AND g.subject_type='user' AND g.subject_id=f.user_id \
+            AND g.source='bootstrap' RETURNING g.org_id), \
+        changed AS (UPDATE organizations SET auth_revision=auth_revision+1 \
+            WHERE id IN (SELECT org_id FROM bootstrap) RETURNING id,auth_revision), \
+        invalidated AS (INSERT INTO authz_invalidation_outbox(org_id,revision) \
+            SELECT id,auth_revision FROM changed), \
+        authority AS (DELETE FROM identity_administrators a USING former f \
+            WHERE a.identity_id=f.id RETURNING a.identity_id) \
+        SELECT (SELECT count(*) FROM authority),(SELECT count(*) FROM bootstrap)";
+    let (installation_authority, bootstrap_grants) = sqlx::query_as(retire)
         .bind(&config.issuer)
         .bind(config.bootstrap_subject.as_deref())
         .bind(config.permits_owner_setup())
-        .execute(pool)
-        .await?
-        .rows_affected())
+        .bind(role_sync)
+        .fetch_one(pool)
+        .await?;
+    Ok(RetiredOwners {
+        installation_authority,
+        bootstrap_grants,
+    })
 }
 /// An installation administrator holds the configured issuer's administrator binding
 /// and signed in to this session through that identity.

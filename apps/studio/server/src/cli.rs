@@ -191,10 +191,19 @@ async fn serve() -> anyhow::Result<()> {
         .await?;
     studio_db::prepare(&pool, mode).await?;
     if let Ok(Some(identity)) = studio_identity::auth::identity::IdentityConfig::from_env() {
-        let retired =
-            studio_identity::auth::identity::retire_former_owners(&pool, &identity).await?;
-        if retired > 0 {
-            tracing::info!(target: LOG_TARGET, retired, "Removed installation authority from former owners");
+        let role_sync = studio_identity::auth::role_sync();
+        let studio_identity::auth::identity::RetiredOwners {
+            installation_authority,
+            bootstrap_grants,
+        } = studio_identity::auth::identity::retire_former_owners(&pool, &identity, role_sync)
+            .await?;
+        if installation_authority > 0 || bootstrap_grants > 0 {
+            tracing::info!(
+                target: LOG_TARGET,
+                installation_authority,
+                bootstrap_grants,
+                "Removed installation authority and first-owner Admin grants from former owners"
+            );
         }
     }
     let state = AppState {
