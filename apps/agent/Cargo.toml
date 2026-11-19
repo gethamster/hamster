@@ -25,13 +25,13 @@ system-model-federation = { path = "extensions/model-federation" }
 system-sandbox-network-profile = { path = "extensions/sandbox-network-profile" }
 system-sandbox-placement-policy = { path = "extensions/sandbox-placement-policy" }
 system-service-lifecycle = { path = "extensions/service-lifecycle" }
-adam-tasks = { git = "https://github.com/gethamster/adam.git", rev = "ceb7daaed35a3e1d4d524a0cfa5a55a6f9f945bc" }
-adam-harness = { git = "https://github.com/gethamster/adam.git", rev = "ceb7daaed35a3e1d4d524a0cfa5a55a6f9f945bc" }
-adam-connections = { git = "https://github.com/gethamster/adam.git", rev = "ceb7daaed35a3e1d4d524a0cfa5a55a6f9f945bc" }
-adam = { git = "https://github.com/gethamster/adam.git", rev = "ceb7daaed35a3e1d4d524a0cfa5a55a6f9f945bc", default-features = false, features = ["channel-mcp"] }
-adam-protocol = { git = "https://github.com/gethamster/adam.git", rev = "ceb7daaed35a3e1d4d524a0cfa5a55a6f9f945bc" }
-adam-tracing = { git = "https://github.com/gethamster/adam.git", rev = "ceb7daaed35a3e1d4d524a0cfa5a55a6f9f945bc" }
-adam-sandbox = { git = "https://github.com/gethamster/adam.git", rev = "ceb7daaed35a3e1d4d524a0cfa5a55a6f9f945bc" }
+adam-tasks = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
+adam-harness = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
+adam-connections = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
+adam = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff", default-features = false, features = ["channel-mcp"] }
+adam-protocol = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
+adam-tracing = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
+adam-sandbox = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
 anyhow = "1"
 futures = "0.3"
 jsonwebtoken = "9"
@@ -60,10 +60,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 tower = { version = "0.5", features = ["util"] }
 # The minion ingress keeps harness OAuth vaults on the host (ADR 0008).
-adam-oauth = { git = "https://github.com/gethamster/adam.git", rev = "ceb7daaed35a3e1d4d524a0cfa5a55a6f9f945bc" }
+adam-oauth = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
 
 [build-dependencies]
-adam-build = { git = "https://github.com/gethamster/adam.git", rev = "ceb7daaed35a3e1d4d524a0cfa5a55a6f9f945bc" }
+adam-build = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
 
 [dev-dependencies]
 system-identity = { path = "../../packages/identity", features = ["test-util"] }

@@ -164,7 +164,7 @@ async fn list(
     Ok(Json(
         json!({"projectId":project,"buildSecretsAvailable":secret_store::available(),"variables":rows.iter().map(projection).collect::<Vec<_>>(),
         "deliveryEnvironment":{"name":selection.get::<String,_>("delivery_variable_environment"),"revision":selection.get::<i64,_>("delivery_variable_revision")},
-        "previewLinks":{"enabled":selection.get::<bool,_>("preview_links"),"offered":crate::team_work::preview::offered()}}),
+        "previewLinks":{"enabled":selection.get::<bool,_>("preview_links"),"offered":crate::team_work::preview::offered(),"sizePage":crate::team_work::instance_settings_page(&state)}}),
     ))
 }
 

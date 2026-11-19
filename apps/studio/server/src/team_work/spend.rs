@@ -64,6 +64,32 @@ fn is_billed(
         || env("STUDIO_FEDERATION_MODE").as_deref() == Some("tenant")
 }
 
+/// This instance's settings on the account site, where its size is changed (oss-dashboard
+/// `/tenants/{id}/settings`), or nothing outside a hosted instance.
+pub(crate) fn instance_settings_page(state: &AppState) -> Option<String> {
+    instance_settings_from(&state.config.federation, env)
+}
+
+fn instance_settings_from(
+    config: &crate::auth::federation::config::FederationConfig,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let origin = federation(
+        config.dashboard_origin.as_deref(),
+        "STUDIO_FEDERATION_DASHBOARD_ORIGIN",
+        &env,
+    )?;
+    let tenant = federation(
+        config.tenant_id.as_deref(),
+        "STUDIO_FEDERATION_TENANT_ID",
+        &env,
+    )?;
+    Some(format!(
+        "{}/tenants/{tenant}/settings",
+        origin.trim_end_matches('/')
+    ))
+}
+
 /// The account site page with this instance's balance, auto top-up and monthly limit: its
 /// organization's Billing page (oss-dashboard `pages/TenantBilling.tsx`), else the account
 /// site's organization list without a tenant id, or nothing without an account site.
@@ -177,6 +203,11 @@ mod tests {
         let standalone = |_: &str| None;
         assert!(!is_billed(&defaults, standalone));
         assert_eq!(billing_page_from(&defaults, standalone), None);
+        assert_eq!(
+            instance_settings_from(&defaults, hosted).as_deref(),
+            Some("https://account.example/tenants/t-1/settings")
+        );
+        assert_eq!(instance_settings_from(&defaults, standalone), None);
         let no_tenant = |name: &str| {
             (name == "STUDIO_FEDERATION_DASHBOARD_ORIGIN")
                 .then(|| "https://account.example".to_owned())

@@ -137,12 +137,23 @@ struct Policy {
     #[serde(default)]
     deadline_unix_ms: u64,
 }
-/// Adam labels `ModelError::Config` as a missing provider key. Generic admission,
-/// accounting and hosted broker failures use `Other`; recognized Studio admission
+/// A model call that did not start: Studio did not admit it, or the agent could not send
+/// it. Adam labels `ModelError::Config` as a missing provider key, so generic admission,
+/// accounting and hosted broker failures use this instead; recognized Studio admission
 /// refusals use `AdmissionRefused` and carry their person-facing reason separately.
-/// Neither retries within the call; a conversation parks the turn for the user.
+///
+/// The error states its effect, `none`: nothing reached the provider. It is not retryable
+/// here, because the agent already waited where waiting helps (`wait_out_unavailability`),
+/// and a second layer that also waits multiplies the delay. So Adam's harness neither
+/// retries nor reissues it: a conversation parks the turn for the person, and a task run
+/// fails with the failure as its output.
 pub(crate) fn error(value: impl std::fmt::Display) -> ModelError {
-    ModelError::other(value.to_string())
+    ModelError::call_failed(
+        value.to_string(),
+        adam_protocol::FailureEffect::None,
+        false,
+        None,
+    )
 }
 /// The agent's own sentence for a model call Studio did not admit, when Studio's answer is
 /// not a refusal for the person.
@@ -865,7 +876,18 @@ mod tests {
             ),
         ] {
             let error = studio_error(refused(status, message, None));
-            assert!(matches!(error, ModelError::Other(_)), "{status}: {error:?}");
+            // Nothing reached the provider, and the same call does not succeed now.
+            assert!(
+                matches!(
+                    error,
+                    ModelError::CallFailed {
+                        effect: adam_protocol::FailureEffect::None,
+                        retryable: false,
+                        ..
+                    }
+                ),
+                "{status}: {error:?}"
+            );
             assert_eq!(error.to_string(), RESERVATION_FAILED, "{status}");
             assert!(
                 !format!("{error:?}").contains(message),

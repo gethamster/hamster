@@ -1,12 +1,5 @@
-adam::dynamic!(skills {
-    "session.started": |_event, ctx: adam::DynamicResolveContext| async move {
-        system_agent::guidance::resolve(ctx.session.auth.current.as_ref(), &ctx.session.id).await
-    },
-    "turn.started": |_event, ctx: adam::DynamicResolveContext| async move {
-        // Chief's tools resolve once per session; root admission still runs every turn.
-        if let Some(auth) = ctx.session.auth.current.as_ref() {
-            system_agent::capabilities::admit_root_turn(auth, &ctx.session.id).await;
-        }
-        system_agent::guidance::resolve(ctx.session.auth.current.as_ref(), &ctx.session.id).await
-    },
+// Adam evaluates this before each model call. The package and root admission are resolved
+// once for each turn (`guidance::resolve_for_turn`).
+adam::dynamic!(skills |ctx: adam::DynamicResolveContext| async move {
+    system_agent::guidance::resolve_for_turn(&ctx).await
 });

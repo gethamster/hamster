@@ -1,15 +1,14 @@
-use system_agent::capabilities::{Capabilities, ToolGroup};
+use system_agent::capabilities::{Capabilities, ToolGroup, ToolScope};
 
-// Tools lead the cached prompt, so Chief resolves them once per session from its
-// role. Adam re-resolves on a new runtime revision or a cold process; live grants
-// are enforced when a tool is called.
-adam::dynamic!(tools {
-    "session.started": |_event, ctx: adam::DynamicResolveContext| async move {
-        let auth = ctx.session.auth.current.as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Verified Studio session is required"))?;
-        system_agent::capabilities::native_tools(auth, &ctx.session.id, Capabilities::new([
-            ToolGroup::Orientation, ToolGroup::Artifacts, ToolGroup::Research,
-            ToolGroup::Collaboration, ToolGroup::Signals,
-        ])).await
-    },
+// Tools lead the cached prompt, so Chief's come from its role and stay the same for a
+// session. Adam evaluates this before each model call: Chief's catalog needs no network
+// call, and a thread minion's Studio lookup is kept for the session. Live grants are
+// enforced when a tool is called.
+adam::dynamic!(tools |ctx: adam::DynamicResolveContext| async move {
+    let auth = ctx.session.auth.current.as_ref()
+        .ok_or_else(|| anyhow::anyhow!("Verified Studio session is required"))?;
+    system_agent::capabilities::native_tools_for(&ctx, auth, ToolScope::Session, Capabilities::new([
+        ToolGroup::Orientation, ToolGroup::Artifacts, ToolGroup::Research,
+        ToolGroup::Collaboration, ToolGroup::Signals,
+    ])).await
 });
