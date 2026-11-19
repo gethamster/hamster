@@ -731,14 +731,7 @@ impl SystemMcp {
                 tools::outcome(&call, self.signals(&call, access).await?)
             }
             Ok(tools::Resolved::Call(call))
-                if [
-                    setup::GITHUB_CONNECT,
-                    setup::SUBSCRIPTION_START,
-                    setup::SUBSCRIPTION_CODE,
-                    setup::SUBSCRIPTION_STATUS,
-                    setup::PROJECT_CREATE,
-                ]
-                .contains(&call.operation())
+                if setup::OPERATIONS.contains(&call.operation())
                     || models::OPERATIONS.contains(&call.operation())
                     || source_export::OPERATIONS.contains(&call.operation()) =>
             {

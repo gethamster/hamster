@@ -361,6 +361,7 @@ pub(crate) async fn overview_with(
                 crate::source::readiness::github_repository_recovery(
                     why,
                     row.binder_id,
+                    row.binder.as_deref(),
                     user.user_id,
                     &progress,
                     admin,
@@ -395,7 +396,7 @@ pub(crate) async fn overview_with(
         "repositories": repositories,
         "repositoriesUnavailable": unavailable,
         "linkToListRepositories": link_to_list,
-        "githubWaitingAuthorizations": crate::source::readiness::github_waiting_authorizations(&state.pool, user.user_id).await?,
+        "githubWaitingAuthorizations": crate::source::readiness::github_waiting_authorizations(&state.pool, user.user_id, true).await?,
         "projectRepositories": selected,
     })))
 }

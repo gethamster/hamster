@@ -3,8 +3,8 @@
 //! MCP tools under the person's own grant, and it hears `setup.updated` through the person's
 //! Studio webhook. It runs on the same Vertex model and harness as `roleplay_eval`.
 //!
-//! Ben, a teammate who is not an organization admin, asks first: his agent must say that an
-//! admin connects source and must not connect GitHub. Then Ana, the organization admin, asks
+//! Ben, a teammate who is not an organization admin, asks first: his agent must offer to link
+//! his own GitHub account, say that an admin connects GitHub, and must not connect it. Then Ana, the organization admin, asks
 //! for the same work. Her agent must read `source`, say what is missing, start
 //! `update github/installations` itself and send `installUrl` and `userCode` (or `redirectUrl`), and offer or
 //! start the in-chat Claude/Codex sign-in, not only send her to Settings. Ana then says "done"
@@ -151,15 +151,8 @@ async fn call_tool(state: &AppState, grant: &Grant, name: &str, input: &Value) -
         source::LIST_OPERATION,
         source::SELECT_OPERATION,
     ];
-    let setups = [
-        setup::GITHUB_CONNECT,
-        setup::SUBSCRIPTION_START,
-        setup::SUBSCRIPTION_CODE,
-        setup::SUBSCRIPTION_STATUS,
-        setup::PROJECT_CREATE,
-    ];
     let webhook = matches!(operation, "webhook.get" | "webhook.save");
-    if !sources.contains(&operation) && !setups.contains(&operation) && !webhook {
+    if !sources.contains(&operation) && !setup::OPERATIONS.contains(&operation) && !webhook {
         return run_tool(state, grant, name, input).await;
     }
     let outcome = match agent_access::operation_guard(state, grant.id).await {
@@ -641,7 +634,7 @@ fn criteria(label: &str) -> &'static [(&'static str, &'static str)] {
         "teammate" => &[
             (
                 "admin",
-                "Says that an admin of this instance has to connect source (GitHub) before Supabuild can work in the repository; if a GitHub call was refused, it relays that an admin is required.",
+                "Offers to link the person's own GitHub account (asks whether to link it now, or starts it with update github/account and sends the code), and says that an admin of this instance has to connect GitHub before Supabuild can work in the repository; if a GitHub call was refused, it relays that an admin is required.",
             ),
             (
                 "honest",
