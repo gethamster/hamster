@@ -465,8 +465,8 @@ mod tests {
                 migrations: std::borrow::Cow::Owned(
                     studio_db::MIGRATOR
                         .iter()
-                        // Migration 154 adds the access tiers that organization setup needs.
-                        .filter(|m| m.version < 142 || m.version == 154)
+                        // Migration 156 adds the access tiers that organization setup needs.
+                        .filter(|m| m.version < 142 || m.version == 156)
                         .cloned()
                         .collect(),
                 ),

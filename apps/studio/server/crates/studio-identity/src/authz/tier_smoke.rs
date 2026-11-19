@@ -390,6 +390,9 @@ async fn postgres_the_last_admin_stays() -> anyhow::Result<()> {
         let refused = remove_grant_as(&f.state, f.owner, f.org, only).await;
         assert!(matches!(refused, Err(AppError::Conflict(_))), "{refused:?}");
         assert!(f.allows(f.owner, f.org, "manage_org").await?);
+        // Suspending the only admin is refused.
+        let refused = change_membership_as(&f.state, f.owner, f.org, f.owner, false).await;
+        assert!(matches!(refused, Err(AppError::Conflict(_))), "{refused:?}");
         // An admin the owner made stays valid only while the owner can delegate manage_org
         // (grant lineage), so the owner stepping down would still leave none.
         let made = f.member().await?;

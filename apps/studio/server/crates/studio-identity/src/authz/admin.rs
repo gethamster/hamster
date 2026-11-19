@@ -242,6 +242,7 @@ pub async fn change_group_membership_as(
         return Ok(());
     }
     if remove {
+        let had_admin = has_admin(&mut tx, org).await?;
         sqlx::query(
             "DELETE FROM authz_group_members WHERE org_id=$1 AND group_id=$2 AND user_id=$3",
         )
@@ -250,6 +251,7 @@ pub async fn change_group_membership_as(
         .bind(user)
         .execute(&mut *tx)
         .await?;
+        ensure_admin_remains(&mut tx, org, had_admin).await?;
     } else {
         let add = "INSERT INTO authz_group_members(org_id,group_id,user_id) \
             VALUES($1,$2,$3) ON CONFLICT DO NOTHING";
@@ -852,12 +854,14 @@ pub async fn change_membership_as(
         Some(current) if current == active => return Ok(()),
         Some(_) => {}
     }
+    let had_admin = has_admin(&mut tx, org).await?;
     sqlx::query("UPDATE memberships SET active=$3 WHERE org_id=$1 AND user_id=$2")
         .bind(org)
         .bind(user)
         .bind(active)
         .execute(&mut *tx)
         .await?;
+    ensure_admin_remains(&mut tx, org, had_admin).await?;
     Authorization::bump_in_tx(
         &mut tx,
         org,
