@@ -103,6 +103,23 @@ pub struct Input {
 pub(crate) struct Repository {
     pub repository_id: String,
     pub full_name: String,
+    /// GitHub's own answer to whether the thread's starter can push to it. None when
+    /// Studio has no answer: the repository is not on GitHub, or GitHub did not answer.
+    #[serde(default)]
+    pub push: Option<Push>,
+}
+
+/// What GitHub answered when Studio asked whether the thread's starter can push.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Push {
+    Write,
+    Denied,
+    NotLinked,
+    NotCovered,
+    /// An answer this release does not know, which never stops the work.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -474,7 +491,12 @@ fn pins(entries: &Value) -> String {
 
 /// The session's task. Composed here, never by a model: it names files and does not
 /// restate them.
-fn task(status: &Value, places: &[PathBuf], message: Option<&str>) -> String {
+fn task(
+    status: &Value,
+    places: &[PathBuf],
+    unpushable: Option<&str>,
+    message: Option<&str>,
+) -> String {
     let binding = &status["scopeBinding"];
     let thread = status["threadId"].as_str().unwrap_or("unknown");
     let places = places
@@ -482,6 +504,7 @@ fn task(status: &Value, places: &[PathBuf], message: Option<&str>) -> String {
         .map(|path| format!("- {}", path.display()))
         .collect::<Vec<_>>()
         .join("\n");
+    let unpushable = unpushable.map_or_else(String::new, |line| format!("\n{line}"));
     let asked = message.map_or_else(String::new, |message| {
         format!("\n\nWhat was asked of this thread, as written:\n{message}")
     });
@@ -498,7 +521,7 @@ fn task(status: &Value, places: &[PathBuf], message: Option<&str>) -> String {
          Scope (knowledge revision {revision}):\n{scope}\n\
          Decisions the scope requires:\n{decisions}\n\
          Methods to follow:\n{methods}\n\n\
-         The code:\n{places}{asked}{preview}",
+         The code:\n{places}{unpushable}{asked}{preview}",
         root = crate::coding::sandbox_dirs().0.display(),
         revision = binding["revision"].as_str().unwrap_or("unknown"),
         scope = pins(&binding["scope"]),
@@ -507,28 +530,30 @@ fn task(status: &Value, places: &[PathBuf], message: Option<&str>) -> String {
     )
 }
 
-/// Where the code is: the checkouts there are, or the ones made now. `Err` is the result
-/// that asks the model which repositories to check out.
+/// Where the code is: the checkouts there are, or the ones made now, with the line that
+/// names those the starter cannot push to. `Err` is the result to return instead: one that
+/// asks the model which repositories to check out, or one that stops before any checkout
+/// because the starter can push to none of them.
 async fn places<E: Effects>(
     effects: &E,
     input: &Input,
-) -> anyhow::Result<Result<Vec<PathBuf>, Value>> {
+) -> anyhow::Result<Result<(Vec<PathBuf>, Option<String>), Value>> {
     let existing = effects.checkouts();
     if !existing.is_empty() {
-        return Ok(Ok(existing));
+        return Ok(Ok((existing, None)));
     }
     let offered = effects.repositories().await?;
     if offered.is_empty() {
         let application = effects
             .application()
             .context("This thread has no repository and no application source to work on")?;
-        return Ok(Ok(vec![application]));
+        return Ok(Ok((vec![application], None)));
     }
     let chosen: Vec<&Repository> = if input.repositories.is_empty() {
         if offered.len() > AUTO_CHECKOUT {
             return Ok(Err(json!({"state":"chooseRepositories",
-                "repositories": offered.iter().map(|r| json!({"repositoryId":r.repository_id,"fullName":r.full_name})).collect::<Vec<_>>(),
-                "next":"Call delivery_run again with the same operationId and message, and repositories set to the repositoryId of each repository this scope changes."})));
+                "repositories": offered.iter().map(choice).collect::<Vec<_>>(),
+                "next":"Call delivery_run again with the same operationId and message, and repositories set to the repositoryId of each repository this scope changes. A repository's push says whether the member who started the thread can push to it: write they can, denied they cannot, notLinked they have no GitHub account linked, absent not known."})));
         }
         offered.iter().collect()
     } else {
@@ -547,11 +572,68 @@ async fn places<E: Effects>(
         );
         chosen
     };
+    if let Some(stop) = unpushable(&chosen) {
+        return Ok(Err(stop));
+    }
+    let denied = denied(&chosen);
+    let unpushable = (!denied.is_empty()).then(|| needs_write(&denied));
     let mut paths = Vec::with_capacity(chosen.len());
     for repository in chosen {
         paths.push(effects.checkout(&repository.repository_id).await?);
     }
-    Ok(Ok(paths))
+    Ok(Ok((paths, unpushable)))
+}
+
+/// A repository the model can choose, with the starter's push answer when there is one.
+fn choice(repository: &Repository) -> Value {
+    let mut entry =
+        json!({"repositoryId":repository.repository_id,"fullName":repository.full_name});
+    if let Some(push) = repository.push {
+        entry["push"] = json!(push);
+    }
+    entry
+}
+
+/// The chosen repositories GitHub answered the thread's starter cannot push to.
+fn denied<'a>(chosen: &[&'a Repository]) -> Vec<&'a str> {
+    chosen
+        .iter()
+        .filter(|repository| repository.push == Some(Push::Denied))
+        .map(|repository| repository.full_name.as_str())
+        .collect()
+}
+
+/// The sentence that names the repositories the thread's starter cannot push to.
+fn needs_write(names: &[&str]) -> String {
+    format!(
+        "The member who started this thread needs write access to {} on GitHub to deliver to it.",
+        names.join(", ")
+    )
+}
+
+/// The stop when GitHub answered that the thread's starter can push to none of the chosen
+/// repositories. One repository they can push to, or one without an answer, runs the work.
+fn unpushable(chosen: &[&Repository]) -> Option<Value> {
+    const NEXT_WRITE: &str = "Ask the member with team_question and waitForAnswer true to get \
+        write access to it from an admin of that repository on GitHub, then end the turn. \
+        Never simulate the work.";
+    const NEXT_LINK: &str = "Ask the member with team_question and waitForAnswer true to link \
+        their GitHub account in Studio Settings, then end the turn. Never simulate the work.";
+    let refused =
+        |repository: &&Repository| matches!(repository.push, Some(Push::Denied | Push::NotLinked));
+    if chosen.is_empty() || !chosen.iter().all(refused) {
+        return None;
+    }
+    let denied = denied(chosen);
+    Some(if denied.is_empty() {
+        failed(
+            "The member who started this thread has no GitHub account linked. Branches and \
+            pull requests from threads they start use their GitHub account.",
+            NEXT_LINK,
+        )
+    } else {
+        failed(needs_write(&denied), NEXT_WRITE)
+    })
 }
 
 /// Gives the session a turn: a steer of the thread's session, or a new session when there
@@ -1410,11 +1492,16 @@ pub(crate) async fn run<E: Effects>(
         progress.seen_sequence = Some(newest_message(&status));
         effects.save(&progress)?;
     }
-    let places = match places(effects, input).await? {
+    let (places, unpushable) = match places(effects, input).await? {
         Ok(places) => places,
         Err(choose) => return Ok(choose),
     };
-    let task = task(&status, &places, input.message.as_deref());
+    let task = task(
+        &status,
+        &places,
+        unpushable.as_deref(),
+        input.message.as_deref(),
+    );
     // A file an earlier release wrote names the session and not its harness.
     if let (Some(attempt_id), None, Some(_)) =
         (&progress.attempt_id, progress.harness, input.harness)

@@ -444,7 +444,7 @@ fn native_tool_definitions(
             "repositories_list",
             "team.source.list",
             Collaboration,
-            "List the connected repositories this Thread can access. delivery_run lists and checks out the project's repositories itself: use this only to find a repositoryId for restore_code_checkpoint, or when a delivery_run result asks you to choose repositories."
+            "List the connected repositories this Thread can access. A GitHub repository's push says whether the member who started the thread can push to it: write they can, denied they cannot, notLinked they have no GitHub account linked, absent not known. delivery_run lists and checks out the project's repositories itself: use this only to find a repositoryId for restore_code_checkpoint, or when a delivery_run result asks you to choose repositories."
         );
         tool!(
             crate::source_checkout::Input,
@@ -473,7 +473,7 @@ fn native_tool_definitions(
         "team_status",
         "team.get",
         Collaboration,
-        "Read shared team progress, questions, answers and permitted respondent identities. In a thread's own session this returns that thread's status. In a conversation that delegated threads it returns {threads, truncated}: the status of each of the newest threads it delegated that the member can still read, newest first; truncated is true when older delegations exist. No inference or transcript access is required."
+        "Read shared team progress, questions, answers and permitted respondent identities. In a thread's own session this returns that thread's status. In a conversation that delegated threads it returns {threads, truncated}: the status of each of the newest threads it delegated that the member can still read, newest first; truncated is true when older delegations exist. No inference or transcript access is required. A thread's deliveries are the messages sent to its agent: delivered means the agent received the message, not that work was pushed or completed."
     );
     tool!(
         crate::knowledge_files::Progress,
