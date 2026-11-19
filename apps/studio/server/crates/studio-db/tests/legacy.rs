@@ -25,6 +25,9 @@ async fn dedicated_identity_extends_released_history_without_replacing_credentia
             .bind(org).execute(&pool).await?;
         sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
             .bind(org).bind(user).execute(&pool).await?;
+        // Every release writes the organization's own resource row with the organization.
+        sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2)")
+            .bind(org).bind(user).execute(&pool).await?;
         sqlx::query("INSERT INTO local_credentials(user_id,username,password_hash) VALUES($1,'retained.identity',$2)")
             .bind(user).bind(hash).execute(&pool).await?;
         sqlx::query("INSERT INTO local_auth_grants(user_id,org_id) VALUES($1,$2)")
@@ -83,6 +86,9 @@ async fn legacy_upgrade_retains_rows_checksums_and_is_repeatable() -> anyhow::Re
         sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Retained organization','retained')")
             .bind(org).execute(&pool).await?;
         sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org).bind(id).execute(&pool).await?;
+        // Every release writes the organization's own resource row with the organization.
+        sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2)")
             .bind(org).bind(id).execute(&pool).await?;
         sqlx::query("INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$2,'conversation',$3)")
             .bind(conversation).bind(org).bind(id).execute(&pool).await?;
