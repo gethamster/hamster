@@ -72,6 +72,28 @@ impl Checkout {
             .await?;
         Ok(Some(checkout))
     }
+    /// The commits `branches` point at on `remote`, by branch name, read with `ls-remote`,
+    /// which downloads no objects. A branch that does not exist is absent.
+    pub async fn heads(remote: &str, branches: &[&str]) -> AppResult<HashMap<String, String>> {
+        let checkout = Self::empty(remote).await?;
+        let references: Vec<String> = branches
+            .iter()
+            .map(|branch| format!("refs/heads/{branch}"))
+            .collect();
+        let mut args = vec!["ls-remote", "--heads", "origin"];
+        args.extend(references.iter().map(String::as_str));
+        let listed = checkout.run(&args, None, None).await?;
+        Ok(listed
+            .lines()
+            .filter_map(|line| {
+                let (sha, reference) = line.split_once('\t')?;
+                Some((
+                    reference.strip_prefix("refs/heads/")?.to_owned(),
+                    sha.to_owned(),
+                ))
+            })
+            .collect())
+    }
     pub fn path(&self) -> &Path {
         self.directory.path()
     }

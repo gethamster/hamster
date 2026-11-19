@@ -774,8 +774,10 @@ async fn our_git_change(
     if latest.is_none() && matches!(work.as_deref(), Some("queued" | "running" | "waiting")) {
         return Ok(None);
     }
+    // The status reads skip the patch and download a branch only for counts not read before
+    // (`our_git_status.rs`); the thread view polls this.
     let submission = match latest {
-        Some(id) => Some(our_git::submission(member, org, project, id, true).await?),
+        Some(id) => Some(our_git::status::submission_status(member, org, project, id).await?),
         None => None,
     };
     Ok(match submission {
@@ -785,14 +787,33 @@ async fn our_git_change(
         {
             Some(submission)
         }
+        // A merged submission whose thread branch has not moved since stands for the thread:
+        // its live branch would read as merged too.
+        Some(submission)
+            if submission.state == "merged"
+                && !our_git::status::moved_past(
+                    member,
+                    org,
+                    project,
+                    thread,
+                    repository,
+                    &submission.head_sha,
+                )
+                .await? =>
+        {
+            Some(submission)
+        }
         // A pending submission here is stale: the live branch moved past it.
         submission => {
-            let live =
-                match our_git::thread(member, org, project, thread, Some(repository), true).await {
-                    Ok(live) => Some(live),
-                    Err(AppError::NotFound | AppError::Forbidden) => None,
-                    Err(error) => return Err(error),
-                };
+            let live = match our_git::status::thread_status(
+                member, org, project, thread, repository,
+            )
+            .await
+            {
+                Ok(live) => Some(live),
+                Err(AppError::NotFound | AppError::Forbidden) => None,
+                Err(error) => return Err(error),
+            };
             match (live, submission) {
                 (Some(live), None) => Some(live),
                 (Some(live), Some(submission))

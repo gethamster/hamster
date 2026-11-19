@@ -254,6 +254,57 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         2,
         "a finished thread shows every repository's change"
     );
+    // The status keeps a submission's counts on its row, for the commits they were counted
+    // between, and the next poll reads them there instead of downloading the branch again.
+    let kept: serde_json::Value =
+        sqlx::query_scalar("SELECT file_stats FROM source_submissions WHERE id=$1")
+            .bind(operation)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(kept["head"], json!(frozen.head_sha));
+    assert_eq!(kept["files"][0]["path"], "file with spaces.txt");
+    sqlx::query("UPDATE source_submissions SET file_stats=jsonb_set(file_stats,'{files,0,path}','\"kept.txt\"') WHERE id=$1")
+        .bind(operation).execute(&pool).await?;
+    let status_of = |changes: Vec<changes::ThreadChange>| {
+        changes
+            .into_iter()
+            .find(|change| change.summary["repositoryId"] == json!(repository.to_string()))
+            .expect("the submitted repository's change")
+            .summary
+    };
+    let polled = status_of(
+        changes::thread_changes(&state, actor, org, project, thread, &[])
+            .await?
+            .0?,
+    );
+    assert_eq!(
+        polled["files"][0]["path"], "kept.txt",
+        "a poll reads the kept counts"
+    );
+    // A merged submission whose thread branch has not moved stands for the thread, with the
+    // same kept counts.
+    sqlx::query("UPDATE source_submissions SET state='merged' WHERE id=$1")
+        .bind(operation)
+        .execute(&pool)
+        .await?;
+    let merged = status_of(
+        changes::thread_changes(&state, actor, org, project, thread, &[])
+            .await?
+            .0?,
+    );
+    assert_eq!(
+        (merged["state"].clone(), merged["files"][0]["path"].clone()),
+        (json!("merged"), json!("kept.txt"))
+    );
+    // Counts kept for other commits are not this row's: they are counted again.
+    sqlx::query("UPDATE source_submissions SET state='pending',file_stats=jsonb_set(file_stats,'{head}','\"other\"') WHERE id=$1")
+        .bind(operation).execute(&pool).await?;
+    let recounted = status_of(
+        changes::thread_changes(&state, actor, org, project, thread, &[])
+            .await?
+            .0?,
+    );
+    assert_eq!(recounted["files"][0]["path"], "file with spaces.txt");
     let first = changes::detail(
         State(state.clone()),
         user,
