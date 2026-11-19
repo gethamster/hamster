@@ -1513,7 +1513,7 @@ async fn cross_origin(mut response: Response) -> Response {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 mod change_tests;

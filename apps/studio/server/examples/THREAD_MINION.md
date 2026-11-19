@@ -352,6 +352,9 @@ A person's `team.retry`, `team.answer`, `team.message` or composer message, Chie
 `team.source.list` and `team.source.checkout` each hold the organization's authorization
 row, which every agent send also takes, so after taking it the request waits at most 5
 seconds for any thread row.
+`team.source.submit` lets the running generation submit its own thread's pushed head of an
+Our Git repository for Source review, as the thread's owner with their `git_write`, through the
+same callback relay; the sandbox never calls the Studio Source API itself.
 `team.source.list` asks GitHub whether the thread's starter can push to each GitHub
 repository it lists only after it releases those rows, so a slow GitHub never holds them.
 When a dispatch holds the thread's environment or delivery longer (it holds both while it

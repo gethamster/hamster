@@ -11,6 +11,7 @@ import { descriptionLine, recordAttentionState, recordStateLabels, recordStatusG
 import { acceptedThreadObservations, mergeThreadList, newerThread, summaryOf } from "./thread-list-merge.mjs";
 import { pollActivity } from "./activity-poll.mjs";
 import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-shapes";
+import { THREAD_SLOT } from "./thread-shapes";
 import { withinTextLimit } from "./text-limit.mjs";
 import { ListRow } from "./components/ListRow";
 import { EmptyList } from "./components/EmptyList";
@@ -32,6 +33,8 @@ import { ListDisplay } from "./components/ListDisplay";
 import { SearchInput } from "./components/SearchInput";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { THREAD_PAGE_SIZE, mergePolledPage, pollLimit, readCachedList, writeCachedList } from "./thread-list-cache.mjs";
+import { tabCache } from "./tab-cache.mjs";
+import { TabCacheBoundary } from "./components/TabCacheBoundary";
 import { filterThreads } from "./threads.mjs";
 import { ApiError, request, post, command as apiCommand, resendCommand, operationId } from "./api";
 import { observeThreadRead, retryThreadMessage, sendThreadMessage } from "./thread-message-send";
@@ -95,7 +98,8 @@ export default function App() {
   if (designIndex) return <Suspense><McpAppsIndex /></Suspense>;
   if (session.federationMode === 'dashboard') return <HostedDashboard />;
   if (decisionId !== null) return <DecisionRequest key={decisionId} decisionId={decisionId} />;
-  return documentId === null ? <WorkspaceApp /> : <SharedDocument key={documentId} documentId={documentId} />;
+  // A kept copy this build cannot render drops the tab's kept copies once, instead of blanking the app.
+  return documentId === null ? <TabCacheBoundary><WorkspaceApp /></TabCacheBoundary> : <SharedDocument key={documentId} documentId={documentId} />;
 }
 
 function WorkspaceApp() {
@@ -107,7 +111,9 @@ function WorkspaceApp() {
 
   const [orgId,setOrgId] = useState(() => session.projects.find(project => project.id === (releasesRoute(window.location.hash)?.projectId || settingsProjectFromHash()))?.orgId || session.organizations[0]?.id || "");
   const organizationGeneration = useRef(0);
-  const [items,setItems] = useState<ThreadSummary[]>([]);
+  // The tab's saved first page is read here, not in an effect: the first render then already knows the
+  // open thread's row and shows it (with its saved detail) instead of a moment of the list page.
+  const [items,setItems] = useState<ThreadSummary[]>(()=>orgId?readCachedList({getItem:key=>sessionStorage.getItem(`studio:${session.user.id}:${key}`)},orgId):[]);
   const itemsRef = useRef(items); itemsRef.current = items;
   // Whether a poll answered for this organization; until then the list shows the tab cache.
   const loadedRef = useRef(false);
@@ -116,7 +122,13 @@ function WorkspaceApp() {
   const detailRef = useRef(detail); detailRef.current = detail;
   // Details already read on this page, shown at once when their thread opens again while its own poll refreshes them.
   const detailCache = useRef(new Map<string,ThreadDetail>());
-  useEffect(()=>{if(detail)detailCache.current.set(detail.id,detail);},[detail]);
+  // The open thread's detail is also kept for this tab, so a reload shows it at once while its first read refreshes it.
+  const tab = useMemo(()=>tabCache(session.user.id),[session.user.id]);
+  useEffect(()=>{if(detail){detailCache.current.set(detail.id,detail);tab.write(THREAD_SLOT,detail.id,detail);}},[detail]);
+  const keptDetail=(id:string):ThreadDetail|null=>{
+    const kept=detailCache.current.get(id)??tab.read<ThreadDetail>(THREAD_SLOT,id);
+    return kept?.orgId===orgId?kept:null;
+  };
   const [nextCursor,setNextCursor] = useState<string|null>(null);
   const [loadingMore,setLoadingMore] = useState(false);
   // Threads this page created, in order; a list poll keeps the ones created after it was issued.
@@ -305,8 +317,8 @@ function WorkspaceApp() {
   const node=conversations.find(node=>node.id===selected);
   const openId:string|null=node?.ownerId??null;
   // A detail read for another thread (or none open) is dropped before it is shown.
-  if(detail&&detail.id!==openId)setDetail(openId?detailCache.current.get(openId)??null:null);
-  if(!detail&&openId&&detailCache.current.has(openId))setDetail(detailCache.current.get(openId)!);
+  if(detail&&detail.id!==openId)setDetail(openId?keptDetail(openId):null);
+  if(!detail&&openId){const kept=keptDetail(openId);if(kept)setDetail(kept);}
   // Leaving a thread leaves its uncertain lines behind: they are said only while the person is on it.
   const [linesThread,setLinesThread] = useState<string|null>(openId);
   if(linesThread!==openId){setLinesThread(openId);uncertain.onThread(openId);}
@@ -600,6 +612,8 @@ function WorkspaceApp() {
             // The read made on opening the thread is the person's: over a cached detail its failure toasts, once. The polls that
             // follow say nothing over the thread; a refusal, or a failure with nothing of it shown, takes its place.
             const outcome = failedReadOutcome(error, { shown: detailRef.current?.id === id, started });
+            // A refusal drops every kept copy, so a reload does not show the thread again.
+            if (outcome === "refused") { detailCache.current.delete(id); tab.forget(THREAD_SLOT, id); }
             if (outcome === "toast") toast.error(userMessage(error), { id: "threads:open-read" });
             else if (outcome !== "silent") setReadFailure({ route: activityRoute, message: userMessage(error), refused: outcome === "refused" });
           }}

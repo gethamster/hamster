@@ -2715,7 +2715,8 @@ CREATE TABLE public.source_submissions (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     rejected_by uuid,
-    rejected_at timestamp with time zone
+    rejected_at timestamp with time zone,
+    file_stats jsonb
 );
 
 --

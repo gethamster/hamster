@@ -19,7 +19,7 @@ mod github;
 pub(crate) use github::thread_merge as github_thread_merge;
 #[cfg(test)]
 mod merge_fixtures;
-mod our_git;
+pub(super) mod our_git;
 mod rejection;
 pub(super) use rejection::reject;
 
@@ -774,8 +774,10 @@ async fn our_git_change(
     if latest.is_none() && matches!(work.as_deref(), Some("queued" | "running" | "waiting")) {
         return Ok(None);
     }
+    // The status reads skip the patch and download a branch only for counts not read before
+    // (`our_git_status.rs`); the thread view polls this.
     let submission = match latest {
-        Some(id) => Some(our_git::submission(member, org, project, id, true).await?),
+        Some(id) => Some(our_git::status::submission_status(member, org, project, id).await?),
         None => None,
     };
     Ok(match submission {
@@ -785,14 +787,33 @@ async fn our_git_change(
         {
             Some(submission)
         }
+        // A merged submission whose thread branch has not moved since stands for the thread:
+        // its live branch would read as merged too.
+        Some(submission)
+            if submission.state == "merged"
+                && !our_git::status::moved_past(
+                    member,
+                    org,
+                    project,
+                    thread,
+                    repository,
+                    &submission.head_sha,
+                )
+                .await? =>
+        {
+            Some(submission)
+        }
         // A pending submission here is stale: the live branch moved past it.
         submission => {
-            let live =
-                match our_git::thread(member, org, project, thread, Some(repository), true).await {
-                    Ok(live) => Some(live),
-                    Err(AppError::NotFound | AppError::Forbidden) => None,
-                    Err(error) => return Err(error),
-                };
+            let live = match our_git::status::thread_status(
+                member, org, project, thread, repository,
+            )
+            .await
+            {
+                Ok(live) => Some(live),
+                Err(AppError::NotFound | AppError::Forbidden) => None,
+                Err(error) => return Err(error),
+            };
             match (live, submission) {
                 (Some(live), None) => Some(live),
                 (Some(live), Some(submission))
@@ -884,6 +905,73 @@ pub(crate) async fn change_as_member(
     )
     .await?;
     serde_json::to_value(change).map_err(|error| anyhow::anyhow!(error).into())
+}
+
+/// The submission a thread's head names: the same thread, repository and head always give
+/// the same operation, and a head pushed since gives another.
+fn head_operation(thread: Uuid, repository: Option<Uuid>, head_sha: &str) -> Uuid {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for part in [
+        "thread-head-submission",
+        &thread.to_string(),
+        &repository.map(|id| id.to_string()).unwrap_or_default(),
+        &head_sha.to_ascii_lowercase(),
+    ] {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&hash.finalize()[..16]);
+    uuid::Builder::from_custom_bytes(bytes).into_uuid()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ThreadSubmission {
+    head_sha: String,
+    repository_id: Option<Uuid>,
+    operation_id: Option<Uuid>,
+}
+
+/// A delivery thread's own pushed head, submitted for review from its sandbox. The change is
+/// always the calling thread's (it names no other), the actor is the thread's own owner
+/// with their `git_write` check, and only the thread's running generation may ask. Without
+/// an `operationId` the submission is named by the thread, repository and head, so a retry
+/// replays it and a new head, such as one that merged the base branch, is a new submission.
+pub(crate) async fn submit_thread_head(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    generation: i64,
+    thread: Uuid,
+    args: &Value,
+) -> AppResult<Value> {
+    let input: ThreadSubmission = serde_json::from_value(args.clone())
+        .map_err(|_| AppError::Invalid("Provide the exact thread commit.".into()))?;
+    let project = context.project_id.ok_or(AppError::Forbidden)?;
+    let mut tx = state.pool.begin().await?;
+    super::bindings::require_live_generation(&mut tx, thread, generation, project).await?;
+    tx.commit().await?;
+    let operation = input
+        .operation_id
+        .unwrap_or_else(|| head_operation(thread, input.repository_id, &input.head_sha));
+    let id = match input.repository_id {
+        Some(repository) => format!("thread:{thread}:{repository}"),
+        None => format!("thread:{thread}"),
+    };
+    let change = review_as(
+        state,
+        context.actor_id,
+        context.organization_id,
+        project,
+        &id,
+        ReviewInput {
+            operation_id: operation,
+            head_sha: input.head_sha,
+        },
+    )
+    .await?;
+    Ok(receipt(&change))
 }
 
 /// A member's review from their agent host, on their own policy: the change's exact commit
@@ -986,6 +1074,23 @@ fn receipt(change: &Change) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A thread that pushed again (it merged the base branch to resolve conflicts) resubmits
+    /// the new head as its own submission; a retry of one head is the same submission.
+    #[test]
+    fn a_thread_resubmits_a_head_pushed_after_its_first_submission() {
+        let (thread, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let first = "1".repeat(40);
+        let merged = "2".repeat(40);
+        let id = |thread, head: &str| head_operation(thread, None, head);
+        assert_eq!(id(thread, &first), id(thread, &first.to_uppercase()));
+        assert_ne!(id(thread, &first), id(thread, &merged));
+        assert_ne!(id(thread, &merged), id(other, &merged));
+        assert_ne!(
+            id(thread, &merged),
+            head_operation(thread, Some(Uuid::new_v4()), &merged)
+        );
+    }
     /// Grok Run, 13 November 2026: a bot approved and merged a thread's pull request, got
     /// back its id, state and commits with no address, and told the person there was no pull
     /// request. An approval of a GitHub change names the pull request it merged.

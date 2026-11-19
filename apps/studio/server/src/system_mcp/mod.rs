@@ -29,6 +29,7 @@ macro_rules! people_decide {
     };
 }
 
+mod access;
 mod capabilities;
 pub mod events;
 pub(crate) mod feedback;
