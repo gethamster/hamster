@@ -398,6 +398,81 @@ async fn with_roles(
     result
 }
 
+/// What Studio hands the agent with the model it selected for `context`.
+async fn handed(roles: &Roles, context: &ExecutionContext) -> anyhow::Result<Value> {
+    Ok(selection::native(&roles.state, context, &json!({"role":"system"}), None).await?["selection"].clone())
+}
+
+async fn set_reasoning(
+    roles: &Roles,
+    admin: bool,
+    role: &str,
+    effort: Option<&str>,
+) -> AppResult<()> {
+    settings::save_reasoning(
+        &roles.state,
+        roles.actor,
+        admin,
+        settings::SaveReasoning {
+            scope: "instance".into(),
+            role: role.into(),
+            effort: effort.map(str::to_owned),
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium()
+-> anyhow::Result<()> {
+    with_roles("chief_reasoning", async |roles| {
+        catalog::set_for_test(json!([{"id":"particle-ai/particle-1","context_length":1_048_576,
+            "reasoning":{"supported_efforts":["high","medium","low","max"],"default_effort":"high"}}]))
+        .await;
+        let openrouter = Uuid::new_v4();
+        let name = openrouter.simple().to_string();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'model-settings-test','openrouter','api-key','openrouter','instance',$2,'OpenRouter',$3,$4,'active',true)")
+            .bind(openrouter).bind(roles.actor).bind(system_provider_library::connection_name(&name)).bind(system_provider_library::profile_name(&name)).execute(&roles.state.pool).await?;
+        roles.save_on("system", openrouter, "particle-ai/particle-1").await?;
+
+        // No setting: the model reasons at its own default, and the call gets room for it.
+        let chief = handed(roles, &roles.chief).await?;
+        assert_eq!(chief["modelId"], "particle-ai/particle-1");
+        assert!(chief.get("reasoningEffort").is_none(), "{chief}");
+        assert_eq!(chief["maxOutputTokens"], 32_768);
+
+        set_reasoning(roles, true, "discovery", Some("low")).await?;
+        let chief = handed(roles, &roles.chief).await?;
+        assert_eq!(chief["reasoningEffort"], "low");
+        assert_eq!(chief["maxOutputTokens"], 12_288);
+        // A thread's delivery agent does not follow the Discovery setting.
+        let delivery = handed(roles, &roles.delivery).await?;
+        assert_eq!(delivery["reasoningEffort"], "medium");
+        assert_eq!(delivery["maxOutputTokens"], 16_384);
+
+        // A level this model does not offer is kept and not sent.
+        set_reasoning(roles, true, "discovery", Some("xhigh")).await?;
+        let chief = handed(roles, &roles.chief).await?;
+        assert!(chief.get("reasoningEffort").is_none(), "{chief}");
+        assert_eq!(chief["maxOutputTokens"], 32_768);
+        let shown = settings::settings_for(&roles.state, roles.actor, true).await?;
+        assert_eq!(shown["reasoning"], json!([{"scope":"instance","role":"discovery","effort":"xhigh"}]));
+        assert_eq!(
+            shown["reasoningOptions"]["instance"],
+            json!({"supported":["low","medium","high","max"],"default":"high","adjustable":true})
+        );
+
+        set_reasoning(roles, true, "discovery", None).await?;
+        assert_eq!(settings::settings_for(&roles.state, roles.actor, true).await?["reasoning"], json!([]));
+        assert!(matches!(set_reasoning(roles, false, "discovery", Some("low")).await, Err(AppError::Forbidden)));
+        assert!(matches!(set_reasoning(roles, true, "discovery", Some("turbo")).await, Err(AppError::Invalid(_))));
+        assert!(matches!(set_reasoning(roles, true, "delivery", Some("low")).await, Err(AppError::Invalid(_))));
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_chief_uses_the_saved_discovery_model() -> anyhow::Result<()> {

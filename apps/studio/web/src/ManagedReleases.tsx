@@ -197,6 +197,12 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   const close = () => { setRejecting(false); navigateReleases(projectId, { change: null, file: null, imported: false }); };
   const updated = detail && changes.find(item => item.id === detail.id);
   const newerRevision = updated && (updated.headSha !== detail?.headSha || updated.baseSha !== detail?.baseSha);
+  // A held change moves on without its reader (Studio merges the base, or its thread resolves a conflict), so the
+  // review follows it instead of waiting for a click.
+  const moved = detail?.state === 'held' && !!updated && (updated.state !== detail.state || updated.headSha !== detail.headSha);
+  useEffect(() => { if (moved && !busy) setDetailCycle(value => value + 1); }, [moved, busy]);
+  // A thread's change its base branch moved past is accepted too: Studio then brings the thread up to date.
+  const acceptable = !!detail && detail.provider === 'our_git' && detail.id.startsWith('thread:') && (detail.state === 'available' || detail.state === 'held') && detail.canReview;
   return <div className="release-workspace" aria-busy={busy}>
     {loadError && <div role="alert" className="release-notice"><span>{loadError}</span>{!selected && <Button variant="outline" size="sm" onClick={() => void refresh(true)}>Try again</Button>}</div>}
     {uncertain && <div role="alert" className="release-notice"><span>{uncertain}</span></div>}
@@ -208,7 +214,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           <div className="release-detail-actions">
             <Badge variant={detail.state === 'held' ? 'destructive' : 'secondary'}>{changeLabels[detail.state]}</Badge>
             {detail.canApprove ? <Button disabled={busy} onClick={() => void act('approve')}><GitMerge />{busy ? 'Approving…' : 'Approve and merge'}</Button>
-              : detail.provider === 'our_git' && detail.state === 'available' && detail.canReview && <Button disabled={busy} onClick={() => void act('review')}><Check />{busy ? 'Accepting…' : 'Accept'}</Button>}
+              : acceptable && <Button disabled={busy} onClick={() => void act('review')}><Check />{busy ? 'Accepting…' : 'Accept'}</Button>}
             {detail.canReject && !rejecting && <Button variant="outline" disabled={busy} onClick={() => setRejecting(true)}><Ban />Reject</Button>}
             <Button variant="ghost" size="icon-sm" aria-label="Close review" disabled={busy} onClick={close}><X size={16} /></Button>
           </div>
@@ -220,7 +226,9 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         {rejecting && detail.canReject && <ConfirmInline label={`Reject ${detail.title}`}
           message={`Reject ${detail.title}? Studio records the rejection and deletes ${detail.branch}. Its unmerged commits are discarded.`}
           confirmLabel={busy ? 'Rejecting…' : 'Reject change'} busy={busy} onCancel={() => setRejecting(false)} onConfirm={() => void act('reject')} />}
-        {detail.provider === 'our_git' && detail.state === 'available' && detail.canReview && <p className="text-sm text-muted-foreground">Accept submits this exact revision for approval. Someone with Merge Git approves and merges it.</p>}
+        {acceptable && <p className="text-sm text-muted-foreground">{detail.state === 'held'
+          ? `Accept this change and Studio brings its thread up to date with ${detail.baseBranch}, then returns it for approval. Someone with Merge Git approves and merges it.`
+          : 'Accept submits this exact revision for approval. Someone with Merge Git approves and merges it.'}</p>}
         {detail.blockers.map((blocker, i) => <p key={i} role="status" className="text-sm text-destructive">{blocker}</p>)}
         {(detail.checks.length > 0 || detail.url || detail.threadId || detail.mergeSha) && <div className="release-review-context">
           <section aria-label="Checks" className="flex flex-wrap gap-x-5 gap-y-2">{detail.checks.map((check, i) => <span key={`${check.name}:${i}`} className="release-stage">{check.state === 'passed' ? <Check size={14} /> : <Circle size={14} />}<span>{check.name}: {check.state === 'passed' ? 'Passed' : check.state === 'failed' ? 'Failed' : 'Pending'}</span></span>)}</section>

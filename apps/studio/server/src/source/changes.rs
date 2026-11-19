@@ -55,7 +55,9 @@ pub(super) struct Change {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     latest_change_id: Option<String>,
     /// Why a held change is still held after Studio tried to bring it up to date:
-    /// `conflict` (the thread and its base conflict), `working` (the thread's turn is still
+    /// `conflict` (the thread and its base conflict, and nobody accepted the change yet),
+    /// `resolving` (Studio asked the thread to resolve that conflict), `unresolved` (the
+    /// thread did not resolve it, or can't be asked), `working` (the thread's turn is still
     /// running) or `unavailable` (the update could not run). Absent when it was not tried.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     held_reason: Option<String>,
@@ -454,7 +456,9 @@ pub(super) async fn review(
 }
 
 /// Review one change at its exact revision as `actor`. A live thread change is submitted
-/// (frozen) for approval; any other change is only checked against its current head.
+/// (frozen) for approval; any other change is only checked against its current head. A
+/// thread its base branch has moved past is accepted as it is: Studio brings it up to date
+/// (it merges the base, or asks the thread to resolve conflicts) before it can be approved.
 async fn review_as(
     state: &AppState,
     actor: Uuid,
@@ -755,8 +759,8 @@ pub(crate) async fn thread_change(
 }
 
 /// An Our Git thread's change: its latest submission while that is current (pending at the
-/// branch's head, or approved), otherwise the live branch unless a merged or held submission
-/// says more.
+/// branch's head, approved, or held while Studio brings its thread up to date), otherwise
+/// the live branch unless a merged submission says more.
 async fn our_git_change(
     member: &AppState,
     org: Uuid,
@@ -776,7 +780,7 @@ async fn our_git_change(
     };
     Ok(match submission {
         Some(submission)
-            if submission.state == "approved"
+            if matches!(submission.state.as_str(), "approved" | "held")
                 || (submission.state == "pending" && submission.blockers.is_empty()) =>
         {
             Some(submission)

@@ -229,6 +229,17 @@ pub(crate) async fn admission_ready(
                 .await?;
             Ok(false)
         }
+        // Only work that started again after it completed has a message waiting on a
+        // retired environment (`base_conflict`): its sandbox is deleted, so it asks for a
+        // new one. The generation stays, so the owner activates the next one, and its code
+        // comes from the thread's last checkpoint and branch.
+        Some("retired") => {
+            sqlx::query("UPDATE team_delivery_environments SET phase='requested',sandbox_id=NULL,sandbox_name=NULL,route_url=NULL,retire_reason=NULL,lost_reason=NULL,wake_requested_at=NULL,preview_hold_started_at=NULL,updated_at=now() WHERE thread_id=$1 AND phase='retired'")
+                .bind(thread)
+                .execute(&mut **tx)
+                .await?;
+            Ok(false)
+        }
         // Provisioning, suspension in progress or failed recovery: hold the message.
         Some(_) => Ok(false),
     }

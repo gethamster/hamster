@@ -5,6 +5,7 @@ use crate::{
     AppState, agent_access,
     auth::CurrentUser,
     error::{AppError, AppResult},
+    system_mcp::feedback::maintenance,
     workspace,
 };
 use axum::{
@@ -35,6 +36,34 @@ pub(crate) fn router() -> Router<AppState> {
             "/api/v1/organizations/{org}/projects/{project}/telemetry/suggestions/{id}/start",
             post(start_suggestion),
         )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/feedback",
+            get(list_feedback),
+        )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/feedback/{id}/start",
+            post(start_feedback),
+        )
+}
+
+async fn list_feedback(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+) -> AppResult<Response> {
+    Ok(private(
+        maintenance::list(&state, user.user_id, org, project).await?,
+    ))
+}
+
+async fn start_feedback(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
+) -> AppResult<Response> {
+    Ok(private(
+        maintenance::start(&state, user.user_id, org, project, id).await?,
+    ))
 }
 
 /// Discovery's suggested threads from the project's Signals evidence, newest first.
@@ -324,7 +353,7 @@ async fn load_job(state: &AppState, id: Uuid) -> AppResult<Job> {
     )
 }
 
-async fn visible_thread(
+pub(crate) async fn visible_thread(
     state: &AppState,
     actor: Uuid,
     org: Uuid,

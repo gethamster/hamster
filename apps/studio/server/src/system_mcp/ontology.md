@@ -206,8 +206,9 @@ and you continue with another call. The ask's `status` is one of:
 - `completed`: `result` is the answer. `published` lists the documents the turn published, one
   per document at the turn's latest revision of it, each with `documentId`, `revision` and
   `studioUrl`; it is empty when the turn published nothing. `startedThreads` lists the
-  delivery threads the turn started (`threadId`, `state`), when it started any: they run on
-  after this answer.
+  delivery threads the turn started (`threadId`, `state`, `studioUrl`), when it started any: they
+  run on after this answer. Studio builds every link from its own origin, and a Studio link in
+  `result.text` on another host leaves with Studio's origin instead.
 - `failed`: `error.recovery` says what to do. `published` lists what the turn published before
   it failed, as for `completed`: Chief saved each document it lists, and `read knowledge/<documentId>`
   shows where it stands, including whether it still needs a decision. Do not ask again with a new key:
@@ -250,6 +251,9 @@ one for the operation in question.
 | create | `feedback/<feedbackId>/entries?key=<key>&type=<type>[&category=<category>&priority=<priority>&status=<status>&duplicateOf=<feedbackId>]` | optional | Appends an entry without changing the original report. Types: `evidence`, `revision`, `status change`, `resolution`, `withdrawal`, `regroup`, `duplicate`. A regroup requires category and priority; a status change requires `new`, `triaged`, `in thread`, `resolved` or `withdrawn`; a duplicate links another of your reports. Evidence and revision entries require a body. |
 | create | `feedback?key=<key>[&traceId=<traceId>&category=<category>&priority=<priority>]` | required, up to 4,000 characters | Records the report in this connector's project and returns `feedbackId` and `replayed`. Category is `studio`, `delivery`, `agents`, `docs` or `other`; priority is `low`, `normal`, `high` or `urgent`. Defaults are `unclassified` and `normal`. Discovery can suggest a Thread for the report. A 32-digit hexadecimal OpenTelemetry trace ID can link the report to telemetry in the same project. |
 
+For a tool report, `read feedback/<feedbackId>` returns where it was recorded
+and its status, without the report text.
+
 ## threads
 
 Delivery threads in this project. Chief creates them; each has its own agent
@@ -277,8 +281,10 @@ recently merged revisions. A change's `id` is `thread:<threadId>[:<repositoryId>
 branch, not yet submitted), `submission:<id>` (one exact commit frozen for approval),
 `github:<repositoryId>:<number>` (a pull request) or `revision:<id>` (already merged). Its
 `state` is `available` (ready to submit), `pending` (submitted, awaiting approval), `held`
-(the base moved: `blockers` say what to do), `approved` (merging now), `merged` or
-`rejected`.
+(the base moved: `blockers` say what happens next), `approved` (merging now), `merged` or
+`rejected`. Supabuild brings a held change up to date by itself: it merges the base into
+the thread, or, once the change is submitted, asks the thread to resolve a conflict and
+starts a completed thread again to do it. The change then returns for approval.
 
 Every call here acts as the member this connection signed in as, with their own Git
 permissions in this project and on the change's repository, checked again on each call:
@@ -293,8 +299,8 @@ read it is refused (`conflict`) and nothing changes.
 |---|---|---|---|
 | read | `changes` | none | Lists the project's open and recent changes the member can read as `changes`, each with `id`, `provider`, `state`, `title`, `repository`, `branch`, `baseBranch`, `threadId` when a thread made it, `headSha`, `baseSha`, `mergeSha`, `blockers`, `checks`, `canReview`, `canApprove`, `canReject` and `studioUrl`. `errors` names sources that could not be read just now. |
 | read | `changes/<changeId>` | none | One change, with its `files` and `diff` as well. |
-| update | `changes/<changeId>/submission?key=<key>&head=<headSha>` | none | Submits a thread's `available` change for approval, as Accept does in Supabuild: Source freezes that exact commit, and the receipt's `changeId` is the new `submission:<id>` to approve. Needs Write Git. A retry with the same key returns the same submission. |
-| update | `changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash\|merge\|rebase]` | none | Approves a `pending` submission at its exact head, and Source then merges it into the base branch; or approves and merges a GitHub pull request, which also needs `base` (the `baseSha` you read) and takes `method`, by default the first the repository allows. Needs Merge Git (organization admin for a pull request). A live `thread:` change is refused: submit it first. A `held` submission is refused until its thread is reconciled and submitted again. Once Supabuild records the merge, a thread still working on that change stops as a cancellation stops it, and reads `Merged`. |
+| update | `changes/<changeId>/submission?key=<key>&head=<headSha>` | none | Submits a thread's `available` change for approval, as Accept does in Supabuild: Source freezes that exact commit, and the receipt's `changeId` is the new `submission:<id>` to approve. A `held` thread change (the base moved past it) is submitted the same way: its submission stays `held` while Supabuild brings the thread up to date, then becomes `pending`. Needs Write Git. A retry with the same key returns the same submission. |
+| update | `changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash\|merge\|rebase]` | none | Approves a `pending` submission at its exact head, and Source then merges it into the base branch; or approves and merges a GitHub pull request, which also needs `base` (the `baseSha` you read) and takes `method`, by default the first the repository allows. Needs Merge Git (organization admin for a pull request). A live `thread:` change is refused: submit it first. A `held` submission is refused while Supabuild brings its thread up to date; approve it when it is `pending` again. An approval given before the base moved stays when the base merges cleanly into the thread. Once Supabuild records the merge, a thread still working on that change stops as a cancellation stops it, and reads `Merged`. |
 | update | `changes/<changeId>/rejection?key=<key>&head=<headSha>` | none | Rejects a thread's change that is available, held or awaiting approval, and deletes its thread branch while it still points at that head. Needs Write Git. An approved or merged change is refused, and nothing merged is deleted. |
 
 Each step returns a receipt: `changeId`, `state`, `headSha`, `mergeSha`, `pullRequest` for a GitHub change, and `studioUrl`.

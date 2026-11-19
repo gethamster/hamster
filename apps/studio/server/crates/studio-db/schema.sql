@@ -2488,6 +2488,26 @@ CREATE TABLE public.provider_model_defaults (
 );
 
 --
+-- Name: provider_model_reasoning; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.provider_model_reasoning (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id text NOT NULL,
+    scope text NOT NULL,
+    owner_user_id uuid,
+    role text NOT NULL,
+    effort text NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT provider_model_reasoning_check CHECK ((((scope = 'personal'::text) AND (owner_user_id IS NOT NULL)) OR ((scope = 'instance'::text) AND (owner_user_id IS NULL)))),
+    CONSTRAINT provider_model_reasoning_effort_check CHECK ((effort = ANY (ARRAY['none'::text, 'minimal'::text, 'low'::text, 'medium'::text, 'high'::text, 'xhigh'::text, 'max'::text]))),
+    CONSTRAINT provider_model_reasoning_role_check CHECK ((role = 'discovery'::text)),
+    CONSTRAINT provider_model_reasoning_scope_check CHECK ((scope = ANY (ARRAY['personal'::text, 'instance'::text]))),
+    CONSTRAINT provider_model_reasoning_tenant_id_check CHECK (((length(tenant_id) >= 1) AND (length(tenant_id) <= 128)))
+);
+
+--
 -- Name: resources; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4759,6 +4779,20 @@ ALTER TABLE ONLY public.provider_model_defaults
 
 ALTER TABLE ONLY public.provider_model_defaults
     ADD CONSTRAINT provider_model_defaults_tenant_id_scope_owner_user_id_role_key UNIQUE NULLS NOT DISTINCT (tenant_id, scope, owner_user_id, role);
+
+--
+-- Name: provider_model_reasoning provider_model_reasoning_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_model_reasoning
+    ADD CONSTRAINT provider_model_reasoning_pkey PRIMARY KEY (id);
+
+--
+-- Name: provider_model_reasoning provider_model_reasoning_tenant_id_scope_owner_user_id_role_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_model_reasoning
+    ADD CONSTRAINT provider_model_reasoning_tenant_id_scope_owner_user_id_role_key UNIQUE NULLS NOT DISTINCT (tenant_id, scope, owner_user_id, role);
 
 --
 -- Name: resources resources_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
