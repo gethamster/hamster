@@ -1257,6 +1257,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.source.list"
                     | "team.source.checkout"
                     | "team.source.authorize_remote"
+                    | "team.source.submit"
                     | "team.delivery_screenshot"
                     | "terminology.check"
                     | "team.progress"
@@ -1302,6 +1303,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.source.list"
                 | "team.source.checkout"
                 | "team.source.authorize_remote"
+                | "team.source.submit"
                 | "team.delivery_screenshot"
                 | "terminology.check"
         )
@@ -1342,6 +1344,17 @@ pub(crate) async fn native(
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         return crate::source::authorize_remote(state, &current, binding.generation, thread, &args)
             .await;
+    }
+    if operation == "team.source.submit" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return crate::source::submit_thread_head(
+            state,
+            &current,
+            binding.generation,
+            thread,
+            &args,
+        )
+        .await;
     }
     if matches!(operation, "team.source.list" | "team.source.checkout") {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;

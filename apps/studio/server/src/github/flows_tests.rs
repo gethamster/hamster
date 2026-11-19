@@ -873,11 +873,7 @@ async fn personal_callback_failure(pool: PgPool, two_memberships: bool) -> anyho
     );
     assert!(detail.ends_with(expected.advice.trim()), "{detail}");
     assert_eq!(expected.step["action"], "link_own_github_identity");
-    assert!(
-        detail.contains("personal GitHub settings")
-            && detail.contains("no personal-link MCP operation"),
-        "{detail}"
-    );
+    assert!(detail.contains("update github/account"), "{detail}");
     assert!(
         !detail.contains("github/installations") && !detail.contains("KEEP-CODE"),
         "{detail}"
@@ -935,8 +931,9 @@ fn assert_no_authorization_material(event: &Value) {
         "SECOND-CODE",
         "https://github.com/login/device",
         "https://github.example/second-verification",
-        "userCode",
-        "verificationUri",
+        // Fields carrying a code, not the member step's instructions that name them.
+        "\"userCode\":",
+        "\"verificationUri\":",
         "github/installations",
     ] {
         assert!(
@@ -1423,6 +1420,1004 @@ async fn postgres_one_device_approval_is_enough_to_choose_a_repository() -> anyh
         assert_eq!(github.calls("POST", "login/device/code").len(), 1, "One approval only");
         Ok(())
     }).await
+}
+
+/// An agent connection for `person` on `project`, whose `setup.updated` events reach
+/// `{hooks}/{name}`. Answers its bearer token.
+async fn connect_agent(
+    pool: &PgPool,
+    (org, project, person): (Uuid, Uuid, Uuid),
+    hooks: &str,
+    name: &str,
+) -> anyhow::Result<String> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let (grant, token) = (Uuid::new_v4(), format!("{name:x<43}"));
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other',$5,$6,now()+interval '1 hour')")
+        .bind(grant).bind(person).bind(org).bind(project).bind(name).bind(hash(&token))
+        .execute(pool).await?;
+    sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at) VALUES($1,$2,'setup.updated','{}',$3,$4,'studio',NULL)")
+        .bind(format!("sub_{}", Uuid::new_v4().simple())).bind(grant)
+        .bind(format!("{hooks}/{name}")).bind(format!("whsec_{}", STANDARD.encode([5u8; 32])))
+        .execute(pool).await?;
+    Ok(token)
+}
+
+/// The person approves at once: the poller redeems `person`'s code on its next tick.
+async fn approve_now(pool: &PgPool, org: Uuid, person: Uuid) -> anyhow::Result<()> {
+    sqlx::query("UPDATE github_device_codes SET poll_seconds=1,next_poll_at=now()-interval '1 second' WHERE org_id=$1 AND user_id=$2")
+        .bind(org).bind(person).execute(pool).await?;
+    Ok(())
+}
+
+/// What the relay in front of the fake GitHub answers differently from it.
+#[derive(Default)]
+struct GitHubSwitches {
+    /// GitHub answers as it does for an App whose device flow is off.
+    device_off: std::sync::atomic::AtomicBool,
+    /// GitHub refuses (403) to say whose a fresh user token is.
+    user_refused: std::sync::atomic::AtomicBool,
+}
+
+/// The fake GitHub at `upstream` behind a relay that `switches` steer. Answers its address.
+async fn serve_device_switch(
+    upstream: String,
+    switches: std::sync::Arc<GitHubSwitches>,
+) -> anyhow::Result<String> {
+    use axum::{
+        Router,
+        extract::{Path, RawQuery},
+        response::IntoResponse,
+        routing::any,
+    };
+    use std::sync::atomic::Ordering;
+    let client = reqwest::Client::new();
+    let handler = move |method: axum::http::Method,
+                        Path(path): Path<String>,
+                        RawQuery(query): RawQuery,
+                        headers: axum::http::HeaderMap,
+                        body: axum::body::Bytes| {
+        let (upstream, client, switches) = (upstream.clone(), client.clone(), switches.clone());
+        async move {
+            if switches.device_off.load(Ordering::SeqCst) && path == "login/device/code" {
+                return Json(json!({"error": "device_flow_disabled"})).into_response();
+            }
+            if switches.user_refused.load(Ordering::SeqCst) && path == "user" {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            let url = match query {
+                Some(query) => format!("{upstream}/{path}?{query}"),
+                None => format!("{upstream}/{path}"),
+            };
+            forward(client.request(method, url).body(body), &headers).await
+        }
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let api = format!("http://{}", listener.local_addr()?);
+    let relay = Router::new().route("/{*path}", any(handler));
+    tokio::spawn(async move { axum::serve(listener, relay).await });
+    Ok(api)
+}
+
+/// Sends `request` with the caller's GitHub headers and answers GitHub's reply as it came.
+async fn forward(
+    mut request: reqwest::RequestBuilder,
+    headers: &axum::http::HeaderMap,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    for name in ["authorization", "content-type", "accept"] {
+        if let Some(value) = headers.get(name) {
+            request = request.header(name, value);
+        }
+    }
+    let Ok(response) = request.send().await else {
+        return StatusCode::BAD_GATEWAY.into_response();
+    };
+    let status = response.status();
+    match response.bytes().await {
+        Ok(bytes) => (status, bytes).into_response(),
+        Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+    }
+}
+
+/// Sandbox access for one tenant, as hosted instances use it: it holds the App's key and the
+/// device codes against the fake GitHub at `api`, redeems an approved code with the real
+/// holder and stores the member's credential through the gateway, as `record_link` does.
+async fn serve_device_holder(api: &str, organization: Uuid) -> anyhow::Result<String> {
+    use axum::{
+        Router,
+        response::IntoResponse,
+        routing::{get, post},
+    };
+    use std::sync::{Arc, Mutex};
+    use system_github_authority::{App, DeviceFlows, DeviceLink};
+    let key = Arc::new(App::fixture(1, api));
+    let identity = key.identity();
+    let devices = Arc::new(DeviceFlows::default());
+    let credentials = Arc::new(super::super::tokens::access()?);
+    // The members it saw linked, as its store records them.
+    let members = Arc::new(Mutex::new(Vec::new()));
+    let links = {
+        let members = members.clone();
+        move || async move {
+            let members = members.lock().expect("members").clone();
+            Json(wire::Links {
+                members,
+                installations: Vec::new(),
+            })
+        }
+    };
+    let start = {
+        let (key, devices) = (key.clone(), devices.clone());
+        move |Json(request): Json<wire::DeviceRequest>| async move {
+            let code = key.device_start().await.expect("device start");
+            Json(wire::DeviceStarted {
+                handle: devices.hold("tenant", request.member, key.identity().app_id, &code),
+                user_code: code.user_code,
+                verification_uri: code.verification_uri,
+                expires_in: code.expires_in,
+                interval: code.interval,
+            })
+        }
+    };
+    let redeem = move |Json(request): Json<wire::DeviceLinkRequest>| async move {
+        let reply = devices
+            .link(&key, &request.handle, "tenant", request.member)
+            .await;
+        // Answered as `sandbox-access/src/github.rs` `device_link` answers each outcome.
+        let (token, linked) = match reply {
+            Ok(DeviceLink::Linked(token, linked)) => (token, linked),
+            Ok(_) => {
+                let pending =
+                    json!({"error": {"code": "github_device_pending", "deviceState": "pending"}});
+                return (StatusCode::CONFLICT, Json(pending)).into_response();
+            }
+            Err(error) => {
+                devices.forget(&request.handle);
+                let refusal = wire::Refusal::of(&error);
+                let mut body =
+                    json!({"error": {"code": refusal.code(), "message": refusal.code()}});
+                if refusal == wire::Refusal::CodeRefused {
+                    body["error"]["deviceState"] = json!("refused");
+                }
+                return (refusal.status(), Json(body)).into_response();
+            }
+        };
+        devices.forget(&request.handle);
+        members.lock().expect("members").push(request.member);
+        credentials
+            .save(
+                &system_github_authority::user_provider(request.member),
+                system_github_authority::USER_PROVIDER_TYPE,
+                system_github_authority::USER_CREDENTIAL,
+                &token.access_token,
+                request.member,
+                organization,
+            )
+            .await
+            .expect("the member's credential is stored through the gateway");
+        Json(linked).into_response()
+    };
+    let router = Router::new()
+        .route(wire::route::APP, get(move || async move { Json(identity) }))
+        .route(wire::route::LINKS, get(links))
+        .route(wire::route::DEVICE, post(start))
+        .route(wire::route::DEVICE_LINK, post(redeem));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let endpoint = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    Ok(endpoint)
+}
+
+/// A member who is not an admin of this instance links their own GitHub account from their
+/// agent with a device code: the account is linked and named, and no installation is
+/// connected. An admin's own link connects none either, a link over another account names
+/// the one it replaced, and with the App's device flow off only the browser link is offered.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL, loopback GitHub and credential gateway"]
+async fn postgres_a_member_links_their_own_github_from_chat() -> anyhow::Result<()> {
+    const TEST: &str = "github::flows::tests::postgres_a_member_links_their_own_github_from_chat";
+    if !in_member_link_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("github_member_link", |pool| async move {
+        use std::sync::atomic::Ordering;
+        let mut fixture = MemberLink::new(pool.clone()).await?;
+        let (state, org, member) = (fixture.state.clone(), fixture.org, fixture.member);
+        let member_token = fixture.member_token.clone();
+
+        // The member's step is a tool they can call.
+        let source = browser_terminal_tool(&state, &member_token, "read", json!({"path": "source"})).await?;
+        assert_eq!(source["githubNextStep"], json!({
+            "actor": "member", "action": "link_own_github_identity",
+            "tool": "update", "path": "github/account", "toolAvailable": true,
+            "browserAction": "userCode_with_verificationUri_if_returned_otherwise_redirectUrl",
+            "page": "#settings/github", "readAfter": "source",
+        }), "{source}");
+        assert_eq!(source["githubLogin"], Value::Null, "{source}");
+
+        // Started, approved and redeemed: linked and named, nothing else connected.
+        let started = browser_terminal_tool(&state, &member_token, "update", json!({"path": "github/account"})).await?;
+        assert_eq!(started["userCode"], "WDJB-MJHT", "{started}");
+        assert_eq!(started["verificationUri"], "https://github.com/login/device", "{started}");
+        assert!(started["redirectUrl"].is_string() && started.get("installUrl").is_none(), "{started}");
+        // A Studio that predates personal links claims only the handles its holder issued and
+        // redeems the stored handle as it is: neither reaches this code, so it links nothing.
+        let stored: String = sqlx::query_scalar("SELECT handle FROM github_device_codes WHERE org_id=$1 AND user_id=$2")
+            .bind(org).bind(member).fetch_one(&pool).await?;
+        let app = GitHubApp::current().await?;
+        let held = app.authority.device_handles().expect("a key-mode App holds its codes");
+        assert!(!held.contains(&stored), "{stored} {held:?}");
+        assert!(held.iter().any(|handle| stored == format!("link:{handle}")), "{stored} {held:?}");
+        assert!(matches!(
+            app.authority.device_link(&stored, member, org).await?,
+            super::super::authority::DeviceAnswer::NotHeldByThisProcess
+        ));
+        let linked = fixture.approve_and_wait(member, &member_token).await?;
+        assert_eq!(linked["githubMemberAuthorized"], true, "{linked}");
+        assert_eq!(linked["githubLogin"], "writer", "{linked}");
+        assert!(linked.get("githubPreviousLogin").is_none(), "{linked}");
+        // Linked, while no admin has connected the App: an admin acts, and no call is offered.
+        assert_eq!(linked["githubNextStep"], json!({
+            "actor": "organization_admin", "action": "connect_github_app",
+            "toolAvailable": false, "readAfter": "source",
+        }), "{linked}");
+        assert!(!linked["nextStep"].to_string().contains("update github/account"), "{linked}");
+        let event = fixture.event("member").await?;
+        assert_eq!(event["step"], "github", "{event}");
+        assert_eq!(event["ok"], true, "{event}");
+        assert_eq!(event["summary"], "GitHub account writer is linked. Read source for anything still missing.", "{event}");
+        assert_eq!(fixture.installations().await?, 0, "A personal link connects no installation");
+
+        // A link over another account names the account it replaced.
+        sqlx::query("UPDATE member_github_accounts SET github_user_id=$2,login='reader' WHERE user_id=$1")
+            .bind(member).bind(system_github_authority::fake::user_id("reader") as i64)
+            .execute(&pool).await?;
+        browser_terminal_tool(&state, &member_token, "update", json!({"path": "github/account"})).await?;
+        let relinked = fixture.approve_and_wait(member, &member_token).await?;
+        assert_eq!(relinked["githubLogin"], "writer", "{relinked}");
+        assert_eq!(relinked["githubPreviousLogin"], "reader", "{relinked}");
+        let event = fixture.event("member").await?;
+        assert_eq!(event["summary"], "GitHub account writer is linked, in place of reader. Read source for anything still missing.", "{event}");
+
+        // An admin's own link is only a link too.
+        let (admin, admin_token) = (fixture.admin, fixture.admin_token.clone());
+        browser_terminal_tool(&state, &admin_token, "update", json!({"path": "github/account"})).await?;
+        let own = fixture.approve_and_wait(admin, &admin_token).await?;
+        assert_eq!(own["githubLogin"], "writer", "{own}");
+        assert_eq!(fixture.event("admin").await?["summary"], "GitHub account writer is linked. Read source for anything still missing.");
+        // The member linked `writer` first, so their agent hears who else linked it.
+        let told = fixture.event("member").await?;
+        assert!(told["detail"].as_str().unwrap().starts_with("GitHub account writer, which this member linked, is now also linked by "), "{told}");
+        assert_eq!(fixture.installations().await?, 0, "An admin's personal link connects no installation");
+
+        // With the App's device flow off, the browser link alone.
+        fixture.switches.device_off.store(true, Ordering::SeqCst);
+        let browser = browser_terminal_tool(&state, &member_token, "update", json!({"path": "github/account"})).await?;
+        assert!(browser["redirectUrl"].is_string() && browser.get("userCode").is_none(), "{browser}");
+        assert_eq!(browser["expiresInMinutes"], 10, "{browser}");
+        Ok(())
+    }).await
+}
+
+/// A login renamed on GitHub is the same account: linking again names no replaced account,
+/// in the event or in `read source?wait=github`.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL, loopback GitHub and credential gateway"]
+async fn postgres_a_renamed_login_is_not_another_account() -> anyhow::Result<()> {
+    const TEST: &str = "github::flows::tests::postgres_a_renamed_login_is_not_another_account";
+    if !in_member_link_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("github_member_rename", |pool| async move {
+        let mut fixture = MemberLink::new(pool.clone()).await?;
+        let (state, member, token) = (fixture.state.clone(), fixture.member, fixture.member_token.clone());
+        // Linked before as `writer`'s account under the login it had then.
+        sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login) VALUES($1,$2,'writer-before-rename')")
+            .bind(member).bind(system_github_authority::fake::user_id("writer") as i64)
+            .execute(&pool).await?;
+        browser_terminal_tool(&state, &token, "update", json!({"path": "github/account"})).await?;
+        let linked = fixture.approve_and_wait(member, &token).await?;
+        assert_eq!(linked["githubLogin"], "writer", "{linked}");
+        assert!(linked.get("githubPreviousLogin").is_none(), "{linked}");
+        let event = fixture.event("member").await?;
+        assert_eq!(event["summary"], "GitHub account writer is linked. Read source for anything still missing.", "{event}");
+        Ok(())
+    }).await
+}
+
+/// A member's own link from Supabuild Settings tells their agent which account it linked.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL, loopback GitHub and credential gateway"]
+async fn postgres_a_settings_link_names_the_account_to_the_agent() -> anyhow::Result<()> {
+    const TEST: &str =
+        "github::flows::tests::postgres_a_settings_link_names_the_account_to_the_agent";
+    if !in_member_link_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("github_member_settings_link", |pool| async move {
+        let mut fixture = MemberLink::new(pool.clone()).await?;
+        let member = fixture.member;
+        sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login) VALUES($1,$2,'writer')")
+            .bind(member).bind(system_github_authority::fake::user_id("writer") as i64)
+            .execute(&pool).await?;
+        let user = || CurrentUser { user_id: member, session_id: Uuid::new_v4() };
+        let started = link(State(fixture.state.clone()), user()).await?;
+        let bytes = axum::body::to_bytes(started.into_body(), 64 * 1024).await?;
+        let redirect: Value = serde_json::from_slice(&bytes)?;
+        let redirect = url::Url::parse(redirect["redirectUrl"].as_str().unwrap())?;
+        let flow = redirect.query_pairs().find(|(name, _)| name == "state").unwrap().1.into_owned();
+        // GitHub returns the person to Studio with a code for the account they approved with.
+        let response = callback(
+            State(fixture.state.clone()),
+            user(),
+            Query(Callback { state: Some(flow), code: Some("reader".into()), installation_id: None }),
+        ).await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER, "the browser returns to Settings");
+        let event = fixture.event("member").await?;
+        assert_eq!(event["ok"], true, "{event}");
+        assert_eq!(event["summary"], "GitHub account reader is linked, in place of writer. Read source for anything still missing.", "{event}");
+        assert_eq!(fixture.installations().await?, 0);
+        Ok(())
+    }).await
+}
+
+/// A personal device link that fails or expires tells the member's agent to link again, and
+/// nothing about installations or an admin connect.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL, loopback GitHub and credential gateway"]
+async fn postgres_a_failed_or_expired_personal_link_speaks_of_the_members_own_link()
+-> anyhow::Result<()> {
+    const TEST: &str = "github::flows::tests::postgres_a_failed_or_expired_personal_link_speaks_of_the_members_own_link";
+    if !in_member_link_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("github_member_link_failure", |pool| async move {
+        use std::sync::atomic::Ordering;
+        let mut fixture = MemberLink::new(pool.clone()).await?;
+        let (state, org, member) = (fixture.state.clone(), fixture.org, fixture.member);
+        let token = fixture.member_token.clone();
+        let personal = |what: &str, text: &str| {
+            let lower = text.to_lowercase();
+            assert!(!lower.contains("installation") && !lower.contains("admin"), "{what}: {text}");
+        };
+
+        // GitHub approves, then will not say whose the token is: the link fails.
+        fixture.switches.user_refused.store(true, Ordering::SeqCst);
+        browser_terminal_tool(&state, &token, "update", json!({"path": "github/account"})).await?;
+        let failed = fixture.approve_and_wait(member, &token).await?;
+        let event = fixture.event("member").await?;
+        assert_eq!(event["ok"], false, "{event}");
+        assert!(event["summary"].as_str().unwrap().starts_with("The GitHub account was not linked: "), "{event}");
+        assert_eq!(failed["githubDeviceCode"], "failed", "{failed}");
+        assert_eq!(failed["githubDeviceDetail"], "GitHub did not authorize this member's identity.", "{failed}");
+        assert_eq!(failed["githubNextStep"]["action"], "link_own_github_identity", "{failed}");
+        // The member reads why, as an admin does for their own attempt.
+        assert!(failed["nextStep"].as_str().unwrap().contains(
+            "The previous device authorization failed: GitHub did not authorize this member's identity."
+        ), "{failed}");
+        for (what, text) in [
+            ("event", event.to_string()),
+            ("detail", failed["githubDeviceDetail"].to_string()),
+            ("step", failed["githubNextStep"].to_string()),
+        ] {
+            personal(what, &text);
+        }
+        fixture.switches.user_refused.store(false, Ordering::SeqCst);
+
+        // A code nobody approves in time: the attempt expires.
+        browser_terminal_tool(&state, &token, "update", json!({"path": "github/account"})).await?;
+        sqlx::query("UPDATE github_device_codes SET expires_at=now()-interval '1 second',next_poll_at=now()-interval '1 second' WHERE org_id=$1 AND user_id=$2")
+            .bind(org).bind(member).execute(&pool).await?;
+        let event = fixture.event("member").await?;
+        let expired = browser_terminal_tool(&state, &token, "read", json!({"path": "source"})).await?;
+        assert_eq!(event["ok"], false, "{event}");
+        assert!(event["summary"].as_str().unwrap().starts_with("The GitHub account was not linked: "), "{event}");
+        assert_eq!(expired["githubDeviceCode"], "expired", "{expired}");
+        assert_eq!(expired["githubNextStep"]["action"], "link_own_github_identity", "{expired}");
+        assert!(expired["nextStep"].as_str().unwrap()
+            .contains("The previous device code expired before approval."), "{expired}");
+        personal("event", &event.to_string());
+        personal("step", &expired["githubNextStep"].to_string());
+        Ok(())
+    }).await
+}
+
+/// Whoever approves a code becomes its member's account. When a member links an account
+/// another member already linked, that other member's agent is told who linked it; nobody
+/// else hears, and a member linking their own account again tells nobody else.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL, loopback GitHub and credential gateway"]
+async fn postgres_the_owner_of_a_linked_account_is_told_who_else_linked_it() -> anyhow::Result<()> {
+    const TEST: &str =
+        "github::flows::tests::postgres_the_owner_of_a_linked_account_is_told_who_else_linked_it";
+    if !in_member_link_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("github_member_link_owner", |pool| async move {
+        let mut fixture = MemberLink::new(pool.clone()).await?;
+        let (state, member, admin) = (fixture.state.clone(), fixture.member, fixture.admin);
+        let token = fixture.member_token.clone();
+        // The admin (B) linked `writer`; Kim linked `reader`, with an agent of her own.
+        let (kim, kim_token) = fixture.add_member("kim").await?;
+        for (person, login) in [(admin, "writer"), (kim, "reader")] {
+            sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login) VALUES($1,$2,$3)")
+                .bind(person).bind(system_github_authority::fake::user_id(login) as i64).bind(login)
+                .execute(&pool).await?;
+        }
+
+        // Jay (A) gets B's account approved for his code.
+        browser_terminal_tool(&state, &token, "update", json!({"path": "github/account"})).await?;
+        fixture.approve_and_wait(member, &token).await?;
+        let own = fixture.event("member").await?;
+        assert_eq!(own["summary"], "GitHub account writer is linked. Read source for anything still missing.", "{own}");
+        let owner = fixture.event("admin").await?;
+        assert_eq!(owner["step"], "github", "{owner}");
+        assert_eq!(owner["ok"], true, "{owner}");
+        assert_eq!(owner["detail"], "GitHub account writer, which this member linked, is now also linked by Jay.", "{owner}");
+        assert_eq!(owner["summary"], "GitHub account writer, which this member linked, is now also linked by Jay. Tell the person. If they did not approve it, they tell an admin of this instance.", "{owner}");
+        fixture.quiet().await;
+
+        // Kim links her own `reader` again from Settings: nobody else holds it, nobody else hears.
+        let user = || CurrentUser { user_id: kim, session_id: Uuid::new_v4() };
+        let started = link(State(state.clone()), user()).await?;
+        let bytes = axum::body::to_bytes(started.into_body(), 64 * 1024).await?;
+        let redirect: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(redirect.as_object().map(|fields| fields.len()), Some(1), "{redirect}");
+        let redirect = url::Url::parse(redirect["redirectUrl"].as_str().unwrap())?;
+        let flow = redirect.query_pairs().find(|(name, _)| name == "state").unwrap().1.into_owned();
+        callback(State(state.clone()), user(), Query(Callback { state: Some(flow), code: Some("reader".into()), installation_id: None })).await;
+        assert_eq!(fixture.event("kim").await?["summary"], "GitHub account reader is linked. Read source for anything still missing.");
+        fixture.quiet().await;
+        let kim_source = browser_terminal_tool(&state, &kim_token, "read", json!({"path": "source"})).await?;
+        assert_eq!(kim_source["githubLogin"], "reader", "{kim_source}");
+        Ok(())
+    }).await
+}
+
+/// The owner is told wherever the two share an instance, whichever organization the code
+/// was started in: Jay starts his code in a second organization the admin is not in.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL, loopback GitHub and credential gateway"]
+async fn postgres_the_owner_is_told_when_the_code_starts_in_another_organization()
+-> anyhow::Result<()> {
+    const TEST: &str = "github::flows::tests::postgres_the_owner_is_told_when_the_code_starts_in_another_organization";
+    if !in_member_link_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("github_member_link_other_org", |pool| async move {
+        let mut fixture = MemberLink::new(pool.clone()).await?;
+        let (state, member, admin) = (fixture.state.clone(), fixture.member, fixture.admin);
+        sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login) VALUES($1,$2,'writer')")
+            .bind(admin).bind(system_github_authority::fake::user_id("writer") as i64)
+            .execute(&pool).await?;
+        // Jay's own second organization, with a project and an agent there.
+        let mut tx = pool.begin().await?;
+        let other = state.authz.personal_org_in_tx(&mut tx, member).await?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Elsewhere','elsewhere')")
+            .bind(project).bind(other).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(other).bind(member).execute(&mut *tx).await?;
+        tx.commit().await?;
+        let token = connect_agent(&pool, (other, project, member), &fixture.hooks, "member-elsewhere").await?;
+
+        browser_terminal_tool(&state, &token, "update", json!({"path": "github/account"})).await?;
+        fixture.approve_in(other, member, &token).await?;
+        let owner = fixture.event("admin").await?;
+        assert_eq!(owner["detail"], "GitHub account writer, which this member linked, is now also linked by Jay.", "{owner}");
+        for agent in ["member", "member-elsewhere"] {
+            assert_eq!(fixture.event(agent).await?["detail"], "GitHub account writer is linked.");
+        }
+        fixture.quiet().await;
+        Ok(())
+    }).await
+}
+
+/// An admin's install links their account too, so its owner is told the same way; the
+/// install itself still connects as before.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL, loopback GitHub and credential gateway"]
+async fn postgres_an_install_tells_the_owner_of_the_account_it_links() -> anyhow::Result<()> {
+    const TEST: &str =
+        "github::flows::tests::postgres_an_install_tells_the_owner_of_the_account_it_links";
+    if !in_member_link_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("github_member_link_install_owner", |pool| async move {
+        let mut fixture = MemberLink::new(pool.clone()).await?;
+        let (state, member, admin) = (fixture.state.clone(), fixture.member, fixture.admin);
+        sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login) VALUES($1,$2,'writer')")
+            .bind(member).bind(system_github_authority::fake::user_id("writer") as i64)
+            .execute(&pool).await?;
+        let admin_name: String = sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
+            .bind(admin).fetch_one(&pool).await?;
+        let token = fixture.admin_token.clone();
+        let started = browser_terminal_tool(&state, &token, "update", json!({"path": "github/installations"})).await?;
+        assert_eq!(started["userCode"], "WDJB-MJHT", "{started}");
+        fixture.approve_and_wait(admin, &token).await?;
+        assert_eq!(fixture.event("admin").await?["summary"], "GitHub is connected. Read source for anything still missing.");
+        let owner = fixture.event("member").await?;
+        assert_eq!(owner["detail"], format!("GitHub account writer, which this member linked, is now also linked by {admin_name}."), "{owner}");
+        assert!(fixture.installations().await? > 0, "the install connects as before");
+        fixture.quiet().await;
+        Ok(())
+    }).await
+}
+
+/// Chat, docs and the installations page agree: while only an admin's personal code waits,
+/// the admin's guidance offers the install, and starting it replaces that personal code.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL, loopback GitHub and credential gateway"]
+async fn postgres_an_admin_with_a_waiting_personal_code_is_offered_the_install()
+-> anyhow::Result<()> {
+    const TEST: &str = "github::flows::tests::postgres_an_admin_with_a_waiting_personal_code_is_offered_the_install";
+    if !in_member_link_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("github_member_link_admin_guidance", |pool| async move {
+        let fixture = MemberLink::new(pool.clone()).await?;
+        let (state, org, admin) = (fixture.state.clone(), fixture.org, fixture.admin);
+        let token = fixture.admin_token.clone();
+        browser_terminal_tool(&state, &token, "update", json!({"path": "github/account"})).await?;
+        let source =
+            browser_terminal_tool(&state, &token, "read", json!({"path": "source"})).await?;
+        assert_eq!(
+            source["githubNextStep"]["path"], "github/installations",
+            "{source}"
+        );
+        assert_eq!(source["githubDeviceCode"], "none", "{source}");
+        assert_eq!(waiting_installs(&state, org, admin).await?, 0);
+        let started = browser_terminal_tool(
+            &state,
+            &token,
+            "update",
+            json!({"path": "github/installations"}),
+        )
+        .await?;
+        assert_eq!(started["userCode"], "WDJB-MJHT", "{started}");
+        let handle: String = sqlx::query_scalar(
+            "SELECT handle FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        )
+        .bind(org)
+        .bind(admin)
+        .fetch_one(&pool)
+        .await?;
+        assert!(
+            !handle.starts_with("link:"),
+            "the install replaced the personal code: {handle}"
+        );
+        assert_eq!(waiting_installs(&state, org, admin).await?, 1);
+        Ok(())
+    })
+    .await
+}
+
+/// How many install codes the instance's installations page shows `person` waiting.
+async fn waiting_installs(state: &AppState, org: Uuid, person: Uuid) -> anyhow::Result<usize> {
+    let app = GitHubApp::current().await?;
+    let user = CurrentUser {
+        user_id: person,
+        session_id: Uuid::new_v4(),
+    };
+    let overview = super::super::repositories::overview_with(state, &user, org, Some(&app), None)
+        .await?
+        .0;
+    let waiting = overview["githubWaitingAuthorizations"].as_array();
+    Ok(waiting.map_or(0, Vec::len))
+}
+
+/// A personal link starts nothing while the member's install code waits, and the instance's
+/// installations page counts only install codes as waiting.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL, loopback GitHub and credential gateway"]
+async fn postgres_a_personal_link_never_replaces_or_stands_for_an_install_code()
+-> anyhow::Result<()> {
+    const TEST: &str = "github::flows::tests::postgres_a_personal_link_never_replaces_or_stands_for_an_install_code";
+    if !in_member_link_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("github_member_link_install", |pool| async move {
+        let fixture = MemberLink::new(pool.clone()).await?;
+        let (state, org, admin) = (fixture.state.clone(), fixture.org, fixture.admin);
+
+        // The admin's install code waits: a personal link is refused and the code kept.
+        super::super::device::set_progress_for_test(
+            &pool,
+            org,
+            admin,
+            Some(super::super::device::Progress::Waiting),
+        )
+        .await?;
+        let refused = browser_terminal_call(
+            &state,
+            &fixture.admin_token,
+            "update",
+            json!({"path": "github/account"}),
+        )
+        .await?;
+        assert_eq!(refused["isError"], true, "{refused}");
+        let message = refused["structuredContent"]["error"]["message"]
+            .as_str()
+            .unwrap();
+        assert!(
+            message.starts_with("GitHub device approval is still pending"),
+            "{refused}"
+        );
+        assert!(
+            message.contains("Do not start another authorization while it is waiting."),
+            "{refused}"
+        );
+        let handle: String = sqlx::query_scalar(
+            "SELECT handle FROM github_device_codes WHERE org_id=$1 AND user_id=$2",
+        )
+        .bind(org)
+        .bind(admin)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(handle, "fixture", "the install code is kept");
+        assert_eq!(waiting_installs(&state, org, admin).await?, 1);
+
+        // With a personal code waiting instead, the installations page shows no install waiting.
+        sqlx::query("DELETE FROM github_device_codes")
+            .execute(&pool)
+            .await?;
+        browser_terminal_tool(
+            &state,
+            &fixture.admin_token,
+            "update",
+            json!({"path": "github/account"}),
+        )
+        .await?;
+        assert_eq!(
+            waiting_installs(&state, org, admin).await?,
+            0,
+            "a personal code hides no install control"
+        );
+        let account = account(
+            State(state.clone()),
+            CurrentUser {
+                user_id: admin,
+                session_id: Uuid::new_v4(),
+            },
+        )
+        .await?;
+        let bytes = axum::body::to_bytes(account.into_body(), 64 * 1024).await?;
+        let account: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(
+            account["githubWaitingAuthorizations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1,
+            "{account}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// Hosted instances hold the App's key and the device codes in sandbox access: a member who
+/// is not an admin links their own account there too, connects no installation, and is told
+/// which account was linked.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL, loopback GitHub and credential gateway"]
+async fn postgres_a_member_links_their_own_github_where_sandbox_access_holds_the_app()
+-> anyhow::Result<()> {
+    const TEST: &str = "github::flows::tests::postgres_a_member_links_their_own_github_where_sandbox_access_holds_the_app";
+    if !in_member_link_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("github_member_link_access", |pool| async move {
+        let mut fixture = MemberLink::held_by(pool.clone(), HeldBy::SandboxAccess).await?;
+        let (state, member) = (fixture.state.clone(), fixture.member);
+        let token = fixture.member_token.clone();
+        assert!(
+            GitHubApp::current()
+                .await?
+                .authority
+                .device_handles()
+                .is_none(),
+            "sandbox access holds the codes"
+        );
+        let started =
+            browser_terminal_tool(&state, &token, "update", json!({"path": "github/account"}))
+                .await?;
+        assert_eq!(started["userCode"], "WDJB-MJHT", "{started}");
+        let linked = fixture.approve_and_wait(member, &token).await?;
+        assert_eq!(linked["githubLogin"], "writer", "{linked}");
+        let event = fixture.event("member").await?;
+        assert_eq!(
+            event["summary"],
+            "GitHub account writer is linked. Read source for anything still missing.",
+            "{event}"
+        );
+        assert_eq!(
+            fixture.installations().await?,
+            0,
+            "A personal link connects no installation"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// Where sandbox access holds the App, a personal link that GitHub refuses tells the member's
+/// agent with the personal wording, as in key mode: from the holder's answer on, Studio's
+/// code is the same for both modes.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL, loopback GitHub and credential gateway"]
+async fn postgres_a_failed_personal_link_where_sandbox_access_holds_the_app() -> anyhow::Result<()>
+{
+    const TEST: &str =
+        "github::flows::tests::postgres_a_failed_personal_link_where_sandbox_access_holds_the_app";
+    if !in_member_link_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("github_member_link_access_failure", |pool| async move {
+        use std::sync::atomic::Ordering;
+        let mut fixture = MemberLink::held_by(pool.clone(), HeldBy::SandboxAccess).await?;
+        let (state, member) = (fixture.state.clone(), fixture.member);
+        let token = fixture.member_token.clone();
+        // GitHub approves, then will not say whose the token is: sandbox access refuses.
+        fixture.switches.user_refused.store(true, Ordering::SeqCst);
+        browser_terminal_tool(&state, &token, "update", json!({"path": "github/account"})).await?;
+        let failed = fixture.approve_and_wait(member, &token).await?;
+        let event = fixture.event("member").await?;
+        assert_eq!(event["ok"], false, "{event}");
+        assert!(
+            event["summary"]
+                .as_str()
+                .unwrap()
+                .starts_with("The GitHub account was not linked: "),
+            "{event}"
+        );
+        assert_eq!(failed["githubDeviceCode"], "failed", "{failed}");
+        assert_eq!(
+            failed["githubDeviceDetail"], "GitHub did not authorize this member's identity.",
+            "{failed}"
+        );
+        assert_eq!(
+            failed["githubNextStep"]["action"], "link_own_github_identity",
+            "{failed}"
+        );
+        for text in [
+            event.to_string(),
+            failed["githubDeviceDetail"].to_string(),
+            failed["githubNextStep"].to_string(),
+        ] {
+            let lower = text.to_lowercase();
+            assert!(
+                !lower.contains("installation") && !lower.contains("admin"),
+                "{text}"
+            );
+        }
+        assert_eq!(fixture.installations().await?, 0);
+        Ok(())
+    })
+    .await
+}
+
+/// Runs `test` alone in a child process beside a credential gateway: the installed App is
+/// process-wide. Answers true in the child, where the test body runs.
+async fn in_member_link_child(test: &str) -> anyhow::Result<bool> {
+    const CHILD: &str = "STUDIO_TEST_MEMBER_LINK_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return Ok(true);
+    }
+    let gateway = super::super::tokens::tests::Gateway::serve().await?;
+    let mut command = tokio::process::Command::new(std::env::current_exe()?);
+    command
+        .args(["--exact", test, "--ignored", "--nocapture"])
+        .env(CHILD, "1");
+    gateway.configure(&mut command);
+    let status = command.status().await?;
+    anyhow::ensure!(status.success(), "{test} child failed: {status}");
+    Ok(false)
+}
+
+/// Where the GitHub App's key is held in a [`MemberLink`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeldBy {
+    /// Key mode: this Studio holds the key and the device codes (self-hosted).
+    Studio,
+    /// Access mode: sandbox access holds them, as for hosted instances.
+    SandboxAccess,
+}
+
+/// A member who is not an admin of this instance and an admin, each with an agent that hears
+/// `setup.updated`, on an App in front of the fake GitHub, with the poller running.
+struct MemberLink {
+    state: AppState,
+    pool: PgPool,
+    org: Uuid,
+    project: Uuid,
+    hooks: String,
+    member: Uuid,
+    admin: Uuid,
+    member_token: String,
+    admin_token: String,
+    events: tokio::sync::mpsc::UnboundedReceiver<(String, Value)>,
+    /// Events heard before a test asked for them: other members' notices arrive on their own.
+    heard: Vec<(String, Value)>,
+    switches: std::sync::Arc<GitHubSwitches>,
+    _poller: PollingRun,
+    /// Restores `STUDIO_DEV_WEBHOOKS` when the fixture ends.
+    _webhooks: crate::integrations::conversations::fake_harness::Environment,
+}
+
+impl MemberLink {
+    async fn new(pool: PgPool) -> anyhow::Result<Self> {
+        Self::held_by(pool, HeldBy::Studio).await
+    }
+
+    async fn held_by(pool: PgPool, held_by: HeldBy) -> anyhow::Result<Self> {
+        use axum::{Router, extract::Path, routing::post};
+        let webhooks = crate::integrations::conversations::fake_harness::Environment::keys(&[
+            "STUDIO_DEV_WEBHOOKS",
+        ]);
+        // SAFETY: this child process runs this one test.
+        unsafe { std::env::set_var("STUDIO_DEV_WEBHOOKS", "loopback") };
+        let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+        let admin: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+        let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+        let (member, project) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Jay')")
+            .bind(member)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org)
+            .bind(member)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Ship','ship')")
+            .bind(project)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(admin).execute(&pool).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Read only'")
+            .bind(Uuid::new_v4()).bind(org).bind(project).bind(member).execute(&pool).await?;
+        assert!(matches!(
+            state.authz.check(member, org, org, "manage_org").await,
+            Err(AppError::Forbidden)
+        ));
+
+        // Each person's agent hears setup events at its own path of one receiver.
+        let (heard, events) = tokio::sync::mpsc::unbounded_channel::<(String, Value)>();
+        let receiver = Router::new().route(
+            "/{who}",
+            post(move |Path(who): Path<String>, Json(body): Json<Value>| {
+                let heard = heard.clone();
+                async move {
+                    let _ = heard.send((who, body));
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let hooks = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move { axum::serve(listener, receiver).await });
+        let member_token = connect_agent(&pool, (org, project, member), &hooks, "member").await?;
+        let admin_token = connect_agent(&pool, (org, project, admin), &hooks, "admin").await?;
+
+        let (_, upstream) = system_github_authority::fake::GitHub::serve().await?;
+        let switches = std::sync::Arc::new(GitHubSwitches::default());
+        let api = serve_device_switch(upstream, switches.clone()).await?;
+        let source = match held_by {
+            HeldBy::Studio => super::super::app::Source::Key(GitHubApp::fixture(&api)),
+            HeldBy::SandboxAccess => super::super::app::Source::Access {
+                access: crate::sandbox_access::SandboxAccess::new(
+                    serve_device_holder(&api, org).await?,
+                    "tenant".into(),
+                    None,
+                    std::env::var("SYSTEM_SERVICE_IDENTITY_FILE")?.into(),
+                ),
+                api: api.clone(),
+                web: api.clone(),
+            },
+        };
+        super::super::app::GitHub::new(source, "http://localhost").install()?;
+        let poller = PollingRun(tokio::spawn(super::super::device::run_for_test(
+            state.clone(),
+        )));
+        Ok(Self {
+            state,
+            pool,
+            org,
+            project,
+            hooks,
+            member,
+            admin,
+            member_token,
+            admin_token,
+            events,
+            heard: Vec::new(),
+            switches,
+            _poller: poller,
+            _webhooks: webhooks,
+        })
+    }
+
+    /// Another member who is not an admin, with an agent at `{hooks}/{name}`.
+    async fn add_member(&self, name: &str) -> anyhow::Result<(Uuid, String)> {
+        let person = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+            .bind(person)
+            .bind(name)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(self.org)
+            .bind(person)
+            .execute(&self.pool)
+            .await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Read only'")
+            .bind(Uuid::new_v4()).bind(self.org).bind(self.project).bind(person)
+            .execute(&self.pool).await?;
+        let token = connect_agent(
+            &self.pool,
+            (self.org, self.project, person),
+            &self.hooks,
+            name,
+        )
+        .await?;
+        Ok((person, token))
+    }
+
+    /// No agent hears anything more.
+    async fn quiet(&mut self) {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(
+            self.heard.is_empty() && self.events.try_recv().is_err(),
+            "an agent heard an event it should not: {:?}",
+            self.heard
+        );
+    }
+
+    /// `person` approves their code at once; answers `read source?wait=github`.
+    async fn approve_and_wait(&self, person: Uuid, token: &str) -> anyhow::Result<Value> {
+        self.approve_in(self.org, person, token).await
+    }
+
+    /// `person` approves their code in `org` at once; answers `read source?wait=github`.
+    async fn approve_in(&self, org: Uuid, person: Uuid, token: &str) -> anyhow::Result<Value> {
+        approve_now(&self.pool, org, person).await?;
+        browser_terminal_tool(
+            &self.state,
+            token,
+            "read",
+            json!({"path": "source?wait=github"}),
+        )
+        .await
+    }
+
+    /// The next `setup.updated` data that went to `who`'s agent, whatever reached others first.
+    async fn event(&mut self, who: &str) -> anyhow::Result<Value> {
+        if let Some(at) = self.heard.iter().position(|(heard_by, _)| heard_by == who) {
+            return Ok(self.heard.remove(at).1["data"].clone());
+        }
+        loop {
+            let (heard_by, event) =
+                tokio::time::timeout(std::time::Duration::from_secs(10), self.events.recv())
+                    .await?
+                    .ok_or_else(|| anyhow::anyhow!("receiver closed"))?;
+            if heard_by == who {
+                return Ok(event["data"].clone());
+            }
+            self.heard.push((heard_by, event));
+        }
+    }
+
+    async fn installations(&self) -> anyhow::Result<i64> {
+        Ok(
+            sqlx::query_scalar("SELECT count(*) FROM github_installations WHERE org_id=$1")
+                .bind(self.org)
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
 }
 
 #[tokio::test]

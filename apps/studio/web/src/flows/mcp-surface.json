@@ -43,6 +43,10 @@
     {
       "server": "instance",
       "commit": "12bf079dea8db739660084ffb88db2e8a23825f5"
+    },
+    {
+      "server": "instance",
+      "commit": "78f3ad9b83c335ce03a9c710a872848e7d3d92de"
     }
   ],
   "operations": [
@@ -2544,6 +2548,19 @@
     },
     {
       "server": "instance",
+      "name": "update github/account",
+      "description": "Starts linking your own GitHub account with device authorization, with a one-use browser redirect as a fallback. It links the account only and never connects an installation. The instance bearer token must be valid, unexpired and unrevoked.",
+      "kind": "handoff",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. You may link only your own GitHub account, identified by your actor ID.",
+      "journeySteps": [],
+      "surface": "path",
+      "cardOnly": false,
+      "verb": "update",
+      "path": "github/account",
+      "availability": []
+    },
+    {
+      "server": "instance",
       "name": "update providers/subscription",
       "description": "Starts connecting your own coding subscription through browser authorization. The body must select Claude, Codex or Cursor. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "handoff",
@@ -3468,7 +3485,8 @@
         "instance:read source",
         "instance:read source/repositories",
         "instance:update source/repositories",
-        "instance:update github/installations"
+        "instance:update github/installations",
+        "instance:update github/account"
       ]
     }
   ],
@@ -9887,7 +9905,7 @@
                 "kind": "person",
                 "actor": "you",
                 "surface": "bot",
-                "text": "Ask ChatGPT, in a Work chat or a dot, to tell you about Supabuild events.",
+                "text": "Say yes when ChatGPT, in a Work chat or a dot, offers to watch Supabuild for you, or ask it to tell you about Supabuild events.",
                 "references": [
                   {
                     "kind": "source",
@@ -12196,6 +12214,13 @@
                   "operations:instance:read /"
                 ],
                 "conditional": true
+              },
+              {
+                "name": "access",
+                "witnessRefs": [
+                  "operations:instance:read /"
+                ],
+                "conditional": true
               }
             ],
             "preferred": [
@@ -12206,7 +12231,8 @@
               "suggestion",
               "pendingMessages",
               "messageDelivery",
-              "messageDeliveryNextStep"
+              "messageDeliveryNextStep",
+              "access"
             ],
             "witnessRefs": [
               "operations:instance:read /"
@@ -12228,6 +12254,12 @@
           "messageDelivery": [
             "connection",
             "member"
+          ],
+          "access": [
+            "you",
+            "admins",
+            "ask",
+            "blocked"
           ]
         },
         "witnessRefs": [
@@ -12243,7 +12275,8 @@
           "root-pending-messages",
           "root-message-delivery",
           "root-conditional-message-delivery-next-step",
-          "root-conditional-source"
+          "root-conditional-source",
+          "root-conditional-access"
         ]
       },
       "instance:read source": {
@@ -14944,6 +14977,13 @@
         "path": "apps/studio/server/src/system_mcp/tools.rs",
         "lines": "1070-1073",
         "excerpt": "pub fn with_source(result: &mut Value, source: &Value) {\n    if !setup_missing(source) {\n        return;\n    }"
+      },
+      "root-conditional-access": {
+        "server": "instance",
+        "commit": "78f3ad9b83c335ce03a9c710a872848e7d3d92de",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "1505-1506",
+        "excerpt": "pub fn with_access(result: &mut Value, access: &Value, origin: &str) {\n    result[\"structuredContent\"][\"access\"] = access.clone();"
       },
       "w128": {
         "server": "instance",

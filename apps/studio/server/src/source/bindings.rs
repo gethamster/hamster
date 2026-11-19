@@ -141,6 +141,29 @@ fn path<'a>(binding: &'a RepositoryBinding, paths: &'a Map<String, Value>) -> &'
         .unwrap_or_else(|| basename(binding))
 }
 
+/// The thread's running environment generation, which alone may act for it: a thread
+/// that is over, or a generation a newer one replaced, is refused.
+pub(crate) async fn require_live_generation(
+    tx: &mut PgConnection,
+    thread: Uuid,
+    generation: i64,
+    project: Uuid,
+) -> AppResult<()> {
+    let live: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM team_delivery_environments e
+         JOIN team_work w ON w.thread_id=e.thread_id
+         WHERE e.thread_id=$1 AND e.generation=$2 AND w.project_id=$3
+           AND e.phase IN ('starting','active','suspend_requested')
+           AND w.state NOT IN ('failed','completed','stopped'))",
+    )
+    .bind(thread)
+    .bind(generation)
+    .bind(project)
+    .fetch_one(&mut *tx)
+    .await?;
+    if live { Ok(()) } else { Err(AppError::Forbidden) }
+}
+
 /// Recheck the current checkout and its readers before the Git helper supplies
 /// a credential, including while the owner is reconciling provider attachments.
 pub(crate) async fn authorize_remote(
@@ -159,21 +182,7 @@ pub(crate) async fn authorize_remote(
         .authz
         .check_in_tx(&mut tx, actor, org, thread, "execute")
         .await?;
-    let live_generation: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM team_delivery_environments e
-         JOIN team_work w ON w.thread_id=e.thread_id
-         WHERE e.thread_id=$1 AND e.generation=$2 AND w.project_id=$3
-           AND e.phase IN ('starting','active','suspend_requested')
-           AND w.state NOT IN ('failed','completed','stopped'))",
-    )
-    .bind(thread)
-    .bind(generation)
-    .bind(project)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !live_generation {
-        return Err(AppError::Forbidden);
-    }
+    require_live_generation(&mut tx, thread, generation, project).await?;
     let (recorded, _) = recorded(&mut tx, thread).await?;
     let binding = recorded
         .iter()

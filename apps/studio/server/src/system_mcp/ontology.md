@@ -76,7 +76,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   new document or rule, `create knowledge/<document path>` publishes it without Chief. There is no way to create a thread;
   to start delivery, `create discovery` with the request in `body`.
 - **Set up what the work needs before delivery.** Setup is finished when `read source` shows
-  `sourceReady` true and `hostedCoding` or `codingSubscription` true. Until then `read /` includes
+  `sourceReady` true, `hostedCoding` or `codingSubscription` true and `mustConnectGitHub` not true. Until then `read /` includes
   `## Connections for coding work` and its `nextStep` for work that needs those connections. `ready` is true even before
   setup: a thread can start. It changes code with the hosted model (`hostedCoding`) or the starter's coding subscription.
   Without the hosted model it waits until they connect one: do that with GitHub. Otherwise connect one only when the person asks. A thread checks
@@ -123,14 +123,13 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
 - **Do not route around a missing edit right.** Chief changes knowledge as the person, so without their edit
   permission do not ask Chief: say they cannot edit knowledge here; in an active project a Contributor or an Admin can.
 - **Offer a way to get missing access.** Approval uses the person's own live permissions, not a separate bot scope.
+  For what only an admin of this instance can do, `access` in `read /` names who can: name them and offer to ask them.
   A card's `canDecide: false` can mean its host cannot show trusted buttons; it is not proof of missing rights.
   Check `read decisions`, a Source change's `access.approve`, or the action's `forbidden` result.
   Name the missing action and project. For `approve` or `git_merge`, read `teammates?grantors=<action>`.
   Name a returned person and role, and offer to ask them. Send nothing until the person says yes.
   Then send one plain-word teammate message naming who asks, the action, project and work; a role name is context only.
-  Show the delivery guidance: saved is not read. If the list is empty, show the server's `guidance`, the text you receive
-  for that case: nobody reachable from the project can grant it, and an admin of this instance can grant it in
-  Settings > Access. A role change applies at once, without reconnecting.
+  Show the delivery guidance: saved is not read. If the list is empty, show its `guidance`.
   Re-read actual rights before saying access was granted. Approve only on the person's instruction, at the current revision.
   For Our Git this route covers a missing project right only, with no separate repository access project.
   If the repository belongs to another access project, or merge is still refused after the project grant, do not ask again.
@@ -331,13 +330,13 @@ is best. Never put a token in a path or an address, and never repeat it.
 Read the available settings before describing other hosts as supported or unavailable. A missing MCP path does not establish what the
 installation's browser settings support.
 A member can connect their own coding subscription to run coding sessions; an admin's does
-not cover a teammate. It is required only when `hostedCoding` is false. An admin of this instance connects GitHub from this chat by following `githubNextStep`: when it calls for `update github/installations`, send `installUrl` when installation is needed, and `userCode` with `verificationUri` (or, without `userCode`, `redirectUrl` in the browser already signed in to this Supabuild); see github. A reply of done is not proof: read source again. A non-admin must connect their own identity in personal GitHub settings; no personal-link MCP operation exists. App ownership requires an installation administrator and a browser, as `githubNextStep` describes. When an admin chooses repositories in Supabuild Settings instead, Supabuild posts `setup.updated` (`step` `repositories`) to their webhook.
+not cover a teammate. It is required only when `hostedCoding` is false. An admin of this instance connects GitHub from this chat by following `githubNextStep`: when it calls for `update github/installations`, send `installUrl` when installation is needed, and `userCode` with `verificationUri` (or, without `userCode`, `redirectUrl` in the browser already signed in to this Supabuild); see github. A reply of done is not proof: read source again. Any other member links their own GitHub account from this chat when `githubNextStep` calls for `update github/account`; see github. App ownership requires an installation administrator and a browser, as `githubNextStep` describes. When an admin chooses repositories in Supabuild Settings instead, Supabuild posts `setup.updated` (`step` `repositories`) to their webhook.
 
 Follow the returned `githubNextStep`, `connectStep`, `refreshStep` and per-repository or
 per-account `nextStep`, including their actor and action. While an authorization is
 pending, use its original `userCode` and `verificationUri` if the person has them;
 otherwise wait until it finishes or expires. Do not call `update github/installations`
-to replace a waiting attempt. Start or restart authorization only when the returned
+or `update github/account` to replace a waiting attempt. Start or restart authorization only when the returned
 guidance calls for it. Use `redirectUrl` only when the response that starts
 authorization returns no `userCode`, not when a waiting attempt has no display metadata.
 GitHub browser failures and `setup.updated` failures use the same current-attempt guidance.
@@ -369,7 +368,7 @@ If `githubUnavailable` is true, GitHub cannot be checked now; this does not prov
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `source[?wait=github\|export&remote=<address>]` | none | `wait=export` with `remote` (the export's HTTPS address) holds the read up to 45 seconds until the project's export to that address has finished its first push, failed or diverged, and then returns the normal result; a `pending` export, or an export to another address, keeps waiting, and at the cap the read returns the current state, not an error. Read the export's `state` in `exports` (`current`, `pending`, `failed`, `diverged`, with a `detail` sentence). An admin of this instance can read `exports`; `exportAvailable` says whether this installation can keep an export's access token, and `ourGitCreationAvailable` whether it can create a repository in Our Git. `wait=github` holds the read up to 45 seconds while this member's GitHub code in this instance waits for approval, and returns as soon as it is approved, expires or fails. `ready` stays true: a thread can be created before setup. Setup is finished when `sourceReady` is true and the coding session is covered: `hostedCoding` (this instance runs coding sessions on the hosted model) or the member's `codingSubscription` is true. `sourceMissing` describes missing repository setup. `githubConnected` means this instance has a recorded installation, not that this member has authorized GitHub. `githubMemberAuthorized` independently reports the member's authorization/repository reach snapshot (null if the holder cannot confirm it); `mustConnectGitHub` is computed even with no installations. `githubNextStep` gives the required `actor`, callable `tool` and `path`, or a browser `action`/`page` with `toolAvailable: false`, and `readAfter`. Reads never mint authorization links. `githubAppManagement` distinguishes `operator` from `browser_check`, which does not promise own-App support or installation-admin authority. `appConfigured` is null while `githubUnavailable`. `githubConnectLink` describes an admin's pending link (`unopened`, `expired`, or `none`). `githubDeviceCode` independently reports this member's current attempt (`waiting`, `expired`, `failed` with `githubDeviceDetail`, or `none`), with absolute `codeExpiresAt` for a stored attempt. The original `userCode` and `verificationUri` are returned only once at authorization start, not persisted or redisplayed by reads, another process or after a restart. Missing code/URI metadata never authorizes replacing a valid waiting attempt. `repositories` contains readable `fullName` and `baseBranch`. `codingSubscription` is whether this member has connected their own coding subscription; `hostedCoding` is true when this instance runs coding sessions on the hosted model, so none is needed. `studioUrl` is the fallback Source page; `canConfigure` means the authority of an admin of this instance only. |
+| read | `source[?wait=github\|export&remote=<address>]` | none | `wait=export` with `remote` (the export's HTTPS address) holds the read up to 45 seconds until the project's export to that address has finished its first push, failed or diverged, and then returns the normal result; a `pending` export, or an export to another address, keeps waiting, and at the cap the read returns the current state, not an error. Read the export's `state` in `exports` (`current`, `pending`, `failed`, `diverged`, with a `detail` sentence). An admin of this instance can read `exports`; `exportAvailable` says whether this installation can keep an export's access token, and `ourGitCreationAvailable` whether it can create a repository in Our Git. `wait=github` holds the read up to 45 seconds while this member's GitHub code in this instance waits for approval, and returns as soon as it is approved, expires or fails. `ready` stays true: a thread can be created before setup. Setup is finished when `sourceReady` is true, `mustConnectGitHub` is not true and the coding session is covered: `hostedCoding` (this instance runs coding sessions on the hosted model) or the member's `codingSubscription` is true. `sourceMissing` describes missing repository setup. `githubConnected` means this instance has a recorded installation, not that this member has authorized GitHub. `githubMemberAuthorized` independently reports the member's authorization/repository reach snapshot (null if the holder cannot confirm it); `mustConnectGitHub` is computed even with no installations. `githubNextStep` gives the required `actor`, callable `tool` and `path`, or a browser `action`/`page` with `toolAvailable: false`, and `readAfter`. Reads never mint authorization links. `githubAppManagement` distinguishes `operator` from `browser_check`, which does not promise own-App support or installation-admin authority. `appConfigured` is null while `githubUnavailable`. `githubConnectLink` describes an admin's pending link (`unopened`, `expired`, or `none`). `githubDeviceCode` independently reports this member's current attempt (`waiting`, `expired`, `failed` with `githubDeviceDetail`, or `none`), with absolute `codeExpiresAt` for a stored attempt. The original `userCode` and `verificationUri` are returned only once at authorization start, not persisted or redisplayed by reads, another process or after a restart. Missing code/URI metadata never authorizes replacing a valid waiting attempt. `repositories` contains readable `fullName` and `baseBranch`. `codingSubscription` is whether this member has connected their own coding subscription; `hostedCoding` is true when this instance runs coding sessions on the hosted model, so none is needed. `studioUrl` is the fallback Source page; `canConfigure` means the authority of an admin of this instance only. |
 | create | `source/project` | the project name | An admin of this instance creates a project in this instance, and this connection covers it at once: the result has `id`, `slug`, `name`, `created`, `covered` and `path`, the prefix that reaches it. The same name returns the existing project (`created` false), covered only if the person added it; when `covered` is false, send the person `addProjectUrl` (Settings > Agents), where they add it, then read projects. |
 | create | `source/our-git/repositories?key=<key>` | the repository name: 1 to 64 letters, digits, hyphens or underscores | An admin of this instance creates a repository in Our Git with a first commit, enrolls it and selects it for the project, in one call. The key names the creation, so a retry with the same key applies once. The result has `repository` (its full name), `repositoryId`, `baseBranch` and `sourceReady`. Refused: `not_configured` when Our Git is not available on this installation, `conflict` when the repository name is taken or the project uses GitHub (switching is a Supabuild Settings step). |
 | update | `source/export?kind=<github\|gitlab\|bitbucket\|gitea>&remote=<HTTPS address>` | none, or the access token | Exports the project's selected Our Git repository to an empty repository on another Git host (no README). Both forms check the host kind and the address (HTTPS, no user name or password in it, a public host), and need an Our Git repository and `exportAvailable`. Without a body it stores nothing and does not contact the other host: it returns `state` `waiting_for_token`, `kind`, `remote`, `host`, `connectUrl` and `guidance`. Send the person `connectUrl` first: they check the host, paste an access token that can write repository contents and pull requests, and save. Repeating that call changes nothing. Say once that they can paste the token in chat instead and that it then stays in the chat's history, so a token for this one repository with a short expiry is best. With the token as body, the call reads the repository on the other host with it, stores it and starts the first push; the result is the export with `state` `pending`. A token for the address already connected replaces the stored one; another address is refused with `conflict` until `update source/export/removal`. After either form, `read source?wait=export&remote=<same address>`. Never put the token in a path or an address, and never repeat it. |
@@ -766,7 +765,9 @@ another delivery path; replacement needs the person's separate consent if repair
 Start every new conversation with `read /`, not only when the connection is new.
 When this connection is not receiving teammate messages, `read /`, `read help` and, once
 setup is finished, `read source` return a `suggestion`: ask its yes-or-no question once per
-conversation, then follow the answer. A Discovery ask still `working` or with
+conversation, then follow the answer. `read messages`, `read messages/<messageId>`,
+`message teammates/<memberId>`, `message teammates?to=<memberId>,<memberId>` and
+`update messages/<messageId>` return it too. A Discovery ask still `working` or with
 `startedThreads`, and a delivery thread still running, return it too: the person waits now, so ask it then if not yet answered. Until
 delivery is set up, never say you will tell the person later or that you are watching: after
 your turn ends you hear nothing.
@@ -777,8 +778,8 @@ wait until the next time the person uses this bot. Promise background arrival on
 the supported message-delivery setup succeeds. This optional offer does not wait for
 GitHub, repositories or a coding subscription, and does not block other requests.
 A client that supports MCP Events, such as ChatGPT in a Work chat (web, or desktop with
-Cloud selected) or a dot, subscribes itself (`events/subscribe`) to what the person asks it
-to watch; subscribe to `setup.updated` while the person finishes a browser setup step, so you hear when it is done. `setup.updated` carries `step` (`github`, `codingSubscription` or `repositories`), `ok`, `detail` (on failure, the next step) and `summary`: tell the person the summary, `read source`, and go on to what remains, without asking them to confirm. Any other client, such as a Grok routine or a Cursor automation, gets events
+Cloud selected) or a dot, subscribes itself (`events/subscribe`) once the person says yes to the
+offer or asks it to watch something; subscribe to `setup.updated` while the person finishes a browser setup step, so you hear when it is done. `setup.updated` carries `step` (`github`, `codingSubscription` or `repositories`), `ok`, `detail` (on failure, the next step) and `summary`: tell the person the summary, `read source`, and go on to what remains, without asking them to confirm. Any other client, such as a Grok routine or a Cursor automation, gets events
 through a webhook: set it with `update webhook`, or the person adds it in Supabuild settings.
 
 If the host supports neither, explain once that background updates are unavailable.
@@ -819,7 +820,7 @@ replace the code. Expired or failed attempts restart only when the returned guid
 for it; use `githubDeviceDetail` for failure context.
 
 Device attempts use the existing per-instance, per-member storage for their handle,
-absolute expiry and progress, with no new schema or durable identity marker. The public
+absolute expiry and progress, with no new schema. The public
 `userCode` and `verificationUri` are returned only once by the live authorization-start
 response and are not persisted. Another process or a Studio restart can report waiting
 and absolute expiry but cannot redisplay them. If the person has the original code and
@@ -859,11 +860,22 @@ person says it is already installed, send only `redirectUrl`.
 `yes`, `ok`, `done`, or a pasted link is not proof: `read source`. When connecting fails,
 read source and follow its returned `githubNextStep`, using `githubDeviceDetail` for the
 failure context. Expired and failed attempts can be restarted when that guidance calls for
-`update github/installations`; pending attempts use their existing code if available, or wait until they finish or expire.
+`update github/installations` or `update github/account`; pending attempts use their existing code if available, or wait until they finish or expire.
+
+Any member links their own GitHub account with `update github/account` when
+`githubNextStep` calls for it and the person agrees. It links the account only and never
+connects an installation. Send `userCode` with `verificationUri` as above; without
+`userCode`, send `redirectUrl` for the browser already signed in to this Supabuild. Once it
+is linked, `setup.updated` and `read source` name the linked account (`githubLogin`, and
+`githubPreviousLogin` when it replaced another during `read source?wait=github`): name it to the person, so they can check it
+is theirs. Whoever approves the code becomes this member's GitHub account, so the person
+enters it themselves, signed in to GitHub as themselves; never suggest that anyone else
+approve it.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | update | `github/installations` | none | Returns `installUrl`, `redirectUrl` and `expiresInMinutes` (10), and, when the App allows it, `userCode`, `verificationUri` and `codeExpiresInMinutes`. The code and verification URI are returned only once in this live start response, not persisted for redisplay. The connect link and the code are each one use; a new call replaces the code, so call only when returned guidance authorizes starting or restarting. |
+| update | `github/account` | none | Starts linking the calling member's own GitHub account; it never connects an installation. Returns `redirectUrl` and `expiresInMinutes` (10), and, when the App allows it, `userCode`, `verificationUri` and `codeExpiresInMinutes`. The code and verification URI are returned only once in this live start response, not persisted for redisplay. `redirectUrl` and the code are each one use; a new call replaces the code, so call only when returned guidance authorizes starting or restarting. |
 
 ## providers
 

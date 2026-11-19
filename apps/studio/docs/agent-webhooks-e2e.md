@@ -240,7 +240,7 @@ send() { # send <event id> <body> [secret]: one POST signed with the subscriptio
 ## Pass criteria
 
 - [ ] Grok Bot: OAuth consent completes, Grok Bot offers Supabuild updates, and after one yes the routine exists, receives the `webhook.test` event, and shows in Settings → Agents.
-- [ ] Dots: OAuth consent completes, `read help` offers to watch Supabuild while `messageDelivery.connection` is `none`, and after you ask it reports `openai` with four `client` subscriptions (five, with `setup.updated`, after a yes to the offer), `messageDelivery.connection` `receiving` and no `suggestion`.
+- [ ] Dots: OAuth consent completes, `read /` and `read help` offer to watch Supabuild while `messageDelivery.connection` is `none`, and after a yes to the offer it reports `openai` with five `client` subscriptions (`message.updated`, `decision.requested`, `thread.updated`, `discovery.updated` and `setup.updated`), `messageDelivery.connection` `receiving` and no `suggestion`.
 - [ ] Both clients receive started, question, progress and completed for the same thread.
 - [ ] An answer from each client, made with the event's `answerWith`, resumes the thread.
 - [ ] Dots announces a waiting decision in text (title, proposer, link) and opens the card only when asked.

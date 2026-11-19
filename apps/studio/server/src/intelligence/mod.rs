@@ -229,6 +229,7 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
             | "team.source.list"
             | "team.source.checkout"
             | "team.source.authorize_remote"
+            | "team.source.submit"
             | "team.delivery_screenshot"
             | "terminology.check"
     )
@@ -249,6 +250,7 @@ fn minion_authority_excludes_chief_operations() {
         "team.source.list",
         "team.source.checkout",
         "team.source.authorize_remote",
+        "team.source.submit",
         // The screenshots a delivery's coding session captured reach the thread through
         // `delivery_run`, whether or not its repository has pull requests.
         "team.delivery_screenshot",
@@ -472,6 +474,7 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.source.list",
         "team.source.checkout",
         "team.source.authorize_remote",
+        "team.source.submit",
         "team.delivery_screenshot",
         "terminology.check",
         "knowledge.draft",

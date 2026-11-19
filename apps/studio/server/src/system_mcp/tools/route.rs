@@ -327,7 +327,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 100] = [
+pub(super) static ROUTES: [Route; 101] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -845,6 +845,14 @@ pub(super) static ROUTES: [Route; 100] = [
         ..base(
             &[Seg::Lit("github"), Seg::Lit("installations")],
             crate::system_mcp::setup::GITHUB_CONNECT,
+        )
+    },
+    // Any member links their own GitHub account, by device code or the browser link.
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[Seg::Lit("github"), Seg::Lit("account")],
+            crate::system_mcp::setup::GITHUB_LINK,
         )
     },
     Route {

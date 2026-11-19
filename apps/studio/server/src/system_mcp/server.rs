@@ -108,7 +108,7 @@ const JOIN_LINK_STEP: &str = "If the result has joinUrl, Supabuild sent no email
     Give joinUrl to the person to send privately to the teammate. \
     It works once, only for the teammate's existing account, for 7 days.";
 /// The read handoff for a caller who cannot invite, as People says it to them.
-const ADMIN_INVITES: &str =
+pub(super) const ADMIN_INVITES: &str =
     "Only an admin of this instance can invite people. Ask one to invite your teammate.";
 
 /// The invitation guide for `offer`, as a caller who `can_invite` (`people::can_invite`)
@@ -252,6 +252,20 @@ impl SystemMcp {
     /// instances and billing and `tools::SCOPE` is served (`team_work::billed`).
     fn managed(&self) -> bool {
         crate::team_work::billed(&self.state)
+    }
+
+    /// `read /`'s `access` for `grant`'s member, from `source` (`read source`). Like the
+    /// source readiness before it, a failed read leaves the rest of `read /` intact.
+    async fn with_access(&self, result: &mut Value, grant: &Grant, source: Option<&Value>) {
+        match super::access::situation(&self.state, grant, source).await {
+            Ok(situation) => tools::with_access(result, &situation, self.state.config.origin()),
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    "System MCP read / could not read the person's access"
+                )
+            }
+        }
     }
 
     /// This request's connection's host, when it gets the MCP Apps cards.
@@ -557,13 +571,6 @@ impl SystemMcp {
                     tracing::warn!(?error, "System MCP read / could not list knowledge types");
                 }
                 let mut result = tools::ontology(listed.as_ref().ok(), self.managed());
-                let source = source::readiness(&self.state, &access.grant).await;
-                match source {
-                    Ok(source) => tools::with_source(&mut result, &source),
-                    Err(error) => {
-                        tracing::warn!(?error, "System MCP read / could not read source readiness")
-                    }
-                }
                 let help =
                     match crate::system_mcp::events::settings::help(&self.state, &access.grant)
                         .await
@@ -586,6 +593,18 @@ impl SystemMcp {
                     }
                 }
                 tools::with_suggestion(&mut result, &help["suggestion"]);
+                // Setup is written after the message-delivery offer: an agent that follows
+                // setup to its end never came back to an offer written below it. Access is
+                // written before setup, from the same `read source`.
+                let source = source::readiness(&self.state, &access.grant).await;
+                if let Err(error) = &source {
+                    tracing::warn!(?error, "System MCP read / could not read source readiness")
+                }
+                self.with_access(&mut result, &access.grant, source.as_ref().ok())
+                    .await;
+                if let Ok(source) = &source {
+                    tools::with_source(&mut result, source);
+                }
                 result
             }
             Ok(tools::Resolved::Call(call)) if call.operation() == "invitations.help" => {
@@ -667,8 +686,8 @@ impl SystemMcp {
                         let finished = call.operation() == source::READINESS_OPERATION
                             && tools::setup_finished(&body);
                         let mut result = tools::result(body, false);
-                        // Agents follow setup to its end on `read source`, past `read /`'s
-                        // offer, so a finished setup makes the offer again.
+                        // An agent that put off `read /`'s offer while it followed setup gets
+                        // it again where setup ends.
                         if finished {
                             match crate::system_mcp::events::settings::help(
                                 &self.state,
@@ -712,14 +731,7 @@ impl SystemMcp {
                 tools::outcome(&call, self.signals(&call, access).await?)
             }
             Ok(tools::Resolved::Call(call))
-                if [
-                    setup::GITHUB_CONNECT,
-                    setup::SUBSCRIPTION_START,
-                    setup::SUBSCRIPTION_CODE,
-                    setup::SUBSCRIPTION_STATUS,
-                    setup::PROJECT_CREATE,
-                ]
-                .contains(&call.operation())
+                if setup::OPERATIONS.contains(&call.operation())
                     || models::OPERATIONS.contains(&call.operation())
                     || source_export::OPERATIONS.contains(&call.operation()) =>
             {
@@ -728,21 +740,55 @@ impl SystemMcp {
             Ok(tools::Resolved::Call(call)) => {
                 let result =
                     tools::outcome(&call, self.perform(&call, access, context, None).await?);
-                let mut result = self.with_walkthrough(&call, access, result).await;
-                if tools::work_runs_on(&call, &result) {
-                    match crate::system_mcp::events::settings::help(&self.state, &access.grant)
-                        .await
-                    {
-                        Ok(help) => tools::with_waiting_work_offer(&mut result, &help),
-                        Err(error) => tracing::warn!(
-                            ?error,
-                            "System MCP could not read event help for work in progress"
-                        ),
-                    }
-                }
-                result
+                let result = self.with_walkthrough(&call, access, result).await;
+                self.with_delivery_offer(&call, access, result).await
             }
         })
+    }
+
+    /// Work still running, or teammates' messages read, sent or answered, while this connection
+    /// does not receive events: the person is waiting or thinking about messages now, so the
+    /// message-delivery offer comes with the result, the one `read /` gives this client. A
+    /// message call reads help only after the cheaper checks say an offer will come: the call
+    /// succeeded and this connection does not receive messages.
+    async fn with_delivery_offer(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+        mut result: Value,
+    ) -> Value {
+        let waits = tools::work_runs_on(call, &result);
+        if !waits {
+            if !tools::MESSAGE_OPERATIONS.contains(&call.operation()) || result["isError"] != false
+            {
+                return result;
+            }
+            match crate::team_messages::message_delivery(&self.state.pool, &access.grant).await {
+                Ok(delivery) if delivery["connection"] != "receiving" => {}
+                Ok(_) => return result,
+                Err(error) => {
+                    tracing::warn!(?error, "System MCP could not read message delivery");
+                    return result;
+                }
+            }
+        }
+        let help = match crate::system_mcp::events::settings::help(&self.state, &access.grant).await
+        {
+            Ok(help) => help,
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    "System MCP could not read event help for this result"
+                );
+                return result;
+            }
+        };
+        if waits {
+            tools::with_waiting_work_offer(&mut result, &help);
+        } else {
+            tools::with_message_offer(&mut result, &help);
+        }
+        result
     }
 
     /// `members`, `invitations` and `grants` (`people.rs`), audited as agent operations.
