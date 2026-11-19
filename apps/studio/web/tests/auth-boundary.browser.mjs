@@ -111,15 +111,40 @@ try {
     console.log('PASS account-check failures keep authentication unconfirmed');
   } finally { await failed.context.close(); }
   const refused = await fixture(route => route.fulfill({ json: session }), {
-    hash: '?identityError=accessDenied',
+    hash: '?view=active&identityError=accessDenied',
     authConfig: { ...config, providers: [{ id: 'hamster', name: 'Hamster', kind: 'identity' }] },
   });
   try {
-    await refused.page.getByRole('alert').filter({ hasText: 'This account doesn’t have access to this instance.' }).waitFor();
-    await refused.page.getByRole('button', { name: 'Use another Hamster account', exact: true }).waitFor();
-    assert.equal(await refused.page.getByRole('heading', { name: 'Workspace for Member' }).count(), 0);
-    console.log('PASS a refused provider sign-in remains visible with an existing session');
+    const { page } = refused;
+    const refusal = page.getByRole('alert').filter({ hasText: 'This account doesn’t have access to this instance.' });
+    const workspace = page.getByRole('heading', { name: 'Workspace for Member' });
+    await refusal.waitFor();
+    await page.getByRole('button', { name: 'Use another Hamster account', exact: true }).waitFor();
+    assert.equal(await workspace.count(), 0);
+    // Once read, the failure leaves the address but stays on screen through later session checks.
+    assert.equal(new URL(page.url()).search, '?view=active');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.clock.runFor(5 * 60_000);
+    assert.equal(await refusal.count(), 1);
+    assert.equal(await workspace.count(), 0);
+    await page.reload();
+    await workspace.waitFor();
+    console.log('PASS a refused provider sign-in remains visible with an existing session, until a reload');
   } finally { await refused.context.close(); }
+  const cancelled = await fixture(route => route.fulfill({ status: 401, json: {} }), {
+    hash: '?identityError=cancelled&next=%2Fthreads&authRequest=V2_request',
+  });
+  try {
+    const { page } = cancelled;
+    const cancelledSentence = page.getByText('Sign-in was cancelled. Choose a sign-in method to continue.', { exact: true });
+    await cancelledSentence.waitFor();
+    assert.equal(new URL(page.url()).search, '?next=%2Fthreads&authRequest=V2_request');
+    await page.reload();
+    await page.clock.runFor(100);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
+    assert.equal(await cancelledSentence.count(), 0, 'a reload does not show the earlier attempt again');
+    console.log('PASS a provider failure leaves the address once read and keeps the other parameters');
+  } finally { await cancelled.context.close(); }
   // A session that ends with no message kept says nothing about a message, on any screen.
   const keptSentence = 'Your session expired. Sign in again; your message is kept.';
   let ended = false;

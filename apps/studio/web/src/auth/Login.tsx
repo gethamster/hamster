@@ -83,6 +83,12 @@ const JOIN_ENDED_CODES: Record<string, true> = { invitation_link_dead: true };
 function clearFragment() {
   const url = new URL(window.location.href); url.hash = ''; window.history.replaceState(null, '', url);
 }
+/** Removes search parameters from the address without a new history entry. */
+function dropFromAddress(...keys: string[]) {
+  const url = new URL(window.location.href);
+  for (const key of keys) url.searchParams.delete(key);
+  window.history.replaceState(null, '', url);
+}
 // The local installer opens `#setup=CODE`; a fragment never reaches server logs.
 function setupLink(): string {
   const value = new URLSearchParams(window.location.hash.slice(1)).get('setup') ?? '';
@@ -134,6 +140,8 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
     alive.current = true;
     void reload();
     if (!openLink() && setupToken) clearFragment();
+    // The provider failure is now held in state, so reloading the page does not show it again.
+    dropFromAddress('identityError');
     // A link pasted into this open tab changes only the fragment.
     const openPastedLink = () => { openLink(); };
     window.addEventListener('hashchange', openPastedLink);
@@ -161,9 +169,7 @@ export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }
     setPasswordError('');
     setCodeError('');
 
-    const url = new URL(window.location.href);
-    url.searchParams.delete('mfa'); url.searchParams.delete('enroll'); url.searchParams.delete('identityError');
-    window.history.replaceState(null, '', url);
+    dropFromAddress('mfa', 'enroll', 'identityError');
   }
   useEffect(() => {
     if (!flow) return;

@@ -29,8 +29,10 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   const [error, setError] = useState('')
   // A composer kept its unsent message when the session ended: sign-in says it is kept.
   const [draftKept, setDraftKept] = useState(false)
-  // Login removes an opened link from the address; its step holds until it is finished.
-  const [linkStep, setLinkStep] = useState(() => LINK_STEP.test(window.location.hash))
+  // Login removes an opened link and a provider sign-in failure from the address; the step they
+  // open holds until it is finished.
+  const [heldStep, setHeldStep] = useState(() => LINK_STEP.test(window.location.hash)
+    || new URLSearchParams(window.location.search).has('identityError'))
   const generation = useRef(0)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const retryDelay = useRef(1000)
@@ -134,7 +136,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
     } finally { signingOut.current = false }
   }, [session, refresh])
   const authenticated = () => {
-    setLinkStep(false)
+    setHeldStep(false)
     ++generation.current
     pending.current?.controller.abort()
     pending.current = null
@@ -143,7 +145,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   if (loading) return <main className="flex min-h-screen items-center justify-center"><LoadingPulse label={error || 'Loading…'} /></main>
   if (!checked && !session) return <main className="flex min-h-screen flex-col items-center justify-center gap-4"><AuthMessage tone="error" icon={CircleAlert}>{error}</AuthMessage><Button variant="outline" onClick={() => void refresh()}>Try again</Button></main>
   const search = new URLSearchParams(window.location.search)
-  const loginRequested = linkStep || ['authRequest', 'mfa', 'identityError'].some(key => search.has(key))
+  const loginRequested = heldStep || ['authRequest', 'mfa'].some(key => search.has(key))
   if (!session || loginRequested) {
     return <Login onAuthenticated={authenticated} sessionError={error}
       expiredNotice={draftKept ? SESSION_EXPIRED_MESSAGE : ''} />
