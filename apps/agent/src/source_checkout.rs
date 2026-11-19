@@ -25,6 +25,16 @@ pub(crate) struct Input {
     repository_id: String,
 }
 
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SubmitInput {
+    /// The full commit SHA of the Thread's pushed head.
+    head_sha: String,
+    /// The Our Git repository, when the Thread has checked out more than one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repository_id: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Checkout {
