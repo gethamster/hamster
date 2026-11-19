@@ -148,10 +148,9 @@ pub(super) fn installation_default() -> AppResult<Option<Value>> {
 pub(crate) async fn selected(
     state: &AppState,
     context: &ExecutionContext,
-    specialist: Option<&str>,
 ) -> AppResult<Option<Selection>> {
     let mut conn = state.pool.acquire().await?;
-    selected_on(&mut conn, context, specialist).await
+    selected_on(&mut conn, context).await
 }
 
 /// [`selected`], read through `conn` alone. A caller that holds a transaction passes its
@@ -160,7 +159,6 @@ pub(crate) async fn selected(
 pub(crate) async fn selected_on(
     conn: &mut sqlx::PgConnection,
     context: &ExecutionContext,
-    specialist: Option<&str>,
 ) -> AppResult<Option<Selection>> {
     let (thread, delivery) = thread_work(conn, context).await?;
     // A personal provider reaches the owner's Chief only through the hosted transport,
@@ -168,11 +166,7 @@ pub(crate) async fn selected_on(
     // shared workspace, which never carries personal credentials, so the choice could
     // never run there: use the instance default instead.
     let private = delivery || (hosted_transport()? && personal_chief(conn, context).await?);
-    // System has two agents, Chief and a thread's delivery agent. No other agent identity
-    // selects a model.
-    if specialist.is_some() {
-        return Err(AppError::Forbidden);
-    }
+    // System has two agents, Chief and a thread's delivery agent.
     let role = if delivery {
         "delivery"
     } else if thread {
@@ -258,7 +252,6 @@ pub(crate) async fn native(
     state: &AppState,
     context: &ExecutionContext,
     args: &Value,
-    specialist: Option<&str>,
 ) -> AppResult<Value> {
     if !matches!(
         args["role"].as_str(),
@@ -266,7 +259,7 @@ pub(crate) async fn native(
     ) {
         return Err(AppError::Forbidden);
     }
-    let mut selection = selected(state, context, specialist).await?;
+    let mut selection = selected(state, context).await?;
     if let Some(selected) = &mut selection {
         selected.context_window_tokens =
             super::catalog::advertised_window(&selected.provider, &selected.model_id).await;
@@ -324,9 +317,8 @@ pub(crate) async fn authorize_selected(
     conn: &mut sqlx::PgConnection,
     context: &ExecutionContext,
     expected: &Selection,
-    specialist: Option<&str>,
 ) -> AppResult<()> {
-    let current = selected_on(&mut *conn, context, specialist)
+    let current = selected_on(&mut *conn, context)
         .await
         .map_err(authorization_error)?;
     if current.as_ref().is_none_or(|c| {
@@ -356,8 +348,7 @@ pub(crate) async fn authorize_call(
     context: &ExecutionContext,
     row: &PgRow,
 ) -> AppResult<()> {
-    let scope: Value = row.get("scope");
-    let current = selected_on(&mut *conn, context, scope["specialist"].as_str())
+    let current = selected_on(&mut *conn, context)
         .await
         .map_err(authorization_error)?
         .ok_or(AppError::Forbidden)?;

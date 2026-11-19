@@ -104,7 +104,7 @@ The native wrapper validates text-only bounded inputs and calls existing authent
 }
 ```
 
-Existing trusted lineage/external-grant scope fields remain supported. Studio checks current Casbin authority, tenant placement, active grants, connection, and finite tenant/org aggregate and conversation budgets. An unset hosted policy denies; interactive `unmetered` never authorizes paid use. `strict_tokens` is rejected until separately authorized exact counting is implemented.
+The external-grant scope field remains supported. A scope that names a parent session or another agent (`parentSessionId`, `parentCallId`, `specialist`) is refused: System has two agents, Chief and a thread's delivery agent, and neither starts child sessions. Studio checks current Casbin authority, tenant placement, active grants, connection, and finite tenant/org aggregate and conversation budgets. An unset hosted policy denies; interactive `unmetered` never authorizes paid use. `strict_tokens` is rejected until separately authorized exact counting is implemented.
 
 Successful reservation retains the existing response shape and adds a real opaque permit:
 

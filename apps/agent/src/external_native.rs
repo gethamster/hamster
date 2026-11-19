@@ -97,7 +97,7 @@ pub async fn admit(session: &adam::SessionInfo) -> anyhow::Result<()> {
     if let Some(parent) = session.parent.as_ref() {
         anyhow::ensure!(
             parent.root_session_id == parent.session_id,
-            "Only declared direct specialists inherit external admission"
+            "Only a direct child of the root session inherits external admission"
         );
         admit_root(auth, &parent.root_session_id).await?;
         return Ok(());

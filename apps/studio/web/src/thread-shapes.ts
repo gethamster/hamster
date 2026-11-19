@@ -191,7 +191,7 @@ export interface TeamWorkStatus {
   /** The thread's own pull request address (`team_work.rs` `show_changes`), else the one its summary links. */
   pullRequest?: string | null;
   /** The thread's Delivery results, oldest first (`team_work/completion.rs` `results`): each
-   * cites its validation runs and, from level 7 of studio-agent-api, what the status card shows. */
+   * cites its validation runs and, from level 8 of studio-agent-api, what the status card shows. */
   results?: {
     validationRuns?: { command: string[]; exitCode: number | null }[];
     delivered?: {

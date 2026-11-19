@@ -38,11 +38,10 @@ struct Response {
 pub(crate) fn definition(
     config: ExecutionConfig,
     description: &str,
-    specialist: bool,
     model_options: Option<ModelOptions>,
 ) -> AgentDefinition {
     let packaged = json!({"provider": config.provider.name(), "modelId": config.model_id});
-    let mut definition = config.definition(description, specialist);
+    let mut definition = config.definition(description);
     definition.model_options = model_options;
     let AgentModel::Static(model) = definition.model.clone() else {
         unreachable!()
@@ -57,11 +56,7 @@ pub(crate) fn definition(
     let resolver: DynamicResolver<DynamicModelResult> = Arc::new(move |ctx| {
         let fallback = fallback.clone();
         let packaged = packaged.clone();
-        Box::pin(async move {
-            resolve(ctx, fallback, packaged, specialist)
-                .await
-                .map_err(Into::into)
-        })
+        Box::pin(async move { resolve(ctx, fallback, packaged).await.map_err(Into::into) })
     });
     definition.model = DynamicDefinition::new(resolver)
         .with_key_prefix("system-model-selection")
@@ -76,7 +71,6 @@ async fn resolve(
     ctx: DynamicResolveContext,
     fallback: ModelSelection,
     packaged: serde_json::Value,
-    specialist: bool,
 ) -> anyhow::Result<ModelSelection> {
     let Some(auth) = ctx.session.auth.current.as_ref() else {
         return Ok(fallback);
@@ -85,10 +79,7 @@ async fn resolve(
         Some(client) => client,
         // A resumed step need not replay turn admission. Revalidate the authored
         // root through Studio instead of depending on a process-local cache.
-        None if !specialist => {
-            crate::capabilities::admit_root_client(auth, &ctx.session.id).await?
-        }
-        None => anyhow::bail!("Model selection requires admitted runtime scope"),
+        None => crate::capabilities::admit_root_client(auth, &ctx.session.id).await?,
     };
     let role = role(crate::minion::thread_minion());
     let response: Response = serde_json::from_value(
@@ -118,7 +109,7 @@ async fn resolve(
         );
         config.context_window_tokens = tokens;
     }
-    let AgentModel::Static(mut model) = config.definition("Selected model", false).model else {
+    let AgentModel::Static(mut model) = config.definition("Selected model").model else {
         unreachable!()
     };
     if let StaticModel::Instance(instance) = &mut model {

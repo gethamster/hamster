@@ -220,7 +220,7 @@ pub(super) async fn complete(
 }
 
 /// `newTerms`: names the delivery invented, each with what it means.
-/// What the thread's status card shows for this result (level 7 of studio-agent-api): the
+/// What the thread's status card shows for this result (level 8 of studio-agent-api): the
 /// agent's short `title`, its `details` (the session's own words, without the place lines the
 /// summary appends) and the `repositories` it changed, from the session's report. All are
 /// optional, so an agent that sends none completes as before; the summary still holds the

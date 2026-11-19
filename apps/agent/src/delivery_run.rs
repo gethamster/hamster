@@ -678,7 +678,7 @@ async fn settle<E: Effects>(
 
 /// The session's title as Studio's status card takes it (`team_work/completion.rs`
 /// `delivered`): one line of at most [`TITLE_CHARS`] characters, or `None` without one.
-/// Studio before level 7 of studio-agent-api ignores it.
+/// Studio before level 8 of studio-agent-api ignores it.
 fn card_title(report: &Report) -> Option<String> {
     let line = report.title.as_deref()?.lines().next()?.trim();
     match line.chars().count() {

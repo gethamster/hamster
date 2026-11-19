@@ -73,8 +73,7 @@ pub(crate) async fn try_execute(
         };
     }
     let (state, context) = native::scoped(state, &args["scope"]).await?;
-    let Some(selection) = selected(&state, &context, args["scope"]["specialist"].as_str()).await?
-    else {
+    let Some(selection) = selected(&state, &context).await? else {
         return Ok(None);
     };
     if args["provider"] != selection.wire_provider() || args["modelId"] != selection.model_id {

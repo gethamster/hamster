@@ -2,7 +2,7 @@
 
 Studio owns the human identity, project grants, shared work, documents, and delivery decisions, and serves System MCP at `{STUDIO_PUBLIC_ORIGIN}/mcp`. Adam owns sessions. The System repository composes those services; its earlier dashboard is not the current workspace.
 
-The native `system-agent` application supplies Chief, specialists, skills, memory,
+The native `system-agent` application supplies Chief, a thread's delivery agent, skills, memory,
 and continuing coordination. Browser conversations already use Adam sessions,
 history and streaming; connectivity alone does not supply those intelligence
 capabilities. New qualified conversations select their configured application and

@@ -1828,12 +1828,6 @@ async fn postgres_a_replacement_touches_only_the_same_sessions_request() -> anyh
         let org = id(&session["organizations"][0], "id")?;
         let scope = conversation(&state, actor, org).await?;
         let cfg = blueprint();
-        // A conversation's other sessions are its specialists, under the root session.
-        let mut other_session = scope.clone();
-        other_session["sessionId"] = json!(Uuid::new_v4().to_string());
-        other_session["parentSessionId"] = scope["rootSessionId"].clone();
-        other_session["parentCallId"] = json!("call-researcher");
-        other_session["specialist"] = json!("researcher");
         let other_conversation = conversation(&state, actor, org).await?;
         let mut other_model = request(&scope, "a", 1000);
         other_model["modelId"] = json!("another-fixture-model");
@@ -1842,7 +1836,6 @@ async fn postgres_a_replacement_touches_only_the_same_sessions_request() -> anyh
         let replaced = permits::reserve(&state, &cfg, &request(&scope, "a", 1000)).await?;
         let mut kept = Vec::new();
         for args in [
-            request(&other_session, "a", 1000),
             request(&other_conversation, "a", 1000),
             other_model,
             other_provider,

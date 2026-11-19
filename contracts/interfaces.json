@@ -92,9 +92,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "The agent calls Studio under /internal/agent/: tool operations, documents, broker, admission, OAuth, model authorization. L4: budget.reserve class coding, team.coding harness native, team.get answerOperation. L5: team.get previewLink. L6: model.selection reasoningEffort, maxOutputTokens. L7: team.complete optional title, details, repositories, returned as delivered on team.get results.",
+      "summary": "The agent calls Studio under /internal/agent/: tool operations, documents, broker, admission, OAuth, model authorization. L4: budget.reserve class coding, team.coding harness native, team.get answerOperation. L5: team.get previewLink. L6: model.selection reasoningEffort, maxOutputTokens. L7: guidance.put roles optional. L8: team.complete optional title, details, repositories, shown as delivered.",
       "provider": "studio",
-      "serves": {"min": 1, "max": 7},
+      "serves": {"min": 1, "max": 8},
       "consumers": {
         "agent": {"speaks": 1}
       }

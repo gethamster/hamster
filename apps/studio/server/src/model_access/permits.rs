@@ -119,13 +119,7 @@ async fn reserve_owned(
         .await?;
     }
     let (connection_id, provider_connection_id, revision) = if let Some(selection) = selection {
-        crate::provider_models::authorize_selected(
-            &mut tx,
-            &context,
-            selection,
-            args["scope"]["specialist"].as_str(),
-        )
-        .await?;
+        crate::provider_models::authorize_selected(&mut tx, &context, selection).await?;
         (
             None,
             Some(selection.connection_id),
