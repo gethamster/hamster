@@ -9,6 +9,7 @@ pub mod identity;
 pub mod identity_admin;
 mod identity_connections;
 mod identity_sessions;
+mod invitation_mail;
 pub(crate) mod limits;
 pub mod local;
 mod local_link;

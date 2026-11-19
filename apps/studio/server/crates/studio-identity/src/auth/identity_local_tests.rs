@@ -2902,6 +2902,18 @@ async fn signup_fixture_with_policy(
                         }
                         json!({"verificationCode":"fixture-email-code"})
                     }
+                    // The invitation email: the passkey registration link, with its text
+                    // written for the invitation. Neither touches the verification message.
+                    _ if path == "/admin/v1/languages" => json!({"languages":["en"]}),
+                    _ if path.starts_with("/admin/v1/text/message/") => {
+                        if method == axum::http::Method::GET { json!({"customText":{}}) } else { json!({}) }
+                    }
+                    _ if method == axum::http::Method::POST && path.ends_with("/passkeys/registration_link") => {
+                        let id = path.trim_start_matches("/v2/users/").trim_end_matches("/passkeys/registration_link");
+                        assert!(users.iter().any(|user| user["id"] == id), "{id}");
+                        assert!(body["sendLink"]["urlTemplate"].is_string(), "{body}");
+                        json!({"details":{}})
+                    }
                     _ if method == axum::http::Method::POST && path.ends_with("/email/send") => {
                         let id = path.trim_start_matches("/v2/users/").trim_end_matches("/email/send");
                         let user = users.iter_mut().find(|user| user["id"] == id).unwrap();

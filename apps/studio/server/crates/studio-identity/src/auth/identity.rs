@@ -775,19 +775,22 @@ impl ZitadelClient {
     }
     /// Have the identity service email `subject`, at the address it holds, a link to this
     /// instance's join page that carries `token`: `/#join=<user>:<token>`. The identity service
-    /// sends it as an email verification message; its own code is not part of the link and
-    /// Studio never uses it. Only the mailbox receives the token.
+    /// sends it as a passkey registration link whose text reads as the invitation (see
+    /// `invitation_mail`); its own registration code is not part of the link and Studio never
+    /// uses it. The address's verified status is not touched. Only the mailbox receives the
+    /// token.
     pub async fn email_join_link(
         &self,
         subject: &str,
         public_origin: &str,
         token: &str,
     ) -> AppResult<()> {
+        super::invitation_mail::ensure_text(self, &instance_name()).await?;
         let link = format!("{public_origin}/#join={{{{.UserID}}}}:{token}");
         self.request(
             HttpMethod::POST,
-            &format!("/v2/users/{}/email/send", segment(subject)?),
-            Some(json!({"sendCode": {"urlTemplate": link}})),
+            &format!("/v2/users/{}/passkeys/registration_link", segment(subject)?),
+            Some(json!({"sendLink": {"urlTemplate": link}})),
         )
         .await?;
         Ok(())
