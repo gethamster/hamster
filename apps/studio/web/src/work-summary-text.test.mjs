@@ -43,8 +43,8 @@ test('the workspace line follows its phase, and a preview hold is not shown as p
   assert.equal(at({ phase: 'suspending' }), 'Saving draft and pausing environment…');
   assert.equal(at({ phase: 'suspended' }), 'Environment paused · private draft saved');
   // The runtime reports suspending before Studio holds it for an open preview.
-  assert.equal(at({ phase: 'suspending', previewHeld: true }), 'Preview open · pausing once it is idle');
-  assert.equal(at({ phase: 'active', previewHeld: true }), 'Preview open · pausing once it is idle');
+  assert.equal(at({ phase: 'suspending', previewHeld: true }), 'Preview in use · the environment pauses when no one uses it');
+  assert.equal(at({ phase: 'active', previewHeld: true }), 'Preview in use · the environment pauses when no one uses it');
   assert.equal(at(null), null);
   assert.equal(workspaceLine(undefined), null);
 });
