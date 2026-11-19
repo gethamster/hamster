@@ -457,6 +457,13 @@ fn native_tool_definitions(
             Collaboration,
             "Check out a connected repository by its ID from repositories_list. Returns its path in this Thread's workspace. Existing work is preserved. delivery_run checks out the project's repositories itself: use this only before restore_code_checkpoint in a follow-up thread."
         );
+        tool!(
+            crate::source_checkout::SubmitInput,
+            "repository_submit",
+            "team.source.submit",
+            Collaboration,
+            "Submit this Thread's own pushed head of an Our Git repository for Source review, for example after merging the base branch and pushing. Push the branch first, then pass the exact commit SHA you pushed. Submitting the same head again is the same submission; a new head is a new one. It reviews only this Thread's change."
+        );
     }
     tool!(
         crate::knowledge_files::FeatureContext,
