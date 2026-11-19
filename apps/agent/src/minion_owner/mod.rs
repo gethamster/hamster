@@ -835,7 +835,7 @@ impl Owner {
             "retryAfterMs": retry.as_millis() as u64,
             "permanent": permanent, "parked": permanent,
             "error": reason.chars().take(300).collect::<String>()}));
-        if error.downcast_ref::<backoff::CapacityWait>().is_some() {
+        if backoff::awaiting_capacity(&error) {
             return None;
         }
         let retry_at = (!permanent).then(|| {
