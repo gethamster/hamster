@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useId, useRef, useState, type Dispatch, type FormEvent, type ReactNode, type SetStateAction } from 'react';
 import { ApiError, request } from '@/api';
 import { Reauthenticate } from '@/auth/Reauthenticate';
 import { passwordRequirements, type PasswordPolicy } from '@/auth/identity-client';
@@ -27,8 +27,12 @@ function regularMembersLine(canInviteNewIdentity: boolean, emailInvitations: boo
   return 'Invite regular members with a private invitation link from Invitations. This account provides recovery access.';
 }
 
-/** A link the People page shows once: `note` replaces the panel's general warning. */
-export type PrivateLink = { label: string; url: string; note?: string };
+/** A link the People page shows once: `note` replaces the panel's general warning, and `notice`
+ * is the sentence above it. An invitation's link (`invitationId`) shows only while this view
+ * lists that invitation as pending. */
+export type PrivateLink = {
+  label: string; url: string; note?: string; notice?: string; invitationId?: string;
+};
 
 /** The notice for an emailed invitation to an address that already has an account: the email
  * carries a join link, and that account joins when it signs in from the link. */
@@ -42,13 +46,16 @@ function joinLinkNote(name: string): string {
 }
 
 type Invited =
-  | { sent: true; existingAccount?: boolean }
-  | { sent: false; existingAccount: true; joinUrl: string }
-  | { signInUrl: string };
+  | { sent: false; existingAccount: true; joinUrl: string; invitationId: string }
+  | { signInUrl: string; invitationId: string };
 
 /** Membership remains available even when the optional identity service is unavailable. */
-export function PeopleSettings({ data: organization, base: organizationBase, busy: membershipBusy, mutate, orgId, onChanged, linkPanel, setPrivateLink }: PageProps & {
-  orgId: string; onChanged: () => Promise<boolean>; linkPanel: ReactNode; setPrivateLink: (link: PrivateLink | null) => void;
+export function PeopleSettings({
+  data: organization, base: organizationBase, busy: membershipBusy, mutate, orgId, onChanged,
+  linkPanel, privateLink, setPrivateLink,
+}: PageProps & {
+  orgId: string; onChanged: () => Promise<boolean>; linkPanel: ReactNode; privateLink: PrivateLink | null;
+  setPrivateLink: Dispatch<SetStateAction<PrivateLink | null>>;
 }) {
   const { session } = useAuth();
   const { base, data, error, refused, notice, busy: identityBusy, reauthenticate, act, retry, setNotice, alive } = useIdentitySettings(orgId, onChanged);
@@ -76,6 +83,9 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
   const canInviteNewIdentity = manageIdentity && data?.capabilities?.inviteNewIdentity === true;
   const emailInvitations = data?.capabilities?.emailInvitations === true;
   const canInvite = manageIdentity || data?.capabilities?.inviteMembers === true;
+  const linkInvitation = privateLink?.invitationId;
+  const linkPending = data?.invitations.some(invitation => invitation.id === linkInvitation) === true;
+  const linkShown = !linkInvitation || linkPending;
 
   async function changeTab(value: typeof tab) {
     setTab(value); setPrivateLink(null);
@@ -129,13 +139,18 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
         return;
       }
       if ('joinUrl' in result) {
-        setPrivateLink({ label: 'Join link', url: result.joinUrl, note: joinLinkNote(name) });
-        if (alive.current) setNotice(`Invitation created. ${name || 'This teammate'} already has an account. This instance sends no email.`);
+        const notice = `Invitation created. ${name || 'This teammate'} already has an account. This instance sends no email.`;
+        setPrivateLink({
+          label: 'Join link', url: result.joinUrl, note: joinLinkNote(name), notice,
+          invitationId: result.invitationId,
+        });
         return;
       }
       if (!('signInUrl' in result)) throw new Error('Studio returned no invitation link. Refresh the page.');
-      setPrivateLink({ label: 'Invitation link', url: result.signInUrl });
-      if (alive.current) setNotice('Invitation created. Share the link privately with the invited member.');
+      const notice = 'Invitation created. Share the link privately with the invited member.';
+      setPrivateLink({
+        label: 'Invitation link', url: result.signInUrl, notice, invitationId: result.invitationId,
+      });
     }, { onError: error => {
       if (!(error instanceof ApiError) || error.code !== 'existingAccount') return false;
 
@@ -155,7 +170,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
     {data?.invitationPolicyError && <p role="alert" className="text-sm text-destructive">{data.invitationPolicyError}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {reauthenticate && <Reauthenticate />}
-    {linkPanel}
+    {linkShown && linkPanel}
     <PageTabs variant="tabs" ariaLabel="People sections" value={tab}
       onChange={value => void changeTab(value)} items={[
       { value: 'members', label: 'Members' }, { value: 'invitations', label: 'Invitations' },
@@ -212,7 +227,11 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
           meta={<>{invitation.email && <span>{invitation.email} · </span>}{invitation.existingAccount && 'Existing account · '}{invitation.expiresAt && `Expires ${new Date(invitation.expiresAt).toLocaleString()}`}</>}
           actions={<Button variant="secondary" disabled={busy} aria-expanded={confirmRevoke === invitation.id} onClick={() => setConfirmRevoke(confirmRevoke === invitation.id ? null : invitation.id)}>Revoke invitation</Button>}
           panel={confirmRevoke === invitation.id && <ConfirmInline label={`Revoke invitation for ${person}`} message={`Revoke the invitation for ${person}? You cannot undo this.`} confirmLabel="Revoke" busy={busy}
-            onConfirm={() => void act(async () => { await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' }); if (alive.current) setConfirmRevoke(null); }, { toastId: 'identity:revoke-invitation' })} onCancel={() => setConfirmRevoke(null)} />} />; })}</DividedList>
+            onConfirm={() => void act(async () => {
+              await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' });
+              setPrivateLink(link => link?.invitationId === invitation.id ? null : link);
+              if (alive.current) setConfirmRevoke(null);
+            }, { toastId: 'identity:revoke-invitation' })} onCancel={() => setConfirmRevoke(null)} />} />; })}</DividedList>
       </section>
       </>}
       {tab === 'accounts' && data && manageIdentity && <FormSection label={data.mode === 'hosted' ? 'Create a recovery account' : 'Create an account'} onSubmit={createAccount} aria-label="Create identity account">
