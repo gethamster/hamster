@@ -1,7 +1,15 @@
 //! Access tiers on a real database: Admin delegation and nearest-scope-wins.
 use super::*;
 use crate::AppState;
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{Duration, Utc};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use tower::ServiceExt;
 
 struct Fixture {
     state: AppState,
@@ -125,13 +133,70 @@ impl Fixture {
         )
     }
 
-    /// A member holding a delegable Content steward grant from the owner: every action but
-    /// manage_org.
+    /// A member holding a delegable grant of a custom steward role from the owner: every
+    /// action but manage_org. Custom roles cannot hold manage_access or delegate through the
+    /// routes, so the fixture inserts the role directly.
     async fn steward(&self) -> anyhow::Result<(Uuid, Uuid)> {
         let user = self.member().await?;
-        let role = self.role_named("Content steward").await?;
+        let actions: Vec<&str> = ACTIONS
+            .iter()
+            .copied()
+            .filter(|a| *a != "manage_org")
+            .collect();
+        let role = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Test steward',$3)",
+        )
+        .bind(role)
+        .bind(self.org)
+        .bind(actions)
+        .execute(&self.state.pool)
+        .await?;
         let grant = self.give(self.owner, user, self.org, role, true).await?;
         Ok((user, grant))
+    }
+
+    /// Send a JSON request through the admin routes as `actor`, with a real browser session.
+    async fn send(
+        &self,
+        actor: Uuid,
+        method: Method,
+        path: &str,
+        body: serde_json::Value,
+    ) -> anyhow::Result<(StatusCode, serde_json::Value)> {
+        let token = URL_SAFE_NO_PAD.encode(Sha256::digest(Uuid::new_v4().as_bytes()));
+        let subject = format!("tier-fixture:{actor}");
+        sqlx::query("UPDATE users SET google_subject=$2 WHERE id=$1")
+            .bind(actor)
+            .bind(&subject)
+            .execute(&self.state.pool)
+            .await?;
+        sqlx::query("INSERT INTO browser_invitations(id,google_subject,org_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
+            .bind(Uuid::new_v4()).bind(subject).bind(self.org).execute(&self.state.pool).await?;
+        sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'tier-fixture-csrf','google',now()+interval '1 hour')")
+            .bind(Uuid::new_v4()).bind(actor).bind(hex::encode(Sha256::digest(token.as_bytes())))
+            .execute(&self.state.pool).await?;
+        let origin = self.state.config.public_origin.clone();
+        let origin_hash = hex::encode(Sha256::digest(origin.as_bytes()));
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(
+                "cookie",
+                format!("studio-session-{}={token}", &origin_hash[..12]),
+            )
+            .header("origin", origin)
+            .header("x-studio-csrf", "tier-fixture-csrf")
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(&body)?))?;
+        let response = super::router()
+            .with_state(self.state.clone())
+            .oneshot(request)
+            .await?;
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024).await?;
+        let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        Ok((status, json))
     }
 
     async fn allows(&self, user: Uuid, resource: Uuid, action: &str) -> anyhow::Result<bool> {
@@ -313,7 +378,7 @@ async fn postgres_the_last_admin_stays() -> anyhow::Result<()> {
         assert!(matches!(refused, Err(AppError::Conflict(_))), "{refused:?}");
         assert!(f.allows(f.owner, f.org, "manage_org").await?);
         // Removing the only manage_org grant is refused too.
-        let administrator = f.role_named("Organization administrator").await?;
+        let administrator = f.role_named("Admin").await?;
         let only: Uuid = sqlx::query_scalar(
             "SELECT id FROM authz_grants WHERE org_id=$1 AND subject_id=$2 AND role_id=$3",
         )
@@ -393,7 +458,12 @@ async fn postgres_removing_a_tier_never_raises_someone_beyond_the_actor() -> any
         sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$2,'user',$3,$4,'allow','tenant_identity')")
             .bind(Uuid::new_v4()).bind(f.org).bind(admin).bind(f.role(ADMIN_TIER)).execute(&pool).await?;
         let steward = f.member().await?;
-        let content_steward = f.role_named("Content steward").await?;
+        // A custom steward role holds every action but manage_org; routes refuse such a role,
+        // so it is inserted directly.
+        let actions: Vec<&str> = ACTIONS.iter().copied().filter(|a| *a != "manage_org").collect();
+        let content_steward = Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Removal steward',$3)")
+            .bind(content_steward).bind(f.org).bind(actions).execute(&pool).await?;
         f.give(admin, steward, f.org, content_steward, true).await?;
         // An admin lowers the owner to Read only; the tier replaces the bootstrap grants.
         let lowered = f.grant(admin, f.owner, f.org, READ_ONLY_TIER).await?;
@@ -406,6 +476,164 @@ async fn postgres_removing_a_tier_never_raises_someone_beyond_the_actor() -> any
         // An admin can.
         remove_grant_as(&f.state, admin, f.org, lowered).await?;
         assert!(f.allows(f.owner, f.org, "manage_org").await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_a_custom_role_cannot_hold_admin_actions() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_custom_role_guard", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let roles = format!("/api/v1/admin/organizations/{}/roles", f.org);
+        for admin_action in ["manage_access", "manage_org", "delegate"] {
+            let body =
+                json!({"name": format!("Bad {admin_action}"), "actions": ["read", admin_action]});
+            let (status, body) = f.send(f.owner, Method::POST, &roles, body).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{admin_action}: {body}");
+            assert!(
+                body.to_string().contains("A custom role cannot include"),
+                "{body}"
+            );
+        }
+        let (status, body) = f
+            .send(
+                f.owner,
+                Method::POST,
+                &roles,
+                json!({"name": "Runner", "actions": ["read", "execute"]}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let role: Uuid = serde_json::from_value(body["id"].clone())?;
+        // An update is held to the same rule; a role with allowed actions updates.
+        let one = format!("{roles}/{role}");
+        let (status, body) = f
+            .send(
+                f.owner,
+                Method::PUT,
+                &one,
+                json!({"name": "Runner", "actions": ["read", "manage_access"]}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            body.to_string().contains("A custom role cannot include"),
+            "{body}"
+        );
+        let (status, body) = f
+            .send(
+                f.owner,
+                Method::PUT,
+                &one,
+                json!({"name": "Runner", "actions": ["read", "comment"]}),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let stored: Vec<String> = sqlx::query_scalar("SELECT actions FROM authz_roles WHERE id=$1")
+            .bind(role)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(stored, ["read", "comment"]);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_hosted_members_can_only_be_lowered() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_hosted_lower_only", |pool| async move {
+        let f = Fixture::new(pool.clone()).await?;
+        let hosted = f.member().await?;
+        let sync = |role: Option<&'static str>| {
+            let f = &f;
+            async move {
+                let mut tx = f.state.pool.begin().await?;
+                f.state
+                    .authz
+                    .synchronize_identity_role_in_tx(&mut tx, f.org, hosted, role)
+                    .await?;
+                tx.commit().await?;
+                anyhow::Ok(())
+            }
+        };
+        let studio_tiers = || async {
+            anyhow::Ok(
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM authz_grants WHERE org_id=$1 AND subject_id=$2 AND source='role'")
+                    .bind(f.org)
+                    .bind(hosted)
+                    .fetch_one(&pool)
+                    .await?,
+            )
+        };
+        sync(Some("member")).await?;
+        let account_site: Vec<i16> = sqlx::query_scalar("SELECT r.tier FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id WHERE g.org_id=$1 AND g.subject_id=$2 AND g.source='tenant_identity'")
+            .bind(f.org).bind(hosted).fetch_all(&pool).await?;
+        assert_eq!(account_site, [CONTRIBUTOR_TIER]);
+        // Lowering is allowed, at the organization and on a project; raising is refused.
+        f.grant(f.owner, hosted, f.org, READ_ONLY_TIER).await?;
+        f.grant(f.owner, hosted, f.project, READ_ONLY_TIER).await?;
+        assert!(!f.allows(hosted, f.thread, "edit").await?);
+        for resource in [f.org, f.project] {
+            let refused = f.give(f.owner, hosted, resource, f.role(ADMIN_TIER), false).await;
+            assert!(matches!(refused, Err(AppError::Invalid(_))), "{refused:?}");
+        }
+        assert_eq!(studio_tiers().await?, 2);
+        // A different account-site role, or none, removes what Studio set.
+        sync(Some("admin")).await?;
+        assert_eq!(studio_tiers().await?, 0, "an account-site role change clears Studio tiers");
+        sync(Some("member")).await?;
+        f.grant(f.owner, hosted, f.project, READ_ONLY_TIER).await?;
+        assert_eq!(studio_tiers().await?, 1);
+        sync(None).await?;
+        assert_eq!(studio_tiers().await?, 0, "a revoked account-site role clears Studio tiers");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+async fn postgres_a_new_organization_has_only_the_default_roles() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("tier_defaults", |pool| async move {
+        let state = crate::auth::identity_tests::state(pool.clone()).await?;
+        let (founder, invited) = (Uuid::new_v4(), Uuid::new_v4());
+        for id in [founder, invited] {
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Defaults')")
+                .bind(id)
+                .execute(&pool)
+                .await?;
+        }
+        let org = state.authz.bootstrap_org(founder).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org)
+            .bind(invited)
+            .execute(&pool)
+            .await?;
+        let mut tx = pool.begin().await?;
+        state.authz.grant_invited_member_in_tx(&mut tx, org, invited).await?;
+        tx.commit().await?;
+        let held = |user: Uuid| {
+            let pool = pool.clone();
+            async move {
+                anyhow::Ok(
+                    sqlx::query_as::<_, (String, String)>("SELECT r.name,g.source FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id WHERE g.org_id=$1 AND g.subject_id=$2 AND g.resource_id=$1 AND r.name NOT LIKE 'Owner: %' ORDER BY r.name")
+                        .bind(org)
+                        .bind(user)
+                        .fetch_all(&pool)
+                        .await?,
+                )
+            }
+        };
+        assert_eq!(held(founder).await?, [("Admin".to_string(), "bootstrap".to_string())]);
+        assert_eq!(held(invited).await?, [("Contributor".to_string(), "invitation".to_string())]);
+        let seeded: Vec<String> = sqlx::query_scalar("SELECT name FROM authz_roles WHERE org_id=$1 AND name NOT LIKE 'Owner: %' ORDER BY tier")
+            .bind(org)
+            .fetch_all(&pool)
+            .await?;
+        assert_eq!(seeded, ["Read only", "Contributor", "Admin"]);
         Ok(())
     })
     .await

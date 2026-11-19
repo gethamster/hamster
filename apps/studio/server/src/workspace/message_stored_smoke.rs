@@ -68,6 +68,7 @@ async fn exercise(pool: sqlx::PgPool, options: PgConnectOptions) -> anyhow::Resu
     }
     let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
     // The commenter may comment but not execute; the viewer may only read.
+    crate::authz::test_roles::seed_test_roles(&mut tx, org).await?;
     for (member, role) in [(commenter, "Editor"), (viewer, "Viewer")] {
         sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
             .bind(org)

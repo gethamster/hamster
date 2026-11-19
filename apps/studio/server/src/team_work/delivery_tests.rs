@@ -550,12 +550,15 @@ async fn exercise_retry_permissions(
     conversation: Uuid,
 ) -> anyhow::Result<()> {
     let pool = &state.pool;
+    crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, owner.org_id).await?;
     for (label, roles, can_execute) in [
         ("Viewer", &["Viewer"][..], false),
         ("Commenter", &["Commenter"][..], false),
         ("Release manager", &["Release manager"][..], false),
         ("Executor", &["Executor"][..], true),
         ("Editor+Executor", &["Editor", "Executor"][..], true),
+        ("Read only", &["Read only"][..], false),
+        ("Contributor", &["Contributor"][..], true),
     ] {
         let member = Grant {
             id: Uuid::new_v4(),
@@ -678,6 +681,7 @@ async fn exercise_thread_permissions(state: &AppState, owner: &Grant) -> anyhow:
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Thread permission owner',$5,now()+interval '1 hour')")
         .bind(owner.id).bind(owner.actor_id).bind(owner.org_id).bind(owner.project_id)
         .bind(Uuid::new_v4().to_string()).execute(pool).await?;
+    crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, owner.org_id).await?;
     for (role, roles, can_read, can_comment, can_execute) in [
         ("Viewer", &["Viewer"][..], true, false, false),
         ("Commenter", &["Commenter"][..], true, true, false),
@@ -696,13 +700,8 @@ async fn exercise_thread_permissions(state: &AppState, owner: &Grant) -> anyhow:
             false,
             false,
         ),
-        (
-            "Organization administrator",
-            &["Organization administrator"][..],
-            false,
-            false,
-            false,
-        ),
+        ("Read only", &["Read only"][..], true, true, false),
+        ("Contributor", &["Contributor"][..], true, true, true),
     ] {
         let member = Grant {
             id: Uuid::new_v4(),
@@ -726,11 +725,7 @@ async fn exercise_thread_permissions(state: &AppState, owner: &Grant) -> anyhow:
             .execute(&mut *tx)
             .await?;
         for granted_role in roles {
-            let resource = if *granted_role == "Organization administrator" {
-                member.org_id
-            } else {
-                member.project_id
-            };
+            let resource = member.project_id;
             let granted = sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name=$5")
                 .bind(Uuid::new_v4()).bind(member.org_id).bind(resource)
                 .bind(member.actor_id).bind(granted_role).execute(&mut *tx).await?;
@@ -778,12 +773,6 @@ async fn exercise_thread_permissions(state: &AppState, owner: &Grant) -> anyhow:
         sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-permission','Which region?',$3)")
             .bind(question).bind(thread).bind(member.actor_id).execute(&mut *tx).await?;
         tx.commit().await?;
-        if role == "Organization administrator" {
-            state
-                .authz
-                .check(member.actor_id, member.org_id, member.org_id, "manage_org")
-                .await?;
-        }
         let snapshot = || async {
             sqlx::query_scalar::<_, Value>(
                 "SELECT jsonb_build_object(

@@ -1138,14 +1138,13 @@ async fn browser_link_supersedes_terminal_device_recovery(
             .bind(other).execute(&pool).await?;
         sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
             .bind(org).bind(other).execute(&pool).await?;
-        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Organization administrator'")
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Admin'")
             .bind(Uuid::new_v4()).bind(org).bind(other).execute(&pool).await?;
         sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Browser terminal','browser-terminal')")
             .bind(project).bind(org).execute(&pool).await?;
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
             .bind(project).bind(org).bind(member).execute(&pool).await?;
-        // Organization administration does not grant project read permission.
-        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Read only'")
             .bind(Uuid::new_v4()).bind(org).bind(project).bind(other).execute(&pool).await?;
         let member_token = "m".repeat(43);
         let other_token = "o".repeat(43);
@@ -1458,7 +1457,7 @@ async fn postgres_viewer_source_preserves_own_waiting_authorization() -> anyhow:
             .bind(project).bind(org).execute(&pool).await?;
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
             .bind(project).bind(org).bind(admin).execute(&pool).await?;
-        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Read only'")
             .bind(Uuid::new_v4()).bind(org).bind(project).bind(viewer).execute(&pool).await?;
         state.authz.check(viewer, org, project, "read").await?;
         assert!(matches!(

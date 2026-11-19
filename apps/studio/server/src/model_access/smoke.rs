@@ -446,7 +446,7 @@ async fn postgres_customer_connection_needs_a_current_authorizer() -> anyhow::Re
         let actor = id(&session["user"], "id")?;
         let org = id(&session["organizations"][0], "id")?;
         let (_, scope) = selected_customer_connection(&pool, &state, &app, &cookie, &session).await?;
-        sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND r.name='Organization administrator'")
+        sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND r.name='Admin'")
             .bind(org)
             .execute(&pool)
             .await?;
