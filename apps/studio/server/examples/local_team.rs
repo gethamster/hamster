@@ -118,9 +118,8 @@ async fn main() -> anyhow::Result<()> {
             .bind(teammate)
             .execute(&mut *tx)
             .await?;
-        let role = Uuid::new_v4();
-        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Demo contributor',ARRAY['read','comment','edit','execute','create'])").bind(role).bind(org).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) VALUES($1,$2,$3,'user',$4,$5,'allow',false)").bind(Uuid::new_v4()).bind(org).bind(project).bind(teammate).bind(role).execute(&mut *tx).await?;
+        // The teammate is a Contributor on the knowledge project only, as an Admin sets it.
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source) SELECT $1,$2,$3,'user',$4,id,'allow',false,'role' FROM authz_roles WHERE org_id=$2 AND tier=2").bind(Uuid::new_v4()).bind(org).bind(project).bind(teammate).execute(&mut *tx).await?;
         let mut clients = Vec::new();
         for (label, scope) in [
             ("client-a", project),
@@ -214,7 +213,7 @@ async fn main() -> anyhow::Result<()> {
     // As `studio serve`: Source merges approved Our Git changes and keeps settled thread
     // branches current with their base branch.
     tokio::spawn(studio::source::run(state.clone()));
-    // As `studio serve`: organizations created before migration 0155 get the access tier roles.
+    // As `studio serve`: organizations created before migration 0156 get the access tier roles.
     tokio::spawn(studio::authz::converge_tier_roles(state.pool.clone()));
     // As `studio serve`: verify invited members' addresses still left unverified.
     tokio::spawn(studio::auth::email_verification::heal_at_startup(

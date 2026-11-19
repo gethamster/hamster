@@ -109,7 +109,7 @@ async fn directory(state: &AppState, ctx: &ExecutionContext) -> AppResult<Value>
     }
     let groups = sqlx::query_scalar::<_, Value>("SELECT jsonb_build_object('groupId',id,'name',name) FROM authz_groups WHERE org_id=$1 ORDER BY name,id LIMIT 200")
         .bind(ctx.organization_id).fetch_all(&mut *tx).await?;
-    let roles = sqlx::query_scalar::<_, Value>("SELECT jsonb_build_object('roleId',id,'name',name,'actions',actions,'builtin',builtin) FROM authz_roles WHERE org_id=$1 AND tier IS NULL AND name NOT LIKE 'Owner: %' ORDER BY name,id LIMIT 200")
+    let roles = sqlx::query_scalar::<_, Value>("SELECT jsonb_build_object('roleId',id,'name',name,'actions',actions,'builtin',builtin,'tier',tier) FROM authz_roles WHERE org_id=$1 AND name NOT LIKE 'Owner: %' ORDER BY tier DESC NULLS LAST,name,id LIMIT 200")
         .bind(ctx.organization_id).fetch_all(&mut *tx).await?;
     let people = sqlx::query_scalar::<_, Value>("SELECT jsonb_build_object('userId',u.id,'name',u.name,'email',u.email,'kind',m.kind) FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND authz_member_valid($1,u.id) ORDER BY u.name,u.id LIMIT 200")
         .bind(ctx.organization_id).fetch_all(&mut *tx).await?;

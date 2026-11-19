@@ -133,12 +133,11 @@ async fn teammates(
     };
     let roles: Vec<(Uuid, String, Vec<String>)> = sqlx::query_as(
         "SELECT id,name,actions FROM authz_roles WHERE org_id=$1 AND builtin \
-         AND name=ANY($3) AND $2=ANY(actions) \
+         AND tier IS NOT NULL AND $2=ANY(actions) \
          ORDER BY cardinality(actions),name,id",
     )
     .bind(grant.org_id)
     .bind(&action)
-    .bind(&crate::authz::SEEDED_ROLE_NAMES[..])
     .fetch_all(&mut *conn)
     .await?;
     let (resource_id, kind, project_name): (Uuid, String, String) = sqlx::query_as(

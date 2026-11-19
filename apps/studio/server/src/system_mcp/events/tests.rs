@@ -1214,7 +1214,7 @@ async fn postgres_webhook_deletion_requires_the_connections_owner() -> anyhow::R
         let other = member(&state, "Other connection owner").await?;
         sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2")
             .bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
-        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Read only'")
             .bind(Uuid::new_v4()).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
         state.authz.check(owner.actor_id, owner.org_id, owner.project_id, "read").await?;
         assert!(matches!(
@@ -1284,7 +1284,24 @@ async fn postgres_decisions_reach_only_members_who_decide() -> anyhow::Result<()
     studio_db::test_util::isolated("mcp_decisions", decisions).await
 }
 
-/// A project whose owner may decide (Content steward of the org) on ChatGPT, and an invited
+/// Grant `user` one of the narrow custom test roles (`Editor`, `Reviewer`, ...) on `resource`,
+/// as an admin could with a custom role. The organization's tiers are too broad for tests
+/// whose point is one action boundary.
+pub(in crate::system_mcp) async fn grant_test_role(
+    conn: &mut sqlx::PgConnection,
+    org: Uuid,
+    resource: Uuid,
+    user: Uuid,
+    role: &str,
+) -> anyhow::Result<()> {
+    crate::authz::test_roles::seed_test_roles(conn, org).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$5")
+        .bind(Uuid::new_v4()).bind(org).bind(resource).bind(user).bind(role)
+        .execute(&mut *conn).await?;
+    Ok(())
+}
+
+/// A project whose owner may decide (Admin of the org) on ChatGPT, and an invited
 /// Editor who may not, each with an agent connection.
 async fn decider_and_editor(state: &AppState) -> anyhow::Result<(Grant, Grant)> {
     let (owner, editor) = (Uuid::new_v4(), Uuid::new_v4());
@@ -1310,10 +1327,7 @@ async fn decider_and_editor(state: &AppState) -> anyhow::Result<(Grant, Grant)> 
         .await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
         .bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
-    state
-        .authz
-        .grant_participant_role_in_tx(&mut tx, org, project, owner, editor, "Editor")
-        .await?;
+    grant_test_role(&mut tx, org, project, editor, "Editor").await?;
     let mut grants = Vec::new();
     for (user, client) in [(owner, "openai"), (editor, "other")] {
         let id = Uuid::new_v4();
@@ -1346,17 +1360,14 @@ async fn reviewer(state: &AppState, decider: &Grant) -> anyhow::Result<Grant> {
         .bind(user)
         .execute(&mut *tx)
         .await?;
-    state
-        .authz
-        .grant_participant_role_in_tx(
-            &mut tx,
-            decider.org_id,
-            decider.project_id,
-            decider.actor_id,
-            user,
-            "Reviewer",
-        )
-        .await?;
+    grant_test_role(
+        &mut tx,
+        decider.org_id,
+        decider.project_id,
+        user,
+        "Reviewer",
+    )
+    .await?;
     let grant = Grant {
         id: Uuid::new_v4(),
         actor_id: user,
@@ -2302,6 +2313,8 @@ pub(in crate::system_mcp) async fn grantor_actor(
         .bind(actor)
         .execute(&state.pool)
         .await?;
+    crate::authz::test_roles::seed_test_roles(&mut *state.pool.acquire().await?, project.org_id)
+        .await?;
     for (role, delegable, resource) in roles {
         sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) SELECT $1,$2,$3,'user',$4,id,'allow',$5 FROM authz_roles WHERE org_id=$2 AND name=$6")
             .bind(Uuid::new_v4()).bind(project.org_id).bind(resource).bind(actor)
@@ -2338,7 +2351,7 @@ async fn grantors_no_lock(pool: PgPool) -> anyhow::Result<()> {
         &state,
         &owner,
         "Steward",
-        &[("Content steward", true, owner.project_id)],
+        &[("Admin", true, owner.project_id)],
     )
     .await?;
     let discovery_pool = sqlx::postgres::PgPoolOptions::new()
@@ -2385,7 +2398,7 @@ async fn grantors_no_lock(pool: PgPool) -> anyhow::Result<()> {
     assert!(
         entries.iter().any(|entry| {
             entry["memberId"] == json!(steward.actor_id)
-                && entry["grant"]["role"]["name"] == "Reviewer"
+                && entry["grant"]["role"]["name"] == "Contributor"
                 && entry["grant"]["resource"]["id"] == json!(owner.project_id)
         }),
         "{listed}"
@@ -2419,8 +2432,12 @@ async fn assert_grantor_batch_matches(
     let mut tx = state.pool.begin().await?;
     for actor in actors {
         for (role, name, actions) in roles {
+            // A tier role granted on a project does not ask for manage_org, which exists only
+            // on the organization.
+            let tier = ["Read only", "Contributor", "Admin"].contains(&name.as_str());
+            let needed = crate::authz::delegated_actions(actions.clone(), tier.then_some(0), false);
             match authz
-                .require_delegation_in_tx(&mut tx, *actor, owner.org_id, owner.project_id, actions)
+                .require_delegation_in_tx(&mut tx, *actor, owner.org_id, owner.project_id, &needed)
                 .await
             {
                 Ok(()) => expected.push((*actor, *role)),
@@ -2439,11 +2456,10 @@ async fn assert_grantor_batch_matches(
 async fn teammate_grantors(pool: PgPool) -> anyhow::Result<()> {
     let state = state_for(pool.clone()).await?;
     let owner = member(&state, "Owner").await?;
-    // Literal seed definition retained from origin/main, independent of the shared templates.
+    // Literal definition of the three default roles, independent of the shared templates.
     let expected = json!([
-        ["Organization administrator", ["manage_org"]],
         [
-            "Content steward",
+            "Admin",
             [
                 "read",
                 "create",
@@ -2457,27 +2473,28 @@ async fn teammate_grantors(pool: PgPool) -> anyhow::Result<()> {
                 "git_write",
                 "git_merge",
                 "manage_access",
+                "manage_org",
                 "delegate"
             ]
         ],
-        ["Viewer", ["read"]],
-        ["Commenter", ["read", "comment"]],
-        ["Editor", ["read", "comment", "edit", "create"]],
-        ["Reviewer", ["read", "comment", "review", "approve"]],
-        ["Executor", ["read", "execute"]],
-        ["Release manager", ["read", "release"]]
+        [
+            "Contributor",
+            [
+                "read",
+                "create",
+                "comment",
+                "edit",
+                "review",
+                "approve",
+                "execute",
+                "release",
+                "git_read",
+                "git_write",
+                "git_merge"
+            ]
+        ],
+        ["Read only", ["read", "comment", "git_read"]]
     ]);
-    assert_eq!(
-        serde_json::to_value(crate::authz::SEEDED_ROLE_NAMES)?,
-        Value::Array(
-            expected
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|r| r[0].clone())
-                .collect()
-        )
-    );
     let seeded: Vec<(Uuid, String, Vec<String>)> = sqlx::query_as(
         "SELECT id,name,actions FROM authz_roles WHERE org_id=$1 AND name NOT LIKE 'Owner: %' ORDER BY name")
         .bind(owner.org_id).fetch_all(&pool).await?;
@@ -2493,16 +2510,12 @@ async fn teammate_grantors(pool: PgPool) -> anyhow::Result<()> {
 
     let project = owner.project_id;
     let caller = grantor_actor(&state, &owner, "Member", &[("Editor", false, project)]).await?;
-    let admin = grantor_actor(
-        &state,
-        &owner,
-        "Admin",
-        &[
-            ("Organization administrator", false, owner.org_id),
-            ("Viewer", false, project),
-        ],
-    )
-    .await?;
+    let admin = grantor_actor(&state, &owner, "Admin", &[("Admin", false, owner.org_id)]).await?;
+    // The Admin tier delegates whatever its `delegable` flag says, so a steward whose power to
+    // delegate the flag removes needs a role that holds `delegate` itself. Studio does not let
+    // a custom role hold it, so the fixture inserts the earlier Content steward role.
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Content steward',ARRAY['read','create','comment','edit','review','approve','execute','release','git_read','git_write','git_merge','manage_access','delegate'])")
+        .bind(Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
     let steward = grantor_actor(
         &state,
         &owner,
@@ -2512,13 +2525,6 @@ async fn teammate_grantors(pool: PgPool) -> anyhow::Result<()> {
     .await?;
     let reviewer =
         grantor_actor(&state, &owner, "Reviewer", &[("Reviewer", false, project)]).await?;
-    let _unreachable = grantor_actor(
-        &state,
-        &owner,
-        "Unreachable admin",
-        &[("Organization administrator", false, owner.org_id)],
-    )
-    .await?;
     let no_read = grantor_actor(&state, &owner, "No read", &[]).await?;
     sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Access manager',ARRAY['read','manage_access','delegate','approve'])")
         .bind(Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
@@ -2549,7 +2555,7 @@ async fn teammate_grantors(pool: PgPool) -> anyhow::Result<()> {
     // Both are narrower than the real templates, but neither is a candidate.
     sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions,builtin) VALUES($1,$3,'Foundry cutover: git_merge',ARRAY['git_merge'],true),($2,$3,'Custom approver',ARRAY['approve'],false)")
         .bind(Uuid::new_v4()).bind(Uuid::new_v4()).bind(owner.org_id).execute(&pool).await?;
-    for (action, role) in [("approve", "Reviewer"), ("git_merge", "Content steward")] {
+    for (action, role) in [("approve", "Contributor"), ("git_merge", "Contributor")] {
         let listed = crate::team_messages::execute(
             &state,
             &caller,
@@ -2737,27 +2743,12 @@ async fn grantors_own(pool: PgPool) -> anyhow::Result<()> {
     let state = state_for(pool.clone()).await?;
     let owner = member(&state, "Owner").await?;
     let project = owner.project_id;
-    let admin = grantor_actor(
-        &state,
-        &owner,
-        "Admin",
-        &[
-            ("Organization administrator", false, owner.org_id),
-            ("Viewer", false, project),
-        ],
-    )
-    .await?;
-    let steward = grantor_actor(
-        &state,
-        &owner,
-        "Steward",
-        &[("Content steward", true, project)],
-    )
-    .await?;
+    let admin = grantor_actor(&state, &owner, "Admin", &[("Admin", false, owner.org_id)]).await?;
+    let steward = grantor_actor(&state, &owner, "Steward", &[("Admin", true, project)]).await?;
     let sender = grantor_actor(&state, &owner, "Sender", &[("Editor", false, project)]).await?;
     let mut resolved = Value::Null;
     for actor in [&admin, &steward] {
-        for (action, role) in [("approve", "Reviewer"), ("git_merge", "Content steward")] {
+        for (action, role) in [("approve", "Contributor"), ("git_merge", "Contributor")] {
             let read = crate::team_messages::execute(
                 &scoped(&state, actor),
                 actor,
@@ -2800,7 +2791,7 @@ async fn grantors_own(pool: PgPool) -> anyhow::Result<()> {
     ));
 
     let broader: Uuid =
-        sqlx::query_scalar("SELECT id FROM authz_roles WHERE org_id=$1 AND name='Content steward'")
+        sqlx::query_scalar("SELECT id FROM authz_roles WHERE org_id=$1 AND name='Admin'")
             .bind(owner.org_id)
             .fetch_one(&pool)
             .await?;
@@ -2837,7 +2828,7 @@ async fn grantors_own(pool: PgPool) -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(trusted["you"]["grant"], resolved);
-    assert_eq!(trusted["you"]["grant"]["role"]["name"], "Reviewer");
+    assert_eq!(trusted["you"]["grant"]["role"]["name"], "Contributor");
     assert_ne!(trusted["you"]["grant"]["role"]["id"], json!(broader));
     let saved = crate::system_mcp::people::execute(
         &state,
@@ -2885,7 +2876,7 @@ async fn grantors_pages(pool: PgPool) -> anyhow::Result<()> {
             &state,
             &caller,
             &format!("A reader {index:03}"),
-            &[("Viewer", false, caller.project_id)],
+            &[("Read only", false, caller.project_id)],
         )
         .await?;
     }
@@ -2893,10 +2884,7 @@ async fn grantors_pages(pool: PgPool) -> anyhow::Result<()> {
         &state,
         &caller,
         "Z grantor",
-        &[
-            ("Organization administrator", false, caller.org_id),
-            ("Viewer", false, caller.project_id),
-        ],
+        &[("Admin", false, caller.org_id)],
     )
     .await?;
     let ordinary =
@@ -2941,7 +2929,7 @@ async fn steward_mcp_grant(pool: PgPool) -> anyhow::Result<()> {
         &state,
         &owner,
         "Project steward",
-        &[("Content steward", true, owner.project_id)],
+        &[("Admin", true, owner.project_id)],
     )
     .await?;
     let requester = grantor_actor(
@@ -3062,12 +3050,11 @@ async fn steward_mcp_grant(pool: PgPool) -> anyhow::Result<()> {
         denied["structuredContent"]["error"]["code"], "forbidden",
         "{denied}"
     );
-    let administrator: Uuid = sqlx::query_scalar(
-        "SELECT id FROM authz_roles WHERE org_id=$1 AND name='Organization administrator'",
-    )
-    .bind(owner.org_id)
-    .fetch_one(&pool)
-    .await?;
+    let administrator: Uuid =
+        sqlx::query_scalar("SELECT id FROM authz_roles WHERE org_id=$1 AND name='Admin'")
+            .bind(owner.org_id)
+            .fetch_one(&pool)
+            .await?;
     let broader = permission_mcp_call(
         &state,
         &steward,

@@ -813,7 +813,7 @@ async fn postgres_standalone_private_invitation_accepts_and_returns_without_auth
         assert_eq!(memberships, vec![org], "invitation must join the owner's workspace, not create one");
         let roles: Vec<String> = sqlx::query_scalar("SELECT r.name FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id WHERE g.subject_id=$1 AND g.org_id=$2 ORDER BY r.name")
             .bind(user).bind(org).fetch_all(&pool).await?;
-        assert_eq!(roles, vec!["Editor", "Executor"]);
+        assert_eq!(roles, vec!["Contributor"]);
         for action in ["read", "edit", "execute"] { state.authz.check(user, org, org, action).await?; }
         assert!(state.authz.check(user, org, org, "manage_org").await.is_err());
         let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM identity_invitations WHERE subject=$1")
@@ -897,9 +897,9 @@ async fn postgres_private_invitation_and_hosted_roles_have_day_one_permissions()
                 "SELECT r.name FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id WHERE g.org_id=$1 AND g.subject_id=$2 ORDER BY r.name",
             ).bind(org).bind(actor).fetch_all(&pool).await?;
             assert_eq!(roles, if administrator {
-                vec!["Content steward", "Organization administrator"]
+                vec!["Admin"]
             } else {
-                vec!["Editor", "Executor"]
+                vec!["Contributor"]
             }, "{label}");
             let thread = Uuid::new_v4();
             let chief = Uuid::new_v4();
@@ -918,16 +918,16 @@ async fn postgres_private_invitation_and_hosted_roles_have_day_one_permissions()
                 (chief, "comment", true, "conversations.rs:612,925 / message own Chief"),
                 (project, "edit", true, "knowledge_files/create.rs:42-59 / publish proposed decision or knowledge"),
                 (thread, "execute", true, "workspace/commands.rs:270-281 / build, stop, retry"),
-                (project, "approve", administrator, "knowledge_files/acceptance.rs:165-176 / approve decision"),
-                (project, "git_merge", administrator, "source/submissions.rs:248,264 / approve and merge source"),
+                (project, "approve", true, "knowledge_files/acceptance.rs:165-176 / approve decision"),
+                (project, "git_merge", true, "source/submissions.rs:248,264 / approve and merge source"),
                 (org, "manage_org", administrator, "source/changes/github.rs:564 and authz/admin_overview.rs:20 / Source administration; People, Groups and Roles settings"),
-                (project, "review", administrator, "project review"),
-                (project, "git_read", administrator, "project Git read"),
-                (project, "git_write", administrator, "project Git write"),
+                (project, "review", true, "project review"),
+                (project, "git_read", true, "project Git read"),
+                (project, "git_write", true, "project Git write"),
                 (project, "manage_access", administrator, "authz/admin.rs:300-425 / project Access settings"),
             ];
             let invitation_gates = [
-                (project, "release", false, "invited contributor project release"),
+                (project, "release", true, "invited contributor project release"),
                 (project, "delegate", false, "invited contributor project delegation"),
             ];
             for (resource, action, expected, handler) in gates.into_iter().chain(
@@ -1502,7 +1502,7 @@ async fn postgres_tenant_invitation_emails_an_instance_invite_and_admits_the_mem
         .bind(org)
         .fetch_all(&pool)
         .await?;
-        assert_eq!(roles, vec!["Editor", "Executor"]);
+        assert_eq!(roles, vec!["Contributor"]);
         let calls = fixture_calls(&identity).await?;
         // The wrong code and the acceptance; never a refused password, and never the used
         // link, whose invitation the acceptance consumed.
@@ -2589,7 +2589,7 @@ async fn postgres_invite_recovery() -> anyhow::Result<()> {
                 .bind(org)
                 .fetch_all(&pool)
                 .await?;
-            assert_eq!(roles, vec!["Editor", "Executor"]);
+            assert_eq!(roles, vec!["Contributor"]);
         }
         Ok(())
     })

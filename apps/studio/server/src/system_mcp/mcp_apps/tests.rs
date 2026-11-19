@@ -1875,7 +1875,7 @@ async fn capture_needs_edit(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(conforms(Card::Capture, &refused), Ok(()), "{refused}");
     let recovery = error["recovery"].as_str().unwrap();
     assert!(
-        recovery.contains("Editor") && recovery.contains("Content steward"),
+        recovery.contains("Contributor") && recovery.contains("Admin"),
         "{recovery}"
     );
     assert_eq!(
@@ -1925,10 +1925,7 @@ async fn card_decides(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
         .bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
-    state
-        .authz
-        .grant_participant_role_in_tx(&mut tx, org, project, owner, editor, "Editor")
-        .await?;
+    events::tests::grant_test_role(&mut tx, org, project, editor, "Editor").await?;
     let mut grants = Vec::new();
     for user in [owner, editor] {
         let grant = Grant {
@@ -2107,17 +2104,7 @@ async fn card_decides(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(guest_user)
         .execute(&mut *tx)
         .await?;
-    state
-        .authz
-        .grant_participant_role_in_tx(
-            &mut tx,
-            owner.org_id,
-            project,
-            owner.actor_id,
-            guest_user,
-            "Reviewer",
-        )
-        .await?;
+    events::tests::grant_test_role(&mut tx, owner.org_id, project, guest_user, "Reviewer").await?;
     let mut guest = Grant {
         id: Uuid::new_v4(),
         actor_id: guest_user,

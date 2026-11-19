@@ -218,31 +218,47 @@ async fn members(state: &AppState, grant: &Grant) -> AppResult<Value> {
         .authz
         .check_in_tx(&mut tx, grant.actor_id, org, org, "manage_org")
         .await?;
-    let members: Vec<Value> = sqlx::query_scalar(concat!(
-        "SELECT jsonb_build_object('memberId',u.id,'name',u.name,'email',u.email,'kind',m.kind,'active',",
-        member_active!(),
-        ",\
+    let members_sql = format!(
+        "{}{}",
+        concat!(
+            "SELECT jsonb_build_object('memberId',u.id,'name',u.name,'email',u.email,'kind',m.kind,'active',",
+            member_active!(),
+            ",'access',"
+        ),
+        crate::authz::MEMBER_ACCESS
+    );
+    let members_sql = format!(
+        "{members_sql}{}",
+        concat!(
+            ",\
          'groups',COALESCE((SELECT jsonb_agg(jsonb_build_object('groupId',g.id,'name',g.name) ORDER BY g.name,g.id) FROM authz_group_members gm JOIN authz_groups g ON g.org_id=gm.org_id AND g.id=gm.group_id WHERE gm.org_id=$1 AND gm.user_id=u.id),'[]'::jsonb),\
          'grants',",
-        visible_grants!(
-            "g.subject_type='user' AND g.subject_id=u.id OR g.subject_type='group' AND EXISTS(",
-            "SELECT 1 FROM authz_group_members x ",
-            "WHERE x.org_id=$1 AND x.user_id=u.id AND x.group_id=g.subject_id)"
-        ),
-        ") \
+            visible_grants!(
+                "g.subject_type='user' AND g.subject_id=u.id OR g.subject_type='group' AND EXISTS(",
+                "SELECT 1 FROM authz_group_members x ",
+                "WHERE x.org_id=$1 AND x.user_id=u.id AND x.group_id=g.subject_id)"
+            ),
+            ") \
          FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 ORDER BY u.name,u.id LIMIT $3",
-    ))
-    .bind(org)
-    .bind(grant.actor_id)
-    .bind(MEMBERS_MAX)
-    .fetch_all(&mut *tx)
-    .await?;
+        )
+    );
+    let members: Vec<Value> = sqlx::query_scalar(&members_sql)
+        .bind(org)
+        .bind(grant.actor_id)
+        .bind(MEMBERS_MAX)
+        .fetch_all(&mut *tx)
+        .await?;
     let roles: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('roleId',id,'name',name,'actions',actions) FROM authz_roles WHERE org_id=$1 AND tier IS NULL AND name NOT LIKE 'Owner: %' ORDER BY name,id",
     )
     .bind(org)
     .fetch_all(&mut *tx)
     .await?;
+    let tiers: Vec<Value> = crate::authz::tier_role_list(&mut tx, org)
+        .await?
+        .into_iter()
+        .map(|tier| json!({"roleId": tier["id"], "name": tier["name"], "tier": tier["tier"], "actions": tier["actions"]}))
+        .collect();
     let groups: Vec<Value> = sqlx::query_scalar(concat!(
         "SELECT jsonb_build_object('groupId',ag.id,'name',ag.name,'grants',",
         visible_grants!("g.subject_type='group' AND g.subject_id=ag.id"),
@@ -264,6 +280,7 @@ async fn members(state: &AppState, grant: &Grant) -> AppResult<Value> {
         "organizationId": org,
         "projectId": grant.project_id,
         "members": members,
+        "tiers": tiers,
         "roles": roles,
         "groups": groups,
         "invitations": invitations,
