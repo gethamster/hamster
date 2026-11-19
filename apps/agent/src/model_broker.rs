@@ -2510,7 +2510,7 @@ mod tls_tests {
             )
             .unwrap();
             let adam::AgentModel::Static(adam::StaticModel::Instance(mut instance)) =
-                selected.definition("Selected", false).model
+                selected.definition("Selected").model
             else {
                 panic!("expected selected provider descriptor");
             };

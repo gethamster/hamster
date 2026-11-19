@@ -139,7 +139,6 @@ async fn exercise(pool: sqlx::PgPool, hears: Hears, agent_proof: bool) -> anyhow
             specialist: None,
         },
         false,
-        false,
         None,
     )
     .await?;

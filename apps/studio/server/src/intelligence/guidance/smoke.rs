@@ -80,6 +80,7 @@ async fn postgres_versioned_guidance_scope_and_execution_pins() {
         .await
         .unwrap();
     let mut args = json!({"operationId":Uuid::new_v4(),"name":format!("guidance-{}",&org.simple().to_string()[..8]),"title":"Ship safely","description":"Follow the organization's shipping procedure.","markdown":"Check the returned verification evidence.","roles":["chief","product-author"],"enabled":true});
+    // An agent of an earlier release names roles; Studio reads them and stores Chief's.
     let mut executable = args.clone();
     executable["files"] = json!({"unsafe.rs":"execute"});
     assert!(
@@ -129,24 +130,11 @@ async fn postgres_versioned_guidance_scope_and_execution_pins() {
         conversation_id: Some(conversation),
         ..context.clone()
     };
-    let package = json!({"_executionId":"guidance-smoke-execution","_specialist":"chief"});
+    let package = json!({"_executionId":"guidance-smoke-execution"});
     let first_package = execute(&state, &native, "guidance.package", package.clone())
         .await
         .unwrap();
     assert_eq!(first_package["items"][0]["revision"], 1);
-    assert!(
-        execute(
-            &state,
-            &native,
-            "guidance.package",
-            json!({"_executionId":"guidance-child","_specialist":"researcher"})
-        )
-        .await
-        .unwrap()["items"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
     args["id"] = json!(skill);
     args["operationId"] = json!(Uuid::new_v4());
     args["expectedVersion"] = first["version"].clone();
@@ -220,7 +208,7 @@ async fn postgres_versioned_guidance_scope_and_execution_pins() {
             &state,
             &fresh,
             "guidance.package",
-            json!({"_executionId":"derived-execution","_specialist":"chief"})
+            json!({"_executionId":"derived-execution"})
         )
         .await
         .unwrap()["items"]
@@ -244,7 +232,7 @@ async fn postgres_versioned_guidance_scope_and_execution_pins() {
             &state,
             &fresh,
             "guidance.package",
-            json!({"_executionId":"derived-execution","_specialist":"chief"})
+            json!({"_executionId":"derived-execution"})
         )
         .await
         .unwrap()["items"]
@@ -320,7 +308,7 @@ async fn postgres_versioned_guidance_scope_and_execution_pins() {
             &state,
             &native,
             "guidance.package",
-            json!({"_executionId":"guidance-smoke-execution","_specialist":"chief"})
+            json!({"_executionId":"guidance-smoke-execution"})
         )
         .await
         .is_err()

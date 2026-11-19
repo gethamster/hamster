@@ -133,6 +133,8 @@ struct Claims {
     parent_session_id: Option<String>,
     #[serde(default)]
     parent_call_id: Option<String>,
+    /// Another agent's identity. System has none, so a claim that carries one is refused
+    /// (`native_context`); the field is read so that such a claim is not taken for Chief's.
     #[serde(default)]
     specialist: Option<String>,
 }
@@ -321,7 +323,6 @@ fn native_assertion(
 async fn native_context(
     state: &AppState,
     claims: &Claims,
-    register: bool,
     runtime: bool,
     binding: Option<Uuid>,
 ) -> AppResult<ExecutionContext> {
@@ -380,135 +381,24 @@ async fn native_context(
     context.project_id = row.get("project_id");
     context.initiating_actor_id = row.get("creator_id");
     context.external_grant_id = claims.external_grant_id;
-    if let Some(specialist) = claims.specialist.as_deref() {
-        if claims.session_id == root
-            || claims.parent_session_id.as_deref() != Some(root)
-            || ![
-                "researcher",
-                "signals-investigator",
-                "product-author",
-                "architect",
-                "planner",
-                "delivery-steward",
-                "knowledge-curator",
-            ]
-            .contains(&specialist)
-        {
-            return Err(AppError::Forbidden);
-        }
-        let call = claims
-            .parent_call_id
-            .as_deref()
-            .filter(|s| !s.is_empty() && s.len() <= 256)
-            .ok_or(AppError::Forbidden)?;
-        if register {
-            sqlx::query("INSERT INTO intelligence_specialists(org_id,conversation_id,session_id,root_session_id,parent_call_id,specialist) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING").bind(context.organization_id).bind(id).bind(&claims.session_id).bind(root).bind(call).bind(specialist).execute(&state.pool).await?;
-        }
-        let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_specialists WHERE org_id=$1 AND conversation_id=$2 AND session_id=$3 AND root_session_id=$4 AND parent_call_id=$5 AND specialist=$6 AND state='active')").bind(context.organization_id).bind(id).bind(&claims.session_id).bind(root).bind(call).bind(specialist).fetch_one(&state.pool).await?;
-        if !valid {
-            return Err(AppError::Forbidden);
-        }
-        context
-            .capabilities
-            .retain(|capability| specialist_permits(specialist, capability));
-    } else if claims.session_id != root
+    // System has two agents, Chief and a thread's delivery agent, and neither starts child
+    // sessions. A claim that names another agent or a parent session is refused.
+    if claims.specialist.is_some()
+        || claims.session_id != root
         || claims.parent_session_id.is_some()
         || claims.parent_call_id.is_some()
-        || register
     {
         return Err(AppError::Forbidden);
     }
-    workspace_action_descriptors(&mut context, claims.specialist.as_deref());
+    workspace_action_descriptors(&mut context);
     channels::validate_native_context(state, &context).await?;
     crate::team_work::scope(state, &mut context).await?;
     sources::revalidate(state, &context).await?;
     Ok(context)
 }
 
-fn specialist_permits(name: &str, capability: &str) -> bool {
-    if capability == "knowledge.decide" {
-        return false;
-    }
-    if name == "signals-investigator" {
-        return capability == "signals.investigate";
-    }
-    let read = matches!(
-        capability,
-        "workspace.orient"
-            | "workspace.context"
-            | "workspace.read_document"
-            | "signals.inspect"
-            | "goals.list"
-            | "goals.get"
-            | "organization.list"
-            | "research.list"
-            | "research.fetch"
-            | "research.read"
-            | "research.search"
-            | "knowledge.accepted"
-            | "knowledge.read"
-            | "knowledge.search"
-            | "knowledge.list"
-            | "knowledge.get"
-            | "knowledge.neighbors"
-            | "knowledge.context"
-            | "collaboration.decisions"
-            | "collaboration.feature"
-            | "vocabulary.glossary"
-            | "vocabulary.terms"
-            | "vocabulary.term"
-            | "vocabulary.coverage"
-            | "vocabulary.status"
-            | "memory.recall"
-            | "memory.search"
-            | "guidance.list"
-            | "guidance.get"
-            | "guidance.package"
-            | "people.list"
-            | "connection.get"
-    );
-    if read {
-        return true;
-    }
-    match name {
-        "researcher" => false,
-        "knowledge-curator" => {
-            capability.starts_with("knowledge.")
-                || capability.starts_with("guidance.")
-                || capability == "memory.remember"
-                || capability == "vocabulary.correct"
-        }
-        "delivery-steward" => capability == "workspace.command",
-        _ => matches!(capability, "workspace.command" | "workspace.create_thread"),
-    }
-}
-
-fn specialist_workspace_action(role: &str, action: &str) -> bool {
-    if role == "delivery-steward" {
-        [
-            "build",
-            "feedback",
-            "stop",
-            "answer_question",
-            "retry",
-            "finding",
-            "resolve_finding",
-            "request_review",
-        ]
-        .contains(&action)
-    } else {
-        [
-            "create_artifact",
-            "link_artifact",
-            "metadata",
-            "request_review",
-        ]
-        .contains(&action)
-    }
-}
-
 /// Discovery metadata only; commands still use their owning target authorization.
-fn workspace_action_descriptors(context: &mut ExecutionContext, role: Option<&str>) {
+fn workspace_action_descriptors(context: &mut ExecutionContext) {
     context
         .capabilities
         .retain(|cap| !cap.starts_with("workspace.action."));
@@ -519,12 +409,9 @@ fn workspace_action_descriptors(context: &mut ExecutionContext, role: Option<&st
     {
         return;
     }
-    let action = "answer_question";
-    if role.is_none_or(|role| specialist_workspace_action(role, action)) {
-        context
-            .capabilities
-            .push(format!("workspace.action.{action}"));
-    }
+    context
+        .capabilities
+        .push("workspace.action.answer_question".to_owned());
 }
 
 pub async fn browser_context(
@@ -565,7 +452,7 @@ pub async fn browser_context(
         external_grant_id: None,
         capabilities: capability_catalog(crate::team_work::preview::offered()),
     };
-    workspace_action_descriptors(&mut context, None);
+    workspace_action_descriptors(&mut context);
     Ok(context)
 }
 
@@ -672,12 +559,6 @@ fn model_budget_scope(claims: &Claims) -> Value {
     if let Some(grant) = claims.external_grant_id {
         scope["externalGrantId"] = serde_json::json!(grant);
     }
-    if claims.specialist.is_some() {
-        scope["rootSessionId"] = serde_json::json!(claims.root_session_id);
-        scope["parentSessionId"] = serde_json::json!(claims.parent_session_id);
-        scope["parentCallId"] = serde_json::json!(claims.parent_call_id);
-        scope["specialist"] = serde_json::json!(claims.specialist);
-    }
     scope
 }
 
@@ -736,7 +617,6 @@ async fn native_operation_inner(
     let mut context = native_context(
         &state,
         &claims,
-        input.capability == "specialist.register",
         runtime,
         // The thread binding `native_claims` verified as current. Workspace sessions
         // keep `recover_workspace_session`, with its execution revision guard.
@@ -746,21 +626,7 @@ async fn native_operation_inner(
     crate::signal_discovery::confine(&state, &mut context, &input.capability).await?;
     if input.capability == "model.selection" {
         return Ok(Json(
-            crate::provider_models::native(
-                &state,
-                &context,
-                &input.arguments,
-                claims.specialist.as_deref(),
-            )
-            .await?,
-        ));
-    }
-    if input.capability == "specialist.register" {
-        if let Some(guard) = guard {
-            guard.commit().await?;
-        }
-        return Ok(Json(
-            serde_json::to_value(context).map_err(anyhow::Error::from)?,
+            crate::provider_models::native(&state, &context, &input.arguments).await?,
         ));
     }
     if input.capability == "telemetry.agent" {
@@ -813,15 +679,6 @@ async fn native_operation_inner(
     if input.capability != "context" && !context.capabilities.contains(&input.capability) {
         return Err(AppError::Forbidden);
     }
-    if input.capability == "workspace.command"
-        && let Some(role) = claims.specialist.as_deref()
-    {
-        let action = input.arguments["action"].as_str().unwrap_or("");
-        let allowed = specialist_workspace_action(role, action);
-        if !allowed {
-            return Err(AppError::Forbidden);
-        }
-    }
     let mut arguments = input.arguments;
     if let Some(arguments) = arguments.as_object_mut() {
         // Server-verified binding only; never accept it from tool or model input.
@@ -849,13 +706,6 @@ async fn native_operation_inner(
             .insert(
                 "_executionId".into(),
                 Value::String(claims.session_id.clone()),
-            );
-        arguments
-            .as_object_mut()
-            .ok_or_else(|| AppError::Invalid("Invalid guidance request.".into()))?
-            .insert(
-                "_specialist".into(),
-                Value::String(claims.specialist.as_deref().unwrap_or("chief").into()),
             );
     }
     slow.prepared();

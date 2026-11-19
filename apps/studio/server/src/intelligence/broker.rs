@@ -477,13 +477,7 @@ async fn execute_scoped(state: &AppState, operation: &str, mut args: Value) -> A
     match operation {
         "model.selection" => {
             let (scoped, context) = super::budgets::scoped(state, &args["scope"]).await?;
-            crate::provider_models::native(
-                &scoped,
-                &context,
-                &args,
-                args["scope"]["specialist"].as_str(),
-            )
-            .await
+            crate::provider_models::native(&scoped, &context, &args).await
         }
         "budget.policy" | "budget.reserve" | "budget.settle" => {
             crate::intelligence::budgets::execute(state, operation, args).await

@@ -8,15 +8,9 @@ use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
-const ROLES: &[&str] = &[
-    "chief",
-    "researcher",
-    "product-author",
-    "architect",
-    "planner",
-    "delivery-steward",
-    "knowledge-curator",
-];
+/// Chief is the one agent that loads skills. A skill row still names it, as every row did
+/// when skills could name other agents.
+const CHIEF: &str = "chief";
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SkillPut {
@@ -27,6 +21,9 @@ struct SkillPut {
     title: String,
     description: String,
     markdown: String,
+    /// An agent of an earlier release still sends the roles a skill was for. They are
+    /// read and not used.
+    #[serde(default)]
     roles: Vec<String>,
     enabled: bool,
     expected_version: Option<i64>,
@@ -38,12 +35,11 @@ fn validate(input: &SkillPut) -> AppResult<()> {
         || !bytes
             .iter()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
-        || input.roles.is_empty()
         || input.roles.len() > 7
-        || input.roles.iter().any(|r| !ROLES.contains(&r.as_str()))
+        || input.roles.iter().any(|role| role.len() > 64)
     {
         return Err(AppError::Invalid(
-            "Use a short skill name and declared specialist roles.".into(),
+            "Use a skill name of 2 to 64 lowercase letters, digits and hyphens.".into(),
         ));
     }
     for (text, max) in [
@@ -288,7 +284,7 @@ pub(super) async fn put(state: &AppState, ctx: &ExecutionContext, args: Value) -
             .bind(ctx.organization_id)
             .fetch_one(&mut *tx)
             .await?;
-    sqlx::query("INSERT INTO intelligence_skill_revisions(skill_id,revision,title,description,markdown,roles,enabled,source_refs,source_policy_revision,authored_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)").bind(id).bind(revision).bind(&input.title).bind(&input.description).bind(&input.markdown).bind(&input.roles).bind(input.enabled).bind(&source_refs).bind(source_policy_revision).bind(ctx.actor_id).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO intelligence_skill_revisions(skill_id,revision,title,description,markdown,roles,enabled,source_refs,source_policy_revision,authored_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)").bind(id).bind(revision).bind(&input.title).bind(&input.description).bind(&input.markdown).bind(vec![CHIEF]).bind(input.enabled).bind(&source_refs).bind(source_policy_revision).bind(ctx.actor_id).execute(&mut *tx).await?;
     if input.id.is_some() {
         sqlx::query("UPDATE resources SET version=version+1,updated_at=now() WHERE id=$1")
             .bind(id)
@@ -324,14 +320,7 @@ pub(super) async fn list(
     package: bool,
     args: Value,
 ) -> AppResult<Value> {
-    let role = if package {
-        args["_specialist"]
-            .as_str()
-            .filter(|r| ROLES.contains(r))
-            .ok_or(AppError::Forbidden)?
-    } else {
-        "chief"
-    };
+    let role = CHIEF;
     let execution = if package {
         Some(store::text(&args, "_executionId", 256)?)
     } else {
