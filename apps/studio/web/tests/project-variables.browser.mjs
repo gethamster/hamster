@@ -59,7 +59,7 @@ try{
   // Delivery settings sit under one Delivery heading; without previews the size words link to the instance's settings.
   await page.getByRole('heading',{name:'Delivery',exact:true}).waitFor();
   assert.equal(await page.getByLabel('Send a preview link',{exact:true}).isDisabled(),true);
-  assert.equal(await page.getByRole('link',{name:'Small or larger',exact:true}).getAttribute('href'),'https://account.example.test/tenants/t-1/settings');
+  assert.equal(await page.getByRole('link',{name:'Change it to Small or larger',exact:true}).getAttribute('href'),'https://account.example.test/tenants/t-1/settings');
   if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT,fullPage:true});
   assert.equal(await page.getByRole('button',{name:'Save environment',exact:true}).isDisabled(),true);
   await page.getByLabel('Delivery environment',{exact:true}).fill('preview');

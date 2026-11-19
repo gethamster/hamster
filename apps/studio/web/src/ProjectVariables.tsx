@@ -87,9 +87,9 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
           onChange={event => { const enabled = event.target.checked; void act(async () => { const saved = await savePreviewLinks(orgId, projectId, enabled); if (mounted.current) setPreviewLinks(saved); }, 'Preview link setting saved.'); }} />
         Send a preview link
       </label>
-      <p id={`preview-links-${projectId}`} className="text-sm text-muted-foreground">When a delivery changes a web app, the agent starts it and adds a Preview link to the thread. Uses more of the thread's time.{!previewLinks.offered && <> Not available here: hosted instances need size {previewLinks.sizePage
-        ? <a className="underline underline-offset-2" href={previewLinks.sizePage} target="_blank" rel="noreferrer">Small or larger</a>
-        : 'Small or larger'}; self-hosted installations need a preview service (STUDIO_SANDBOX_PREVIEW_URL).</>}</p>
+      <p id={`preview-links-${projectId}`} className="text-sm text-muted-foreground">When a delivery changes a web app, the agent starts it and adds a Preview link to the thread. Uses more of the thread's time.{!previewLinks.offered && (previewLinks.sizePage
+        ? <> Not available on this instance size. <a className="underline underline-offset-2" href={previewLinks.sizePage} target="_blank" rel="noreferrer">Change it to Small or larger</a>.</>
+        : ' Not available: this installation runs no preview service.')}</p>
     </div>}
     </SettingsSection>}
     <PanelAddAction label="Add variable" open={form !== null} disabled={busy || !records} onToggle={() => form ? setForm(null) : begin()} />
