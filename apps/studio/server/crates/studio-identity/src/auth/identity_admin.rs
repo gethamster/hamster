@@ -339,8 +339,9 @@ async fn invite(
 /// What a workspace admin who is not the installation administrator reads when the instance
 /// sends no email and the address has no account.
 pub const NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN: &str = "This instance sends no email. Ask an installation administrator to invite a new person, or invite an address that already has an account.";
-/// A new identity for `email` with a link that sets its password, for an installation that
-/// sends no mail. The link goes to the administrator, who shares it privately.
+/// An identity for `email` with a link that sets its password, for an installation that
+/// sends no mail. The link goes to the administrator, who shares it privately. Each link
+/// carries a fresh reset code, so a lost or withdrawn link can be issued again.
 async fn private_link(
     s: &AppState,
     u: &CurrentUser,
@@ -349,14 +350,28 @@ async fn private_link(
     name: &str,
 ) -> AppResult<Json<Value>> {
     let z = authorize_identity(s, u, org).await?;
-    // The private link creates a new identity; an address with an account is refused first.
-    unfinished_identity(&z, email).await?;
-    let v=z.request(HttpMethod::POST,"/v2/users/human",Some(json!({"username":email,"organization":{"orgId":z.config.org_id},"profile":member_profile(name),"email":{"email":email,"returnCode":{}}}))).await?;
-    let email_code = v["emailCode"].as_str().map(str::to_owned);
-    let subject = v["userId"]
-        .as_str()
-        .ok_or(AppError::Unauthorized)?
-        .to_owned();
+    // An address with an account is refused first. An earlier invitation's unfinished
+    // identity is reused, since the identity service refuses a second user with its username.
+    // Its link has no email code: `verify_recovered_email` issues one on acceptance.
+    let (subject, email_code) = match unfinished_identity(&z, email).await? {
+        Some(unfinished) => (unfinished, None),
+        None => {
+            let user = json!({
+                "username": email,
+                "organization": {"orgId": z.config.org_id},
+                "profile": member_profile(name),
+                "email": {"email": email, "returnCode": {}},
+            });
+            let created = z
+                .request(HttpMethod::POST, "/v2/users/human", Some(user))
+                .await?;
+            let subject = created["userId"]
+                .as_str()
+                .ok_or(AppError::Unauthorized)?
+                .to_owned();
+            (subject, created["emailCode"].as_str().map(str::to_owned))
+        }
+    };
     let id = store_invitation(
         s,
         u.user_id,
