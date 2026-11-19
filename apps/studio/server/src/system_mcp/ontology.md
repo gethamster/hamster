@@ -262,7 +262,7 @@ doing the work.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `features/<documentId>` | none | Reads a feature or scope with its current knowledge context, recorded related threads and bound-baseline differences, relevant choices, questions, freshness and detail references. No agent turn or work mutation. Unlinked project questions are labeled separately; limits and unavailable Source data are explicit. A baseline difference does not prove implementation differs or authorize steering. |
-| read | `threads` | none | Lists the project's delivery threads, most recently updated first, each as a summary with a `studioUrl`: its title, `stage` and `state` (as `read threads/<threadId>` gives its `attention`), its discussions and artifacts, and its `lastMessage`. Read one thread for the rest. |
+| read | `threads[?state=working\|needsYou\|done][&limit=1-100][&offset=<offset>]` | none | Lists the project's delivery threads, most recently updated first (`state` keeps only threads in that state: `needsYou` waits for a person), each as a summary with a `studioUrl`: its title, `stage` and `state` (as `read threads/<threadId>` gives its `attention`), its discussions and artifacts, and its `lastMessage`. Read one thread for the rest. |
 | read | `threads/<threadId>` | none | The thread's `title` (as `read threads` lists it), state, progress, bound baseline, coding attempts, validation runs, deliveries, open questions and respondents. `attention.waitingFor` says what the thread needs and whether a person must act; while work runs with nothing for the person to do, `attention.expectation` says about how long it takes (about 4 minutes to a pull request), and an environment wait in `waitingFor.message` says about how long it takes (about 2 minutes to start): tell the person, and say so when it takes longer than that; `recovery` describes the latest time the thread's environment was lost and replaced (`lostReason`, the lost and new sandbox), together with the earlier losses its recovery notice also covers (`replaces`), as that notice states them: `filesLost` when a lost sandbox had no code checkpoint, the latest checkpoint restored (with `restoreLostAt`, the loss it recovered from), and the worst capture window; `studioUrl` opens it for them. `pullRequest` is the GitHub pull request its delivery opened, else the one its summary links in one of the project's repositories; `screenshots` is its walkthrough, the images its agent chose to show the change, each with an `index`, the agent's `caption` and an optional `side` (before or after); an app preview the person can open now has a `url`. `sourceChange` is the thread's source change when you can read it (its Our Git branch or submission, or the GitHub pull request its delivery opened): its `id`, `state`, `blockers`, whether you may submit it for review (`canReview`) or approve and merge it (`canApprove`), its files with line counts, and `studioUrl`, where the person can also review it; the text after the status names the next step from it, and the `changes` paths take that step. A completed thread's result also holds its newest walkthrough after the status text, each image after a text block with its caption: show them to the person. `sourceChanges` lists the changes across all repositories in the Thread. |
 | read | `threads/<threadId>/questions` | none | Only the thread's `questions`. Each question reports `pending`, `answered` or `withdrawn`; stopped work retains unanswered questions as withdrawn history, with no input required. |
 | read | `threads/<threadId>/deliveries` | none | Only the thread's `deliveries`. |
@@ -699,7 +699,7 @@ Use the common reads above directly. Read the relevant section below when its de
 | Account, payment or provisioning | Account MCP | Use the account MCP's `start` guide. |
 | Choose a project | `projects` | `read projects` |
 | Connect project code | `source` | `read source`; inspect existing host connections before asking for the code host. |
-| Connect a coding subscription (optional with the hosted model) | `providers` | `read providers`; reuse the person's named provider. |
+| Connect a coding subscription (optional with the hosted model) | `providers` | `update providers/subscription` with the provider the person named. |
 | Learn or save project context | `knowledge` | Search relevant knowledge; save an authorized brief or ask Chief to research it. |
 | See decisions and questions | `decisions` | `read decisions` |
 | Start useful work | `discovery` | Give Chief the person's goal and relevant context. |
@@ -894,6 +894,10 @@ only your own connection's webhook.
 
 The body here is the Authorization value, sent with every event as given (for example
 `Bearer <key>`); it is not Markdown. Percent-encode `&`, `#` and `%` in the URL.
+
+An event can arrive more than once, and events can arrive out of order. A retry keeps the
+same `webhook-id`, so a receiver drops an id it has already handled. Read the current state
+before acting on an event. Supabuild does not follow redirects: give the final address.
 
 ## Errors
 

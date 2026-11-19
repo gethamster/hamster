@@ -1904,9 +1904,28 @@ fn wrong_paths_and_verbs_return_the_ontology_section() {
         let unknown = refused(Verb::Read, entity, None);
         assert_eq!(unknown["code"], "not_found", "{entity}");
         assert_eq!(unknown["ontology"], section("How to call"));
-        assert!(unknown["message"].as_str().unwrap().ends_with(
-            "Paths start with discovery, threads, changes, features, decisions, knowledge, memory, members, invitations, grants, projects, teammates or messages."
-        ));
+        let message = unknown["message"].as_str().unwrap();
+        for start in [
+            "discovery",
+            "threads",
+            "source",
+            "signals",
+            "incidents",
+            "feedback",
+            "vocabulary",
+            "models",
+            "webhook",
+            "help",
+            "github",
+            "providers",
+            "projects",
+            "ontology",
+        ] {
+            assert!(
+                message.contains(&format!(" {start}")),
+                "{entity}: {start} missing from {message}"
+            );
+        }
     }
 }
 

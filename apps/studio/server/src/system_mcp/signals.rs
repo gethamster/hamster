@@ -95,6 +95,18 @@ pub(super) const ENDPOINT_PARITY: &[(&str, Parity)] = &[
     ("/suggestions", Parity::Mcp(&[SUGGESTIONS])),
     ("/suggestions/{id}/start", Parity::Mcp(&[START])),
     (
+        "/feedback",
+        Parity::Excluded(
+            "the maintenance project's tool reports are triaged by its maintainers in Supabuild; an agent reads its own reports with read feedback",
+        ),
+    ),
+    (
+        "/feedback/{id}/start",
+        Parity::Excluded(
+            "a maintainer starts a thread from a tool report in Supabuild; an agent starts work with create discovery",
+        ),
+    ),
+    (
         "/investigate",
         Parity::Excluded("an agent asks Chief to investigate with create discovery"),
     ),
