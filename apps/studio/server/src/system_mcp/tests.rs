@@ -533,6 +533,349 @@ async fn postgres_finished_setup_offers_updates_for_what_the_client_is() -> anyh
     .await
 }
 
+/// How ChatGPT's offer opens; `watch_suggestion` is unchanged from `main`, so the question
+/// still carries how each event is told, which the person approves with their yes.
+const CHATGPT_ASK_OPENS: &str = "Teammates' messages wait until you next use this bot. Do you want me to watch Supabuild for you? Once delivery is set up, I can tell you when teammates message you. I can also tell you when a proposal needs your decision, or work needs your answer, progresses, completes or fails. When a proposal is waiting for you, I tell you here in text:";
+
+/// What ChatGPT's step says about the offer in the same result's `suggestion`.
+const CHATGPT_DETAIL: &str = "Follow suggestion.howToAsk to ask suggestion.ask, once. After a yes, follow suggestion.onYes; after a no, follow suggestion.onNo.";
+
+/// What a waiting-message instruction is followed by on ChatGPT's step.
+const CHATGPT_ANSWERS: &str =
+    "After a yes, follow suggestion.onYes; after a no, follow suggestion.onNo.";
+
+/// The text a message call adds before the question, on ChatGPT only.
+const MAKE_IT_NOW: &str = "Unless you already made this offer in this conversation or the person answered it, make it now. Follow suggestion.howToAsk and suggestion in this result (also in read help):";
+
+/// A person invited to this instance with the default role, in `admin`'s project.
+async fn invite(state: &AppState, admin: &Grant) -> anyhow::Result<Grant> {
+    let pool = &state.pool;
+    crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, admin.org_id).await?;
+    let actor = uuid::Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Invited')")
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(admin.org_id)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+    state
+        .authz
+        .grant_invited_member_in_tx(&mut tx, admin.org_id, actor)
+        .await?;
+    tx.commit().await?;
+    Ok(Grant {
+        actor_id: actor,
+        ..admin.clone()
+    })
+}
+
+/// A new connection for `person` holding no subscription: ChatGPT's (`chatgpt`, through
+/// `mcp_apps`' own fixture) or a client named by its manual token.
+async fn connect(
+    state: &AppState,
+    person: &Grant,
+    client: &str,
+    letter: &str,
+) -> anyhow::Result<Grant> {
+    let mut grant = Grant {
+        id: uuid::Uuid::new_v4(),
+        client_id: client.into(),
+        ..person.clone()
+    };
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,$5,$6,now()+interval '1 hour')")
+        .bind(grant.id).bind(grant.actor_id).bind(grant.org_id).bind(grant.project_id).bind(client).bind(uuid::Uuid::new_v4().to_string()).execute(&state.pool).await?;
+    if client == "chatgpt" {
+        let registered = format!("dcr_{}", letter.repeat(43));
+        mcp_apps::tests::as_chatgpt(&state.pool, &mut grant, &registered).await?;
+    }
+    Ok(grant)
+}
+
+/// Whether a result carries ChatGPT's message-delivery offer: the step names the one call and
+/// points at the suggestion in the same result, which is `help`'s and is asked once in the text.
+fn assert_chatgpt_offer(label: &str, response: &Value, help: &Value, offered: bool) {
+    let result = &response["result"];
+    assert_eq!(result["isError"], false, "{label}: {response}");
+    let structured = &result["structuredContent"];
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    if !offered {
+        for field in ["suggestion", "messageDeliveryNextStep"] {
+            assert!(structured.get(field).is_none(), "{label}: {structured}");
+        }
+        assert!(!text.contains(CHATGPT_ASK_OPENS), "{label}: {text}");
+        return;
+    }
+    let suggestion = &structured["suggestion"];
+    assert_eq!(suggestion, &help["suggestion"], "{label}");
+    let ask = suggestion["ask"].as_str().unwrap_or_default();
+    assert!(ask.starts_with(CHATGPT_ASK_OPENS), "{label}: {ask}");
+    assert_eq!(text.matches(ask).count(), 1, "{label}: {text}");
+    let step = &structured["messageDeliveryNextStep"];
+    for (field, expected) in [
+        ("actor", json!("agent")),
+        ("action", json!("set_up_message_delivery")),
+        ("toolAvailable", json!(true)),
+        ("readAfter", json!("/")),
+        ("read", json!("help")),
+        ("routes", json!(["events/subscribe: message.updated"])),
+    ] {
+        assert_eq!(step[field], expected, "{label}: {step}");
+    }
+    for copied in ["ask", "onNo", "onYes"] {
+        assert!(step.get(copied).is_none(), "{label}: {step}");
+    }
+}
+
+/// The read's own setup section (the index names the heading too) and where it starts.
+fn setup_at(label: &str, response: &Value) -> usize {
+    let result = &response["result"];
+    assert!(
+        result["structuredContent"]["source"]["nextStep"].is_string(),
+        "{label}: this read has setup to show: {response}"
+    );
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    text.rfind("\n\n## Connections for coding work\n\n")
+        .filter(|&at| at > text.find("## Errors").unwrap_or_default())
+        .unwrap_or_else(|| panic!("{label}: no setup section after the index: {text}"))
+}
+
+/// A person on ChatGPT who does not receive teammates' messages is asked once whether to watch
+/// Supabuild, whatever their role: before `read /`'s setup, and again when they read, answer or
+/// send messages. Once their connection receives messages, nothing asks; when its delivery
+/// fails, the repair offer is `main`'s. A webhook client (grok.com, and a Grok Bot, which
+/// registers as Cursor) gets its own `read /` offer on message calls too, until its webhook is set.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_chatgpt_members_are_asked_once_about_message_alerts() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_chatgpt_alert_offer", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let admin = member(&state, "Admin").await?;
+        let connection = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'test','our-git','token','our-git-a','organization',$2,'our-git-a','our-git-a','our-git-a','active')")
+            .bind(connection).bind(admin.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'team/app','main',true)")
+            .bind(connection).bind(admin.project_id).execute(&pool).await?;
+        let invited = invite(&state, &admin).await?;
+        let third = invite(&state, &admin).await?;
+        let invited = connect(&state, &invited, "chatgpt", "i").await?;
+        let admin = connect(&state, &admin, "chatgpt", "a").await?;
+        let call = |grant: &Grant, name: &'static str, arguments: Value| {
+            let state = state.clone();
+            let grant = grant.clone();
+            async move {
+                let guard = agent_access::operation_guard(&state, grant.id).await?;
+                call_as(state, grant, Some(guard), name, arguments).await
+            }
+        };
+
+        for (role, chatgpt, teammate, letter) in [
+            ("invited member", &invited, &admin, "i"),
+            ("admin", &admin, &invited, "a"),
+        ] {
+            let help = events::settings::help(&state, chatgpt).await?;
+            assert_eq!(help["client"], "openai", "{role}");
+            let root = call(chatgpt, "read", json!({"path": "/"})).await?;
+            assert_chatgpt_offer(&format!("{role}: read /"), &root, &help, true);
+            let text = root["result"]["content"][0]["text"].as_str().unwrap_or_default();
+            let ask = help["suggestion"]["ask"].as_str().unwrap_or_default();
+            let offer_at = text.find(ask).expect("the question is in the text");
+            assert!(offer_at < setup_at(role, &root), "{role}: the offer comes first: {text}");
+            // The admin already has the invited member's messages waiting from the first round.
+            let structured = &root["result"]["structuredContent"];
+            let detail = structured["messageDeliveryNextStep"]["detail"].as_str().unwrap_or_default();
+            if letter == "i" {
+                assert_eq!(structured["pendingMessages"], 0, "{role}: nothing waits yet");
+                assert_eq!(detail, CHATGPT_DETAIL, "{role}");
+            } else {
+                assert!(detail.ends_with(&format!("in this conversation. {CHATGPT_ANSWERS}")), "{role}: {detail}");
+            }
+
+            crate::team_messages::execute(&state, teammate, "messages.send", &json!({
+                "operationId": format!("hello-{letter}"), "body": "Hello!",
+                "memberId": chatgpt.actor_id.to_string(),
+            })).await?;
+            let waiting = call(chatgpt, "read", json!({"path": "/"})).await?;
+            assert_chatgpt_offer(&format!("{role}: read / with a message"), &waiting, &help, true);
+            // The waiting instruction makes the offer once; the step adds what to do with the answer.
+            let waiting_step = &waiting["result"]["structuredContent"]["messageDeliveryNextStep"];
+            let count = &waiting_step["waiting"]["count"];
+            let oldest = waiting_step["waiting"]["oldestSentAt"].as_str().unwrap_or_default();
+            assert_eq!(
+                waiting_step["detail"],
+                format!(
+                    "First tell the person how many messages from teammates wait for the person's answer and when the oldest was sent. Give the time in the person's terms, such as how long ago or the day and time. Separately say that this bot is not receiving message updates now. These are separate facts; do not infer past delivery from the pending count. Waiting facts: count={count}; oldestSentAt={oldest}. Do not read the raw timestamp aloud. Then make the same single setup or repair offer from suggestion, unless already offered or declined in this conversation. {CHATGPT_ANSWERS}"
+                ),
+                "{role}"
+            );
+
+            let listed = call(chatgpt, "read", json!({"path": "messages?state=pending"})).await?;
+            assert_chatgpt_offer(&format!("{role}: read messages"), &listed, &help, true);
+            let listed_text = listed["result"]["content"][0]["text"].as_str().unwrap_or_default();
+            assert!(listed_text.contains(MAKE_IT_NOW), "{role}: {listed_text}");
+            let message = listed["result"]["structuredContent"]["messages"][0]["messageId"]
+                .as_str()
+                .expect("a pending message")
+                .to_owned();
+            let one = call(chatgpt, "read", json!({"path": format!("messages/{message}")})).await?;
+            assert_chatgpt_offer(&format!("{role}: read one message"), &one, &help, true);
+            let answered = call(chatgpt, "update", json!({
+                "path": format!("messages/{message}?key=reply-{letter}"), "body": "Thanks!",
+            })).await?;
+            assert_chatgpt_offer(&format!("{role}: answer a message"), &answered, &help, true);
+            let send = |key: String| call(chatgpt, "message", json!({
+                "path": format!("teammates/{}?key={key}", teammate.actor_id), "body": "Hi!",
+            }));
+            let sent = send(format!("hi-{letter}")).await?;
+            assert_chatgpt_offer(&format!("{role}: message a teammate"), &sent, &help, true);
+            let several = call(chatgpt, "message", json!({
+                "path": format!("teammates?key=all-{letter}&to={},{}", teammate.actor_id, third.actor_id),
+                "body": "Hi both!",
+            })).await?;
+            assert_chatgpt_offer(&format!("{role}: message several teammates"), &several, &help, true);
+            // A failed message call carries no offer.
+            let missing = call(chatgpt, "read", json!({"path": format!("messages/{}", uuid::Uuid::new_v4())})).await?;
+            assert_eq!(missing["result"]["isError"], true, "{role}: {missing}");
+            assert!(missing["result"]["structuredContent"].get("suggestion").is_none(), "{role}: {missing}");
+
+            let subscription = format!("sub_{}", uuid::Uuid::new_v4().simple());
+            sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at,last_delivery_at) VALUES($1,$2,$3,'{}','https://receiver.example/messages','whsec_BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=','client',now()+interval '1 day',now())")
+                .bind(&subscription).bind(chatgpt.id).bind(events::MESSAGE_UPDATED)
+                .execute(&pool).await?;
+            let receiving = call(chatgpt, "read", json!({"path": "/"})).await?;
+            assert_chatgpt_offer(&format!("{role}: receiving read /"), &receiving, &help, false);
+            let listed = call(chatgpt, "read", json!({"path": "messages?state=pending"})).await?;
+            assert_chatgpt_offer(&format!("{role}: receiving read messages"), &listed, &help, false);
+            let sent = send(format!("again-{letter}")).await?;
+            assert_chatgpt_offer(&format!("{role}: receiving message"), &sent, &help, false);
+
+            // Failing delivery: the repair step and its offer are `main`'s, word for word.
+            sqlx::query("UPDATE mcp_event_subscriptions SET last_delivery_error='HTTP 401' WHERE id=$1")
+                .bind(&subscription).execute(&pool).await?;
+            let repair = events::settings::help(&state, chatgpt).await?;
+            let failing = call(chatgpt, "read", json!({"path": "/"})).await?;
+            let structured = &failing["result"]["structuredContent"];
+            assert_eq!(structured["messageDelivery"]["connection"], "failing", "{role}");
+            let step = &structured["messageDeliveryNextStep"];
+            // The admin still has the invited member's later messages waiting.
+            let detail = match step["waiting"].as_object() {
+                None => "The last delivery attempt has an error. Follow help's existing-route repair procedure with the person's consent, and stop on success.".to_owned(),
+                Some(waiting) => format!(
+                    "First tell the person how many messages from teammates wait for the person's answer and when the oldest was sent. Give the time in the person's terms, such as how long ago or the day and time. Separately say that the last delivery attempt to this bot had an error. These are separate facts; do not infer past delivery from the pending count. Waiting facts: count={}; oldestSentAt={}. Do not read the raw timestamp aloud. Then make the same single setup or repair offer from suggestion, unless already offered or declined in this conversation.",
+                    waiting["count"],
+                    waiting["oldestSentAt"].as_str().unwrap_or_default()
+                ),
+            };
+            assert_eq!(structured["pendingMessages"] != 0, step["waiting"].is_object(), "{role}");
+            assert_eq!(step["action"], "repair_message_subscription", "{role}: {step}");
+            assert_eq!(step["routes"], json!(["events/subscribe: message.updated"]), "{role}");
+            assert_eq!(step["detail"], detail, "{role}");
+            let repair_ask = repair["suggestion"]["ask"].as_str().unwrap_or_default();
+            let failing_text = failing["result"]["content"][0]["text"].as_str().unwrap_or_default();
+            assert!(
+                failing_text.contains(&format!("\nOffer this on the first read of this conversation, without waiting for source or coding setup. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> {repair_ask}\n")),
+                "{role}: {failing_text}"
+            );
+            // A message read while delivery fails makes the same repair offer as `read /`, with
+            // the message calls' "make it now" and the repair step without waiting facts.
+            let listed = call(chatgpt, "read", json!({"path": "messages?state=pending"})).await?;
+            let structured = &listed["result"]["structuredContent"];
+            assert_eq!(structured["suggestion"], repair["suggestion"], "{role}");
+            assert_eq!(
+                structured["messageDeliveryNextStep"],
+                json!({
+                    "actor": "agent", "action": "repair_message_subscription", "toolAvailable": true,
+                    "readAfter": "/", "read": "help", "routes": ["events/subscribe: message.updated"],
+                    "detail": "The last delivery attempt has an error. Follow help's existing-route repair procedure with the person's consent, and stop on success.",
+                }),
+                "{role}"
+            );
+            let listed_text = listed["result"]["content"][0]["text"].as_str().unwrap_or_default();
+            assert!(
+                listed_text.ends_with(&format!("\n## Messages from teammates\n\n{MAKE_IT_NOW}\n\n> {repair_ask}\n")),
+                "{role}: {listed_text}"
+            );
+            sqlx::query("UPDATE mcp_event_subscriptions SET last_delivery_error=NULL WHERE id=$1")
+                .bind(&subscription).execute(&pool).await?;
+        }
+
+        // Webhook clients with no delivery: `main`'s offer on `read /`, the same offer on
+        // message calls, and none once a webhook delivers this connection's messages.
+        for (client, letter) in [("grok", "g"), ("cursor", "c")] {
+            let quiet = invite(&state, &admin).await?;
+            let webhook = connect(&state, &quiet, client, letter).await?;
+            let help = events::settings::help(&state, &webhook).await?;
+            assert_eq!(help["client"], client);
+            let root = call(&webhook, "read", json!({"path": "/"})).await?;
+            let structured = &root["result"]["structuredContent"];
+            assert_eq!(structured["suggestion"], help["suggestion"], "{client}");
+            let step = json!({
+                "actor": "agent", "action": "set_up_message_delivery", "toolAvailable": true,
+                "readAfter": "/", "read": "help",
+                "routes": ["update webhook?url=<receiver URL>", "events/subscribe: message.updated"],
+                "detail": "Read help and offer delivery suited to this client's capabilities. Use its webhook or client-managed events subscription.",
+            });
+            assert_eq!(structured["messageDeliveryNextStep"], step, "{client}");
+            let text = root["result"]["content"][0]["text"].as_str().unwrap_or_default();
+            let own_ask = help["suggestion"]["ask"].as_str().unwrap_or_default();
+            let offer = format!("\n## Messages from teammates\n\nOffer this on the first read of this conversation, without waiting for source or coding setup. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> {own_ask}\n");
+            let offer_at = text.find(&offer).unwrap_or_else(|| panic!("{client}: {text}"));
+            assert!(offer_at < setup_at(client, &root), "{client}: {text}");
+
+            crate::team_messages::execute(&state, &admin, "messages.send", &json!({
+                "operationId": format!("to-{letter}"), "body": "Hello!",
+                "memberId": quiet.actor_id.to_string(),
+            })).await?;
+            let offered = |label: &str, response: &Value| {
+                let result = &response["result"];
+                assert_eq!(result["isError"], false, "{client} {label}: {response}");
+                assert_eq!(result["structuredContent"]["suggestion"], help["suggestion"], "{client} {label}");
+                assert_eq!(result["structuredContent"]["messageDeliveryNextStep"], step, "{client} {label}");
+                let text = result["content"][0]["text"].as_str().unwrap_or_default();
+                assert!(
+                    text.ends_with(&format!("\n## Messages from teammates\n\n{MAKE_IT_NOW}\n\n> {own_ask}\n")),
+                    "{client} {label}: {text}"
+                );
+            };
+            let listed = call(&webhook, "read", json!({"path": "messages?state=pending"})).await?;
+            offered("read messages", &listed);
+            let message = listed["result"]["structuredContent"]["messages"][0]["messageId"]
+                .as_str()
+                .expect("a pending message")
+                .to_owned();
+            let answered = call(&webhook, "update", json!({
+                "path": format!("messages/{message}?key=reply-{letter}"), "body": "Thanks!",
+            })).await?;
+            offered("answer a message", &answered);
+            let send = |key: String| call(&webhook, "message", json!({
+                "path": format!("teammates/{}?key={key}", admin.actor_id), "body": "Hi!",
+            }));
+            offered("message a teammate", &send(format!("hi-{letter}")).await?);
+
+            sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at,last_delivery_at) VALUES($1,$2,$3,'{}','https://receiver.example/messages','whsec_BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=','studio',NULL,now())")
+                .bind(format!("sub_{}", uuid::Uuid::new_v4().simple())).bind(webhook.id).bind(events::MESSAGE_UPDATED)
+                .execute(&pool).await?;
+            for (label, response) in [
+                ("receiving read messages", call(&webhook, "read", json!({"path": "messages"})).await?),
+                ("receiving message", send(format!("again-{letter}")).await?),
+            ] {
+                assert_eq!(response["result"]["isError"], false, "{client} {label}: {response}");
+                for field in ["suggestion", "messageDeliveryNextStep"] {
+                    assert!(response["result"]["structuredContent"].get(field).is_none(), "{client} {label}: {response}");
+                }
+                let text = response["result"]["content"][0]["text"].as_str().unwrap_or_default();
+                assert!(!text.contains(MAKE_IT_NOW), "{client} {label}: {text}");
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
 pub(in crate::system_mcp) fn grant_for(client_id: &str) -> Grant {
     Grant {
         id: uuid::Uuid::new_v4(),

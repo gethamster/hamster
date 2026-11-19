@@ -473,7 +473,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
             subscribed.join(", ")
         )],
         "openai" => {
-            let mut steps = vec!["This client subscribes to Supabuild events itself (events/subscribe) in a ChatGPT Work chat (on the web, or in the desktop app with Cloud selected) or a dot, and only when the person asks it to watch something. Tell the person, for example: \"Ask me to tell you when a decision is waiting for you.\" In any other ChatGPT chat it cannot subscribe: tell the person to ask from a Work chat or a dot.".to_owned()];
+            let mut steps = vec!["This client subscribes to Supabuild events itself (events/subscribe) in a ChatGPT Work chat (on the web, or in the desktop app with Cloud selected) or a dot, once the person says yes to the offer or asks it to watch something. In any other ChatGPT chat it cannot subscribe: tell the person to ask from a Work chat or a dot.".to_owned()];
             if !receiving {
                 steps.push("Until message delivery is set up, teammates' messages wait for the next time you use this bot.".into());
             }

@@ -9887,7 +9887,7 @@
                 "kind": "person",
                 "actor": "you",
                 "surface": "bot",
-                "text": "Ask ChatGPT, in a Work chat or a dot, to tell you about Supabuild events.",
+                "text": "Say yes when ChatGPT, in a Work chat or a dot, offers to watch Supabuild for you, or ask it to tell you about Supabuild events.",
                 "references": [
                   {
                     "kind": "source",

@@ -515,12 +515,25 @@ instructions a Studio-configured routine is given.
   For `none` (`set_up_message_delivery`), the steps after a yes create a webhook routine,
   then call `update webhook`. An `openai` connection (ChatGPT)
   subscribes itself in a ChatGPT Work chat (web, or desktop with Cloud selected) or a dot,
-  and only when the person asks it to watch something; in any other ChatGPT chat it cannot,
-  and `read help` tells the person to ask from a Work chat or a dot. Its `suggestion` offers
+  once the person says yes to the offer or asks it to watch something; in any other ChatGPT
+  chat it cannot, and `read help` tells the person to ask from a Work chat or a dot. Its `suggestion` offers
   to watch teammates' messages, decisions, threads and Discovery asks, and says how the
   agent will tell the person about each (a decision in text first, its card only on
   request). After a yes the agent calls `events/subscribe`, including `message.updated`,
-  and keeps what the person approved as the watch's instructions. For `failing`, the offer
+  and keeps what the person approved as the watch's instructions. Its
+  `messageDeliveryNextStep` holds the one call that makes teammates' messages reach this
+  connection (`events/subscribe: message.updated`) and points at `suggestion` in the same
+  result: follow `suggestion.howToAsk` to ask `suggestion.ask` once, then follow
+  `suggestion.onYes` or `suggestion.onNo`. With a message waiting, the waiting instruction
+  makes the offer and the step adds only what to do with the answer. Every connection that
+  `read /` gives a `suggestion` (one not `receiving`) also gets that same offer, setup or
+  repair, with `read messages`, `read messages/<messageId>`, `message teammates/<memberId>`,
+  `message teammates?to=<memberId>,<memberId>` and `update messages/<messageId>`: ChatGPT's
+  watch, a grok.com automation, a Cursor automation or Grok Bot routine, a Claude routine.
+  The offer reaches a person: a routine this product sets up makes a message call only after
+  asking the person (its instructions: "ask the person, then make that call"), and a Claude
+  routine makes none ("Make no call because of an event"). A message call that failed, or
+  comes from a connection that receives messages, reads no `help`. For `failing`, the offer
   repairs the existing route and starts no other one, and `steps` holds that repair.
   `repair_message_subscription` refreshes the client's `message.updated` subscription
   through its challenge. `repair_webhook` retests the Studio webhook with `update webhook`

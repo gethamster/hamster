@@ -1327,7 +1327,7 @@ async fn postgres_card_tools_run_under_the_grant() -> anyhow::Result<()> {
 
 /// A member's grant as a ChatGPT connection: its connection's client registered only
 /// ChatGPT's callback.
-pub(super) async fn as_chatgpt(
+pub(in crate::system_mcp) async fn as_chatgpt(
     pool: &sqlx::PgPool,
     grant: &mut Grant,
     client: &str,
