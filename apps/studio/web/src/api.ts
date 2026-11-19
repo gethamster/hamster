@@ -30,7 +30,7 @@ async function responseError(response: Response): Promise<ApiError> {
     ? `Studio didn't answer in time (${response.status}). Refresh to check whether the change went through.`
     : response.status === 503 ? 'Studio is temporarily unavailable (503). Try again in a few minutes.'
     : response.status >= 500 ? `Studio hit an unexpected error (${response.status}). Refresh the page.`
-    : response.status === 403 ? 'You don’t have access to this. Ask an organization admin for access.'
+    : response.status === 403 ? 'You don’t have access to this. Ask an admin of this instance for access.'
     : response.status === 404 ? 'Studio can’t find this. Refresh the page.'
     : `Studio couldn’t complete that request (${response.status}). Refresh the page.`;
   return new ApiError(typeof error?.error === 'string' ? error.error : fallback, response.status, typeof error?.code === 'string' ? error.code : undefined, error?.stored === true);

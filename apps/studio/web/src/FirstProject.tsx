@@ -45,6 +45,6 @@ export function FirstProject({ orgId, onCreated }: { orgId: string; onCreated: (
       <Button type="submit" className="justify-self-start" disabled={busy || !name.trim()}>
         {busy ? (created.current ? 'Opening…' : 'Creating…') : created.current ? 'Continue' : 'Create'}
       </Button>
-    </form> : <p>Ask an organization admin to create a project or give you access to one.</p>}
+    </form> : <p>Ask an admin of this instance to create a project or give you access to one.</p>}
   </PageContent>;
 }

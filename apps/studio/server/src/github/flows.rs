@@ -471,7 +471,7 @@ pub(super) fn failure_cause(code: &str) -> &'static str {
         }
         "expired" => "The GitHub code or connect link expired or was already used.",
         "forbidden" => {
-            "This GitHub user needs write access to a repository in the installation, and the member must be an organization admin."
+            "This GitHub user needs write access to a repository in the installation, and the member must be an admin of this instance."
         }
         "conflict" => "The account or installation conflicts with an existing connection.",
         _ => "GitHub did not finish connecting.",

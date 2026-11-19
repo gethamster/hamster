@@ -28,7 +28,7 @@ await page.route('**/auth/session',route=>reply(route,{user:{id:'user-1',name:'O
 await page.route('**/api/v1/projects?**',route=>projectsStatus===200?reply(route,[{id:project,name:'System'}]):reply(route,{},projectsStatus));
 await page.route('**/api/v1/projects/*/knowledge/**',async route=>{
   const url=new URL(route.request().url());calls.push(url);
-  if(deny)return reply(route,{error:'You don’t have access to this. Ask an organization admin for access.'},403);
+  if(deny)return reply(route,{error:'You don’t have access to this. Ask an admin of this instance for access.'},403);
   if(url.pathname.endsWith('/decisions')){
     if(decideStatus!==200)return reply(route,{error:'This proposal changed since you opened it. Refresh the page.'},decideStatus);
     const input=route.request().postDataJSON();rows.find(row=>row.id===input.fileId).standing=input.action==='accept'?'accepted':'historical';return reply(route,{fileId:input.fileId,action:input.action,reviewedRevision:input.revision,revision});
@@ -57,7 +57,7 @@ await page.route(url=>url.pathname.startsWith('/api/v1/projects/')&&url.pathname
   if(route.request().method()==='POST'&&actionStatus===503)return reply(route,{error:'The change may have been saved. Refresh the page before trying again.'},503);
   if(route.request().method()==='POST')return actionStatus===200?reply(route,{}):reply(route,{error:'This term changed since you opened it. Refresh the page.'},actionStatus);
   if(url.pathname.endsWith('/changes')&&feedGate)await feedGate.promise;
-  if(feedStatus!==200)return reply(route,feedStatus===403?{error:'You don’t have access to this. Ask an organization admin for access.'}:{},feedStatus);
+  if(feedStatus!==200)return reply(route,feedStatus===403?{error:'You don’t have access to this. Ask an admin of this instance for access.'}:{},feedStatus);
   if(url.pathname.endsWith('/changes'))return reply(route,{changes:[change],canEdit:true});
   return reply(route,{paused:false,capture:true,lastRunAt:null,held:[],runs:[]});
 });
@@ -320,7 +320,7 @@ try{
   // A reload that is refused drops the feed and shows the refusal in its place.
   feedStatus=403;
   await notATerm.click();
-  await feed.getByRole('alert').filter({hasText:'You don’t have access to this. Ask an organization admin for access.'}).waitFor();
+  await feed.getByRole('alert').filter({hasText:'You don’t have access to this. Ask an admin of this instance for access.'}).waitFor();
   assert.equal(await feedItem.count(),0,'a refusal drops the feed');
   assert.equal(await feed.getByRole('status').count(),0,'a refusal drops the learning status');
   feedStatus=200;

@@ -64,7 +64,7 @@ pub(super) async fn page(
         Vec::new()
     };
     if projects.is_empty() && creatable.is_empty() {
-        const NO_PROJECT: &str = "You aren't in a project yet. An organization admin has to add you to one before you can connect an agent.";
+        const NO_PROJECT: &str = "You aren't in a project yet. An admin of this instance has to add you to one before you can connect an agent.";
         if metadata {
             return Ok((StatusCode::FORBIDDEN, Json(json!({"error":NO_PROJECT}))).into_response());
         }
