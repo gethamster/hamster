@@ -10,10 +10,30 @@ pub(super) async fn mailed_join_token(
     subject: &str,
 ) -> anyhow::Result<String> {
     let calls = fixture_calls(identity).await?;
-    let sends = calls_ending(&calls, &format!("/v2/users/{subject}/email/send"));
+    // Not the verification message, which signup uses and which carries a code.
+    let verification = calls_ending(&calls, &format!("/v2/users/{subject}/email/send"));
+    assert!(verification.is_empty(), "{verification:?}");
+    let written = calls_ending(&calls, "/text/message/passwordless_registration/en");
+    let text = written
+        .iter()
+        .find(|call| call["method"] == "PUT")
+        .expect("the invitation text is written");
+    assert!(
+        text["body"]["subject"]
+            .as_str()
+            .unwrap()
+            .contains("invited to join a workspace")
+    );
+    assert_eq!(text["body"]["buttonText"], "Join");
+    assert!(!text["body"].to_string().contains("{{.Code}}"));
+    assert!(calls_ending(&calls, "/text/message/verifyemail/en").is_empty());
+    let sends = calls_ending(
+        &calls,
+        &format!("/v2/users/{subject}/passkeys/registration_link"),
+    );
     let last = sends.last().expect("no join link mailed");
     assert!(last["body"].get("returnCode").is_none(), "{last}");
-    let template = last["body"]["sendCode"]["urlTemplate"]
+    let template = last["body"]["sendLink"]["urlTemplate"]
         .as_str()
         .expect("a mailed link");
     let prefix = format!("{INSTANCE_ORIGIN}/#join={{{{.UserID}}}}:");

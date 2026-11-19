@@ -101,6 +101,7 @@ Before you end a turn, write `/sandbox/.coding/report.json`:
 ```json
 {
   "status": "delivered",
+  "title": "What changed, in at most 80 characters",
   "summary": "What changed and why, in two to five sentences a teammate can read.",
   "repositories": [
     {
@@ -126,6 +127,8 @@ Before you end a turn, write `/sandbox/.coding/report.json`:
   (`/sandbox/repos/<repository>` or `/sandbox/app`), never a directory inside
   it: put the subdirectory in the command, as in
   `["npm", "--prefix", "apps/web", "test"]`.
+- `title` is one line a teammate reads first, such as "Open todo count under the
+  page title". Say what changed for the people who use it, not which files.
 - `repositories` lists only the repositories you changed. Leave a repository you
   did not change as it is: no branch, no commit, no push.
 - `pullRequest` only for a GitHub repository.

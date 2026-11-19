@@ -577,3 +577,33 @@ async fn completes_with_role_sync(state: &AppState, issuer: &str) -> anyhow::Res
         }
     }
 }
+
+#[test]
+fn delivered_reads_the_optional_title_and_repositories() {
+    // An agent that sends neither completes as before.
+    assert_eq!(
+        delivered(&json!({})).unwrap(),
+        json!({"title": null, "details": null, "repositories": []})
+    );
+    let args = json!({"title": " Open todo counter ", "details": "Shows N left.", "repositories": [
+        {"name": "todo-app", "branch": "threads/a", "commit": "cfdc469ce747", "pullRequest": "https://github.com/o/todo-app/pull/10"},
+        {"name": "api", "branch": "threads/a", "commit": "0123456"},
+    ]});
+    assert_eq!(
+        delivered(&args).unwrap(),
+        json!({"title": "Open todo counter", "details": "Shows N left.", "repositories": [
+            {"name": "todo-app", "branch": "threads/a", "commit": "cfdc469ce747", "pullRequest": "https://github.com/o/todo-app/pull/10"},
+            {"name": "api", "branch": "threads/a", "commit": "0123456", "pullRequest": null},
+        ]})
+    );
+    for bad in [
+        json!({"title": "two\nlines"}),
+        json!({"title": "x".repeat(121)}),
+        json!({"details": "x".repeat(4001)}),
+        json!({"repositories": [{"name": "a", "branch": "b", "commit": "not-hex"}]}),
+        json!({"repositories": [{"name": "a", "branch": "b", "commit": "0123456", "pullRequest": "http://x"}]}),
+        json!({"repositories": [{"branch": "b", "commit": "0123456"}]}),
+    ] {
+        assert!(delivered(&bad).is_err(), "{bad}");
+    }
+}

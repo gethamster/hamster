@@ -825,8 +825,8 @@ async fn postgres_concurrent_first_calls_share_the_derived_connection() -> anyho
     outcome
 }
 
-/// Chief (system), the discovery specialists and the delivery steward reserve through the
-/// same derived connection; their role changes only which Settings choice applies.
+/// Chief reserves through the derived connection for every packaged model. A scope that
+/// names another agent or a parent session is refused: System has no child sessions.
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_brokered_reserve_serves_every_model_role() -> anyhow::Result<()> {
@@ -855,14 +855,15 @@ async fn postgres_brokered_reserve_serves_every_model_role() -> anyhow::Result<(
         let actor = id(&session["user"], "id")?;
         let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
         let system = super::super::smoke::conversation(&state, actor, org).await?;
-        let specialist = |name: &str| {
-            let mut scope = system.clone();
-            scope["sessionId"] = json!(Uuid::new_v4().to_string());
-            scope["parentSessionId"] = system["rootSessionId"].clone();
-            scope["parentCallId"] = json!(format!("call-{name}"));
-            scope["specialist"] = json!(name);
-            scope
-        };
+        let mut child = system.clone();
+        child["sessionId"] = json!(Uuid::new_v4().to_string());
+        child["parentSessionId"] = system["rootSessionId"].clone();
+        child["parentCallId"] = json!("call-child");
+        child["specialist"] = json!("another-agent");
+        assert!(matches!(
+            crate::intelligence::budgets::scoped(&state, &child).await,
+            Err(AppError::Forbidden)
+        ));
         for model in studio_core::model_access_vertex_config::MODELS {
             let cfg = Config {
                 binding: Binding {
@@ -871,33 +872,21 @@ async fn postgres_brokered_reserve_serves_every_model_role() -> anyhow::Result<(
                 },
                 ..cfg.clone()
             };
-            for scope in [
-                system.clone(),
-                specialist("researcher"),
-                specialist("delivery-steward"),
-            ] {
-                let (scoped, context) =
-                    crate::intelligence::budgets::scoped(&state, &scope).await?;
-                let choice = crate::provider_models::selected(
-                    &scoped,
-                    &context,
-                    scope["specialist"].as_str(),
-                )
-                .await?;
-                assert!(choice.is_none(), "no Settings choice applies to {scope}");
-                let mut request = brokered_reserve(&scope);
-                request["modelId"] = json!(model);
-                let permit = execute(&state, &cfg, "budget.reserve", &request).await?;
-                assert_eq!(permit["connectionId"], json!(derived), "{scope}");
-                let binding: Value = sqlx::query_scalar(
-                    "SELECT provider_binding FROM model_connections WHERE id=$1",
-                )
-                .bind(derived)
-                .fetch_one(&pool)
-                .await?;
-                assert_eq!(binding["model_id"], model);
-                lapse_unclaimed_permits(&pool).await?;
-            }
+            let scope = &system;
+            let (scoped, context) = crate::intelligence::budgets::scoped(&state, scope).await?;
+            let choice = crate::provider_models::selected(&scoped, &context).await?;
+            assert!(choice.is_none(), "no Settings choice applies to {scope}");
+            let mut request = brokered_reserve(scope);
+            request["modelId"] = json!(model);
+            let permit = execute(&state, &cfg, "budget.reserve", &request).await?;
+            assert_eq!(permit["connectionId"], json!(derived), "{scope}");
+            let binding: Value =
+                sqlx::query_scalar("SELECT provider_binding FROM model_connections WHERE id=$1")
+                    .bind(derived)
+                    .fetch_one(&pool)
+                    .await?;
+            assert_eq!(binding["model_id"], model);
+            lapse_unclaimed_permits(&pool).await?;
         }
         anyhow::Ok(())
     }

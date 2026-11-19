@@ -503,7 +503,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     assert_eq!(
         next_step(&done),
-        format!("Merged as {}: {}", &merge[..12], link(&submission))
+        format!("Merged as {}: {}", &merge, link(&submission))
     );
 
     // (f) Asking for changes is the member's own message, as Studio's composer sends it.

@@ -73,13 +73,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await?;
     let (provider, name) = personal_openrouter(&pool, registry_tenant, actor).await?;
     let (scoped, context) = crate::intelligence::budgets::scoped(&state, &scope).await?;
-    let choice = selected(&scoped, &context, None).await?.unwrap();
+    let choice = selected(&scoped, &context).await?.unwrap();
     assert_eq!(choice.provider, "openrouter");
     assert_eq!(choice.model_id, "particle-ai/particle-1");
     let (shared, shared_context) =
         crate::intelligence::budgets::scoped(&state, &shared_scope).await?;
     assert!(
-        selected(&shared, &shared_context, None).await?.is_none(),
+        selected(&shared, &shared_context).await?.is_none(),
         "shared conversation must not use personal choice"
     );
     sqlx::query("UPDATE agent_conversations SET isolated=true WHERE id=$1")
@@ -87,7 +87,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     assert!(
-        selected(&scoped, &context, None).await?.is_none(),
+        selected(&scoped, &context).await?.is_none(),
         "isolated discovery must not use Chief credentials"
     );
     sqlx::query("UPDATE agent_conversations SET isolated=false WHERE id=$1")
@@ -108,7 +108,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,role,connection_id,model_id,updated_by) VALUES($1,'instance','system',$2,'gpt-shared',$3)")
         .bind(registry_tenant).bind(instance).bind(actor).execute(&pool).await?;
     assert_eq!(
-        selected(&shared, &shared_context, None)
+        selected(&shared, &shared_context)
             .await?
             .unwrap()
             .connection_id,
@@ -116,10 +116,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "shared work inherits only the instance provider"
     );
     assert_eq!(
-        selected(&scoped, &context, None)
-            .await?
-            .unwrap()
-            .connection_id,
+        selected(&scoped, &context).await?.unwrap().connection_id,
         provider,
         "personal Chief keeps the personal default ahead of the instance fallback"
     );
@@ -1074,7 +1071,7 @@ async fn one_connection(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let waited = |what: &'static str| {
         move |_| anyhow::anyhow!("{what} held its connection and waited for a second one")
     };
-    // Three calls of one conversation at once, as a turn and its specialists make them.
+    // Three calls of one conversation at once.
     let reserved = tokio::time::timeout(limit, async {
         tokio::try_join!(
             claims.reserve_request('a'),

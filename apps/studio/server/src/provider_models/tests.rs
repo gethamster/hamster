@@ -95,9 +95,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await?;
     let (_, chief_context) = crate::intelligence::budgets::scoped(&state, &scope).await?;
     assert!(
-        selection::selected(&state, &chief_context, None)
-            .await?
-            .is_none(),
+        selection::selected(&state, &chief_context).await?.is_none(),
         "a personal default must not select a provider the shared workspace cannot attach"
     );
     assert_eq!(
@@ -382,7 +380,7 @@ impl Roles {
     }
 
     async fn model(&self, context: &ExecutionContext) -> anyhow::Result<Option<String>> {
-        Ok(selection::selected(&self.state, context, None)
+        Ok(selection::selected(&self.state, context)
             .await?
             .map(|selection| selection.model_id))
     }
@@ -400,7 +398,10 @@ async fn with_roles(
 
 /// What Studio hands the agent with the model it selected for `context`.
 async fn handed(roles: &Roles, context: &ExecutionContext) -> anyhow::Result<Value> {
-    Ok(selection::native(&roles.state, context, &json!({"role":"system"}), None).await?["selection"].clone())
+    Ok(
+        selection::native(&roles.state, context, &json!({"role":"system"})).await?["selection"]
+            .clone(),
+    )
 }
 
 async fn set_reasoning(
@@ -538,7 +539,7 @@ async fn postgres_chief_with_discovery_and_default_unusable_is_refused() -> anyh
         roles
             .save_on("discovery", revoked, "discovery-model")
             .await?;
-        match selection::selected(&roles.state, &roles.chief, None).await {
+        match selection::selected(&roles.state, &roles.chief).await {
             Err(AppError::Unavailable(message)) => assert_eq!(
                 message,
                 "The selected model provider is unavailable. Update Models in Settings."
@@ -593,7 +594,7 @@ async fn postgres_the_role_an_agent_sends_does_not_choose_chiefs_model() -> anyh
         roles.save("delivery", "delivery-model").await?;
         for role in ["system", "discovery", "delivery"] {
             let answer =
-                selection::native(&roles.state, &roles.chief, &json!({"role":role}), None).await?;
+                selection::native(&roles.state, &roles.chief, &json!({"role":role})).await?;
             assert_eq!(
                 answer["selection"]["modelId"], "discovery-model",
                 "an agent sending {role}"

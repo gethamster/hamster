@@ -220,8 +220,8 @@ try {
     identityMode = mode;
     await open('people');
     await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
-    await invite.getByLabel('Identity', { exact: true }).click();
-    await page.getByRole('option', { name: 'Create a new identity account', exact: true }).click();
+    await invite.getByLabel('Invite by', { exact: true }).click();
+    await page.getByRole('option', { name: 'Email', exact: true }).click();
     assert.equal(await invite.getByLabel('Account ID', { exact: true }).count(), 0);
     await invite.getByLabel('Name', { exact: true }).fill(`${mode} invitee`);
     await invite.getByLabel('Email', { exact: true }).fill(`${mode}@example.test`);
@@ -258,11 +258,11 @@ try {
     // With invitation mail, the form opens on a new person by email.
     await invite.getByLabel('Email', { exact: true }).waitFor();
     assert.equal(await invite.getByLabel('Account ID', { exact: true }).count(), 0);
-    await invite.getByLabel('Identity', { exact: true }).click();
-    await page.getByRole('option', { name: 'Existing identity account', exact: true }).click();
+    await invite.getByLabel('Invite by', { exact: true }).click();
+    await page.getByRole('option', { name: 'Account ID', exact: true }).click();
     await invite.getByLabel('Account ID', { exact: true }).waitFor();
-    await invite.getByLabel('Identity', { exact: true }).click();
-    await page.getByRole('option', { name: 'Create a new identity account', exact: true }).click();
+    await invite.getByLabel('Invite by', { exact: true }).click();
+    await page.getByRole('option', { name: 'Email', exact: true }).click();
     await invite.getByLabel('Name', { exact: true }).fill('Emailed invitee');
     await invite.getByLabel('Email', { exact: true }).fill('emailed@example.test');
 
@@ -350,7 +350,7 @@ try {
   await open('people');
   await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
   await invite.getByLabel('Account ID', { exact: true }).waitFor();
-  assert.equal(await invite.getByLabel('Identity', { exact: true }).count(), 0);
+  assert.equal(await invite.getByLabel('Invite by', { exact: true }).count(), 0);
   assert.equal(await invite.getByLabel('Email', { exact: true }).count(), 0);
   await invite.getByLabel('Name', { exact: true }).fill('Provisioned invitee');
   await invite.getByLabel('Account ID', { exact: true }).fill('provisioned-subject');
@@ -368,7 +368,7 @@ try {
   await invite.getByLabel('Account ID', { exact: true }).waitFor();
   assert.equal(await invite.getByLabel('Account ID', { exact: true }).isEnabled(), true);
   assert.equal(await invite.getByRole('button', { name: 'Create', exact: true }).isEnabled(), true);
-  assert.equal(await invite.getByLabel('Identity', { exact: true }).count(), 0);
+  assert.equal(await invite.getByLabel('Invite by', { exact: true }).count(), 0);
   assert.equal(await invite.getByLabel('Email', { exact: true }).count(), 0);
   await revokeInvitation.click();
   await confirmRevoke.getByRole('button', { name: 'Revoke', exact: true }).click();
@@ -382,7 +382,7 @@ try {
   await page.getByRole('button', { name: 'Suspend Morgan Member', exact: true }).waitFor();
   await page.getByRole('tab', { name: 'Invitations', exact: true }).click();
   await invite.getByLabel('Account ID', { exact: true }).waitFor();
-  assert.equal(await invite.getByLabel('Identity', { exact: true }).count(), 0);
+  assert.equal(await invite.getByLabel('Invite by', { exact: true }).count(), 0);
   assert.equal(await invite.getByLabel('Email', { exact: true }).count(), 0);
   assert.equal(await page.getByRole('tab', { name: 'Accounts', exact: true }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Issue recovery link', exact: true }).count(), 0);

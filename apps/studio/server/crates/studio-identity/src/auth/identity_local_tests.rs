@@ -2574,13 +2574,12 @@ async fn postgres_emailed_invitation_sends_nothing_when_it_cannot_be_recorded() 
     .await
 }
 
-/// Accepting spends the invite code and then sets the password, as two calls. When the second
-/// call fails, the same link is refused, and a fresh invitation from People completes.
+/// An interrupted password write leaves the verified code spent. The invitee needs a new link
+/// if the write did not apply, or can sign in with the password if only the reply was lost.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
-async fn postgres_spent_code_without_a_password_needs_a_fresh_invitation() -> anyhow::Result<()> {
-    const TEST: &str = "auth::identity::local_account_tests::\
-        postgres_spent_code_without_a_password_needs_a_fresh_invitation";
+async fn postgres_invite_recovery() -> anyhow::Result<()> {
+    const TEST: &str = "auth::identity::local_account_tests::postgres_invite_recovery";
     if private_invitation_child(TEST, "provisioned").await? {
         return Ok(());
     }
@@ -2588,29 +2587,66 @@ async fn postgres_spent_code_without_a_password_needs_a_fresh_invitation() -> an
         let state = environment_state(pool.clone()).await?;
         let identity = ZitadelClient::for_state(&state)?;
         let (_, org, cookie) = instance_owner(&state, &identity).await?;
-        let (name, email) = ("Interrupted teammate", "interrupted@example.test");
-        tenant_invite(&state, org, &cookie, name, email).await?;
-        let subject: String = sqlx::query_scalar("SELECT subject FROM identity_invitations WHERE org_id=$1")
-            .bind(org).fetch_one(&pool).await?;
-
-        identity.request(HttpMethod::POST, "/fixture/fail-next-password-write", Some(json!({}))).await?;
         let password = "fixture-current-password";
-        let interrupted = finish_invitation(&state, &subject, "fixture-invite-code", password).await?;
-        assert!(interrupted.status().is_server_error(), "{}", interrupted.status());
-        let same_link = finish_invitation(&state, &subject, "fixture-invite-code", password).await?;
-        assert_eq!(same_link.status(), StatusCode::BAD_REQUEST, "the spent code is refused");
+        let code = "fixture-invite-code";
+        let grants = "SELECT r.name FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id \
+                      JOIN external_identities e ON e.user_id=g.subject_id \
+                      WHERE e.subject=$1 AND g.org_id=$2 ORDER BY r.name";
+        for (email, apply_before_error) in [
+            ("interrupted@example.test", false),
+            ("unanswered@example.test", true),
+        ] {
+            let name = "Invited teammate";
+            tenant_invite(&state, org, &cookie, name, email).await?;
+            let subject = identity.find_by_email(email).await?.unwrap();
+            identity
+                .request(
+                    HttpMethod::POST,
+                    "/fixture/fail-next-password-write",
+                    Some(json!({"applyBeforeError": apply_before_error})),
+                )
+                .await?;
 
-        let fresh = tenant_invite(&state, org, &cookie, name, email).await?;
-        assert!(fresh.get("signInUrl").is_none(), "{fresh}");
-        let accepted = finish_invitation(&state, &subject, "fixture-invite-code", password).await?;
-        assert_eq!(accepted.status(), StatusCode::OK);
-        let roles: Vec<String> = sqlx::query_scalar(
-            "SELECT r.name FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id \
-             JOIN external_identities e ON e.user_id=g.subject_id WHERE e.subject=$1 AND g.org_id=$2 ORDER BY r.name",
-        ).bind(&subject).bind(org).fetch_all(&pool).await?;
-        assert_eq!(roles, vec!["Contributor"]);
+            let interrupted = finish_invitation(&state, &subject, code, password).await?;
+            assert_eq!(interrupted.status(), StatusCode::BAD_REQUEST);
+            assert_eq!(
+                private_invitation_json(interrupted).await?,
+                dead_invitation_link()
+            );
+            let same_link = finish_invitation(&state, &subject, code, password).await?;
+            assert_eq!(
+                private_invitation_json(same_link).await?,
+                dead_invitation_link()
+            );
+
+            assert_eq!(
+                identity.password_configured(&subject).await?,
+                apply_before_error
+            );
+            let login = json!({
+                "loginName": email, "password": password,
+                "loginToken": PRIVATE_INVITATION_BINDING,
+            });
+            let signed_in = if apply_before_error {
+                private_invitation_request(&state, "POST", "/auth/password", None, login).await?
+            } else {
+                let fresh = tenant_invite(&state, org, &cookie, name, email).await?;
+                assert!(fresh.get("signInUrl").is_none(), "{fresh}");
+                finish_invitation(&state, &subject, code, password).await?
+            };
+            assert_eq!(signed_in.status(), StatusCode::OK);
+            private_invitation_cookie(&state, &signed_in);
+
+            let roles: Vec<String> = sqlx::query_scalar(grants)
+                .bind(&subject)
+                .bind(org)
+                .fetch_all(&pool)
+                .await?;
+            assert_eq!(roles, vec!["Contributor"]);
+        }
         Ok(())
-    }).await
+    })
+    .await
 }
 
 /// A pending invitation names its person as Members does: an admitted person from their
@@ -2681,7 +2717,7 @@ async fn signup_fixture_with_policy(
     let policy_status = Arc::new(tokio::sync::Mutex::new(StatusCode::OK));
     let invite_status = Arc::new(tokio::sync::Mutex::new(StatusCode::OK));
     let generator_status = Arc::new(tokio::sync::Mutex::new(StatusCode::OK));
-    let fail_next_password = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_next_password = Arc::new(tokio::sync::Mutex::new(None));
     let calls = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
     let passwords = Arc::new(PasswordRefusalFixture::default());
     let app = fixture_mail_and_grants(users.clone()).fallback(move |request: axum::extract::Request| {
@@ -2775,7 +2811,7 @@ async fn signup_fixture_with_policy(
                         json!({"secretGenerator":{"generatorType":"SECRET_GENERATOR_TYPE_INVITE_CODE","length":6,"expiry":"259200s"}})
                     }
                     ("POST", "/fixture/fail-next-password-write") => {
-                        fail_next_password.store(true, std::sync::atomic::Ordering::SeqCst);
+                        *fail_next_password.lock().await = Some(PasswordWriteFailure::from_request(&body));
                         json!({})
                     }
                     ("POST", "/fixture/expire-invite-codes") => {
@@ -2866,6 +2902,18 @@ async fn signup_fixture_with_policy(
                         }
                         json!({"verificationCode":"fixture-email-code"})
                     }
+                    // The invitation email: the passkey registration link, with its text
+                    // written for the invitation. Neither touches the verification message.
+                    _ if path == "/admin/v1/languages" => json!({"languages":["en"]}),
+                    _ if path.starts_with("/admin/v1/text/message/") => {
+                        if method == axum::http::Method::GET { json!({"customText":{}}) } else { json!({}) }
+                    }
+                    _ if method == axum::http::Method::POST && path.ends_with("/passkeys/registration_link") => {
+                        let id = path.trim_start_matches("/v2/users/").trim_end_matches("/passkeys/registration_link");
+                        assert!(users.iter().any(|user| user["id"] == id), "{id}");
+                        assert!(body["sendLink"]["urlTemplate"].is_string(), "{body}");
+                        json!({"details":{}})
+                    }
                     _ if method == axum::http::Method::POST && path.ends_with("/email/send") => {
                         let id = path.trim_start_matches("/v2/users/").trim_end_matches("/email/send");
                         let user = users.iter_mut().find(|user| user["id"] == id).unwrap();
@@ -2882,28 +2930,8 @@ async fn signup_fixture_with_policy(
                     }
                     _ if method == axum::http::Method::POST && path.ends_with("/links/_search") => json!({"result":[]}),
                     _ if method == axum::http::Method::POST && path.ends_with("/password") => {
-                        if fail_next_password.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                            return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
-                        }
-                        let id = path.trim_start_matches("/v2/users/").trim_end_matches("/password");
-                        let user = users.iter_mut().find(|user| user["id"] == id).unwrap();
-                        if body.get("verificationCode").is_some() {
-                            if let Some(id) = dead_reset_code(&body["verificationCode"]) {
-                                let detail = json!({"@type":"type.googleapis.com/zitadel.v1.ErrorDetail","id":id});
-                                return (StatusCode::BAD_REQUEST, Json(json!({"code":9,"details":[detail]})));
-                            }
-                            assert_eq!(body["verificationCode"], "fixture-reset-code");
-                            assert_eq!(body["newPassword"]["password"], "fixture-current-password");
-                        } else if user["inviteVerified"] == true && user["password"] != true {
-                            assert_eq!(body, json!({"newPassword":{"password":"fixture-current-password","changeRequired":false}}));
-                        } else {
-                            if user["password"] == true && body["currentPassword"] != "fixture-current-password" {
-                                return (StatusCode::BAD_REQUEST, Json(json!({})));
-                            }
-                            assert_eq!(body["newPassword"]["password"], "fixture-next-password");
-                        }
-                        user["password"] = json!(true);
-                        json!({})
+                        let failure = fail_next_password.lock().await.take();
+                        return fixture_password_write(&mut users, &path, &body, failure);
                     }
                     _ if path.starts_with("/v2/users/") => {
                         let id = path.trim_start_matches("/v2/users/");
@@ -2946,6 +2974,65 @@ async fn signup_fixture_with_policy(
 
 type FixtureUsers = Arc<tokio::sync::Mutex<Vec<Value>>>;
 type FixtureProvider = Arc<tokio::sync::Mutex<String>>;
+
+#[derive(PartialEq)]
+enum PasswordWriteFailure {
+    BeforeApply,
+    AfterApply,
+}
+
+impl PasswordWriteFailure {
+    fn from_request(body: &Value) -> Self {
+        if body["applyBeforeError"] == true {
+            Self::AfterApply
+        } else {
+            Self::BeforeApply
+        }
+    }
+}
+
+fn fixture_password_write(
+    users: &mut [Value],
+    path: &str,
+    body: &Value,
+    failure: Option<PasswordWriteFailure>,
+) -> (StatusCode, Json<Value>) {
+    if failure == Some(PasswordWriteFailure::BeforeApply) {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+    }
+    let id = path
+        .trim_start_matches("/v2/users/")
+        .trim_end_matches("/password");
+    let user = users.iter_mut().find(|user| user["id"] == id).unwrap();
+    if let Some(code) = body.get("verificationCode") {
+        if let Some(id) = dead_reset_code(code) {
+            let detail = json!({"@type":"type.googleapis.com/zitadel.v1.ErrorDetail","id":id});
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"code":9,"details":[detail]})),
+            );
+        }
+        assert_eq!(code, "fixture-reset-code");
+        assert_eq!(body["newPassword"]["password"], "fixture-current-password");
+    } else if user["inviteVerified"] == true && user["password"] != true {
+        let invited = json!({
+            "newPassword": {"password":"fixture-current-password","changeRequired":false}
+        });
+        assert_eq!(*body, invited);
+    } else {
+        if user["password"] == true && body["currentPassword"] != "fixture-current-password" {
+            return (StatusCode::BAD_REQUEST, Json(json!({})));
+        }
+        assert_eq!(body["newPassword"]["password"], "fixture-next-password");
+    }
+    user["password"] = json!(true);
+    let status = if failure == Some(PasswordWriteFailure::AfterApply) {
+        StatusCode::GATEWAY_TIMEOUT
+    } else {
+        StatusCode::OK
+    };
+    (status, Json(json!({})))
+}
 
 /// The identity service's email provider and tenant grant endpoints, each with its own state.
 fn fixture_mail_and_grants(users: FixtureUsers) -> Router {
@@ -3137,6 +3224,27 @@ async fn email_delivery_reads_only_an_active_provider_or_its_absence() -> anyhow
         let unavailable = matches!(&outage, Some(AppError::Unavailable(message)) if message == SIGN_IN_UNAVAILABLE);
         assert!(unavailable, "{provider}");
     }
+    Ok(())
+}
+
+#[test]
+fn email_provider_warnings_are_bounded() -> anyhow::Result<()> {
+    let log = tempfile::NamedTempFile::new()?;
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(log.reopen()?)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        for provider in ["none", "forbidden", "unavailable"] {
+            let (status, reply) = email_provider_reply(provider);
+            email_provider_failure(status.as_u16(), reply.to_string().as_bytes());
+        }
+    });
+    let warnings = std::fs::read_to_string(log.path())?;
+    assert_eq!(warnings.lines().count(), 2, "{warnings}");
+    assert!(warnings.contains("status=404 classification=\"refused\""));
+    assert!(warnings.contains("status=503 classification=\"unavailable\""));
+    assert!(!warnings.contains("AUTHZ-cdgFk"), "{warnings}");
     Ok(())
 }
 
