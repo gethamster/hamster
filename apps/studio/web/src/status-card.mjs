@@ -6,7 +6,7 @@ export const STALE_SUFFIX = ' · Status may be out of date';
  * the progress as written, and, once delivered, the newest result's `delivered` title and
  * repositories (`team_work/completion.rs` `delivered`) and the checks it cites. Built only when
  * the label is this stage with progress, so it never disagrees with the label the list and
- * Chief show; null keeps a plain line. The agent sends `delivered` from level 7 of
+ * Chief show; null keeps a plain line. The agent sends `delivered` from level 8 of
  * studio-agent-api; an older agent's result has none, and the card shows its progress.
  * @param {string} label
  * @param {import('./thread-shapes').TeamWorkStatus | undefined} work
