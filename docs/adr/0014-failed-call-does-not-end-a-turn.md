@@ -1,7 +1,8 @@
 # ADR 0014: A failed call does not end a turn
 
-Status: accepted for implementation, 19 November 2026. Nothing in it is built yet: the
-documents it names describe present behavior until each step of the [plan](#plan) lands.
+Status: accepted, 19 November 2026. Step 1 of the [plan](#plan), model-call recovery, is
+built: in Adam's harness and protocol, and in the agent's hosted model client. Steps 2 to 4
+are not built, and the documents they name describe present behavior until each lands.
 Source base: `oss-system` main `b6535e72d`, Adam `ceb7daae`. Number 0013 is taken by the
 sandbox runtime plan on the `maxtuzz/runtime-parity-plan` branch.
 
@@ -116,8 +117,9 @@ harness acts on the envelope:
 
 **A task run follows the same rule.** A delivery has nobody to ask, so the harness
 reissues inside the same budget and then fails the task with the envelope as its output.
-The 425 that stops Adam's durable step retry stays: the reissue replaces it, it does not
-add a second retry above it.
+The harness does not hand that failure to Adam's durable step retry, so the reissue does
+not add a second retry above it. As built, the stated effect does what the status 425 did
+(it stopped the durable step retry), and the agent no longer sends 425.
 
 **One layer recovers.** The harness owns recovery of a model call. Studio and the System
 MCP do not continue a parked turn on their own; they show the envelope's `reason` and
@@ -161,6 +163,32 @@ checkout tools. Fields are added first and old text is removed one release later
 4. **Proof.** A live eval on a `cargo dev` stack that fails a model call in the middle of
    a turn (lost reply, empty reply, broker 502) and passes when the turn still finishes
    and Studio settled each call once.
+
+## What step 1 built
+
+- **Budget.** A turn recovers from 5 failed model calls; the next failure stops it. Pauses are
+  2, 4, 8, 16 and 32 seconds, or the failure's `retryAfterMs` when that is longer. The budget
+  is kept in session state, because a turn spans many steps.
+- **Codes.** `model_reply_empty`, `model_call_outcome_unknown`, `model_call_unavailable`,
+  `model_call_failed`, `model_reply_unusable`, `model_reply_filtered`,
+  `model_call_not_started`, `model_request_refused`, `model_configuration_invalid` and
+  `model_access_refused`. `turn.failed` carries the envelope as `failure`.
+- **A failure nobody classified** (no stated effect, no HTTP status) is taken as effect
+  `unknown` and reissued.
+- **A call that did not start.** The agent reports a call Studio did not admit, and one its own
+  45 second wait did not recover, with effect `none` and not retryable
+  (`model_call_not_started`). The harness does not reissue it, so only one layer waits. In a
+  task run this failure now fails the task; before, Adam's durable step retry ran the step
+  again up to three times.
+- **Inline tools of a failed call.** The question of the plan had this answer: a call that
+  failed after its tools ran returned only the failure, so their results were lost and a retry
+  or a reissue ran the tools a second time. This held for calls a person approved (they run
+  before the provider is asked) and for inline tools the model called before the reply broke.
+  Such a call now returns a step that holds the tool calls and their results, with the failure
+  beside it. The step is stored, the failure counts against the budget, and the next model
+  call reads the results.
+- **A failed task run** still emits `session.failed` after `turn.failed`: the run is over.
+  A failed model call emits `session.failed` in no conversation.
 
 ## Consequences and limits
 
