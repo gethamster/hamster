@@ -243,6 +243,7 @@ async fn receive(
     result
 }
 
+// Same rule as `validate_id` in oss-dashboard `cmd/tenant-manager/src/infra/catalog.rs`.
 fn valid_installation(id: &str) -> bool {
     id.len() <= 63
         && !id.starts_with('-')
@@ -274,6 +275,7 @@ async fn accept(
     .execute(&mut *tx)
     .await
     .map_err(store_failure("admission_lock"))?;
+    // Literal producer and kind, not parameters, so the planner uses the 0158 partial index.
     let existing: Option<(DateTime<Utc>, Value)> = sqlx::query_as(
         "SELECT created_at,payload FROM intelligence_events WHERE operation_id=$1
          AND producer='studio:feedback.tools' AND kind='feedback.tool.reported' AND thread_key IS NOT NULL",
@@ -322,6 +324,7 @@ async fn accept(
 }
 
 async fn quota(tx: &mut sqlx::PgConnection, installation: &str) -> Result<(), Refusal> {
+    // Literal producer and kind, not parameters, so the planner uses the 0159 partial index.
     let (fleet, local, fleet_first, local_first): (i64, i64, Option<DateTime<Utc>>, Option<DateTime<Utc>>) = sqlx::query_as(
         "SELECT count(*), count(*) FILTER (WHERE thread_key=$1), min(created_at),
                 min(created_at) FILTER (WHERE thread_key=$1)

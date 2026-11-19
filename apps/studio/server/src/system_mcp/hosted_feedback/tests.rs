@@ -16,7 +16,6 @@ use crate::{auth::federation::config::Mode, error::AppError};
 
 const SECRET: &str = "local-relay-test-credential";
 const PATH: &str = "/api/v1/hosted-tool-feedback";
-const LEGACY_PATH: &str = "/internal/hosted-tool-feedback";
 
 tokio::task_local! { pub(super) static TOKEN_FILE: Option<PathBuf>; }
 
@@ -117,10 +116,8 @@ async fn receiver_is_an_unknown_route_without_token_file_in_both_profiles() -> a
         let app = TOKEN_FILE.scope(None, async { crate::router(state) }).await;
         let unknown = dispatch(&app, "/api/v1/unknown", raw.clone(), Some(SECRET)).await?;
         let expected = response_parts(unknown).await?;
-        for path in [PATH, LEGACY_PATH] {
-            let response = dispatch(&app, path, raw.clone(), Some(SECRET)).await?;
-            assert_eq!(response_parts(response).await?, expected, "{path}");
-        }
+        let response = dispatch(&app, PATH, raw.clone(), Some(SECRET)).await?;
+        assert_eq!(response_parts(response).await?, expected);
     }
     Ok(())
 }
@@ -139,12 +136,6 @@ async fn postgres_hosted_feedback_receiver_mount_checks_bearer_body_cap_and_shap
         let app = TOKEN_FILE
             .scope(Some(token_file.clone()), async { crate::router(state) })
             .await;
-        let legacy = dispatch(&app, LEGACY_PATH, raw.clone(), Some(SECRET)).await?;
-        let unknown = dispatch(&app, "/internal/unknown", raw.clone(), Some(SECRET)).await?;
-        assert_eq!(
-            response_parts(legacy).await?,
-            response_parts(unknown).await?
-        );
         let test = async {
             assert_refusal(
                 &app,
@@ -342,6 +333,37 @@ async fn postgres_hosted_feedback_receiver_limits_new_reports_and_replays_before
         assert!(reply.headers().contains_key(header::RETRY_AFTER));
         assert!(post(&state, target, &original, Some(SECRET)).await.is_ok());
         Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_hosted_feedback_receiver_stores_and_shows_the_text_as_written()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("hosted_feedback_receiver_text", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Maintainer").await?;
+        let written = "The tool didn't return the thread's id.\n\
+            It answered \"thread 4b1f0c2e-7d9a-4e3b-9c51-2f6a8d0e1b37 not found\".\n\
+            See https://studio.example.test/threads/4b1f0c2e-7d9a-4e3b-9c51-2f6a8d0e1b37 'today'.";
+        let mut report = body("verified-installation");
+        report["reportedText"] = json!(written);
+        let target = Some(owner.project_id);
+        post(&state, target, &report, Some(SECRET)).await.unwrap();
+        let stored: Value = sqlx::query_scalar("SELECT payload FROM intelligence_events")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(stored["evidence"]["body"], written);
+        TEST_MAINTENANCE_PROJECT
+            .scope(target, async {
+                let items =
+                    maintenance::list(&state, owner.actor_id, owner.org_id, owner.project_id)
+                        .await?;
+                assert_eq!(items[0]["body"], written);
+                anyhow::Ok(())
+            })
+            .await
     })
     .await
 }
