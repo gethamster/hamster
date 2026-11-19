@@ -979,8 +979,8 @@ async fn postgres_standalone_private_invitation_rejects_invalid_pending_and_pass
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             let error = private_invitation_json(response).await?.to_string().to_lowercase();
             assert!(error.contains("enable") && error.contains("local authentication")
-                && error.contains("existing") && error.contains("sso"),
-                "policy refusal must explain enabling provider local authentication or inviting existing SSO: {error}");
+                && error.contains("existing account"),
+                "policy refusal must explain enabling provider local authentication or inviting an existing account: {error}");
             let users_after = z.request(HttpMethod::POST, "/v2/users", Some(json!({}))).await?;
             assert_eq!(users_after["result"], users_before["result"],
                 "policy refusal must not create a provider user");
@@ -1924,16 +1924,16 @@ async fn postgres_unmailed_expiry() -> anyhow::Result<()> {
             "username": "existing@example.test", "organization": {"orgId": "fixture-org"},
             "profile": {"givenName": "Existing", "familyName": "Account"},
             "email": {"email": "existing@example.test", "isVerified": true},
+            "password": {"password": "fixture-current-password"},
         });
-        let created = identity
+        identity
             .request(HttpMethod::POST, "/v2/users/human", Some(user))
             .await?;
-        let existing = json!({"name": "Existing", "subject": created["userId"]});
-        let path = format!("/api/v1/identity/{org}/invitations");
-        let existing =
-            private_invitation_request(&state, "POST", &path, Some(&cookie), existing).await?;
+        let (_, existing) =
+            invitation_outcome(&state, org, &cookie, "existing@example.test").await?;
         assert_eq!(existing.status(), StatusCode::OK);
         let existing = private_invitation_json(existing).await?;
+        assert!(existing["joinUrl"].is_string(), "{existing}");
 
         for invitation in [private, existing] {
             let id: Uuid = serde_json::from_value(invitation["invitationId"].clone())?;
@@ -1982,62 +1982,9 @@ async fn team_member(
     Ok(())
 }
 
-/// The refusal the new-identity form gets for an address that already has an account.
-fn existing_account_refusal() -> Value {
-    json!({"error": "An account with this email already exists.", "code": "existingAccount"})
-}
-
 /// The refusal for an invitation link whose code is wrong, used or expired.
 fn dead_invitation_link() -> Value {
     json!({"error": AppError::InvitationLinkDead.to_string(), "code": "invitation_link_dead"})
-}
-
-/// Without mail, a new identity comes with a private link; an address that already has an
-/// account is refused the same way as with mail, before anything is created.
-#[tokio::test]
-#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
-async fn postgres_private_link_refuses_an_address_with_an_account() -> anyhow::Result<()> {
-    const TEST: &str = "auth::identity::local_account_tests::postgres_private_link_refuses_an_address_with_an_account";
-    if private_invitation_child(TEST, "lifecycle").await? {
-        return Ok(());
-    }
-    studio_db::test_util::isolated("private_link_existing", |pool| async move {
-        let state = environment_state(pool.clone()).await?;
-        let identity = ZitadelClient::for_state(&state)?;
-        let (_, org, cookie) = instance_owner(&state, &identity).await?;
-        let person = json!({"email":{"email":"taken@example.test"},"profile":{"givenName":"Taken"},
-            "password":{"password":"fixture-current-password"}});
-        identity
-            .request(HttpMethod::POST, "/v2/users/human", Some(person))
-            .await?;
-        let before = identity
-            .request(HttpMethod::POST, "/v2/users", Some(json!({})))
-            .await?;
-
-        let (overview, response) =
-            invitation_outcome(&state, org, &cookie, "taken@example.test").await?;
-        assert_eq!(
-            overview["capabilities"]["emailInvitations"], false,
-            "the private-link path"
-        );
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-        assert_eq!(
-            private_invitation_json(response).await?,
-            existing_account_refusal()
-        );
-        let pending: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM identity_invitations WHERE org_id=$1")
-                .bind(org)
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(pending, 0);
-        let after = identity
-            .request(HttpMethod::POST, "/v2/users", Some(json!({})))
-            .await?;
-        assert_eq!(after["result"], before["result"], "no user is created");
-        Ok(())
-    })
-    .await
 }
 
 /// As the identity service does (`AddHuman.ensureDisplayName`): an explicit display name,
@@ -2667,14 +2614,11 @@ async fn postgres_pending_invitations_name_their_person() -> anyhow::Result<()> 
         let existing = json!({"email":{"email":"known@example.test"},"profile":{"givenName":"Known teammate"},
             "password":{"password":"fixture-current-password"}});
         let known = identity.request(HttpMethod::POST, "/v2/users/human", Some(existing)).await?;
-        let path = format!("/api/v1/identity/{org}/invitations");
-        let by_subject = json!({"name": "Known teammate", "subject": known["userId"]});
-        private_invitation_request(&state, "POST", &path, Some(&cookie), by_subject).await?;
+        assert!(known["userId"].is_string());
+        tenant_invite(&state, org, &cookie, "Known teammate", "known@example.test").await?;
         // The admitted owner, invited again, is named by their Studio user.
         sqlx::query("UPDATE users SET name='Owner in Studio' WHERE email='owner@example.test'").execute(&pool).await?;
-        let owner = identity.config.bootstrap_subject.clone().unwrap();
-        let by_subject = json!({"name": "Owner again", "subject": owner});
-        private_invitation_request(&state, "POST", &path, Some(&cookie), by_subject).await?;
+        tenant_invite(&state, org, &cookie, "Owner again", "owner@example.test").await?;
 
         let overview = private_invitation_request(&state, "GET", &format!("/api/v1/identity/{org}"), Some(&cookie), Value::Null).await?;
         let overview = private_invitation_json(overview).await?;

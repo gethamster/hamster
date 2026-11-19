@@ -750,9 +750,15 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
             crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED,
             "{refused}"
         );
+        // An existing account is still invited by email.
         let handoff = &error["handoff"];
-        assert!(handoff.get("create").is_none(), "{refused}");
-        assert_eq!(handoff["steps"], json!([]), "{refused}");
+        assert_eq!(
+            handoff["create"], "invitations?email=<address>",
+            "{refused}"
+        );
+        let steps = handoff["steps"].to_string();
+        assert!(steps.contains("already has an account"), "{refused}");
+        assert!(steps.contains("joinUrl"), "{refused}");
         assert!(!handoff.to_string().contains("account site"), "{refused}");
         return Ok(());
     }
@@ -768,13 +774,15 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     let handoff = &read["result"]["structuredContent"];
     let text = handoff.to_string();
     assert!(!text.contains("account site"), "{read}");
-    assert!(handoff.get("create").is_none(), "{read}");
+    // An existing account is invited by email; a new one needs the person's private link.
+    assert_eq!(handoff["create"], "invitations?email=<address>", "{read}");
     let steps = handoff["steps"].to_string();
     assert!(
         steps.contains(&format!("{ORIGIN}/#settings/people")),
         "{read}"
     );
-    assert!(steps.contains("Create a new identity account"), "{read}");
+    assert!(steps.contains("Invitations > Invite a member"), "{read}");
+    assert!(steps.contains("joinUrl"), "{read}");
     assert!(steps.contains("private invitation link"), "{read}");
     assert!(!steps.contains("account site"), "{read}");
     assert!(!steps.contains("separate workspace"), "{read}");
@@ -801,14 +809,22 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
             "update",
             json!({"path":"grants/33333333-3333-4333-8333-333333333333/removal"}),
         ),
-        (
-            "create",
-            json!({"path":"invitations?subject=existing-account","body":"Teammate"}),
-        ),
     ] {
         let reply = call_as(state.clone(), grant.clone(), None, verb, arguments).await?;
         assert_eq!(reply["error"]["code"], -32603, "{reply}");
     }
+    // Invitations by Account ID ended: the route names the query it takes.
+    let by_id = json!({"path":"invitations?subject=existing-account","body":"Teammate"});
+    let refused = call_as(state.clone(), grant.clone(), None, "create", by_id).await?;
+    let error = &refused["result"]["structuredContent"]["error"];
+    assert_eq!(error["code"], "invalid_input", "{refused}");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("takes only email"),
+        "{refused}"
+    );
     let unsupported = call_as(
         state,
         grant,
@@ -859,7 +875,7 @@ async fn postgres_invitation_handoff_never_creates_an_invitation() -> anyhow::Re
                     // Without an identity service an admin's invitation has nowhere to go, in
                     // tenant mode too: only what the installation can do decides ownership.
                     let new_identity = arguments["path"] == "invitations";
-                    let code = if new_identity { "forbidden" } else { "not_configured" };
+                    let code = if new_identity { "forbidden" } else { "invalid_input" };
                     assert_eq!(reply["result"]["structuredContent"]["error"]["code"], code, "{reply}");
                 }
             }
@@ -950,6 +966,7 @@ fn mailing_identity_answer(
 ) -> Value {
     match (method, path) {
         ("GET", "/v2/settings/login") => json!({"settings":{"allowLocalAuthentication":local}}),
+        ("GET", "/admin/v1/languages") => json!({"languages":["en"]}),
         ("GET", "/admin/v1/secretgenerators/SECRET_GENERATOR_TYPE_INVITE_CODE") => {
             json!({"secretGenerator":{"expiry":"259200s"}})
         }
@@ -1094,10 +1111,13 @@ async fn postgres_agent_invites_by_email() -> anyhow::Result<()> {
         let handoff = call(&admin, "read", json!({"path":"invitations"})).await?;
         assert_eq!(handoff["isError"], false, "{handoff}");
         let guidance = &handoff["structuredContent"];
-        assert_eq!(guidance["create"], "invitations?subject=<Account ID>");
+        assert!(guidance.get("create").is_none(), "{handoff}");
         assert!(guidance.get("sendsEmail").is_none(), "{handoff}");
         let steps = guidance["steps"].to_string();
-        assert!(steps.contains("Settings > Security"), "{handoff}");
+        assert!(
+            steps.contains("Ask an installation administrator"),
+            "{handoff}"
+        );
         let guidance = guidance.to_string();
         for pointer in [
             "account site",
@@ -1123,7 +1143,7 @@ async fn postgres_agent_invites_by_email() -> anyhow::Result<()> {
         assert_eq!(error["recovery"], "Nothing changed. Read invitations.");
         assert_eq!(identity_calls().await?.len(), before, "no identity call");
 
-        // Exactly one of email or subject.
+        // An address, and no Account ID.
         for path in [
             "invitations?email=new@example.test&subject=existing-account",
             "invitations",
@@ -1290,14 +1310,16 @@ async fn postgres_agent_invites_an_existing_account_by_email() -> anyhow::Result
         for secret in ["#join=", "#invite=", "signInUrl", "verificationCode"] {
             assert!(!text.contains(secret), "no code or link: {invited}");
         }
-        let calls = calls().await?;
-        let after = &calls[before..];
+        let logged = calls().await?;
+        let after = &logged[before..];
         let sent: Vec<&Value> = after
             .iter()
-            .filter(|call| call["path"] == format!("/v2/users/{subject}/email/send"))
+            .filter(|call| {
+                call["path"] == format!("/v2/users/{subject}/passkeys/registration_link")
+            })
             .collect();
         assert_eq!(sent.len(), 1, "{after:?}");
-        let template = sent[0]["body"]["sendCode"]["urlTemplate"].as_str().unwrap();
+        let template = sent[0]["body"]["sendLink"]["urlTemplate"].as_str().unwrap();
         let token = template
             .rsplit_once("/#join={{.UserID}}:")
             .map(|(_, token)| token)
@@ -1323,6 +1345,43 @@ async fn postgres_agent_invites_an_existing_account_by_email() -> anyhow::Result
         let pending = &listed["structuredContent"]["invitations"];
         assert_eq!(pending[0]["subject"], subject, "{listed}");
         assert_eq!(pending[0]["existingAccount"], true, "{listed}");
+
+        // Without mail, the result carries the join link once, for the person to share, and
+        // the identity service is asked to mail nothing. The invitation is renewed.
+        tenant.identity("none", true).await?;
+        let before = calls().await?.len();
+        let invite = json!({"path":"invitations?email=ready@example.test","body":"Ready"});
+        let linked = tenant.call("create", invite).await?;
+        let result = &linked["structuredContent"];
+        assert_eq!(linked["isError"], false, "{linked}");
+        assert_eq!(result["sent"], false, "{linked}");
+        assert_eq!(result["existingAccount"], true, "{linked}");
+        assert_eq!(result["invitationId"], invited["structuredContent"]["invitationId"]);
+        let prefix = format!("{}/#join={subject}:", tenant.state.config.public_origin);
+        let link_token = result["joinUrl"]
+            .as_str()
+            .and_then(|url| url.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("a join link for the account: {linked}"));
+        assert_eq!(link_token.len(), 43, "{linked}");
+        assert_ne!(link_token, token, "a new link");
+        let guidance = result["guidance"].as_str().unwrap_or_default();
+        assert!(guidance.starts_with("Supabuild sent no email."), "{linked}");
+        assert!(guidance.contains("Give the person joinUrl."), "{linked}");
+        let logged = calls().await?;
+        let mailed = logged[before..]
+            .iter()
+            .any(|call| call["path"].as_str().is_some_and(|p| p.ends_with("/registration_link")));
+        assert!(!mailed, "{logged:?}");
+        let audited: Vec<Value> = sqlx::query_scalar(
+            "SELECT data FROM audit_events WHERE action IN ('agent.operation','identity.invitation.create')",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert!(!audited.is_empty());
+        assert!(
+            !Value::Array(audited).to_string().contains(link_token),
+            "the link is never recorded"
+        );
         Ok(())
     })
     .await
@@ -1483,16 +1542,12 @@ async fn postgres_emailed_guidance() -> anyhow::Result<()> {
         let handoff = &guidance["structuredContent"];
         assert_eq!(guidance["isError"], false, "{guidance}");
         assert_eq!(handoff["message"], disabled, "{guidance}");
-        assert_eq!(
-            handoff["create"], "invitations?subject=<Account ID>",
-            "{guidance}"
-        );
+        assert_eq!(handoff["create"], "invitations?email=<address>", "{guidance}");
         assert!(handoff.get("sendsEmail").is_none(), "{guidance}");
         let steps = handoff["steps"].to_string();
-        assert!(steps.contains("Settings > Security"), "{guidance}");
-        assert!(steps.contains("Account ID"), "{guidance}");
-        assert!(steps.contains("Supabuild sends no email"), "{guidance}");
-        assert!(steps.contains("signInUrl"), "{guidance}");
+        assert!(steps.contains("already has an account"), "{guidance}");
+        assert!(steps.contains("joinUrl"), "{guidance}");
+        assert!(!steps.contains("Account ID"), "{guidance}");
         assert!(!steps.contains("private invitation link"), "{guidance}");
 
         let admin = viewer(&tenant.state, &tenant.owner, "Organization admin").await?;
@@ -1505,7 +1560,11 @@ async fn postgres_emailed_guidance() -> anyhow::Result<()> {
             json!({"path":"invitations"}),
         )
         .await?;
-        assert_eq!(allowed["result"]["structuredContent"], *handoff, "{allowed}");
+        // Only the installation administrator invites; an organization admin is told whom to ask.
+        let asked = &allowed["result"]["structuredContent"];
+        assert!(asked.get("create").is_none(), "{allowed}");
+        let asked_steps = asked["steps"].to_string();
+        assert!(asked_steps.contains("Ask an installation administrator"), "{allowed}");
         let refused = tenant.call("create", invite("off@example.test")).await?;
         let error = &refused["structuredContent"]["error"];
         assert_eq!(refused["isError"], true, "{refused}");
@@ -1539,43 +1598,41 @@ async fn postgres_emailed_guidance() -> anyhow::Result<()> {
             .await?;
         assert_eq!(pending_after, pending_before);
 
-        let subject_path = handoff["create"]
-            .as_str()
-            .unwrap()
-            .replace("<Account ID>", "existing-account");
-
+        // An existing account is still invited by email: mailed where mail is active, else
+        // with a one-time link in the result. An organization admin is refused first.
+        let account = json!({"email": {"email": "ready@example.test"},
+            "password": {"password": "fixture-password"}});
+        let api = std::env::var("STUDIO_ZITADEL_API_URL")?;
+        reqwest::Client::new()
+            .post(format!("{api}/v2/users/human"))
+            .json(&account)
+            .send()
+            .await?;
         let guard = agent_access::operation_guard(&tenant.state, admin.id).await?;
-        let existing = call_as(
+        let by_admin = call_as(
             tenant.state.clone(),
             admin.clone(),
             Some(guard),
             "create",
-            json!({"path": subject_path, "body":"Teammate"}),
+            invite("ready@example.test"),
         )
         .await?;
-        let existing = &existing["result"];
-        assert_eq!(existing["isError"], false, "{existing}");
-        assert_eq!(existing["structuredContent"]["sent"], false, "{existing}");
-
-        for subject in ["unknown-account", "foreign-account", "invalid%2Fid"] {
-            let guard = agent_access::operation_guard(&tenant.state, admin.id).await?;
-            let reply = call_as(
-                tenant.state.clone(),
-                admin.clone(),
-                Some(guard),
-                "create",
-                json!({"path": format!("invitations?subject={subject}"), "body":"Teammate"}),
-            )
-            .await?;
-            let error = &reply["result"]["structuredContent"]["error"];
-            assert_eq!(error["code"], "not_found", "{reply}");
-            assert_eq!(
-                error["recovery"],
-                "Ask the teammate to sign in, open Settings → Security \
-                 and send you the Account ID shown there.",
-                "{reply}"
-            );
-        }
+        let error = &by_admin["result"]["structuredContent"]["error"];
+        assert_eq!(error["requires"], "installationAdministrator", "{by_admin}");
+        let mailed = tenant.call("create", invite("ready@example.test")).await?;
+        assert_eq!(mailed["structuredContent"]["sent"], true, "{mailed}");
+        assert_eq!(mailed["structuredContent"]["existingAccount"], true, "{mailed}");
+        assert!(!mailed.to_string().contains("#join="), "{mailed}");
+        tenant.identity("none", false).await?;
+        let linked = tenant.call("create", invite("ready@example.test")).await?;
+        assert_eq!(linked["isError"], false, "{linked}");
+        assert_eq!(linked["structuredContent"]["sent"], false, "{linked}");
+        assert!(
+            linked["structuredContent"]["joinUrl"]
+                .as_str()
+                .is_some_and(|url| url.contains("/#join=")),
+            "{linked}"
+        );
         Ok(())
     })
     .await
@@ -1597,8 +1654,8 @@ async fn postgres_assistant_follows_the_page() -> anyhow::Result<()> {
 
         tenant.identity("none", true).await?;
         let guidance = tenant.call("read", read.clone()).await?;
-        assert!(
-            guidance["structuredContent"].get("create").is_none(),
+        assert_eq!(
+            guidance["structuredContent"]["create"], "invitations?email=<address>",
             "{guidance}"
         );
         assert!(guidance.to_string().contains(private_link), "{guidance}");

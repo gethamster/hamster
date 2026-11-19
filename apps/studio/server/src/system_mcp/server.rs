@@ -90,24 +90,33 @@ const NO_INVITATION: &str =
 const PRIVATE_INVITATION: &str = "This connection cannot create a new identity account: \
     that needs the person's own Supabuild sign-in within the last five minutes. \
     No invitation was sent.";
+/// The read handoff where the installation sends no mail but allows local passwords.
+const NO_MAIL: &str = "This installation sends no email. \
+    This connection can invite an address that already has an account, with a one-time join link.";
+/// What an agent does with a join link the result returns.
+const JOIN_LINK_STEP: &str = "If the result has joinUrl, Supabuild sent no email. \
+    Give joinUrl to the person to send privately to the teammate. \
+    It works once, only for the teammate's existing account, for 7 days.";
 
 pub(super) fn invitation_handoff(config: &crate::config::Config, offer: &InvitationOffer) -> Value {
     let open_people = || {
         let origin = config.origin();
         format!(
             "An installation administrator opens {origin}/#settings/people, then \
-             Invitations > Invite a member > Create a new identity account."
+             Invitations > Invite a member."
         )
     };
     let accepts = "The teammate opens the link and sets a password. \
         They join this workspace with Editor and Executor: read, comment, edit, create and execute. \
         Approval and Git access need separate roles.";
+    let agent_instruction = "Say an invitation was sent only when its result says sent. \
+        Do not sign in to Supabuild for the person. Do not ask for a password. \
+        Do not open a join link.";
     match offer {
         InvitationOffer::Email => serde_json::json!({
             "sendsEmail": true,
             "create": "invitations?email=<address>",
-            "agentInstruction": "Say an invitation was sent only when its result says sent. \
-                Do not sign in to Supabuild for the person. Do not ask for a password.",
+            "agentInstruction": agent_instruction,
             "steps": [
                 open_people(),
                 "The administrator enters the teammate's name and email.",
@@ -117,11 +126,14 @@ pub(super) fn invitation_handoff(config: &crate::config::Config, offer: &Invitat
             ],
         }),
         InvitationOffer::PrivateLink => serde_json::json!({
-            "message": NO_INVITATION,
-            "agentInstruction": "Tell the person where to invite their teammate. \
-                Do not sign in to Supabuild for them. \
-                Do not ask for a password. Do not say an invitation was sent.",
+            "message": NO_MAIL,
+            "create": "invitations?email=<address>",
+            "agentInstruction": agent_instruction,
             "steps": [
+                "Call create invitations?email=<address> with the teammate's name as body.",
+                JOIN_LINK_STEP,
+                "If the address has no account, the call is refused. \
+                 Then the person invites the teammate with a private invitation link:",
                 open_people(),
                 "The administrator enters the teammate's name and email. \
                  Creating the identity requires a sign-in within the last five minutes.",
@@ -132,12 +144,19 @@ pub(super) fn invitation_handoff(config: &crate::config::Config, offer: &Invitat
                  Use the private invitation link.",
             ],
         }),
-        InvitationOffer::ExistingIdentity | InvitationOffer::Unavailable => serde_json::json!({
-            "message": if matches!(offer, InvitationOffer::ExistingIdentity) {
-                crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED
-            } else {
-                NO_INVITATION
-            },
+        InvitationOffer::ExistingIdentity => serde_json::json!({
+            "message": crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED,
+            "create": "invitations?email=<address>",
+            "agentInstruction": agent_instruction,
+            "steps": [
+                "Call create invitations?email=<address> with the teammate's name as body. \
+                 Only an address that already has an account can be invited.",
+                "If the result says sent, the teammate gets an email with a join link.",
+                JOIN_LINK_STEP,
+            ],
+        }),
+        InvitationOffer::Unavailable => serde_json::json!({
+            "message": NO_INVITATION,
             "agentInstruction": "Do not sign in to Supabuild for the person. \
                 Do not ask for a password. Do not say an invitation was sent.",
             "steps": [],
@@ -677,19 +696,12 @@ impl SystemMcp {
     }
 
     /// `members`, `invitations` and `grants` (`people.rs`), audited as agent operations.
-    /// The agent can create a new identity only if the instance sends its code by email.
-    /// A private link needs the person's own recent sign-in, so the agent gives their steps.
+    /// The agent invites by email. It can create a new identity only if the instance sends its
+    /// code by email; a private link needs the person's own recent sign-in, so the agent then
+    /// gives their steps. An existing account is invited with or without mail.
     async fn people(&self, call: &tools::Call, access: &Access) -> Result<Value, ErrorData> {
         let invite = call.operation() == people::INVITE;
         let email = call.arguments.get("email").is_some();
-        let subject = call.arguments.get("subject").is_some();
-        let exactly_one = || {
-            let refusal = AppError::Invalid("Give exactly one of ?email= or ?subject=.".into());
-            Ok(tools::outcome(call, Err(refusal)))
-        };
-        if invite && email && subject {
-            return exactly_one();
-        }
         if invite && email {
             let actor = access.grant.actor_id;
             let pool = &self.state.pool;
@@ -699,42 +711,57 @@ impl SystemMcp {
                 Err(error) => return Ok(tools::outcome(call, Err(error))),
             }
         }
-        let refusal = if invite && !subject {
+        if invite {
             let offer = match self.invitation_offer().await {
                 Ok(offer) => offer,
                 Err(error) => return Ok(tools::outcome(call, Err(error))),
             };
+            // Without an address, the installation's steps; with one, only an installation
+            // that can invite nobody refuses before the address is looked up.
             let refusal = match offer {
-                InvitationOffer::Email if !email => return exactly_one(),
-                InvitationOffer::Email => None,
+                InvitationOffer::Unavailable => Some(NO_INVITATION),
+                _ if email => None,
+                InvitationOffer::Email => {
+                    let refusal = AppError::Invalid("Give ?email=<address>.".into());
+                    return Ok(tools::outcome(call, Err(refusal)));
+                }
                 InvitationOffer::PrivateLink => Some(PRIVATE_INVITATION),
                 InvitationOffer::ExistingIdentity => {
                     Some(crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED)
                 }
-                InvitationOffer::Unavailable => Some(NO_INVITATION),
             };
-            refusal.map(|message| (offer, message))
-        } else {
-            None
-        };
-        if let Some((offer, message)) = refusal {
-            let mut structured = tools::error("forbidden", 403, message, "");
-            with_handoff(
-                &mut structured,
-                &Value::String(message.into()),
-                "Nothing changed. Read invitations.",
-                invitation_handoff(&self.state.config, &offer),
-            );
-            return Ok(tools::result(structured, true));
+            if let Some(message) = refusal {
+                return Ok(self.handoff_refusal(&offer, message));
+            }
         }
         let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
-        let outcome = people::execute(
-            &self.state,
-            &access.grant,
-            call.operation(),
-            &call.arguments,
-        )
-        .await;
+        // An address with no account that the installation cannot invite by mail: the person's
+        // own step, as the refusal's handoff.
+        let mut needs_person = None;
+        let outcome = if invite {
+            use crate::auth::identity_admin::Invitation;
+            match people::invite(&self.state, &access.grant, &call.arguments).await {
+                Ok(Invitation::Created(result)) => Ok(result),
+                Ok(Invitation::NeedsPrivateLink) => {
+                    needs_person = Some((InvitationOffer::PrivateLink, PRIVATE_INVITATION));
+                    Err(AppError::Forbidden)
+                }
+                Ok(Invitation::NeedsLocalPasswords) => {
+                    let disabled = crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED;
+                    needs_person = Some((InvitationOffer::ExistingIdentity, disabled));
+                    Err(AppError::Forbidden)
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            people::execute(
+                &self.state,
+                &access.grant,
+                call.operation(),
+                &call.arguments,
+            )
+            .await
+        };
         let recorded = agent_access::audit_operation(
             &self.state,
             &access.grant,
@@ -747,6 +774,9 @@ impl SystemMcp {
             Ok(()) => guard.commit().await.and(outcome),
             Err(error) => Err(error),
         };
+        if let (Some((offer, message)), Err(AppError::Forbidden)) = (&needs_person, &outcome) {
+            return Ok(self.handoff_refusal(offer, message));
+        }
         // A refused organization admin was refused for delegation or the target, not for
         // lacking administration: the refusal then names no admin-only step.
         let delegating = people::DELEGATING.contains(&call.operation());
@@ -771,14 +801,29 @@ impl SystemMcp {
         }
     }
 
+    /// `create invitations` refused with `message` and the handoff of `read invitations` for
+    /// `offer`: a step only the person can take. Nothing changed.
+    fn handoff_refusal(&self, offer: &InvitationOffer, message: &str) -> Value {
+        let mut structured = tools::error("forbidden", 403, message, "");
+        with_handoff(
+            &mut structured,
+            &Value::String(message.into()),
+            "Nothing changed. Read invitations.",
+            invitation_handoff(&self.state.config, offer),
+        );
+        tools::result(structured, true)
+    }
+
     async fn invitations(&self, grant: &Grant) -> Result<Value, AppError> {
         let offer = self.invitation_offer().await?;
         let config = &self.state.config;
         let (actor, org) = (grant.actor_id, grant.org_id);
-        if matches!(
+        // A private link is the person's own step, so its handoff needs no check here.
+        let checked = matches!(
             offer,
             InvitationOffer::Email | InvitationOffer::ExistingIdentity
-        ) {
+        );
+        if checked {
             match self.state.authz.check(actor, org, org, "manage_org").await {
                 Ok(()) => {}
                 Err(AppError::Forbidden) => {
@@ -787,27 +832,18 @@ impl SystemMcp {
                 Err(error) => return Err(error),
             }
         }
-        let email_needs_admin = matches!(offer, InvitationOffer::Email)
+        // Every invitation is by email, which only the installation administrator sends.
+        let needs_administrator = checked
             && !crate::auth::identity::installation_administrator(&self.state.pool, actor).await?;
-        let handoff_offer = if email_needs_admin {
-            &InvitationOffer::Unavailable
-        } else {
-            &offer
-        };
-
-        let mut handoff = invitation_handoff(config, handoff_offer);
-        if email_needs_admin || matches!(offer, InvitationOffer::ExistingIdentity) {
-            handoff["create"] = serde_json::json!("invitations?subject=<Account ID>");
-            handoff["steps"] = serde_json::json!([
-                "Ask the teammate to sign in to Supabuild, open Settings > Security \
-                 and send the person the Account ID shown there.",
-                "Then call create invitations?subject=<that Account ID> \
-                 with the teammate's name as body.",
-                "Supabuild sends no email. Tell the person to send the teammate signInUrl. \
-                 The teammate signs in there with their existing identity account within seven days."
-            ]);
+        if needs_administrator {
+            let mut handoff = invitation_handoff(config, &InvitationOffer::Unavailable);
+            handoff["steps"] = serde_json::json!([format!(
+                "Ask an installation administrator to invite the teammate by email in {}/#settings/people.",
+                config.origin()
+            )]);
+            return Ok(handoff);
         }
-        Ok(handoff)
+        Ok(invitation_handoff(config, &offer))
     }
 
     async fn invitation_offer(&self) -> Result<InvitationOffer, AppError> {

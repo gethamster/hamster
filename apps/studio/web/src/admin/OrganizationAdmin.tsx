@@ -6,7 +6,7 @@ import { runAction } from '../run-action';
 import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { LoadingPulse } from '@/components/LoadingPulse';
-import { PeopleSettings } from './PeopleSettings';
+import { PeopleSettings, type PrivateLink } from './PeopleSettings';
 import { BasicPages } from './BasicPages';
 import { GroupsPage, RolesPage } from './GroupsRolesPages';
 import { AccessPage } from './AccessPage';
@@ -27,7 +27,7 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
   const [retryable, setRetryable] = useState(false);
   const [busy, setBusy] = useState(false);
   // A once-shown invitation or recovery link stays until hidden or the page is left, whatever a reload does.
-  const [privateLink, setPrivateLink] = useState<{ label: string; url: string } | null>(null);
+  const [privateLink, setPrivateLink] = useState<PrivateLink | null>(null);
   const base = `/api/v1/admin/organizations/${encodeURIComponent(orgId)}`;
   const refresh = useCallback(async (signal?: AbortSignal) => {
     let next: LoadedData;
@@ -81,7 +81,7 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
   const props = data?.kind === 'organization' ? { data: data.data, base, busy, mutate } : null;
   const linkPanel = privateLink && <div className={formClass}>
     <Field label={privateLink.label}><Input readOnly value={privateLink.url} onFocus={e => e.currentTarget.select()} autoComplete="off" /></Field>
-    <p className="text-sm text-muted-foreground">This link grants account access. Share it only with its intended recipient.</p>
+    <p className="text-sm text-muted-foreground">{privateLink.note ?? 'This link grants account access. Share it only with its intended recipient.'}</p>
     <Button variant="ghost" className="justify-self-start" onClick={() => setPrivateLink(null)}>Hide link</Button>
   </div>;
   return <section aria-label={`${pageTitles[page]} settings`} className="grid gap-5">

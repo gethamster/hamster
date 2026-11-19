@@ -105,14 +105,14 @@ audited as an agent operation (`system_mcp/people.rs`):
 - `read members` (`manage_org`, as the People page) lists members with their groups and the
   grants that reach them on resources whose access the member manages, the roles and groups,
   and the pending invitations.
-- `create invitations?subject=<identity user ID>` invites an existing identity account
-  (`identity_admin::invite_existing_as`: `manage_org` and the identity service's ownership
-  check). It returns `invitationId` and `signInUrl`; no email is sent.
 - `create invitations?email=<address>` takes the teammate's name as body and returns
-  `invitationId`, `sent` and `email`. The installation's identity service must allow
-  local password sign-in and have an active mail provider. The caller must be both
-  an organization admin and an installation administrator. Read `invitations`
-  for the steps.
+  `invitationId`, `sent` and `email` (`identity_admin::invite_by_email_as`). The caller
+  must be both an organization admin and an installation administrator. An address whose
+  account can already sign in gets a join link (`existingAccount`): mailed where the
+  identity service has an active mail provider, otherwise returned once as `joinUrl` with
+  `guidance` for the person to share. A new account needs local password sign-in and an
+  active mail provider; otherwise the call is refused with the private-link handoff. Read
+  `invitations` for the steps. Invitations by Account ID (`?subject=`) are gone.
 - `update invitations/<invitationId>/revocation` revokes a pending invitation
   (`identity_admin::revoke_invitation_as`: `manage_org`).
 - `create grants?role=<roleId>&member=<memberId>` (or `&group=<groupId>`, and

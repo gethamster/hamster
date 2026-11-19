@@ -193,7 +193,6 @@ export function AccountSecurity() {
           () => toast.success('Account ID copied.', { id: 'security:copy-account-id' }),
           () => toast.error('Copy failed. Select the Account ID and copy it.', { id: 'security:copy-account-id' }))}><Copy size={14} aria-hidden="true" />Copy</Button>
       </div>} /></DividedList>}
-    {accountId !== null && <p className="text-sm text-muted-foreground">An administrator uses your Account ID to invite you to another organization.</p>}
     <PageTabs variant="tabs" ariaLabel="Security sections" value={tab} onChange={setTab} items={[
       { value: 'password', label: 'Password' }, { value: 'passkeys', label: 'Passkeys' },
       { value: 'authenticator', label: 'Authenticator' }, { value: 'accounts', label: 'Connected accounts' },

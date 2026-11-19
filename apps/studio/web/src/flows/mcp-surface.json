@@ -711,7 +711,7 @@
       "name": "read invitations",
       "description": "Returns this installation's invitation guidance and the available invitation handoff. Nothing is sent or changed.",
       "kind": "handoff",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. The email route requires an installation administrator with People authority; the existing-identity route requires People authority.",
+      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. The email route requires an installation administrator with People authority.",
       "journeySteps": [
         {
           "flow": "invite",
@@ -726,23 +726,10 @@
     },
     {
       "server": "instance",
-      "name": "create invitations?subject=<identity user ID>",
-      "description": "Returns invitationId, signInUrl and guidance; no email is sent, and the person privately shares the seven-day link. The body must give the teammate's name and subject must identify an existing identity. Repeating the same identity renews its pending invitation. The instance bearer token must be valid, unexpired and unrevoked.",
-      "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization management permission.",
-      "journeySteps": [],
-      "surface": "path",
-      "cardOnly": false,
-      "verb": "create",
-      "path": "invitations?subject=<identity user ID>",
-      "availability": []
-    },
-    {
-      "server": "instance",
       "name": "create invitations?email=<address>",
-      "description": "The body must give the teammate's name. `?email=`: returns `invitationId`, `sent` and `email`. Read invitations for the steps.",
+      "description": "The body must give the teammate's name. `?email=`: returns `invitationId`, `sent` and `email`. Without mail, an existing account's result also has `joinUrl`, shown once. Read invitations for the steps.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. The email route requires an installation administrator with People authority, local password sign-in, and an active mail provider.",
+      "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. The email route requires an installation administrator with People authority; a new account also needs local password sign-in and an active mail provider.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -3354,7 +3341,6 @@
       "operations": [
         "instance:read invitations",
         "instance:create invitations?email=<address>",
-        "instance:create invitations?subject=<identity user ID>",
         "instance:update invitations/<invitationId>/revocation"
       ]
     },

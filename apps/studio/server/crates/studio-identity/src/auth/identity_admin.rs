@@ -17,7 +17,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/v1/identity/{org}", get(overview))
         .route("/api/v1/identity/{org}/users", post(create_user))
-        .route("/api/v1/identity/{org}/invitations", post(invite_subject))
+        .route("/api/v1/identity/{org}/invitations", post(invite))
         .route(
             "/api/v1/identity/{org}/users/{user}/active",
             post(set_active),
@@ -292,57 +292,62 @@ async fn create_user(
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct InviteSubject {
-    subject: Option<String>,
+struct Invite {
     name: String,
     email: Option<String>,
 }
-async fn invite_subject(
+/// `POST /api/v1/identity/{org}/invitations`: People invites a teammate by email. An address
+/// whose account can already sign in gets a join link: mailed where the identity service
+/// sends mail, otherwise returned once to the administrator. A new identity is mailed an
+/// invite code where the service sends mail, otherwise the administrator gets a private link.
+async fn invite(
     State(s): State<AppState>,
     u: CurrentUser,
     Path(org): Path<Uuid>,
-    Json(i): Json<InviteSubject>,
+    Json(i): Json<Invite>,
 ) -> AppResult<Json<Value>> {
-    if let Some(subject) = &i.subject {
-        return Ok(Json(
-            invite_existing_as(&s, u.user_id, org, subject, &i.name).await?,
-        ));
-    }
-    // An emailed invitation hands the administrator no credential, so it is authorized as
+    // A join link admits only the invited account, so it is authorized as
     // `invite_by_email_as` authorizes it, with no recent sign-in. A private link carries a
     // password code, so it needs the installation admin's own recent sign-in.
     let z = authorize_actor(&s, u.user_id, org).await?;
     if !manages_identity(&s, &u, &z).await? {
         return Err(AppError::Forbidden);
     }
-    if z.email_delivery().await? {
-        let email = i.email.as_deref().unwrap_or_default();
-        let invited = invite_by_email_as(&s, u.user_id, org, email, &i.name).await?;
-        return Ok(Json(invited));
-    }
-    let z = authorize_identity(&s, &u, org).await?;
-    if !z.local_passwords_allowed().await? {
-        return Err(AppError::Invalid(
-            super::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED.into(),
-        ));
-    }
     let email = invited_address(i.email.as_deref())?;
+    match invite_by_email_as(&s, u.user_id, org, email, &i.name).await? {
+        Invitation::Created(invited) => Ok(Json(invited)),
+        Invitation::NeedsLocalPasswords => Err(AppError::Invalid(
+            super::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED.into(),
+        )),
+        Invitation::NeedsPrivateLink => private_link(&s, &u, org, email, &i.name).await,
+    }
+}
+/// A new identity for `email` with a link that sets its password, for an installation that
+/// sends no mail. The link goes to the administrator, who shares it privately.
+async fn private_link(
+    s: &AppState,
+    u: &CurrentUser,
+    org: Uuid,
+    email: &str,
+    name: &str,
+) -> AppResult<Json<Value>> {
+    let z = authorize_identity(s, u, org).await?;
     // The private link creates a new identity; an address with an account is refused first.
     unfinished_identity(&z, email).await?;
-    let v=z.request(HttpMethod::POST,"/v2/users/human",Some(json!({"username":email,"organization":{"orgId":z.config.org_id},"profile":member_profile(&i.name),"email":{"email":email,"returnCode":{}}}))).await?;
+    let v=z.request(HttpMethod::POST,"/v2/users/human",Some(json!({"username":email,"organization":{"orgId":z.config.org_id},"profile":member_profile(name),"email":{"email":email,"returnCode":{}}}))).await?;
     let email_code = v["emailCode"].as_str().map(str::to_owned);
     let subject = v["userId"]
         .as_str()
         .ok_or(AppError::Unauthorized)?
         .to_owned();
     let id = store_invitation(
-        &s,
+        s,
         u.user_id,
         org,
         &z.config.issuer,
         &subject,
-        &i.name,
-        i.email.as_deref(),
+        name,
+        Some(email),
         INVITATION_LIFETIME,
         None,
     )
@@ -366,47 +371,67 @@ async fn invite_subject(
     };
     Ok(Json(json!({"invitationId":id,"signInUrl":sign_in})))
 }
-/// The address a new-identity invitation goes to, as the page's form checks it.
+/// The address an invitation goes to, as the page's form checks it.
 fn invited_address(email: Option<&str>) -> AppResult<&str> {
     email
         .filter(|v| v.contains('@') && v.len() <= 200)
         .ok_or_else(|| AppError::Invalid("Enter an email address.".into()))
 }
-/// An invitation the instance's identity service emails, as `actor`, an organization admin
-/// who is the installation's identity administrator: People and the actor's agent both use it.
-/// It needs no recent sign-in, because the invite code goes to the invitee's mailbox and never
-/// to the caller. Call it only where the identity service sends mail (`email_delivery`).
+/// What an invitation by email came to.
+pub enum Invitation {
+    /// Recorded, with its result: mailed, or for an existing account without mail, the
+    /// one-time join link for the administrator to share.
+    Created(Value),
+    /// The address has no account that can sign in and the installation sends no mail: only a
+    /// private link, which needs the administrator's own recent sign-in, invites it.
+    NeedsPrivateLink,
+    /// The address has no account that can sign in and the identity service allows no local
+    /// password, so no new identity can be made for it.
+    NeedsLocalPasswords,
+}
+/// An invitation by email, as `actor`, an organization admin who is the installation's
+/// identity administrator: People and the actor's agent both use it. It needs no recent
+/// sign-in: an invite code goes only to the invitee's mailbox, and a join link admits only the
+/// account that already holds the address. Nothing is recorded for `NeedsPrivateLink` or
+/// `NeedsLocalPasswords`.
 pub async fn invite_by_email_as(
     s: &AppState,
     actor: Uuid,
     org: Uuid,
     email: &str,
     name: &str,
-) -> AppResult<Value> {
+) -> AppResult<Invitation> {
     let z = authorize_actor(s, actor, org).await?;
     if !super::identity::installation_administrator(&s.pool, actor).await? {
         return Err(AppError::Forbidden);
     }
-    if !z.local_passwords_allowed().await? {
-        return Err(AppError::Invalid(
-            super::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED.into(),
-        ));
-    }
     let email = invited_address(Some(email))?;
-    invite_by_email(s, &z, actor, org, email, name).await
+    let holder = match address_holder(&z, email).await? {
+        Holder::Ready(subject) => {
+            let invited = invite_ready_identity(s, &z, actor, org, &subject, email, name).await?;
+            return Ok(Invitation::Created(invited));
+        }
+        Holder::Unfinished(subject) => Some(subject),
+        Holder::Nobody => None,
+    };
+    if !z.local_passwords_allowed().await? {
+        return Ok(Invitation::NeedsLocalPasswords);
+    }
+    if !z.email_delivery().await? {
+        return Ok(Invitation::NeedsPrivateLink);
+    }
+    let invited = invite_by_email(s, &z, actor, org, email, name, holder).await?;
+    Ok(Invitation::Created(invited))
 }
-/// The emailed invitation itself: the identity service sends the code and Studio never sees
-/// it. The invitee is the identity whose email is the address, never one whose login name
-/// merely equals it. The invitation is recorded before the code is sent; a failed send leaves
-/// it pending, and the next attempt renews it and sends a fresh code.
+/// The emailed invitation of an identity that cannot sign in yet: the identity service sends
+/// the code and Studio never sees it. The invitee is the identity whose email is the address,
+/// never one whose login name merely equals it. The invitation is recorded before the code is
+/// sent; a failed send leaves it pending, and the next attempt renews it and sends a fresh code.
 ///
-/// An identity that cannot sign in yet gets an invite code, and whoever holds it sets the
-/// password and is admitted. An identity that already can (a password, passkey or provider
-/// link) gets a join link instead, and its invitation is `proof_required`: holding an address
-/// proves nothing about its mailbox (open sign-up never checks it), so it admits only a
-/// sign-in as that identity carrying the link's token (`identity::join`). When the
-/// address is someone else's login name, creating the user is refused by the identity
-/// service, whose usernames are unique.
+/// Whoever holds the code sets the password and is admitted. An identity that already can
+/// sign in (a password, passkey or provider link) is invited by `invite_ready_identity`
+/// instead. When the address is someone else's login name, creating the user is refused by
+/// the identity service, whose usernames are unique.
 async fn invite_by_email(
     s: &AppState,
     z: &ZitadelClient,
@@ -414,18 +439,12 @@ async fn invite_by_email(
     org: Uuid,
     email: &str,
     name: &str,
+    unfinished: Option<String>,
 ) -> AppResult<Value> {
-    let holder = match address_holder(z, email).await? {
-        Holder::Ready(subject) => {
-            return invite_ready_identity(s, z, actor, org, &subject, email, name).await;
-        }
-        Holder::Unfinished(subject) => Some(subject),
-        Holder::Nobody => None,
-    };
     // The invitation expires when its code does, at most seven days; with no answer nothing
     // is created.
     let lifetime = z.invite_code_lifetime().await?.min(INVITATION_LIFETIME);
-    let subject = match holder {
+    let subject = match unfinished {
         Some(unfinished) => unfinished,
         None => {
             // `isVerified: false` asks for no email-verification code, so the identity service
@@ -461,10 +480,13 @@ async fn invite_by_email(
         .await?;
     Ok(json!({"invitationId": id, "sent": true, "email": email}))
 }
-/// An emailed invitation to `subject`, an identity that can already sign in and holds `email`.
-/// Studio mints a join token for this invitation and keeps only its hash; the identity service
-/// mails the address a link to this instance's join page that carries the token. A renewal
-/// mints a new token, so an earlier link stops working.
+/// The invitation of `subject`, an identity that can already sign in and holds `email`. Its
+/// invitation is `proof_required`: holding an address proves nothing about its mailbox (open
+/// sign-up never checks it), so it admits only a sign-in as that identity carrying the link's
+/// token (`identity_join`). Studio mints the token and keeps only its hash. Where the identity
+/// service sends mail, it mails the address a link to this instance's join page. Otherwise the
+/// result carries the link (`joinUrl`) once, for the administrator to share; it is never
+/// stored or shown again. A renewal mints a new token, so an earlier link stops working.
 async fn invite_ready_identity(
     s: &AppState,
     z: &ZitadelClient,
@@ -474,6 +496,7 @@ async fn invite_ready_identity(
     email: &str,
     name: &str,
 ) -> AppResult<Value> {
+    let mailed = z.email_delivery().await?;
     let token = random()?;
     let token_hash = hash(&token);
     let id = store_invitation(
@@ -488,9 +511,18 @@ async fn invite_ready_identity(
         Some(&token_hash),
     )
     .await?;
-    z.email_join_link(subject, &s.config.public_origin, &token)
-        .await?;
-    Ok(json!({"invitationId": id, "sent": true, "email": email, "existingAccount": true}))
+    if mailed {
+        z.email_join_link(subject, &s.config.public_origin, &token)
+            .await?;
+        return Ok(
+            json!({"invitationId": id, "sent": true, "email": email, "existingAccount": true}),
+        );
+    }
+    let join_url = format!("{}/#join={subject}:{token}", s.config.public_origin);
+    Ok(
+        json!({"invitationId": id, "sent": false, "email": email, "existingAccount": true,
+        "joinUrl": join_url}),
+    )
 }
 /// Who holds an address in this installation's identity organization.
 enum Holder {
@@ -516,43 +548,6 @@ async fn unfinished_identity(z: &ZitadelClient, email: &str) -> AppResult<Option
         Holder::Unfinished(found) => Ok(Some(found)),
         Holder::Ready(_) => Err(AppError::ExistingAccount),
     }
-}
-/// Invite an existing identity account of this installation's identity service, as `actor`,
-/// an organization admin. It needs no recent sign-in: the account already exists, so no
-/// password or recovery code is issued, and the teammate signs in at Studio's origin. People
-/// settings and the actor's agent both use it.
-pub async fn invite_existing_as(
-    s: &AppState,
-    actor: Uuid,
-    org: Uuid,
-    subject: &str,
-    name: &str,
-) -> AppResult<Value> {
-    let z = authorize_actor(s, actor, org).await?;
-    let subject = segment(subject).map_err(|_| AppError::NotFound)?;
-    let remote = z
-        .request(HttpMethod::GET, &format!("/v2/users/{subject}"), None)
-        .await
-        .map_err(|error| match error {
-            AppError::Forbidden | AppError::Invalid(_) => AppError::NotFound,
-            error => error,
-        })?;
-    if remote["user"]["details"]["resourceOwner"].as_str() != Some(z.config.org_id.as_str()) {
-        return Err(AppError::NotFound);
-    }
-    let id = store_invitation(
-        s,
-        actor,
-        org,
-        &z.config.issuer,
-        &subject,
-        name,
-        None,
-        INVITATION_LIFETIME,
-        None,
-    )
-    .await?;
-    Ok(json!({"invitationId":id,"signInUrl":s.config.public_origin}))
 }
 /// Seven days, in seconds: how long an invitation without an emailed code stays pending.
 const INVITATION_LIFETIME: i64 = 7 * 24 * 60 * 60;
@@ -976,108 +971,4 @@ pub async fn revoke_invitation_as(s: &AppState, actor: Uuid, org: Uuid, id: Uuid
     .await?;
     tx.commit().await?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Write;
-
-    #[tokio::test]
-    #[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema and loopback mock"]
-    async fn postgres_reinvite_returns_stored_id() -> anyhow::Result<()> {
-        const CHILD: &str = "STUDIO_TEST_REINVITE_CHILD";
-        const TEST: &str = "auth::identity_admin::tests::postgres_reinvite_returns_stored_id";
-
-        if std::env::var_os(CHILD).is_none() {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-            let origin = format!("http://{}", listener.local_addr()?);
-            let app = Router::new().route(
-                "/v2/users/existing-invitee",
-                get(|| async {
-                    Json(json!({"user":{"details":{"resourceOwner":"reinvite-org"}}}))
-                }),
-            );
-            let mut credential = tempfile::NamedTempFile::new()?;
-            writeln!(credential, "disposable-reinvite-fixture-token")?;
-            let executable = std::env::current_exe()?;
-            let server = tokio::spawn(async move { axum::serve(listener, app).await });
-
-            // Keep the loopback provider live without mutating this process's environment.
-            let result = tokio::process::Command::new(executable)
-                .args(["--exact", TEST, "--ignored", "--nocapture"])
-                .env(CHILD, "1")
-                .env("STUDIO_OIDC_ISSUER", &origin)
-                .env("STUDIO_ZITADEL_API_URL", &origin)
-                .env("STUDIO_OIDC_CLIENT_ID", "reinvite-fixture")
-                .env("STUDIO_ZITADEL_ORG_ID", "reinvite-org")
-                .env("STUDIO_IDENTITY_MODE", "local")
-                .env("STUDIO_ZITADEL_SERVICE_TOKEN_FILE", credential.path())
-                .env_remove("STUDIO_ZITADEL_SERVICE_KEY_FILE")
-                .status()
-                .await;
-            server.abort();
-            let _ = server.await;
-            anyhow::ensure!(
-                result?.success(),
-                "reinvitation handler regression failed in the isolated child process"
-            );
-            return Ok(());
-        }
-
-        let issuer = super::super::identity::IdentityConfig::from_env()?
-            .expect("child process has a fixture identity configuration")
-            .issuer;
-        studio_db::test_util::isolated("reinvite_stored_id", |pool| async move {
-            let state = super::super::identity_tests::state(pool.clone()).await?;
-            let owner = Uuid::new_v4();
-            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Reinvite owner')")
-                .bind(owner)
-                .execute(&pool)
-                .await?;
-            let org = state.authz.bootstrap_org(owner).await?;
-            let user = CurrentUser {
-                user_id: owner,
-                session_id: Uuid::new_v4(),
-            };
-            let invitation = || {
-                Json(InviteSubject {
-                    subject: Some("existing-invitee".into()),
-                    name: "Existing invitee".into(),
-                    email: None,
-                })
-            };
-
-            let Json(first) =
-                invite_subject(State(state.clone()), user, Path(org), invitation()).await?;
-            let Json(second) =
-                invite_subject(State(state.clone()), user, Path(org), invitation()).await?;
-            let first_id: Uuid = serde_json::from_value(first["invitationId"].clone())?;
-            let second_id: Uuid = serde_json::from_value(second["invitationId"].clone())?;
-
-            let revoked = revoke_invitation(State(state), user, Path((org, second_id))).await;
-            assert!(
-                revoked.is_ok(),
-                "second response invitation ID {second_id} cannot be revoked: {revoked:?}"
-            );
-            let Json(revoked) = revoked?;
-            assert_eq!(revoked["ok"], json!(true));
-
-            let rows: Vec<(Uuid, bool)> = sqlx::query_as(
-                "SELECT id,revoked_at IS NOT NULL FROM identity_invitations WHERE org_id=$1 AND issuer=$2 AND subject=$3",
-            )
-            .bind(org)
-            .bind(&issuer)
-            .bind("existing-invitee")
-            .fetch_all(&pool)
-            .await?;
-            assert_eq!(rows.len(), 1, "reinviting must retain exactly one invitation");
-            let (stored_id, revoked) = rows[0];
-            assert!(revoked, "revocation must update the stored invitation");
-            assert_eq!(second_id, stored_id, "reinvite must return the stored ID");
-            assert_eq!(first_id, stored_id, "the first response ID must remain valid");
-            Ok(())
-        })
-        .await
-    }
 }

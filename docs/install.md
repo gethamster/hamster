@@ -45,21 +45,26 @@ authority on restart; it does not reopen setup.
 
 Public sign-up remains closed.
 
-The identity provider must also allow local password authentication. If it does
-not, Studio hides new-identity invitations and refuses them before creating an
-account. Enable local authentication in the provider or invite an existing SSO
-identity by its user ID instead.
+Invitations are by email address. A new account needs the identity provider to
+allow local password authentication. If it does not, Studio refuses the
+invitation before it creates an account; an address that already has an
+account (for example, through single sign-on) can still be invited.
 
 1. Sign in as the installation administrator.
-2. Open Settings → People → Invitations → Invite a member. Under Identity,
-   select **Create a new identity account**, then enter the teammate's name and
-   email.
+2. Open Settings → People → Invitations → Invite a member, then enter the
+   teammate's name and email.
 3. Create the invitation. If the identity service sends mail, People shows
    "Invitation sent." and the teammate receives the link by email. Otherwise,
-   share the returned link privately; creating it requires a sign-in within the
-   last five minutes, so complete reauthentication if prompted. An administrator
-   can revoke it before acceptance.
-4. The teammate opens that installation's link and sets a password. They join
+   People shows a link to share privately with the teammate:
+   - For an address that already has an account, a join link. It works once,
+     only for that account, for seven days. Inviting again gives a new link and
+     stops the earlier one.
+   - For a new account, an invitation link. Creating it requires a sign-in
+     within the last five minutes, so complete reauthentication if prompted.
+
+   An administrator can revoke an invitation before acceptance.
+4. The teammate opens that installation's link. A new teammate sets a password;
+   a teammate with an account signs in with it. They join
    the existing workspace with Editor and Executor access, not installation
    administration. Approval and Git access require separate roles.
 5. On later visits, the teammate signs in at the same Studio origin with their

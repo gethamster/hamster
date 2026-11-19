@@ -1,8 +1,10 @@
 //! `members`, `invitations` and `grants`: what Settings > People and Settings > Access show and
 //! change, for an organization admin's agent, through the same Studio code those pages use and
 //! under the member's own live permissions. A new identity account is created only where the
-//! installation's identity service mails the invitation, so no code or link reaches the agent;
-//! elsewhere that step stays with the person (`SystemMcp::people`).
+//! installation's identity service mails the invitation, so no password code reaches the agent;
+//! elsewhere that step stays with the person (`SystemMcp::people`). An address whose account can
+//! already sign in is invited without mail too: the result then carries its one-time join link,
+//! which admits only that account, for the person to share.
 use crate::{
     AppState,
     agent_access::Grant,
@@ -81,40 +83,6 @@ pub(super) async fn execute(
 ) -> AppResult<Value> {
     match operation {
         MEMBERS => members(state, grant).await,
-        INVITE => {
-            let email = args.get("email").map(|_| text(args, "email")).transpose()?;
-            let subject = if email.is_none() {
-                Some(text(args, "subject")?)
-            } else {
-                None
-            };
-            identity_admin(state, grant).await?;
-            let name = args["name"].as_str().unwrap_or_default().trim();
-            if name.is_empty() || name.len() > 200 {
-                return Err(AppError::Invalid(
-                    "Give the teammate's name, at most 200 characters, as body.".into(),
-                ));
-            }
-            let (actor, org) = (grant.actor_id, grant.org_id);
-            if let Some(email) = email {
-                // The identity service mails the code; the result carries no code or link.
-                // An address whose account can already sign in is invited too
-                // (`existingAccount`): that account joins only with the mailed link.
-                return crate::auth::identity_admin::invite_by_email_as(
-                    state, actor, org, email, name,
-                )
-                .await;
-            }
-            let subject = subject.unwrap_or_default();
-            let mut invited =
-                crate::auth::identity_admin::invite_existing_as(state, actor, org, subject, name)
-                    .await?;
-            invited["sent"] = json!(false);
-            invited["guidance"] = json!(
-                "Supabuild sends no email. Tell the person to send the teammate signInUrl. The teammate signs in there with their existing identity account within seven days."
-            );
-            Ok(invited)
-        }
         REVOKE_INVITATION => {
             let id = id(args, "invitationId")?;
             identity_admin(state, grant).await?;
@@ -175,6 +143,40 @@ pub(super) async fn execute(
         }
         _ => Err(AppError::Invalid("Unsupported people operation.".into())),
     }
+}
+
+/// What the agent tells the person when the result carries a join link: no email went out.
+const JOIN_LINK_GUIDANCE: &str = "Supabuild sent no email. Give the person joinUrl. \
+    Tell them to send it privately to the teammate. \
+    It works once, only for the teammate's existing account, for 7 days. \
+    Do not open the link.";
+
+/// `create invitations?email=`: People's invitation by email (`invite_by_email_as`). Only an
+/// invitation that needs the person's own step comes back as more than `Created`.
+pub(super) async fn invite(
+    state: &AppState,
+    grant: &Grant,
+    args: &Value,
+) -> AppResult<crate::auth::identity_admin::Invitation> {
+    use crate::auth::identity_admin::Invitation;
+    let email = text(args, "email")?;
+    identity_admin(state, grant).await?;
+    let name = args["name"].as_str().unwrap_or_default().trim();
+    if name.is_empty() || name.len() > 200 {
+        return Err(AppError::Invalid(
+            "Give the teammate's name, at most 200 characters, as body.".into(),
+        ));
+    }
+    let (actor, org) = (grant.actor_id, grant.org_id);
+    let invited =
+        crate::auth::identity_admin::invite_by_email_as(state, actor, org, email, name).await?;
+    Ok(match invited {
+        Invitation::Created(mut result) if result.get("joinUrl").is_some() => {
+            result["guidance"] = json!(JOIN_LINK_GUIDANCE);
+            Invitation::Created(result)
+        }
+        other => other,
+    })
 }
 
 /// An organization admin on an installation with its own identity service, which is where

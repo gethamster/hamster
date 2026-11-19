@@ -93,7 +93,7 @@ impl IdentityConfig {
     }
 }
 
-pub const PRIVATE_PASSWORD_INVITATIONS_DISABLED: &str = "Local password sign-in is disabled in this installation's identity provider. Enable local authentication before creating a private-link invitation. Or invite an existing SSO identity by its user ID.";
+pub const PRIVATE_PASSWORD_INVITATIONS_DISABLED: &str = "Local password sign-in is disabled in this installation's identity provider, so Supabuild cannot create a new account. Invite the email address of an existing account, or enable local authentication.";
 
 fn local_authentication_allowed(policy: &Value) -> bool {
     policy["allowLocalAuthentication"]

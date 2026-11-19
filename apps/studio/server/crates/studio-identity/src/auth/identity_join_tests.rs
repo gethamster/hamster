@@ -209,8 +209,7 @@ async fn postgres_join_admits_only_the_invited_account_with_the_mailed_link() ->
 }
 
 /// A join link admits nobody once its invitation is revoked or renewed, and a token minted
-/// for one organization's invitation admits only that one. An earlier invitation by Account
-/// ID that is renewed by email needs the link as well.
+/// for one organization's invitation admits only that one.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
 async fn postgres_join_link_dies_revoked_or_renewed_and_stays_in_its_organization()
@@ -227,12 +226,6 @@ async fn postgres_join_link_dies_revoked_or_renewed_and_stays_in_its_organizatio
         let ada = "ada@example.test";
         let invited = ready_account(&identity, ada).await?;
 
-        // An invitation by Account ID admits at a plain sign-in. Renewed by email, it no
-        // longer does.
-        let path = format!("/api/v1/identity/{org}/invitations");
-        let by_id = json!({"name": "Ada", "subject": invited});
-        let by_id = private_invitation_request(&state, "POST", &path, Some(&cookie), by_id).await?;
-        assert_eq!(by_id.status(), StatusCode::OK);
         let sent = tenant_invite(&state, org, &cookie, "Ada", ada).await?;
         let id: Uuid = serde_json::from_value(sent["invitationId"].clone())?;
         let first = mailed_join_token(&identity, &invited).await?;
@@ -315,6 +308,85 @@ async fn postgres_join_link_held_then_revoked_admits_nobody() -> anyhow::Result<
         let revoked = password_sign_in(&state, ada).await?;
         refusal(revoked, StatusCode::BAD_REQUEST, "invitation_link_dead").await?;
         assert!(!member(&pool, org, ada).await?);
+        Ok(())
+    })
+    .await
+}
+
+/// Where the instance sends no email, inviting an address whose account can already sign in
+/// returns its join link once, to the inviting administrator, and asks the identity service to
+/// mail nothing. The link admits only that account, once; inviting again gives a new link and
+/// the earlier one dies. A plain sign-in admits nobody.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_unmailed_join_link_admits_only_the_invited_account_once() -> anyhow::Result<()> {
+    const TEST: &str = "auth::identity::local_account_tests::join_tests::\
+        postgres_unmailed_join_link_admits_only_the_invited_account_once";
+    if private_invitation_child(TEST, "lifecycle").await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("unmailed_join_link", |pool| async move {
+        let state = environment_state(pool.clone()).await?;
+        let identity = ZitadelClient::for_state(&state)?;
+        let (_, org, cookie) = instance_owner(&state, &identity).await?;
+        let ada = "ada@example.test";
+        let eve = "eve@example.test";
+        let invited = ready_account(&identity, ada).await?;
+        ready_account(&identity, eve).await?;
+        let invite = || async {
+            let (overview, response) = invitation_outcome(&state, org, &cookie, ada).await?;
+            assert_eq!(overview["capabilities"]["emailInvitations"], false);
+            assert_eq!(response.status(), StatusCode::OK);
+            let result = private_invitation_json(response).await?;
+            let prefix = format!("{INSTANCE_ORIGIN}/#join={invited}:");
+            let token = result["joinUrl"]
+                .as_str()
+                .and_then(|url| url.strip_prefix(&prefix))
+                .unwrap_or_else(|| panic!("a join link for the invited account: {result}"))
+                .to_owned();
+            assert_eq!(token.len(), 43, "a 256-bit token: {result}");
+            assert_eq!(result["sent"], false, "{result}");
+            assert_eq!(result["existingAccount"], true, "{result}");
+            assert_eq!(result["email"], ada, "{result}");
+            anyhow::Ok((result["invitationId"].clone(), token))
+        };
+
+        let (id, first) = invite().await?;
+        let calls = fixture_calls(&identity).await?;
+        let mailed = calls_ending(&calls, &format!("/{invited}/passkeys/registration_link"));
+        assert!(mailed.is_empty(), "no mail is asked for: {mailed:?}");
+        assert!(calls_ending(&calls, "/invite_code").is_empty(), "{calls:?}");
+        let id: Uuid = serde_json::from_value(id)?;
+        let hours = hours_left(&pool, id).await?;
+        assert!((167.9..=168.0).contains(&hours), "seven days: {hours}");
+        assert_eq!(
+            invitation_state(&pool, org, &invited, &first).await?,
+            Some((true, false))
+        );
+
+        // An address match alone admits nobody.
+        let plain = password_sign_in(&state, ada).await?;
+        refusal(plain, StatusCode::FORBIDDEN, "access_denied").await?;
+        // Another account carrying the link is refused; the invitation stays.
+        hold(&state, &invited, &first).await?;
+        let other = password_sign_in(&state, eve).await?;
+        refusal(other, StatusCode::FORBIDDEN, "invitation_other_account").await?;
+        assert!(!member(&pool, org, eve).await?);
+
+        // Inviting again renews the same invitation with a new link; the first one is dead.
+        let (renewed, second) = invite().await?;
+        assert_eq!(renewed, json!(id));
+        assert_ne!(first, second);
+        let dead = hold_response(&state, &invited, &first).await?;
+        refusal(dead, StatusCode::BAD_REQUEST, "invitation_link_dead").await?;
+
+        hold(&state, &invited, &second).await?;
+        let joined = password_sign_in(&state, ada).await?;
+        assert_eq!(joined.status(), StatusCode::OK);
+        assert!(member(&pool, org, ada).await?);
+        assert_eq!(invitation_state(&pool, org, &invited, &second).await?, None);
+        let spent = hold_response(&state, &invited, &second).await?;
+        refusal(spent, StatusCode::BAD_REQUEST, "invitation_link_dead").await?;
         Ok(())
     })
     .await

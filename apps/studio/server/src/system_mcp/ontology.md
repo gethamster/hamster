@@ -592,7 +592,7 @@ invitation, change membership, or start a Discovery ask.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `invitations` | none | Returns this installation's invitation guidance and the available invitation handoff. Nothing is sent or changed. |
-| create | `invitations[?email=<address>][&subject=<identity user ID>]` | required: the teammate's name | Organization admin, on an installation with its own identity service. `?subject=`: Invites the teammate's existing identity account, as Settings > People > Invitations > Existing identity account does: returns `invitationId`, `sent`, `signInUrl` and `guidance`. The invitation expires after seven days. The same account again renews its pending invitation. `?email=`: returns `invitationId`, `sent` and `email`. When the address already has an account that can sign in, the result also has `existingAccount` true: the email has a join link, and that account joins when the teammate opens the link and signs in with it. That link expires after seven days and works once; create the invitation again to send a new one, which stops the earlier link. Read invitations for the steps. |
+| create | `invitations[?email=<address>]` | required: the teammate's name | Installation administrator who is an organization admin, on an installation with its own identity service. Invites the teammate's email address. Returns `invitationId`, `sent` and `email`. When the address already has an account that can sign in, the result also has `existingAccount` true, and that account joins only with a join link. Where the installation sends email, the email has the link and `sent` is true. Where it sends no email, `sent` is false and `joinUrl` is the link: give it to the person to send privately, with `guidance`. Supabuild shows it only in this result. A join link expires after seven days and works once, only for that account. Create the invitation again for a new link; the earlier link then stops. Read invitations for the steps. |
 | update | `invitations/<invitationId>/revocation` | none | Organization admin. Revokes a pending invitation from `read members`; it cannot be undone. Confirm with the person first. |
 
 `create invitations` is refused with `forbidden` and the `handoff` of `read invitations`
@@ -601,16 +601,17 @@ when it needs a step only the person can take. Follow the refusal's `recovery`.
 Read invitations for the steps. `{studioOrigin}` is this installation's public Supabuild origin.
 
 The steps below require the identity provider to allow local password
-authentication. If it does not, the handoff instead explains how to enable it
-or invite an existing SSO identity.
+authentication and the installation to send email. Otherwise the handoff gives
+the steps for this installation: an address that already has an account gets a
+one-time join link in the result, and a new account needs the person's private link.
 
-1. An installation administrator opens {studioOrigin}/#settings/people, then Invitations > Invite a member > Create a new identity account.
+1. An installation administrator opens {studioOrigin}/#settings/people, then Invitations > Invite a member.
 2. The administrator enters the teammate's name and email.
 3. The teammate opens the link and sets a password. They join this workspace with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.
 4. If the address already has an account, the email has a join link instead. The teammate opens it within seven days and signs in with that account.
 5. Do not use Create an account on the login page to join this team.
 
-> Say an invitation was sent only when its result says sent. Do not sign in to Supabuild for the person. Do not ask for a password.
+> Say an invitation was sent only when its result says sent. Do not sign in to Supabuild for the person. Do not ask for a password. Do not open a join link.
 
 Other verbs on `invitations` are refused with `method_not_allowed`; follow the recovery to
 `read invitations`.

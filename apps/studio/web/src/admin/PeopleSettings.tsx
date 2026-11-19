@@ -14,7 +14,7 @@ import { DetailRow } from '@/components/DetailRow';
 import { ConfirmInline } from '@/components/ConfirmInline';
 import { LoadingPulse } from '@/components/LoadingPulse';
 import { UserRound } from 'lucide-react';
-import { Choice, Field, FormSection } from './AdminControls';
+import { Field, FormSection } from './AdminControls';
 import { useIdentitySettings } from './useIdentitySettings';
 import type { PageProps } from './admin-types';
 
@@ -26,9 +26,8 @@ function regularMembersLine(canInviteNewIdentity: boolean, emailInvitations: boo
   return 'Invite regular members with a private invitation link from Invitations. This account provides recovery access.';
 }
 
-/** Where an administrator gets the ID of an account that already exists: only its holder can
- * read it, so an address alone never admits an account someone else may have registered. */
-const ACCOUNT_ID_SOURCE = 'Ask the teammate to sign in, open Settings → Security and send you the Account ID shown there.';
+/** A link the People page shows once: `note` replaces the panel's general warning. */
+export type PrivateLink = { label: string; url: string; note?: string };
 
 /** The notice for an emailed invitation to an address that already has an account: the email
  * carries a join link, and that account joins when it signs in from the link. */
@@ -36,15 +35,19 @@ function existingAccountNotice(name: string): string {
   return `Invitation sent. ${name || 'This teammate'} already has an account; they join when they open the email and sign in.`;
 }
 
-// An emailed invitation reaches a new or an existing account; the Account ID is the fallback.
-const invitationKinds = [
-  { id: 'new', name: 'Email' },
-  { id: 'existing', name: 'Account ID' },
-];
+/** What the administrator does with a join link: the instance sent no email. */
+function joinLinkNote(name: string): string {
+  return `Send this link to ${name || 'this teammate'} privately. It works once, for their account only, for 7 days.`;
+}
+
+type Invited =
+  | { sent: true; existingAccount?: boolean }
+  | { sent: false; existingAccount: true; joinUrl: string }
+  | { signInUrl: string };
 
 /** Membership remains available even when the optional identity service is unavailable. */
 export function PeopleSettings({ data: organization, base: organizationBase, busy: membershipBusy, mutate, orgId, onChanged, linkPanel, setPrivateLink }: PageProps & {
-  orgId: string; onChanged: () => Promise<boolean>; linkPanel: ReactNode; setPrivateLink: (link: { label: string; url: string } | null) => void;
+  orgId: string; onChanged: () => Promise<boolean>; linkPanel: ReactNode; setPrivateLink: (link: PrivateLink | null) => void;
 }) {
   const { session } = useAuth();
   const { base, data, error, refused, notice, busy: identityBusy, reauthenticate, act, retry, setNotice, alive } = useIdentitySettings(orgId, onChanged);
@@ -52,7 +55,6 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
   const [tab, setTab] = useState<'members' | 'invitations' | 'accounts'>('members');
   const [confirmSuspend, setConfirmSuspend] = useState<string | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
-  const [chosenKind, setChosenKind] = useState<'existing' | 'new' | null>(null);
   const recoveryId = useId();
 
   const [passwordError, setPasswordError] = useState('');
@@ -70,9 +72,6 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
   const manageIdentity = data?.capabilities?.manageIdentity === true;
   const canInviteNewIdentity = manageIdentity && data?.capabilities?.inviteNewIdentity === true;
   const emailInvitations = data?.capabilities?.emailInvitations === true;
-  // Where the installation can mail an invitation, the form opens on a new person by email.
-  const invitationKind = chosenKind ?? (emailInvitations ? 'new' : 'existing');
-  const createNewIdentity = canInviteNewIdentity && invitationKind === 'new';
 
   async function changeTab(value: typeof tab) {
     setTab(value); setPrivateLink(null);
@@ -116,24 +115,28 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
 
     setEmailError('');
     setPrivateLink(null); void act(async () => {
-      const body = createNewIdentity
-        ? { name: values.get('name'), email: values.get('email') }
-        : { name: values.get('name'), subject: values.get('subject') };
-      const result = await request<{ signInUrl: string } | { sent: true; existingAccount?: boolean }>(`${base}/invitations`, {
-        method: 'POST', body: JSON.stringify(body),
+      const name = String(values.get('name') ?? '').trim();
+      const result = await request<Invited>(`${base}/invitations`, {
+        method: 'POST', body: JSON.stringify({ name: values.get('name'), email: values.get('email') }),
       });
       form.reset();
-      if ('sent' in result) {
-        if (alive.current) setNotice(result.existingAccount ? existingAccountNotice(String(body.name ?? '').trim()) : 'Invitation sent.');
+      if ('sent' in result && result.sent) {
+        if (alive.current) setNotice(result.existingAccount ? existingAccountNotice(name) : 'Invitation sent.');
         return;
       }
+      if ('joinUrl' in result) {
+        setPrivateLink({ label: 'Join link', url: result.joinUrl, note: joinLinkNote(name) });
+        if (alive.current) setNotice(`Invitation created. ${name || 'This teammate'} already has an account. This instance sends no email.`);
+        return;
+      }
+      if (!('signInUrl' in result)) throw new Error('Studio returned no invitation link. Refresh the page.');
       setPrivateLink({ label: 'Invitation link', url: result.signInUrl });
       if (alive.current) setNotice('Invitation created. Share the link privately with the invited member.');
     }, { onError: error => {
       if (!(error instanceof ApiError) || error.code !== 'existingAccount') return false;
 
       if (!alive.current) return true;
-      setEmailError(`${error.message} ${ACCOUNT_ID_SOURCE} Then invite it as an existing identity account.`);
+      setEmailError(error.message);
       requestAnimationFrame(() => {
         if (!alive.current) return;
         emailInput.current?.focus();
@@ -179,29 +182,21 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
     {tab !== 'members' && !data && !error && <LoadingPulse label="Loading account settings…" />}
     {tab !== 'members' && !data && error && !refused && <Button variant="secondary" className="justify-self-start" onClick={retry}>Try again</Button>}
       {tab === 'invitations' && data && <>
-      <FormSection label="Invite a member" onSubmit={invite} aria-label="Invite a member">
+      {!manageIdentity && <p className="text-sm text-muted-foreground">Only an installation administrator can invite people. Ask one to invite your teammate.</p>}
+      {manageIdentity && <FormSection label="Invite a member" onSubmit={invite} aria-label="Invite a member">
         <fieldset className="grid min-w-0 gap-3" disabled={busy}>
-          {canInviteNewIdentity && <Choice label="Invite by" value={invitationKind} disabled={busy}
-            onValueChange={value => setChosenKind(value as 'existing' | 'new')}
-            items={invitationKinds} />}
           <Field label="Name"><Input name="name" autoComplete="off" maxLength={200} required /></Field>
-          {!createNewIdentity && <>
-            <Field label="Account ID">
-              <Input name="subject" autoComplete="off" spellCheck={false} required />
-            </Field>
-            <p className="text-sm text-muted-foreground">{ACCOUNT_ID_SOURCE}</p>
-          </>}
-          {createNewIdentity && <Field label="Email">
+          <Field label="Email">
             <Input ref={emailInput} name="email" type="email" autoComplete="off"
               aria-invalid={!!emailError || undefined}
               aria-describedby={emailError ? emailErrorId : undefined}
               onChange={() => setEmailError('')} required />
-          </Field>}
-          {createNewIdentity && emailError &&
+          </Field>
+          {emailError &&
             <p id={emailErrorId} role="alert" className="text-sm text-destructive">{emailError}</p>}
           <Button type="submit" className="justify-self-start">Create</Button>
         </fieldset>
-      </FormSection>
+      </FormSection>}
       <section className="grid gap-3" aria-labelledby="identity-invitations-heading"><h3 id="identity-invitations-heading" className="text-sm font-medium">Pending invitations</h3>
         {!data.invitations?.length && <SettingsStatus label="No pending invitations" />}
         <DividedList card>{data.invitations?.map(invitation => { const person = invitation.name ?? invitation.subject; return <DetailRow key={invitation.id} icon={null} title={person}

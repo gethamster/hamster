@@ -1637,10 +1637,10 @@ fn each_path_and_verb_runs_its_studio_operation() {
         (Verb::Read, "members".into(), None, "members.list", json!({})),
         (
             Verb::Create,
-            "invitations?subject=zitadel-123".into(),
+            "invitations?email=ada@example.test".into(),
             Some("Ada Lovelace"),
             "invitations.create",
-            json!({"subject":"zitadel-123","name":"Ada Lovelace"}),
+            json!({"email":"ada@example.test","name":"Ada Lovelace"}),
         ),
         (
             Verb::Update,
