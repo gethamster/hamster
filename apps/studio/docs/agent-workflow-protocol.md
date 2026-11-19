@@ -138,9 +138,9 @@ audited as an agent operation (`system_mcp/people.rs`):
 - `read members` (`manage_org`, as the People page) lists members with their groups and the
   grants that reach them on resources whose access the member manages, the roles and groups,
   and the pending invitations.
-- `create invitations?email=<address>` takes the teammate's name, if given, as body (without
-  one, the part of the address before the `@`) and returns `invitationId`, `sent` and
-  `email` (`identity_admin::invite_by_email_as`). The caller
+- `create invitations?email=<address>` takes the teammate's name as an optional body;
+  without one, the teammate is named by the part of the address before the `@`. It returns
+  `invitationId`, `sent` and `email` (`identity_admin::invite_by_email_as`). The caller
   must be an admin of this instance, with Manage organization and Manage access
   (`people::can_invite`, which `read invitations` also asks). An address whose
   account can already sign in gets a join link (`existingAccount`): mailed where the

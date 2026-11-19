@@ -608,7 +608,7 @@ one-time join link in the result, and a new account needs the person's private l
 
 1. An admin of this instance opens {studioOrigin}/#settings/people, then Invitations > Invite a member.
 2. The administrator enters the teammate's email and, optionally, their name.
-3. The teammate opens the link and sets a password. They join this instance as a Contributor: they can do everything except manage access, manage the organization and delegate.
+3. The teammate opens the link and sets a password. They join this instance as a Contributor: they can do everything except manage access, manage the organization and delegate their access to others.
 4. If the address already has an account, the email has a join link instead. The teammate opens it within seven days and signs in with that account.
 5. Do not use Create an account on the login page to join this instance.
 

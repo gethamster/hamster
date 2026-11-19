@@ -2530,6 +2530,46 @@ async fn postgres_ready_address_refused() -> anyhow::Result<()> {
     .await
 }
 
+/// Sign-up limits a name to 200 characters, counted as characters: 150 two-byte letters are
+/// accepted, 201 are refused.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated migrated schema and local provider fixture"]
+async fn postgres_signup_name_limit_counts_characters() -> anyhow::Result<()> {
+    const TEST: &str =
+        "auth::identity::local_account_tests::postgres_signup_name_limit_counts_characters";
+    if private_invitation_child(TEST, "open_signup_mail").await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("signup_name_limit", |pool| async move {
+        let state = environment_state(pool.clone()).await?;
+        let identity = ZitadelClient::for_state(&state)?;
+        instance_owner(&state, &identity).await?;
+        let signup = |email: &str, letters: usize| {
+            json!({
+                "email": email, "name": "é".repeat(letters),
+                "password": "fixture-current-password", "loginToken": PRIVATE_INVITATION_BINDING,
+            })
+        };
+
+        let fits = signup("fits@example.test", 150);
+        let accepted =
+            private_invitation_request(&state, "POST", "/auth/signup", None, fits).await?;
+        assert_eq!(accepted.status(), StatusCode::OK);
+
+        let over = signup("over@example.test", 201);
+        let refused =
+            private_invitation_request(&state, "POST", "/auth/signup", None, over).await?;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        let refusal = private_invitation_json(refused).await?;
+        assert_eq!(
+            refusal["error"], "Enter an email and password.",
+            "{refusal}"
+        );
+        Ok(())
+    })
+    .await
+}
+
 /// Open sign-up never checks a mailbox, so someone can register under a teammate's address.
 /// The owner's invitation for that address must not admit that account: the join link goes
 /// to the mailbox, and neither a plain sign-in nor a guessed token admits the account.

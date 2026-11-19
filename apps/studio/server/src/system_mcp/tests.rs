@@ -1591,7 +1591,7 @@ async fn postgres_instance_invitation_without_a_name() -> anyhow::Result<()> {
         assert_eq!(refused["isError"], true, "{refused}");
         assert_eq!(
             refused["structuredContent"]["error"]["message"],
-            "Give the teammate's name, at most 200 characters, as body.",
+            "The teammate's name is at most 200 characters. Give a shorter one as body, or no body.",
             "{refused}"
         );
 
@@ -1644,7 +1644,7 @@ async fn postgres_instance_invitation_name_limit_counts_characters() -> anyhow::
         assert_eq!(refused["isError"], true, "{refused}");
         assert_eq!(
             refused["structuredContent"]["error"]["message"],
-            "Give the teammate's name, at most 200 characters, as body.",
+            "The teammate's name is at most 200 characters. Give a shorter one as body, or no body.",
             "{refused}"
         );
         Ok(())

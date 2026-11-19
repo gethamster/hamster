@@ -128,8 +128,8 @@ pub(super) fn invitation_handoff(
     let installation_admin = "An installation administrator";
     let enters = "The administrator enters the teammate's email and, optionally, their name.";
     let accepts = "The teammate opens the link and sets a password. \
-        They join this instance as a Contributor: they can do everything \
-        except manage access, manage the organization and delegate.";
+        They join this instance as a Contributor: they can do everything except manage access, \
+        manage the organization and delegate their access to others.";
     let agent_instruction = "Say an invitation was sent only when its result says sent. \
         Do not sign in to Supabuild for the person. Do not ask for a password. \
         Do not open a join link.";
@@ -176,7 +176,7 @@ pub(super) fn invitation_handoff(
             "agentInstruction": agent_instruction,
             "steps": [
                 "Call create invitations?email=<address>, with the teammate's name as body \
-                 if the person gave it.",
+                 when the person gave one.",
                 JOIN_LINK_STEP,
                 "If the address has no account, the call is refused. \
                  Then the person invites the teammate with a private invitation link:",
@@ -201,7 +201,7 @@ pub(super) fn invitation_handoff(
             "agentInstruction": agent_instruction,
             "steps": [
                 "Call create invitations?email=<address>, with the teammate's name as body \
-                 if the person gave it. \
+                 when the person gave one. \
                  Only an address that already has an account can be invited.",
                 "If the result says sent, the teammate gets an email with a join link.",
                 JOIN_LINK_STEP,

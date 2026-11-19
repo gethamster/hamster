@@ -168,7 +168,8 @@ pub(super) async fn invite(
     let given = args["name"].as_str().map(str::trim);
     if given.is_some_and(|name| name.chars().count() > 200) {
         return Err(AppError::Invalid(
-            "Give the teammate's name, at most 200 characters, as body.".into(),
+            "The teammate's name is at most 200 characters. Give a shorter one as body, or no body."
+                .into(),
         ));
     }
     let name = crate::auth::identity::member_name(given, email);

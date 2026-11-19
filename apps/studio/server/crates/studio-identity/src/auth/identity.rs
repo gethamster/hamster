@@ -1497,7 +1497,7 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
     }
     let email = email_address(&i.email)?;
     let name = member_name(i.name.as_deref(), &email);
-    if name.len() > 200 || i.password.is_empty() || i.password.len() > 1024 {
+    if name.chars().count() > 200 || i.password.is_empty() || i.password.len() > 1024 {
         return Err(AppError::Invalid("Enter an email and password.".into()));
     }
     // Only the first owner receives installation authority. Later signups own
