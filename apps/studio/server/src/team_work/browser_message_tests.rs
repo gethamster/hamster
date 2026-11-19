@@ -68,7 +68,9 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .execute(&mut *tx)
             .await?;
     }
-    // An invited member may edit and execute; the commenter may only edit and comment.
+    // An invited member is a Contributor; the commenter holds the custom Editor role and may
+    // only edit and comment.
+    crate::authz::test_roles::seed_test_roles(&mut tx, org).await?;
     state
         .authz
         .grant_invited_member_in_tx(&mut tx, org, executor)
@@ -200,8 +202,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
 
     // Authority removed after the message was queued is checked again at delivery: the
     // message is withdrawn, and neither the queue nor the thread is blocked by it.
-    sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND g.subject_id=$2 AND r.name='Executor'")
+    sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND g.subject_id=$2 AND r.name='Contributor'")
         .bind(org).bind(executor).execute(pool).await?;
+    // The executor keeps read and edit, as the custom Editor role, but no longer executes.
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$2,'user',$3,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name='Editor'")
+        .bind(Uuid::new_v4()).bind(org).bind(executor).execute(pool).await?;
     sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
         .bind(org)
         .execute(pool)

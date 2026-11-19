@@ -47,6 +47,9 @@ impl Fixture {
         }
         let org = state.authz.personal_org_in_tx(&mut tx, owner).await?;
         let foreign_org = state.authz.personal_org_in_tx(&mut tx, owner).await?;
+        for organization in [org, foreign_org] {
+            crate::authz::test_roles::seed_test_roles(&mut tx, organization).await?;
+        }
         for user in [steward, reader, access_only, recipient] {
             sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
                 .bind(org)
@@ -277,7 +280,10 @@ async fn postgres_project_access_options_are_scoped_and_redacted() -> anyhow::Re
         let response = f.options(f.steward, f.org, f.project).await?;
         assert_eq!(response.status(), StatusCode::OK);
         let options = response_json(response).await?;
-        assert_keys(&options, &["project", "members", "groups", "roles"]);
+        assert_keys(
+            &options,
+            &["project", "members", "groups", "roles", "tiers"],
+        );
         assert_eq!(
             options["project"],
             json!({"id": f.project, "name": "Scoped project"})
@@ -401,7 +407,7 @@ async fn postgres_session_project_access_capability_tracks_policy() -> anyhow::R
         let mut tx = pool.begin().await?;
         sqlx::query("INSERT INTO users(id,name) VALUES($1,'Ordinary organization administrator')").bind(admin).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)").bind(f.org).bind(admin).execute(&mut *tx).await?;
-        f.state.authz.internal_grant(&mut tx, f.org, f.org, admin, "Organization administrator", "test", false).await?;
+        f.state.authz.internal_grant(&mut tx, f.org, f.org, admin, "Admin", "test", false).await?;
         f.state.authz.internal_grant(&mut tx, f.org, f.project, admin, "Viewer", "test", false).await?;
         tx.commit().await?;
         assert_eq!(f.capability(admin).await?, Some(true));
@@ -576,10 +582,7 @@ async fn postgres_project_access_projections_follow_canonical_authority() -> any
         let full_steward = Uuid::new_v4();
         let admin = Uuid::new_v4();
         let mut tx = pool.begin().await?;
-        for (actor, name) in [
-            (full_steward, "Full project steward"),
-            (admin, "Organization administrator"),
-        ] {
+        for (actor, name) in [(full_steward, "Full project steward"), (admin, "Admin")] {
             sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
                 .bind(actor)
                 .bind(name)
@@ -598,22 +601,14 @@ async fn postgres_project_access_projections_follow_canonical_authority() -> any
                 f.org,
                 f.project,
                 full_steward,
-                "Content steward",
+                "Admin",
                 "test",
                 true,
             )
             .await?;
         f.state
             .authz
-            .internal_grant(
-                &mut tx,
-                f.org,
-                f.org,
-                admin,
-                "Organization administrator",
-                "test",
-                false,
-            )
+            .internal_grant(&mut tx, f.org, f.org, admin, "Admin", "test", false)
             .await?;
         f.state
             .authz
@@ -782,15 +777,15 @@ async fn postgres_grant_and_revoke_handlers_enforce_role_and_scope_ceilings() ->
 {
     studio_db::test_util::isolated("access_mutation_ceilings", |pool| async move {
         for (role, delegable, sibling, editor, allowed) in [
-            ("Organization administrator", false, false, false, true),
-            ("Content steward", true, false, false, true),
+            ("Admin", false, false, false, true),
+            ("Contributor", true, false, false, false),
             ("Viewer", true, false, false, false),
             ("Commenter", true, false, false, false),
             ("Editor", true, false, false, false),
             ("Reviewer", true, false, false, false),
             ("Executor", true, false, false, false),
             ("Release manager", true, false, false, false),
-            ("Content steward", false, false, false, false),
+            ("Contributor", false, false, false, false),
             ("Access only", true, false, false, false),
             ("Scoped access steward", true, false, false, true),
             ("Scoped access steward", true, false, true, false),
@@ -812,7 +807,7 @@ async fn postgres_grant_and_revoke_handlers_enforce_role_and_scope_ceilings() ->
                 f.state.authz.internal_grant(
                     &mut tx,
                     f.org,
-                    if role == "Organization administrator" { f.org } else { f.project },
+                    if role == "Admin" { f.org } else { f.project },
                     actor,
                     role,
                     "test",
@@ -988,10 +983,14 @@ async fn postgres_group_page() -> anyhow::Result<()> {
         }
 
         let mut tx = pool.begin().await?;
-        let admin = "Organization administrator";
+        // An access manager who can delegate only read: the group holds the Contributor tier,
+        // which the manager cannot delegate.
+        let admin = "Contributor";
         let authz = &f.state.authz;
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Read access manager',ARRAY['read','manage_access','delegate'])")
+            .bind(Uuid::new_v4()).bind(f.org).execute(&mut *tx).await?;
         authz
-            .internal_grant(&mut tx, f.org, f.org, f.reader, admin, "test", false)
+            .internal_grant(&mut tx, f.org, f.org, f.reader, "Read access manager", "test", true)
             .await?;
         let grant = "INSERT INTO authz_grants\
             (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \

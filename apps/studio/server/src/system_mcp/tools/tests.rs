@@ -2323,8 +2323,8 @@ fn a_forbidden_knowledge_publication_names_who_can_edit() {
     );
     let knowledge = refusal_recovery(&publish, AppError::Forbidden);
     assert!(
-        knowledge.contains("Editor")
-            && knowledge.contains("Content steward")
+        knowledge.contains("Contributor")
+            && knowledge.contains("Admin")
             && knowledge.contains("active project")
             && knowledge.contains("archived"),
         "{knowledge}"

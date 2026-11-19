@@ -82,8 +82,12 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
   const selected = data.projects.some(project => project.id === projectId) ? projectId : '';
   const current = access?.resource.id === selected ? access : null;
   const chosen = current?.resource;
-  const roles = data.roles.filter(item => item.canGrant && !item.name.startsWith('Owner:') && !item.actions.includes('manage_org'));
+  // The default roles come first; a project role replaces the person's workspace role here. Custom roles add to it.
+  const tiers = (data.tiers ?? []).filter(item => item.canGrant);
+  const custom = data.roles.filter(item => item.canGrant && !item.name.startsWith('Owner:') && !item.actions.includes('manage_org'));
+  const roles = [...tiers, ...custom];
   const role = roles.find(item => item.id === roleId);
+  const isTier = tiers.some(item => item.id === roleId);
   const people = data.members.filter(person => person.active && person.kind !== 'guest').map(person => ({ id: person.id, name: personLabel(person) }));
   const subjects = subjectType === 'user' ? people : data.groups;
   const canAdd = roles.length > 0 && (people.length > 0 || data.groups.length > 0);
@@ -99,7 +103,7 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
     const expiry = formValue(values, 'expiry');
     const success = await mutate(`${base}/grants`, {
       resourceId: selected, subjectType, subjectId, roleId: role.id,
-      effect, delegable: values.has('delegable'), expiresAt: expiry ? new Date(expiry).toISOString() : null,
+      effect: isTier ? 'allow' : effect, delegable: !isTier && values.has('delegable'), expiresAt: expiry ? new Date(expiry).toISOString() : null,
     });
     if (success) { setAdding(false); await reload(); }
   }
@@ -142,9 +146,12 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
           <Choice key={subjectType} label={subjectType === 'user' ? 'Person' : 'Group'} name="subject" items={subjects} value={subjectId} onValueChange={setSubjectId} disabled={busy} />
           <Choice label="Role" name="role" items={roles} value={roleId} onValueChange={setRoleId} disabled={busy} />
           {role && <p className="text-sm text-muted-foreground">{permissions(role.actions)}</p>}
-          <Choice label="Permissions" items={[{ id: 'allow', name: 'Allow this role' }, { id: 'deny', name: 'Deny this role' }]} value={effect} onValueChange={value => setEffect(value)} disabled={busy} />
-          {effect === 'deny' && <p className="text-sm text-muted-foreground">Denials override other allowed permissions, including on child resources.</p>}
-          <SettingsRow label="Allow further sharing of these permissions" htmlFor={delegableId} control={<input id={delegableId} name="delegable" type="checkbox" />} />
+          {isTier && <p className="text-sm text-muted-foreground">This role replaces the workspace role on this project.</p>}
+          {!isTier && <>
+            <Choice label="Permissions" items={[{ id: 'allow', name: 'Allow this role' }, { id: 'deny', name: 'Deny this role' }]} value={effect} onValueChange={value => setEffect(value)} disabled={busy} />
+            {effect === 'deny' && <p className="text-sm text-muted-foreground">Denials override other allowed permissions, including on child resources.</p>}
+            <SettingsRow label="Allow further sharing of these permissions" htmlFor={delegableId} control={<input id={delegableId} name="delegable" type="checkbox" />} />
+          </>}
           <Field label="Expires (optional)"><Input name="expiry" type="datetime-local" /></Field>
           <Button type="submit" disabled={busy || !canSave} className="justify-self-start">{busy ? 'Saving…' : 'Save access'}</Button>
         </fieldset>

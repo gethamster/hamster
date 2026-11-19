@@ -16,6 +16,7 @@ import { LoadingPulse } from '@/components/LoadingPulse';
 import { UserRound } from 'lucide-react';
 import { Choice, Field, FormSection } from './AdminControls';
 import { useIdentitySettings } from './useIdentitySettings';
+import { MemberRole, roleDetails, roleSummary } from './MemberRole';
 import type { PageProps } from './admin-types';
 
 /** The hosted Accounts line about regular members. Where the instance's identity service can
@@ -52,6 +53,8 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
   const [tab, setTab] = useState<'members' | 'invitations' | 'accounts'>('members');
   const [confirmSuspend, setConfirmSuspend] = useState<string | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
+  const [changingRole, setChangingRole] = useState<string | null>(null);
+  const tiers = organization.tiers ?? [];
   const [chosenKind, setChosenKind] = useState<'existing' | 'new' | null>(null);
   const recoveryId = useId();
 
@@ -158,9 +161,13 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
       {!organization.members.length && <SettingsStatus label="No people in this organization" />}
       <DividedList card>{organization.members.map(person => {
         const identity = data?.users.find(user => user.id === person.id);
+        const hasRole = person.kind !== 'guest' && !!person.access;
+        const details = hasRole ? roleDetails(person, tiers) : [];
         return <DetailRow key={person.id} icon={<UserRound size={16} />} title={person.name}
-          meta={<>{person.email && <span>{person.email} · </span>}{person.active ? person.kind === 'guest' ? 'Guest' : 'Member' : 'Suspended'}{identity?.recovery && ' · Recovery account'}{person.id === session.user.id && ' · You'}</>}
+          meta={<>{person.email && <span>{person.email} · </span>}{person.active ? person.kind === 'guest' ? 'Guest' : roleSummary(person, tiers) : 'Suspended'}{identity?.recovery && ' · Recovery account'}{person.id === session.user.id && ' · You'}</>}
+          children={details.length > 0 && <p className="text-sm text-muted-foreground">{details.join(' · ')}</p>}
           actions={<>
+            {hasRole && person.active && tiers.length > 0 && <Button variant="secondary" size="sm" disabled={busy} aria-label={`Change role for ${person.name}`} aria-expanded={changingRole === person.id} onClick={() => { setChangingRole(changingRole === person.id ? null : person.id); setConfirmSuspend(null); }}>Change role</Button>}
             {manageIdentity && identity?.subject && person.active && <Button variant="secondary" size="sm" disabled={busy} onClick={() => {
               setPrivateLink(null); void act(async () => {
                 const result = await request<{ recoveryUrl: string }>(`${base}/users/${encodeURIComponent(person.id)}/recovery`, { method: 'POST', body: '{}' });
@@ -168,11 +175,12 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
               }, { toastId: 'identity:recovery-link' });
             }}>Issue recovery link</Button>}
             {person.id !== session.user.id && <Button variant="secondary" size="sm" disabled={busy} aria-label={`${person.active ? 'Suspend' : 'Restore'} ${person.name}`} aria-expanded={person.active ? confirmSuspend === person.id : undefined} onClick={() => {
-              if (person.active) { setConfirmSuspend(confirmSuspend === person.id ? null : person.id); return; }
+              if (person.active) { setConfirmSuspend(confirmSuspend === person.id ? null : person.id); setChangingRole(null); return; }
               void mutate(`${organizationBase}/members/${person.id}`, { active: true }, { toastId: 'admin:restore-member' });
             }}>{person.active ? 'Suspend' : 'Restore'}</Button>}
           </>}
-          panel={confirmSuspend === person.id && <ConfirmInline label={`Suspend ${person.name}`} message={`Suspend ${person.name}’s access to this organization?`} confirmLabel="Suspend access" busy={busy}
+          panel={changingRole === person.id ? <MemberRole person={person} tiers={tiers} projects={organization.projects} orgId={orgId} base={organizationBase} busy={busy} mutate={mutate} onDone={() => setChangingRole(null)} />
+            : confirmSuspend === person.id && <ConfirmInline label={`Suspend ${person.name}`} message={`Suspend ${person.name}’s access to this organization?`} confirmLabel="Suspend access" busy={busy}
             onConfirm={async () => { if (await mutate(`${organizationBase}/members/${person.id}`, { active: false }, { toastId: 'admin:suspend-member' })) setConfirmSuspend(null); }} onCancel={() => setConfirmSuspend(null)} />} />;
       })}</DividedList>
     </section>}

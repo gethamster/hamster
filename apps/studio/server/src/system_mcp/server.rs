@@ -100,8 +100,8 @@ pub(super) fn invitation_handoff(config: &crate::config::Config, offer: &Invitat
         )
     };
     let accepts = "The teammate opens the link and sets a password. \
-        They join this workspace with Editor and Executor: read, comment, edit, create and execute. \
-        Approval and Git access need separate roles.";
+        They join this workspace as a Contributor: they can do everything \
+        except manage access and the workspace.";
     match offer {
         InvitationOffer::Email => serde_json::json!({
             "sendsEmail": true,

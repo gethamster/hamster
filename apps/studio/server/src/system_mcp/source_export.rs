@@ -377,7 +377,7 @@ mod tests {
                 .bind(other).execute(&pool).await?;
             sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
                 .bind(admin.org_id).bind(other).execute(&pool).await?;
-            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Editor'")
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
                 .bind(Uuid::new_v4()).bind(admin.org_id).bind(other).execute(&pool).await?;
             let plain = Grant { actor_id: other, ..admin.clone() };
 

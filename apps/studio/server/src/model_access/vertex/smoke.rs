@@ -327,8 +327,15 @@ async fn postgres_platform_connection_outlives_every_administrator() -> anyhow::
         let scope = super::super::smoke::conversation(&state, actor, org).await?;
         let first = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
         lapse_unclaimed_permits(&pool).await?;
-        sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND r.name='Organization administrator'")
+        sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND r.name='Admin'")
             .bind(org)
+            .execute(&pool)
+            .await?;
+        // The member keeps working access as a Contributor, which cannot administer.
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
+            .bind(Uuid::new_v4())
+            .bind(org)
+            .bind(actor)
             .execute(&pool)
             .await?;
         sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")

@@ -584,6 +584,7 @@ async fn postgres_a_commenter_answering_for_a_lapsed_owner_reads_the_generic_lin
                 .fetch_one(&pool)
                 .await?;
         // A member who may read and comment, and not execute, with their own client.
+        crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, f.org).await?;
         let commenter = Uuid::new_v4();
         sqlx::query("INSERT INTO users(id,name) VALUES($1,'Commenter')")
             .bind(commenter)
@@ -694,10 +695,20 @@ async fn home_elsewhere(f: &Fixture) -> anyhow::Result<Uuid> {
 }
 
 /// Removes the owner's grants of `roles` and makes authorization read them again.
+/// Take `roles` from the owner. The owner is a Contributor, one grant holding every action,
+/// so losing only `Executor` swaps it for the custom `Editor` role, which reads and edits but
+/// does not execute; losing `Editor` as well leaves the owner no role.
 async fn drop_roles(f: &Fixture, roles: &[&str]) -> anyhow::Result<()> {
-    let roles: Vec<String> = roles.iter().map(|role| role.to_string()).collect();
+    let mut roles: Vec<String> = roles.iter().map(|role| role.to_string()).collect();
+    let execute_only = roles == ["Executor"];
+    roles.push("Contributor".into());
     sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND g.subject_id=$2 AND r.name=ANY($3)")
         .bind(f.org).bind(f.owner).bind(&roles).execute(&f.pool).await?;
+    if execute_only {
+        crate::authz::test_roles::seed_test_roles(&mut *f.pool.acquire().await?, f.org).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$2,'user',$3,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name='Editor'")
+            .bind(Uuid::new_v4()).bind(f.org).bind(f.owner).execute(&f.pool).await?;
+    }
     sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
         .bind(f.org)
         .execute(&f.pool)

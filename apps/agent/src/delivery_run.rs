@@ -62,6 +62,8 @@ const EARLIER: &str = "An earlier coding session worked on this thread and stopp
 /// The longest summary `team.complete` accepts, in bytes: Studio's `team_work/completion.rs`
 /// reads it with `text(args, "summary", 4000)`, and `text` (`team_work.rs`) measures `len()`.
 const SUMMARY_BYTES: usize = 4000;
+/// The longest title Studio accepts on completion (`completion.rs` `delivered`).
+const TITLE_CHARS: usize = 120;
 const UNATTACHED: &str =
     "\n\nScreenshots that were not attached to the thread (the files stay in the sandbox):";
 /// Most screenshots a thread shows for one sandbox generation (Studio's indexes 0 to 7).
@@ -139,6 +141,9 @@ struct Dependency {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Report {
     status: Standing,
+    /// One line for the thread's status card. Optional: without it Studio shows the summary.
+    #[serde(default)]
+    title: Option<String>,
     #[serde(default)]
     summary: String,
     #[serde(default)]
@@ -669,6 +674,49 @@ async fn settle<E: Effects>(
                 .await?,
         );
     }
+}
+
+/// The session's title as Studio's status card takes it (`team_work/completion.rs`
+/// `delivered`): one line of at most [`TITLE_CHARS`] characters, or `None` without one.
+/// Studio before level 8 of studio-agent-api ignores it.
+fn card_title(report: &Report) -> Option<String> {
+    let line = report.title.as_deref()?.lines().next()?.trim();
+    match line.chars().count() {
+        0 => None,
+        n if n <= TITLE_CHARS => Some(line.to_owned()),
+        _ => Some(format!(
+            "{}…",
+            line.chars()
+                .take(TITLE_CHARS - 1)
+                .collect::<String>()
+                .trim_end()
+        )),
+    }
+}
+
+/// Where the work is, as fields for Studio's status card; the summary keeps the same lines
+/// as text for a Studio that does not read them.
+fn card_repositories(report: &Report) -> Vec<Value> {
+    // Only values Studio's `delivered` accepts: one it refuses would refuse the completion.
+    report
+        .repositories
+        .iter()
+        .filter_map(|delivered| {
+            let name = delivered.path.trim_end_matches('/').rsplit('/').next()?.trim();
+            let branch = delivered.branch.trim();
+            let commit = delivered.commit.trim();
+            let one_line = |s: &str| !s.is_empty() && !s.contains(['\0', '\n']);
+            let hex = (7..=64).contains(&commit.len()) && commit.bytes().all(|b| b.is_ascii_hexdigit());
+            (one_line(name) && name.chars().count() <= 200 && one_line(branch)
+                && branch.chars().count() <= 255 && hex)
+                .then(|| {
+                    let pull_request = delivered.pull_request.as_deref().map(str::trim).filter(|url| {
+                        url.starts_with("https://") && one_line(url) && url.chars().count() <= 500
+                    });
+                    json!({"name": name, "branch": branch, "commit": commit, "pullRequest": pull_request})
+                })
+        })
+        .collect()
 }
 
 /// The completion summary: the session's words, then the `unattached` screenshot lines, then
@@ -1315,7 +1363,9 @@ async fn after<E: Effects>(
     let completion = effects
         .complete(
             json!({"operationId": format!("{}:complete", input.operation_id),
-            "summary": summary, "validationRuns": runs}),
+            "summary": summary, "validationRuns": runs,
+            "title": card_title(&report), "details": cut(report.summary.trim(), SUMMARY_BYTES),
+            "repositories": card_repositories(&report)}),
         )
         .await;
     Ok(Step::Done(match completion {

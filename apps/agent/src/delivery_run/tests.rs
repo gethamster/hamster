@@ -2617,6 +2617,48 @@ fn the_task_names_the_preview_only_when_the_project_asks() {
     }
 }
 
+#[test]
+fn the_completion_carries_the_title_and_repositories_as_fields() {
+    let report = |title: Value| {
+        Report::parse(
+            &json!({"status":"delivered","title":title,"summary":"Added the counter.",
+                "repositories":[{"path":"/sandbox/repos/todo-app/","branch":"threads/a","commit":"cfdc469ce747"},
+                    {"path":"/sandbox/app","branch":"threads/a","commit":"0123456",
+                     "pullRequest":"https://github.com/o/app/pull/2"}],
+                "checks":[{"directory":"/sandbox/repos/todo-app","argv":["npm","test"]}]})
+            .to_string(),
+        )
+        .unwrap()
+    };
+    let delivered = report(json!(" Open todo count\nsecond line"));
+    assert_eq!(card_title(&delivered).as_deref(), Some("Open todo count"));
+    assert_eq!(
+        json!(card_repositories(&delivered)),
+        json!([{"name":"todo-app","branch":"threads/a","commit":"cfdc469ce747","pullRequest":null},
+               {"name":"app","branch":"threads/a","commit":"0123456","pullRequest":"https://github.com/o/app/pull/2"}])
+    );
+    // A value Studio would refuse is left out, so it never refuses the completion.
+    let odd = Report::parse(
+        &json!({"status":"delivered","summary":"S","repositories":[
+            {"path":"/sandbox/repos/a","branch":"b","commit":"0123456","pullRequest":""},
+            {"path":"/sandbox/repos/c","branch":"b","commit":"not-hex"}],
+            "checks":[{"directory":"/sandbox/repos/a","argv":["true"]}]})
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        json!(card_repositories(&odd)),
+        json!([{"name":"a","branch":"b","commit":"0123456","pullRequest":null}])
+    );
+    assert_eq!(card_title(&report(Value::Null)), None);
+    assert_eq!(card_title(&report(json!("  "))), None);
+    let long = card_title(&report(json!("word ".repeat(40)))).unwrap();
+    assert!(
+        long.chars().count() <= TITLE_CHARS && long.ends_with('…'),
+        "{long}"
+    );
+}
+
 /// The completion summary names the whole commit, at 40 and 64 characters, so a caller can use
 /// it without a second lookup.
 #[test]

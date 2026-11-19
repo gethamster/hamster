@@ -137,10 +137,10 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .execute(&mut *tx)
         .await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
-    state
-        .authz
-        .grant_participant_role_in_tx(&mut tx, org, project, owner, member, "Editor")
-        .await?;
+    // Member B holds the custom Editor role: it publishes proposals but cannot decide.
+    crate::authz::test_roles::seed_test_roles(&mut tx, org).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Editor'")
+        .bind(Uuid::new_v4()).bind(org).bind(project).bind(member).execute(&mut *tx).await?;
     let mut grants = Vec::new();
     for (user, client) in [(owner, "claude-code"), (member, "codex")] {
         let id = Uuid::new_v4();
@@ -1196,7 +1196,7 @@ async fn linked_document_permissions(
     let mut tx = w.state.pool.begin().await?;
     w.state
         .authz
-        .grant_participant_role_in_tx(&mut tx, w.org, w.project, w.owner, w.b.actor_id, "Reviewer")
+        .grant_participant_role_in_tx(&mut tx, w.org, w.project, w.owner, w.b.actor_id)
         .await?;
     tx.commit().await?;
     let mut tx = w.state.pool.begin().await?;
