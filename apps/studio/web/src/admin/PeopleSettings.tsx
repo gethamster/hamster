@@ -36,9 +36,10 @@ function existingAccountNotice(name: string): string {
   return `Invitation sent. ${name || 'This teammate'} already has an account; they join when they open the email and sign in.`;
 }
 
+// An emailed invitation reaches a new or an existing account; the Account ID is the fallback.
 const invitationKinds = [
-  { id: 'existing', name: 'Existing identity account' },
-  { id: 'new', name: 'Create a new identity account' },
+  { id: 'new', name: 'Email' },
+  { id: 'existing', name: 'Account ID' },
 ];
 
 /** Membership remains available even when the optional identity service is unavailable. */
@@ -180,7 +181,7 @@ export function PeopleSettings({ data: organization, base: organizationBase, bus
       {tab === 'invitations' && data && <>
       <FormSection label="Invite a member" onSubmit={invite} aria-label="Invite a member">
         <fieldset className="grid min-w-0 gap-3" disabled={busy}>
-          {canInviteNewIdentity && <Choice label="Identity" value={invitationKind} disabled={busy}
+          {canInviteNewIdentity && <Choice label="Invite by" value={invitationKind} disabled={busy}
             onValueChange={value => setChosenKind(value as 'existing' | 'new')}
             items={invitationKinds} />}
           <Field label="Name"><Input name="name" autoComplete="off" maxLength={200} required /></Field>
