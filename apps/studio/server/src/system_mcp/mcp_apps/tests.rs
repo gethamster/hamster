@@ -859,7 +859,7 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
             recovery(AppError::Forbidden),
             (json!(false), json!(forbidden))
         );
-        // A pull request's approval needs an organization admin, as the card says.
+        // A pull request's approval needs an admin of this instance, as the card says.
         let pull_request = action.outcome(true, Err(AppError::Forbidden));
         fits(&pull_request);
         assert_eq!(
@@ -867,7 +867,7 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
             match action {
                 ChangeAction::Approve => {
                     json!(
-                        "Approving a pull request here needs organization admin access in Supabuild."
+                        "Approving a pull request here needs an admin of this instance in Supabuild."
                     )
                 }
                 _ => json!(forbidden),

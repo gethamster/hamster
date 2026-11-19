@@ -2915,7 +2915,7 @@ fn a_thread_reads_as_its_next_step_in_words() {
                 json!({"provider":"github","state":"pending","canReview":false,"canApprove":false,"studioUrl":review}),
             ),
             format!(
-                "The change is awaiting approval by someone with organization admin access in Supabuild: {review}{links}"
+                "The change is awaiting approval by an admin of this instance in Supabuild: {review}{links}"
             ),
         ),
         (

@@ -1099,7 +1099,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
             format!("Call {label} again with the same input; repeating it has no further effect.")
         }
         ("forbidden", _) if route.operation == crate::system_mcp::setup::PROJECT_CREATE => {
-            "Only an organization admin can create a project. Tell the person an admin has to do it."
+            "Only an admin of this instance can create a project. Tell the person an admin has to do it."
                 .into()
         }
         ("forbidden", _) if ["members", "invitations"].contains(&route.entity()) => "Only an admin of this instance can do this, as in Settings > People. Tell the person an admin has to do it; nothing changed.".into(),
@@ -1109,11 +1109,11 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("forbidden", _) if route.entity() == "knowledge" && route.verb == Verb::Create => {
             KNOWLEDGE_EDIT_RECOVERY.into()
         }
-        ("forbidden", _) if route.operation == route::CHANGES_APPROVE => "Approval was refused under the person's own Git permissions. Read access.approve and project state. Request a project role with teammates?grantors=git_merge only when Our Git lacks Merge Git on this project and has no separate repository access project, after the person's yes. The Contributor role grants Merge Git; explain its other actions before confirmation. If the repository belongs to another access project, or the right is still missing after a project grant, do not ask again: this route does not apply. An administrator of that access project must change access in Settings > Access. A GitHub pull request instead requires organization administration. Nothing changed.".into(),
-        ("forbidden", _) if route.entity() == "changes" => "The member's own Git permissions do not allow this: reading needs Read Git, submitting or rejecting Write Git, approving Merge Git on the project and the repository (organization admin for a GitHub pull request). Tell the person who can grant it; nothing changed.".into(),
-        ("forbidden", _) if route.entity() == "source" => "Only an organization admin may change the project's source or repository choices. Read source for the current setup status and githubNextStep; nothing changed.".into(),
+        ("forbidden", _) if route.operation == route::CHANGES_APPROVE => "Approval was refused under the person's own Git permissions. Read access.approve and project state. Request a project role with teammates?grantors=git_merge only when Our Git lacks Merge Git on this project and has no separate repository access project, after the person's yes. The Contributor role grants Merge Git; explain its other actions before confirmation. If the repository belongs to another access project, or the right is still missing after a project grant, do not ask again: this route does not apply. An administrator of that access project must change access in Settings > Access. A GitHub pull request instead requires an admin of this instance. Nothing changed.".into(),
+        ("forbidden", _) if route.entity() == "changes" => "The member's own Git permissions do not allow this: reading needs Read Git, submitting or rejecting Write Git, approving Merge Git on the project and the repository (admin of this instance for a GitHub pull request). Tell the person who can grant it; nothing changed.".into(),
+        ("forbidden", _) if route.entity() == "source" => "Only an admin of this instance may change the project's source or repository choices. Read source for the current setup status and githubNextStep; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "models" => "Only an installation administrator may change the instance's models. Change the person's own choice with scope=personal, or ask an installation administrator; nothing changed.".into(),
-        ("forbidden", _) if route.entity() == "github" => "Only an organization admin may perform this GitHub operation. Read source for the current setup status and githubNextStep; nothing changed.".into(),
+        ("forbidden", _) if route.entity() == "github" => "Only an admin of this instance may perform this GitHub operation. Read source for the current setup status and githubNextStep; nothing changed.".into(),
         ("forbidden", _) => FORBIDDEN_RECOVERY.into(),
         ("unauthorized", _) => "Reconnect the System connector to sign in again.".into(),
         ("not_found", _) if route.entity() == "memory" => "Check the factId with search memory?q=<words> or read memory. Memory is private: only your own facts are visible.".into(),
@@ -1248,7 +1248,7 @@ pub fn thread_next_step(status: &Value) -> String {
         )),
         Some("pending") if change["access"]["approve"] == true => attention(),
         Some("pending") if change["provider"] == "github" => with_links(format!(
-            "The change is awaiting approval by someone with organization admin access in Supabuild: {review}"
+            "The change is awaiting approval by an admin of this instance in Supabuild: {review}"
         )),
         Some("pending") => with_links(format!(
             "The change is awaiting approval by someone with merge access: {review}"
