@@ -29,6 +29,7 @@ async function fixture(reply, { authConfig = config, hash = '', signup, recovery
     if (path === '/auth/session/end') return route.fulfill({ json: {} });
     return route.fulfill({ status: 404, json: {} });
   });
+  await page.route('**/api/v1/**', route => route.fulfill({ status: 401, json: {} }));
   await page.goto(`${server.resolvedUrls.local[0]}tests/auth-boundary.html${hash}`, { waitUntil: 'domcontentloaded', timeout: 15000 });
   await page.locator('#root > *').first().waitFor({ state: 'attached' });
   await page.clock.runFor(100);
@@ -119,6 +120,49 @@ try {
     assert.equal(await refused.page.getByRole('heading', { name: 'Workspace for Member' }).count(), 0);
     console.log('PASS a refused provider sign-in remains visible with an existing session');
   } finally { await refused.context.close(); }
+  // A session that ends with no message kept says nothing about a message, on any screen.
+  const keptSentence = 'Your session expired. Sign in again; your message is kept.';
+  let ended = false;
+  const signupConfig = { ...config, signupAvailable: true };
+  const endedSession = route => ended
+    ? route.fulfill({ status: 401, json: {} })
+    : route.fulfill({ json: session });
+  const unkept = await fixture(endedSession, { authConfig: signupConfig });
+  try {
+    const { page } = unkept;
+    await page.getByRole('heading', { name: 'Workspace for Member' }).waitFor();
+    ended = true;
+    await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
+    assert.equal(await page.getByText(keptSentence, { exact: true }).count(), 0, 'no message was kept');
+    await page.getByRole('button', { name: 'Create an account', exact: true }).click();
+    await page.getByRole('form', { name: 'Sign up', exact: true }).waitFor();
+    assert.equal(await page.getByText(keptSentence, { exact: true }).count(), 0);
+    console.log('PASS an ended session with no kept message says nothing about a message');
+  } finally { await unkept.context.close(); }
+  // A kept message is promised on sign-in only, not on account creation or recovery.
+  ended = false;
+  const kept = await fixture(endedSession, { authConfig: signupConfig });
+  try {
+    const { page } = kept;
+    const promise = page.getByText(keptSentence, { exact: true });
+    await page.getByRole('heading', { name: 'Workspace for Member' }).waitFor();
+    await page.getByRole('textbox', { name: 'Draft' }).fill('Keep my message');
+    ended = true;
+    await page.getByRole('button', { name: 'Send draft', exact: true }).click();
+
+    await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
+    await promise.waitFor();
+    await page.getByRole('button', { name: 'Create an account', exact: true }).click();
+    await page.getByRole('form', { name: 'Sign up', exact: true }).waitFor();
+    assert.equal(await promise.count(), 0, 'account creation makes no promise about the message');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await promise.waitFor();
+    await page.getByRole('button', { name: 'Forgot password?', exact: true }).click();
+    await page.getByRole('form', { name: 'Recover password', exact: true }).waitFor();
+    assert.equal(await promise.count(), 0, 'recovery makes no promise about the message');
+    console.log('PASS a kept message is promised on the sign-in screen only');
+  } finally { await kept.context.close(); }
   // A finished link step ends: the workspace shows and later session checks leave it there.
   let reset = false;
   const invited = { id: 'invited', name: 'Invited', email: 'invited@example.test' };

@@ -1,5 +1,5 @@
 import { CircleAlert } from 'lucide-react'
-import { SESSION_EXPIRED_MESSAGE } from '../session-expiry.mjs'
+import { EXPIRED_DRAFT_KEPT, SESSION_EXPIRED_MESSAGE } from '../session-expiry.mjs'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, Fragment, type ReactNode } from 'react'
 import { ApiError, setApiSession, type Session } from '../api'
 import { Login } from './Login'
@@ -27,7 +27,8 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true)
   const [checked, setChecked] = useState(false)
   const [error, setError] = useState('')
-  const [expired, setExpired] = useState(false)
+  // A composer kept its unsent message when the session ended: sign-in says it is kept.
+  const [draftKept, setDraftKept] = useState(false)
   // Login removes an opened link from the address; its step holds until it is finished.
   const [linkStep, setLinkStep] = useState(() => LINK_STEP.test(window.location.hash))
   const generation = useRef(0)
@@ -66,7 +67,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
         setSession(next)
         setChecked(true)
         setLoading(false)
-        setExpired(false)
+        setDraftKept(false)
         setError('')
         retryDelay.current = 1000
         schedule(REFRESH_INTERVAL)
@@ -99,9 +100,14 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   }, [refresh])
   useRefreshOnReturn(() => void refresh())
   useEffect(() => {
-    const expired = () => { setExpired(true); void refresh() }
+    const expired = () => void refresh()
+    const kept = () => setDraftKept(true)
     window.addEventListener('studio-session-expired', expired)
-    return () => window.removeEventListener('studio-session-expired', expired)
+    window.addEventListener(EXPIRED_DRAFT_KEPT, kept)
+    return () => {
+      window.removeEventListener('studio-session-expired', expired)
+      window.removeEventListener(EXPIRED_DRAFT_KEPT, kept)
+    }
   }, [refresh])
   const logout = useCallback(async () => {
     if (!session || signingOut.current) return
@@ -121,7 +127,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
       setChecked(true)
       setLoading(false)
       setError('')
-      setExpired(false)
+      setDraftKept(false)
     } catch (failure) {
       timer.current = setTimeout(() => void refresh(), REFRESH_INTERVAL)
       throw failure
@@ -138,6 +144,9 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   if (!checked && !session) return <main className="flex min-h-screen flex-col items-center justify-center gap-4"><AuthMessage tone="error" icon={CircleAlert}>{error}</AuthMessage><Button variant="outline" onClick={() => void refresh()}>Try again</Button></main>
   const search = new URLSearchParams(window.location.search)
   const loginRequested = linkStep || ['authRequest', 'mfa', 'identityError'].some(key => search.has(key))
-  if (!session || loginRequested) return <Login onAuthenticated={authenticated} sessionError={error || (expired ? SESSION_EXPIRED_MESSAGE : '')} />
+  if (!session || loginRequested) {
+    return <Login onAuthenticated={authenticated} sessionError={error}
+      expiredNotice={draftKept ? SESSION_EXPIRED_MESSAGE : ''} />
+  }
   return <AuthContext.Provider value={{ session, refresh, logout }}><Fragment key={session.user.id}>{children}</Fragment></AuthContext.Provider>
 }

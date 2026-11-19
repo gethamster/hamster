@@ -93,7 +93,9 @@ function callbackFlow(): Flow | null {
   const id = params.get('mfa');
   return id ? { id, token: '', enrollment: params.get('enroll') === '1', expiresAt: expiry() } : null;
 }
-export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated: () => Promise<void>; sessionError?: string }) {
+export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }: {
+  onAuthenticated: () => Promise<void>; sessionError?: string; expiredNotice?: string;
+}) {
   const [config, setConfig] = useState<LoginConfig | null>(null);
   const [providerFailure, setProviderFailure] = useState(() => new URLSearchParams(window.location.search).get('identityError') || '');
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState(() => providerFailureMessage(new URLSearchParams(window.location.search).get('identityError') || '')), [notice, setNotice] = useState('');
@@ -297,6 +299,8 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     });
   }
   const normalLogin = !flow && !recovery && screen === 'login';
+  // The ended session's notice belongs to sign-in itself, not to account creation or recovery.
+  const sessionMessage = sessionError || (normalLogin ? expiredNotice : '');
   const passwordEnabled = Boolean(config?.configured && config.methods?.password !== false);
   const passkeyEnabled = Boolean(config?.configured && config.methods?.passkey !== false);
   const accessDenied = providerFailure === 'accessDenied';
@@ -355,9 +359,9 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       <h1 tabIndex={-1} className="text-title-compact font-semibold tracking-tight text-balance">{title}</h1>
       {subtitle && <p className="text-sm text-muted-foreground text-pretty">{subtitle}</p>}
     </header>
-    {!passwordError && !codeError && (error || sessionError) &&
+    {!passwordError && !codeError && (error || sessionMessage) &&
       <AuthMessage id="signin-error" tone="error" icon={CircleAlert}>
-        {error || sessionError}
+        {error || sessionMessage}
       </AuthMessage>}
     {notice && <AuthMessage tone="notice" icon={CircleCheck}>{notice}</AuthMessage>}
     {invalidJoin && !error && <AuthMessage tone="error" icon={CircleAlert}>{INVITATION_LINK_DEAD}</AuthMessage>}
@@ -374,7 +378,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       {showForm && <form onSubmit={submit} aria-label={flow ? 'Verify sign-in' : recovery ? 'Reset password' : screen === 'setup' ? 'Sign up' : screen === 'recover' ? 'Recover password' : 'Sign in'}>
         <fieldset
           disabled={busy}
-          aria-describedby={!passwordError && !codeError && (error || sessionError)
+          aria-describedby={!passwordError && !codeError && (error || sessionMessage)
             ? 'signin-error' : undefined}
           className="grid min-w-0 gap-4">
           {flow ? <>

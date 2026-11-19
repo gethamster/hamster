@@ -12,6 +12,15 @@ export function keepExpiredDraft(storage, userId, threadId, text) {
   catch { return false; }
 }
 
+/** Announced when a message is kept, so the sign-in page says so only then. */
+export const EXPIRED_DRAFT_KEPT = "studio-expired-draft-kept";
+
+/** Keep an unsent message for after sign-in and tell the sign-in page that it was kept. */
+export function keepDraftForSignIn(storage, userId, threadId, text) {
+  if (!keepExpiredDraft(storage, userId, threadId, text)) return;
+  window.dispatchEvent(new Event(EXPIRED_DRAFT_KEPT));
+}
+
 /** Return the kept message once and forget it, so a later visit does not restore it again. */
 export function takeExpiredDraft(storage, userId, threadId) {
   const key = expiredDraftKey(userId, threadId);
