@@ -1412,7 +1412,7 @@ const MAILING_IDENTITY_CHILD: &str = "SYSTEM_MCP_MAILED_INVITATIONS";
 /// Runs `test` again in a child process configured as a provisioned tenant whose identity
 /// service is `mailing_identity_fixture`, and returns true here in the parent once it passed.
 /// In the child it returns false and the test runs.
-async fn mailing_identity_child(test: &str) -> anyhow::Result<bool> {
+pub(in crate::system_mcp) async fn mailing_identity_child(test: &str) -> anyhow::Result<bool> {
     if std::env::var(MAILING_IDENTITY_CHILD).is_ok() {
         return Ok(false);
     }

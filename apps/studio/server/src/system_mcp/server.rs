@@ -108,7 +108,7 @@ const JOIN_LINK_STEP: &str = "If the result has joinUrl, Supabuild sent no email
     Give joinUrl to the person to send privately to the teammate. \
     It works once, only for the teammate's existing account, for 7 days.";
 /// The read handoff for a caller who cannot invite, as People says it to them.
-const ADMIN_INVITES: &str =
+pub(super) const ADMIN_INVITES: &str =
     "Only an admin of this instance can invite people. Ask one to invite your teammate.";
 
 /// The invitation guide for `offer`, as a caller who `can_invite` (`people::can_invite`)
@@ -252,6 +252,20 @@ impl SystemMcp {
     /// instances and billing and `tools::SCOPE` is served (`team_work::billed`).
     fn managed(&self) -> bool {
         crate::team_work::billed(&self.state)
+    }
+
+    /// `read /`'s `access` for `grant`'s member, from `source` (`read source`). Like the
+    /// source readiness before it, a failed read leaves the rest of `read /` intact.
+    async fn with_access(&self, result: &mut Value, grant: &Grant, source: Option<&Value>) {
+        match super::access::situation(&self.state, grant, source).await {
+            Ok(situation) => tools::with_access(result, &situation, self.state.config.origin()),
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    "System MCP read / could not read the person's access"
+                )
+            }
+        }
     }
 
     /// This request's connection's host, when it gets the MCP Apps cards.
@@ -580,13 +594,16 @@ impl SystemMcp {
                 }
                 tools::with_suggestion(&mut result, &help["suggestion"]);
                 // Setup is written after the message-delivery offer: an agent that follows
-                // setup to its end never came back to an offer written below it.
+                // setup to its end never came back to an offer written below it. Access is
+                // written before setup, from the same `read source`.
                 let source = source::readiness(&self.state, &access.grant).await;
-                match source {
-                    Ok(source) => tools::with_source(&mut result, &source),
-                    Err(error) => {
-                        tracing::warn!(?error, "System MCP read / could not read source readiness")
-                    }
+                if let Err(error) = &source {
+                    tracing::warn!(?error, "System MCP read / could not read source readiness")
+                }
+                self.with_access(&mut result, &access.grant, source.as_ref().ok())
+                    .await;
+                if let Ok(source) = &source {
+                    tools::with_source(&mut result, source);
                 }
                 result
             }

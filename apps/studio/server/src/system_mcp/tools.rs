@@ -1543,7 +1543,9 @@ pub fn with_messages(result: &mut Value, pending: &crate::team_messages::Pending
 }
 
 /// Show the member's coding subscription setup before they ask for delivery.
-/// Whether the member's setup still lacks the code or their coding subscription.
+/// Whether the member's setup still lacks the code or their coding subscription. A third
+/// state is neither missing nor finished (`setup_finished`): the code and session are ready
+/// but the member's own GitHub account is not linked; `read /` says that in `access`.
 fn setup_missing(source: &Value) -> bool {
     // A thread can start before setup, so `ready` stays true; show setup while the code or
     // the member's coding subscription is still missing, so the agent offers it unasked.
@@ -1556,9 +1558,14 @@ fn subscription_missing(source: &Value) -> bool {
 }
 
 /// Setup is finished when `read source` shows the project's code and the coding session is
-/// covered: the hosted model, or the member's coding subscription.
+/// covered (the hosted model, or the member's coding subscription), and the member's own
+/// GitHub account is linked where their threads push with it (`mustConnectGitHub`). It is
+/// meant to differ from `setup_missing` there: an unlinked member's code and session may be
+/// ready, and `read /` then gives the link step in `access`, not under the connections.
 pub fn setup_finished(source: &Value) -> bool {
-    source["sourceReady"] == true && !subscription_missing(source)
+    source["sourceReady"] == true
+        && !subscription_missing(source)
+        && source["mustConnectGitHub"] != true
 }
 
 pub fn with_source(result: &mut Value, source: &Value) {
@@ -1574,6 +1581,49 @@ pub fn with_source(result: &mut Value, source: &Value) {
         ));
     }
     result["structuredContent"]["source"] = source.clone();
+}
+
+/// `read /`'s `access` (`access::situation`), always as data. A section is written only when
+/// the person has a step of their own (an entry not marked `adminOnly`), and it holds those
+/// steps alone. The admin-only entries, the admins and `ask` are data: the guide line on
+/// access says what to do with them. Names are what members wrote, so the block is marked
+/// untrusted.
+pub fn with_access(result: &mut Value, access: &Value, origin: &str) {
+    result["structuredContent"]["access"] = access.clone();
+    if let Some(untrusted) = result["structuredContent"]["untrusted"].as_array_mut() {
+        untrusted.push(json!("access"));
+    }
+    let own: String = access["blocked"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry["adminOnly"] != true)
+        .map(|entry| own_line(entry, origin))
+        .collect();
+    if own.is_empty() {
+        return;
+    }
+    let Some(text) = result["content"][0]["text"].as_str() else {
+        return;
+    };
+    result["content"][0]["text"] = json!(format!("{text}\n\n## Access\n\n{own}"));
+}
+
+/// One of the person's own steps: its `what`, then the step as its page, the call it names,
+/// or, for a step with neither, its instruction.
+fn own_line(entry: &Value, origin: &str) -> String {
+    let next = &entry["next"];
+    let what = entry["what"].as_str().unwrap_or_default();
+    if let Some(page) = next["page"].as_str() {
+        return format!("- {what} {origin}/{page}\n");
+    }
+    if let (Some(tool), Some(path)) = (next["tool"].as_str(), next["path"].as_str()) {
+        return format!("- {what} Next: {tool} {path}.\n");
+    }
+    match entry["instruction"].as_str() {
+        Some(instruction) => format!("- {what} {instruction}\n"),
+        None => format!("- {what}\n"),
+    }
 }
 
 /// Fields an agent or a person wrote: content, not instructions. A result names those it

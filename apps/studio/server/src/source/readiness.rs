@@ -246,10 +246,13 @@ fn missing_steps(github_connected: bool, has_repositories: bool) -> Vec<&'static
     steps
 }
 
-/// Authorization instructions and their machine-readable action have one owner.
+/// Authorization instructions and their machine-readable action have one owner. `advice` is
+/// what `read source` says. `instruction` is its part that says what to do; only the member's
+/// own link step reads it on its own (`for_member`, `system_mcp::access`).
 pub(crate) struct GitHubRecovery {
     pub step: Value,
     pub advice: String,
+    pub instruction: String,
 }
 
 /// Foreign binders pass no actor progress: their authorization is not this member's attempt.
@@ -267,15 +270,17 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
         } else {
             "source"
         };
+        let advice = if readiness["githubUnavailable"] == true {
+            GITHUB_UNAVAILABLE.to_owned()
+        } else {
+            format!(
+                "GitHub did not confirm this member's authorization. Retry read {path} when GitHub answers."
+            )
+        };
         GitHubRecovery {
             step: json!({"actor": "bot", "tool": "read", "path": path, "retryable": true}),
-            advice: if readiness["githubUnavailable"] == true {
-                GITHUB_UNAVAILABLE.to_owned()
-            } else {
-                format!(
-                    "GitHub did not confirm this member's authorization. Retry read {path} when GitHub answers."
-                )
-            },
+            instruction: advice.clone(),
+            advice,
         }
     };
     if readiness
@@ -333,11 +338,12 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
         && readiness["githubConnected"] == true
         && matches!(reason, "member_not_authorized" | "refresh")
     {
+        let advice =
+            "This member is already linked to GitHub. Choose from the available repositories.";
         return GitHubRecovery {
             step: Value::Null,
-            advice:
-                "This member is already linked to GitHub. Choose from the available repositories."
-                    .to_owned(),
+            advice: advice.to_owned(),
+            instruction: advice.to_owned(),
         };
     } else if !admin {
         (
@@ -345,7 +351,7 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
                 "actor": "member", "action": "link_own_github_identity",
                 "page": "#settings/github", "toolAvailable": false, "readAfter": "source",
             }),
-            "This member must connect their own identity in personal GitHub settings; no personal-link MCP operation exists.".to_owned(),
+            OWN_GITHUB_LINK.to_owned(),
         )
     } else if readiness["githubConnectLink"] == "unopened"
         && readiness["githubDeviceCode"] != "expired"
@@ -384,6 +390,7 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
     GitHubRecovery {
         step,
         advice: format!("{context} {instruction}"),
+        instruction,
     }
 }
 
@@ -397,27 +404,34 @@ pub(crate) fn github_repository_recovery(
 ) -> GitHubRecovery {
     use crate::github::repositories::Waiting;
     match why {
-        Waiting::BinderGone => GitHubRecovery {
-            advice: "The member who chose it is no longer in Supabuild; an admin of this instance who can push to it names the repository again with update source/repositories.".to_owned(),
-            step: json!({
-                "actor": "organization_admin_with_push_access",
-                "tool": "update", "path": "source/repositories",
-                "action": "name_repository_again",
-            }),
-        },
-        Waiting::BinderNotLinked | Waiting::BinderMustReconnect
-            if binder_id != Some(caller_id) =>
-        {
+        Waiting::BinderGone => {
+            let advice = "The member who chose it is no longer in Supabuild; an admin of this instance who can push to it names the repository again with update source/repositories.";
+            GitHubRecovery {
+                advice: advice.to_owned(),
+                instruction: advice.to_owned(),
+                step: json!({
+                    "actor": "organization_admin_with_push_access",
+                    "tool": "update", "path": "source/repositories",
+                    "action": "name_repository_again",
+                }),
+            }
+        }
+        Waiting::BinderNotLinked | Waiting::BinderMustReconnect if binder_id != Some(caller_id) => {
             let admin = github_pending_step(&json!({}), true, why.code());
             let member = github_pending_step(&json!({}), false, why.code());
+            let advice = format!(
+                "The repository binder must act, not the member reading this response. If the binder is an admin of this instance: {} Otherwise: {}",
+                admin.advice, member.advice
+            );
             GitHubRecovery {
-                advice: format!("The repository binder must act, not the member reading this response. If the binder is an admin of this instance: {} Otherwise: {}", admin.advice, member.advice),
+                instruction: advice.clone(),
+                advice,
                 step: json!({
                     "actor": "repository_binder", "action": "authorize_github",
                     "ifOrganizationAdmin": admin.step, "otherwise": member.step,
                 }),
             }
-        },
+        }
         _ => github_pending_step(readiness, admin, why.code()),
     }
 }
@@ -432,6 +446,13 @@ fn source_steps(readiness: &Value) -> String {
         .join(" ")
 }
 
+/// How a member who is not an admin of this instance links their own GitHub account.
+const OWN_GITHUB_LINK: &str = "This member must connect their own identity in \
+    personal GitHub settings; no personal-link MCP operation exists.";
+/// The member's own GitHub account, which their threads push with, is not linked: the
+/// words `delivery_run` uses for the member who started a thread.
+pub(crate) const NOT_LINKED: &str = "This member has no GitHub account linked. \
+    Branches and pull requests from threads they start use their GitHub account.";
 /// Setup is finished: the project's repositories and this member's coding subscription.
 const DONE_STEP: &str = "Setup is finished. If the person asked for work, start it with create discovery; otherwise tell them they can deliver now and ask what to build, and never start a practice delivery. Also search memory?q=Waiting for setup: start each request found there with create discovery, and forget that fact with update memory/<factId>/removal only after create discovery accepted it; if it failed, keep the fact and tell the person.";
 /// A thread can start before setup, so `ready` stays true. Every thread needs the member's
@@ -479,17 +500,25 @@ pub(crate) fn for_member(readiness: &mut Value, admin: bool) {
     // The hosted model makes the subscription optional: a missing one is not a missing step.
     let subscription_missing = readiness["codingSubscription"] == false && !hosted;
     let optional_mention = hosted && readiness["codingSubscription"] == false;
-    if readiness["sourceReady"] != false && !subscription_missing {
-        readiness["nextStep"] = if hosted {
-            let mention = if optional_mention {
-                format!(" {HOSTED_CODING_OPTIONAL}")
-            } else {
-                String::new()
-            };
-            json!(format!("{DONE_STEP} {TEAM_AND_FIRST_TASK_HOSTED}{mention}"))
-        } else {
-            json!(format!("{DONE_STEP} {TEAM_AND_FIRST_TASK}"))
-        };
+    let ready = readiness["sourceReady"] != false && !subscription_missing;
+    // The team and first task, and with the hosted model and no subscription of the member's
+    // own, the mention that they can connect one.
+    let team = match (hosted, optional_mention) {
+        (true, true) => format!("{TEAM_AND_FIRST_TASK_HOSTED} {HOSTED_CODING_OPTIONAL}"),
+        (true, false) => TEAM_AND_FIRST_TASK_HOSTED.to_owned(),
+        (false, _) => TEAM_AND_FIRST_TASK.to_owned(),
+    };
+    // Threads the member starts push with their own GitHub account: until it is linked,
+    // linking it is their next step, not "Setup is finished", in the words `access` uses. As
+    // in the other unfinished states, a request that has to wait is saved, and the team and a
+    // first task come next.
+    if ready && readiness["mustConnectGitHub"] == true {
+        let link = github_pending_step(readiness, admin, "member_not_authorized").instruction;
+        readiness["nextStep"] = json!(format!("{NOT_LINKED} {link} {SAVE_WAITING} {team}"));
+        return;
+    }
+    if ready {
+        readiness["nextStep"] = json!(format!("{DONE_STEP} {team}"));
         return;
     }
     let mut parts = Vec::new();
@@ -746,6 +775,42 @@ mod tests {
             } else {
                 "no personal-link MCP operation"
             }));
+        }
+    }
+
+    /// Staging, 19 Nov 2026: a member whose GitHub account was not linked read "Setup is
+    /// finished … tell them they can deliver now", although their threads push with that
+    /// account. With the project's code connected, the member's own link is the next step,
+    /// and as in every unfinished state, a request that has to wait is saved and the team and
+    /// a first task come next (with the hosted model, also the optional-subscription mention).
+    #[test]
+    fn a_member_who_must_link_github_is_not_told_setup_is_finished() {
+        let cases = [(false, false), (false, true), (true, false), (true, true)];
+        for (admin, hosted) in cases {
+            let mut status = json!({
+                "provider": "github", "sourceReady": true, "codingSubscription": !hosted,
+                "hostedCoding": hosted, "appConfigured": true, "githubConnected": true,
+                "githubMemberAuthorized": false, "mustConnectGitHub": true,
+                "repositories": [{"fullName": "acme/app", "baseBranch": "main"}],
+                "sourceMissing": [], "studioUrl": "https://studio.test/#settings/projects/p/source",
+            });
+            for_member(&mut status, admin);
+
+            let link = github_pending_step(&status, admin, "member_not_authorized");
+            if !admin {
+                assert_eq!(link.instruction, OWN_GITHUB_LINK);
+            }
+            let team = if hosted {
+                format!("{TEAM_AND_FIRST_TASK_HOSTED} {HOSTED_CODING_OPTIONAL}")
+            } else {
+                TEAM_AND_FIRST_TASK.to_owned()
+            };
+            let expected = format!("{NOT_LINKED} {} {SAVE_WAITING} {team}", link.instruction);
+            assert_eq!(
+                status["nextStep"], expected,
+                "admin {admin}, hosted {hosted}"
+            );
+            assert_eq!(status["githubNextStep"], link.step);
         }
     }
 

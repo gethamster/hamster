@@ -43,6 +43,10 @@
     {
       "server": "instance",
       "commit": "12bf079dea8db739660084ffb88db2e8a23825f5"
+    },
+    {
+      "server": "instance",
+      "commit": "78f3ad9b83c335ce03a9c710a872848e7d3d92de"
     }
   ],
   "operations": [
@@ -12196,6 +12200,13 @@
                   "operations:instance:read /"
                 ],
                 "conditional": true
+              },
+              {
+                "name": "access",
+                "witnessRefs": [
+                  "operations:instance:read /"
+                ],
+                "conditional": true
               }
             ],
             "preferred": [
@@ -12206,7 +12217,8 @@
               "suggestion",
               "pendingMessages",
               "messageDelivery",
-              "messageDeliveryNextStep"
+              "messageDeliveryNextStep",
+              "access"
             ],
             "witnessRefs": [
               "operations:instance:read /"
@@ -12228,6 +12240,12 @@
           "messageDelivery": [
             "connection",
             "member"
+          ],
+          "access": [
+            "you",
+            "admins",
+            "ask",
+            "blocked"
           ]
         },
         "witnessRefs": [
@@ -12243,7 +12261,8 @@
           "root-pending-messages",
           "root-message-delivery",
           "root-conditional-message-delivery-next-step",
-          "root-conditional-source"
+          "root-conditional-source",
+          "root-conditional-access"
         ]
       },
       "instance:read source": {
@@ -14944,6 +14963,13 @@
         "path": "apps/studio/server/src/system_mcp/tools.rs",
         "lines": "1070-1073",
         "excerpt": "pub fn with_source(result: &mut Value, source: &Value) {\n    if !setup_missing(source) {\n        return;\n    }"
+      },
+      "root-conditional-access": {
+        "server": "instance",
+        "commit": "78f3ad9b83c335ce03a9c710a872848e7d3d92de",
+        "path": "apps/studio/server/src/system_mcp/tools.rs",
+        "lines": "1505-1506",
+        "excerpt": "pub fn with_access(result: &mut Value, access: &Value, origin: &str) {\n    result[\"structuredContent\"][\"access\"] = access.clone();"
       },
       "w128": {
         "server": "instance",
