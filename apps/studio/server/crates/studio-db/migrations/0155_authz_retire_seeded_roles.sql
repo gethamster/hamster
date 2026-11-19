@@ -23,16 +23,12 @@ CROSS JOIN (VALUES
 WHERE NOT EXISTS(SELECT 1 FROM authz_roles r WHERE r.org_id=o.id AND (r.tier=t.tier OR r.name=t.name))
 ON CONFLICT DO NOTHING;
 
-CREATE TEMPORARY TABLE retired_roles ON COMMIT DROP AS
-SELECT id,org_id,name FROM authz_roles
-WHERE builtin AND tier IS NULL AND name IN ('Organization administrator','Content steward','Viewer','Commenter','Editor','Reviewer','Executor','Release manager');
-
 -- Studio's own organization grants move to a tier. The unique key collapses a founder's two
 -- bootstrap grants into one Admin grant.
 INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,expires_at,source)
 SELECT gen_random_uuid(),g.org_id,g.resource_id,g.subject_type,g.subject_id,tier.id,'allow',bool_or(g.delegable),NULL,g.source
 FROM authz_grants g
-JOIN retired_roles old ON old.org_id=g.org_id AND old.id=g.role_id
+JOIN authz_roles old ON old.org_id=g.org_id AND old.id=g.role_id AND old.builtin AND old.tier IS NULL AND old.name IN ('Organization administrator','Content steward','Viewer','Commenter','Editor','Reviewer','Executor','Release manager')
 JOIN authz_roles tier ON tier.org_id=g.org_id
  AND tier.tier=CASE WHEN old.name IN ('Organization administrator','Content steward') THEN 3 ELSE 2 END
 WHERE g.resource_id=g.org_id AND g.effect='allow'
@@ -49,14 +45,14 @@ WHERE cr.org_id=c.org_id AND cr.id=c.role_id AND cr.tier=2
  AND EXISTS(SELECT 1 FROM authz_grants a JOIN authz_roles ar ON ar.org_id=a.org_id AND ar.id=a.role_id AND ar.tier=3
    WHERE a.org_id=c.org_id AND a.resource_id=c.resource_id AND a.subject_type=c.subject_type AND a.subject_id=c.subject_id AND a.source=c.source);
 
--- Lineage rows go with their grants (ON DELETE CASCADE).
-DELETE FROM authz_grants g USING retired_roles old WHERE old.org_id=g.org_id AND old.id=g.role_id;
-DELETE FROM authz_roles r USING retired_roles old WHERE old.org_id=r.org_id AND old.id=r.id;
-
--- Studio pods drop cached decisions for the organizations whose grants changed.
+-- Studio pods drop cached decisions for the organizations whose grants change below.
 WITH changed AS (
   UPDATE organizations o SET auth_revision=auth_revision+1
-  WHERE EXISTS(SELECT 1 FROM retired_roles old WHERE old.org_id=o.id)
+  WHERE EXISTS(SELECT 1 FROM authz_roles old WHERE old.org_id=o.id AND old.builtin AND old.tier IS NULL AND old.name IN ('Organization administrator','Content steward','Viewer','Commenter','Editor','Reviewer','Executor','Release manager'))
   RETURNING o.id,o.auth_revision
 )
 INSERT INTO authz_invalidation_outbox(org_id,revision) SELECT id,auth_revision FROM changed;
+
+-- Lineage rows go with their grants (ON DELETE CASCADE).
+DELETE FROM authz_grants g USING authz_roles old WHERE old.org_id=g.org_id AND old.id=g.role_id AND old.builtin AND old.tier IS NULL AND old.name IN ('Organization administrator','Content steward','Viewer','Commenter','Editor','Reviewer','Executor','Release manager');
+DELETE FROM authz_roles old WHERE old.builtin AND old.tier IS NULL AND old.name IN ('Organization administrator','Content steward','Viewer','Commenter','Editor','Reviewer','Executor','Release manager');
