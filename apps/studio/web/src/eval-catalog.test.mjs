@@ -74,6 +74,6 @@ test("all five eval families have unique registered IDs", () => {
   const scenarios = families.flatMap(family => parseEvalCatalog(
     readFileSync(new URL(`../../docs/${family}-eval-contracts.md`, import.meta.url), "utf8"),
     readFileSync(new URL(`../../evals/${family}/results.md`, import.meta.url), "utf8")));
-  assert.equal(scenarios.length, 76);
+  assert.equal(scenarios.length, 77);
   assert.equal(new Set(scenarios.map(scenario => scenario.id)).size, scenarios.length);
 });

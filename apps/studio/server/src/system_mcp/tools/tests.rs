@@ -242,11 +242,16 @@ fn collaboration_guidance_is_present_in_the_tool_descriptions() {
             .description()
             .contains("encourage teammate involvement")
     );
+    assert!(
+        Verb::Read
+            .description()
+            .contains("members of this instance (members)")
+    );
     assert!(Verb::Create.description().contains("shared knowledge"));
     assert!(
         Verb::Create
             .description()
-            .contains("invite named people when authorized")
+            .contains("invite named people to this instance when authorized")
     );
     assert!(
         Verb::Update
@@ -594,6 +599,12 @@ fn read_root_is_a_short_index_and_sections_read_in_full() {
         "## Connections for coding work",
     ] {
         assert!(INDEX.contains(core), "the index carries {core}");
+    }
+    for scoped in [
+        "- `invitations`: When the person asks to invite a teammate to this instance",
+        "- `members`: The people of this instance and their access",
+    ] {
+        assert!(INDEX.contains(scoped), "the index carries {scoped}");
     }
     for name in section_names() {
         assert!(
@@ -1051,8 +1062,14 @@ fn invitations_refuse_other_verbs_and_unknown_people_paths_teach_members() {
         let error = refused(Verb::Search, path, None);
         assert_eq!(error["code"], "not_found", "{error}");
         let recovery = error["recovery"].as_str().unwrap();
-        assert!(recovery.contains("read members"), "{error}");
-        assert!(recovery.contains("read invitations"), "{error}");
+        assert!(
+            recovery.contains("For this instance's people and their access, read members."),
+            "{error}"
+        );
+        assert!(
+            recovery.contains("For inviting a teammate to this instance, read invitations."),
+            "{error}"
+        );
     }
     let search = refused(Verb::Search, "members?q=teammate", None);
     assert_eq!(search["code"], "method_not_allowed", "{search}");

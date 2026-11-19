@@ -709,7 +709,7 @@
     {
       "server": "instance",
       "name": "read invitations",
-      "description": "Returns this installation's invitation guidance and the available invitation handoff. Nothing is sent or changed.",
+      "description": "Returns this instance's invitation guidance and the available invitation handoff. Nothing is sent or changed.",
       "kind": "handoff",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. The email route requires a workspace administrator (manage access); a new account without email needs an installation administrator.",
       "journeySteps": [
@@ -740,7 +740,7 @@
     {
       "server": "instance",
       "name": "update invitations/<invitationId>/revocation",
-      "description": "Revokes a pending invitation from `read members`; it cannot be undone. Confirm with the person first. The instance bearer token must be valid, unexpired and unrevoked.",
+      "description": "Revokes a pending invitation to this instance from `read members`; it cannot be undone. Confirm with the person first. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "destructive",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization management permission.",
       "journeySteps": [
@@ -758,7 +758,7 @@
     {
       "server": "instance",
       "name": "read members",
-      "description": "Lists organization members, groups and roles with grants only for resources whose access you manage. Results include at most 500 members. The instance bearer token must be valid, unexpired and unrevoked.",
+      "description": "Lists this instance's members, groups and roles with grants only for resources whose access you manage. Results include at most 500 members. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
       "caller": "Requires an active instance connection, active user and organization membership, and read access to the home and connection-covered selected projects. Requires organization admin management permission; grants are included only for resources whose access you may manage.",
       "journeySteps": [
@@ -7858,7 +7858,7 @@
             "kind": "system",
             "actor": "system",
             "surface": "studio",
-            "text": "They join this workspace with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.",
+            "text": "They join this instance with Editor and Executor: read, comment, edit, create and execute. Approval and Git access need separate roles.",
             "id": "move-1",
             "references": [
               {"kind": "source", "server": "instance", "commit": "cc9842c10b9e617f3a1b46d189438680ea07b81b", "path": "apps/studio/server/src/system_mcp/ontology.md", "lines": "611"}

@@ -1,7 +1,10 @@
 # Supabuild ontology
 
-Your team's Supabuild. Every path acts in one project: this connection's home project, or
+Your team's Supabuild. Every project path acts in one project: this connection's home project, or
 another project it covers when the path starts with `projects/<project>/` (see `projects`).
+People, invitations and instance-wide role grants here are for this instance, not the
+organization that owns your instances and billing. If it is unclear which one the person means,
+ask before inviting someone or changing their access.
 You have five tools: `read`, `search`, `create`,
 `update` and `message`. Each takes a `path` naming a thing; `create`, `update`,
 `search` and `message` also take a freeform Markdown `body` where a path says so. This
@@ -94,7 +97,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   Reuse known choices and obtain required Supabuild authorization. Ask for the code host only
   when unclear. Do not ask which repository: the person picks it on GitHub's install page. Accept the named host without listing every provider. An empty project's
   `provider: github` is a default. Read `ontology/source` and source settings before describing support.
-  Recommend inviting teammates to share knowledge, decisions and progress. Ask who to invite.
+  Recommend inviting teammates to this instance to share knowledge, decisions and progress. Ask who to invite.
   Continue repository-free work while connections wait.
 - **Guide the next useful step.** Use available tools and existing connections. Send a browser
   link for a step that requires it, or an optional method video from `ontology/help`.
@@ -113,7 +116,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   rejected accepted record is retired, a document already decided that way is left as is).
   When the item shows `ownProposal: true`, the person wrote it: before recording their
   decision, say once that nobody else has reviewed it, and offer to ask a teammate who can
-  approve (`teammates?grantors=approve`) or to invite one when none is listed.
+  approve (`teammates?grantors=approve`) or to invite one to this instance when none is listed.
 - **Move a change only as the person asks.** With the person's Write Git you can submit or
   reject a thread's change, and with their Merge Git you can approve one, which merges it
   into the base branch: `update changes/<changeId>/approval` needs no card and no trip to
@@ -128,7 +131,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   Name a returned person and role, and offer to ask them. Send nothing until the person says yes.
   Then send one plain-word teammate message naming who asks, the action, project and work; a role name is context only.
   Show the delivery guidance: saved is not read. If the list is empty, show the server's `guidance`, the text you receive
-  for that case: nobody reachable from the project can grant it, and an organization administrator can grant it in
+  for that case: nobody reachable from the project can grant it, and an admin of this instance can grant it in
   Settings > Access. A role change applies at once, without reconnecting.
   Re-read actual rights before saying access was granted. Approve only on the person's instruction, at the current revision.
   For Our Git this route covers a missing project right only, with no separate repository access project.
@@ -585,15 +588,15 @@ their private conversations in the background; that needs nothing from you.
 
 ## invitations
 
-When the person asks to invite a teammate, read the invitation handoff for this
-installation. `read invitations` only gives guidance: it does not create or send an
+When the person asks to invite a teammate to this instance, read its invitation handoff.
+`read invitations` only gives guidance: it does not create or send an
 invitation, change membership, or start a Discovery ask.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `invitations` | none | Returns this installation's invitation guidance and the available invitation handoff. Nothing is sent or changed. |
-| create | `invitations[?email=<address>]` | required: the teammate's name | Installation administrator who is an organization admin, on an installation with its own identity service. Invites the teammate's email address. Returns `invitationId`, `sent` and `email`. When the address already has an account that can sign in, the result also has `existingAccount` true, and that account joins only with a join link. Where the installation sends email, the email has the link and `sent` is true. Where it sends no email, `sent` is false and `joinUrl` is the link: give it to the person to send privately, with `guidance`. Supabuild shows it only in this result. A join link expires after seven days and works once, only for that account. Create the invitation again for a new link; the earlier link then stops. Read invitations for the steps. |
-| update | `invitations/<invitationId>/revocation` | none | Organization admin. Revokes a pending invitation from `read members`; it cannot be undone. Confirm with the person first. |
+| read | `invitations` | none | Returns this instance's invitation guidance and the available invitation handoff. Nothing is sent or changed. |
+| create | `invitations[?email=<address>]` | required: the teammate's name | Admin of this instance, on an installation with its own identity service. Invites the teammate's email address. Returns `invitationId`, `sent` and `email`. When the address already has an account that can sign in, the result also has `existingAccount` true, and that account joins only with a join link. Where the installation sends email, the email has the link and `sent` is true. Where it sends no email, `sent` is false and `joinUrl` is the link: give it to the person to send privately, with `guidance`. Supabuild shows it only in this result. A join link expires after seven days and works once, only for that account. Create the invitation again for a new link; the earlier link then stops. Read invitations for the steps. |
+| update | `invitations/<invitationId>/revocation` | none | Admin of this instance. Revokes a pending invitation to this instance from `read members`; it cannot be undone. Confirm with the person first. |
 
 `create invitations` is refused with `forbidden` and the `handoff` of `read invitations`
 when it needs a step only the person can take. Follow the refusal's `recovery`.
@@ -605,11 +608,11 @@ authentication and the installation to send email. Otherwise the handoff gives
 the steps for this installation: an address that already has an account gets a
 one-time join link in the result, and a new account needs the person's private link.
 
-1. An installation administrator opens {studioOrigin}/#settings/people, then Invitations > Invite a member.
+1. An admin of this instance opens {studioOrigin}/#settings/people, then Invitations > Invite a member.
 2. The administrator enters the teammate's name and email.
-3. The teammate opens the link and sets a password. They join this workspace as a Contributor: they can do everything except manage access and the workspace.
+3. The teammate opens the link and sets a password. They join this instance as a Contributor: they can do everything except manage access and the workspace.
 4. If the address already has an account, the email has a join link instead. The teammate opens it within seven days and signs in with that account.
-5. Do not use Create an account on the login page to join this team.
+5. Do not use Create an account on the login page to join this instance.
 
 > Say an invitation was sent only when its result says sent. Do not sign in to Supabuild for the person. Do not ask for a password. Do not open a join link.
 
@@ -618,16 +621,16 @@ Other verbs on `invitations` are refused with `method_not_allowed`; follow the r
 
 ## members
 
-The people of this connection's organization and their access, as Settings > People and
-Settings > Access show them. Organization admins only.
+The people of this instance and their access, as Settings > People and
+Settings > Access show them. Only admins of this instance.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `members` | none | Lists the organization's members, each with `memberId`, `name`, `email`, `kind` (`member` or `guest`), `active`, `access`, `groups` and `grants`. `access` has `tier`, the member's role across the organization (`roleId`, `name`, `tier`, `grantId`, `source`: `role` when set in Studio), `accountSite` (`admin` or `member` when the hosted account site sets the base role, else null), `projects` (per-project roles that override it) and `customRoles` (custom role grants that add to it). `grants` lists the roles that reach them, each with `grantId`, `role`, `roleId`, `effect`, `expiresAt`, `resource` (`id`, `kind`, `name`) and `via`, the group it comes through, or null. It lists only grants on resources whose access the person manages. Also `tiers`, the three roles: Admin, Contributor and Read only (`roleId`, `name`, `tier`, `actions`); `roles`, the custom roles (`roleId`, `name`, `actions`); `groups` (`groupId`, `name`, `grants`), `organizationId`, `projectId`, and `invitations` pending (`invitationId`, `subject`, `expiresAt`, `existingAccount`). |
-| update | `members/<memberId>/suspension` | none | Organization admins only. Confirm with the person first. |
-| update | `members/<memberId>/restoration` | none | Organization admins only. |
-| create | `members/<memberId>/groups?group=<groupId>` | none | Organization admins only. |
-| update | `members/<memberId>/groups/<groupId>/removal` | none | Organization admins only. Confirm with the person first. |
+| update | `members/<memberId>/suspension` | none | Only admins of this instance. Confirm with the person first. |
+| update | `members/<memberId>/restoration` | none | Only admins of this instance. |
+| create | `members/<memberId>/groups?group=<groupId>` | none | Only admins of this instance. |
+| update | `members/<memberId>/groups/<groupId>/removal` | none | Only admins of this instance. Confirm with the person first. |
 
 ## grants
 
@@ -642,7 +645,7 @@ above it.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| create | `grants?role=<roleId>[&member=<memberId>][&group=<groupId>][&resource=<resourceId>]` | none | Give exactly one of `member` and `group`. Grants the role on the resource to that member or group, as Settings > Access does. `resource` is this project when not given; `organizationId` from `read members` grants it across the organization. The person must manage access there and be able to delegate each of the role's actions. A tier (`tiers`) is granted only on the organization or a project, never denied, and replaces the subject's earlier tier there. A guest receives roles on work items only. The same grant again returns the one that exists (`created` false). Returns `grantId`. |
+| create | `grants?role=<roleId>[&member=<memberId>][&group=<groupId>][&resource=<resourceId>]` | none | Give exactly one of `member` and `group`. Grants the role on the resource to that member or group, as Settings > Access does. `resource` is this project when not given; `organizationId` from `read members` grants it across this instance. The person must manage access there and be able to delegate each of the role's actions. A tier (`tiers`) is granted only on the organization or a project, never denied, and replaces the subject's earlier tier there. A guest receives roles on work items only. The same grant again returns the one that exists (`created` false). Returns `grantId`. |
 | update | `grants/<grantId>/removal` | none | Removes the grant, as Settings > Access does. The member loses what only that grant gave them at once. Confirm with the person first. |
 
 ## help
@@ -656,7 +659,7 @@ how Hamster helps with the person's request. For example, “Hamster keeps our p
 knowledge, decisions and work together, so people and agents can build on the same context.
 I'll use what's here to move your request forward.” Encourage involving teammates who know
 the project or can make decisions. Ask who to involve, then continue the authorized work
-while they consider it. Invite or message people after the user names and authorizes them.
+while they consider it. Invite people to this instance or message them after the user names and authorizes them.
 
 Use these read-only calls directly as the request needs them. Each returns the context or
 references needed for the next call. Fetch relevant records, then act on one useful gap.
@@ -709,7 +712,7 @@ Use the common reads above directly. Read the relevant section below when its de
 | See decisions and questions | `decisions` | `read decisions` |
 | Start useful work | `discovery` | Give Chief the person's goal and relevant context. |
 | Continue work or review results | `threads` | Read the thread before steering it or answering a question. |
-| Invite teammates | `invitations` | Read the invitation guidance, then use authorized recipients. |
+| Invite teammates to this instance | `invitations` | Read the invitation guidance, then use authorized recipients. |
 | Contact teammates | `teammates` | Find the teammate and send the person's authorized message. |
 | Receive progress and messages | `help` | `read help`; follow the client's supported delivery options below. |
 

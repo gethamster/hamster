@@ -229,7 +229,7 @@ async fn teammates(
     } else if teammates.is_empty() {
         // The next step belongs where the bot reads that nobody can grant it, as a send's guidance does.
         result["guidance"] = json!(format!(
-            "Nobody reachable from {project_name} can grant {action}. An organization administrator can grant it in Settings > Access. A role change applies at once, without reconnecting."
+            "Nobody reachable from {project_name} can grant {action}. An admin of this instance can grant it in Settings > Access. A role change applies at once, without reconnecting."
         ));
     }
     Ok(result)

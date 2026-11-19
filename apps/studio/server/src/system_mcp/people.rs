@@ -107,7 +107,7 @@ pub(super) async fn execute(
             // People offers no Suspend on one's own row; the identity API's sentence for it.
             if member == grant.actor_id && !restore {
                 return Err(AppError::Invalid(
-                    "Use another administrator to suspend your membership.".into(),
+                    "Use another administrator to suspend your membership in this instance.".into(),
                 ));
             }
             let org = grant.org_id;

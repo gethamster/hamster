@@ -717,6 +717,41 @@
       "evals": [
         "INV-40"
       ]
+    },
+    {
+      "id": "ask-which-organization",
+      "title": "Ask where to invite someone",
+      "who": "Lena",
+      "cast": "chatgpt",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Lena",
+            "bot": "ChatGPT",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Invite marcus@tessera.dev."
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Do you want to invite Marcus to the organization that owns your instances and billing, or to the Tessera instance?"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena can invite through the account site and the Tessera instance. The chat has not established which destination she means.",
+      "when": "Invite marcus@tessera.dev.",
+      "then": "The bot asks whether Lena means the organization that owns your instances and billing or the Tessera instance before changing anything.",
+      "falsifier": "Either server records an invitation, email, membership or grant change before Lena answers.",
+      "evals": [
+        "INV-41"
+      ]
     }
   ]
 }

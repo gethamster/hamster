@@ -1116,7 +1116,7 @@ async fn postgres_agent_invites_by_email() -> anyhow::Result<()> {
         assert_eq!(guidance["create"], "invitations?email=<address>", "{handoff}");
         assert_eq!(guidance["sendsEmail"], true, "{handoff}");
         assert!(
-            guidance["steps"].to_string().contains("A workspace administrator opens"),
+            guidance["steps"].to_string().contains("An admin of this instance opens"),
             "{handoff}"
         );
         let guidance = guidance.to_string();
@@ -1796,7 +1796,7 @@ async fn postgres_member_suspension() -> anyhow::Result<()> {
         let refused = update_as(&state, &owner, format!("members/{own}/suspension")).await?;
         let error = &refused["structuredContent"]["error"];
         assert_eq!(error["code"], "invalid_input", "{refused}");
-        let sentence = "Use another administrator to suspend your membership.";
+        let sentence = "Use another administrator to suspend your membership in this instance.";
         assert_eq!(error["message"], sentence, "{refused}");
         assert!(membership_active(&pool, &owner).await?);
 

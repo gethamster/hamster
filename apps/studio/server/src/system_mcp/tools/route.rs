@@ -1400,7 +1400,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             "not_found",
             404,
             &format!("No path {path} exists. Paths start with {}.", path_starts()),
-            r#"For the organization's people and their access, read members. For inviting a teammate, read invitations. Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
+            r#"For this instance's people and their access, read members. For inviting a teammate to this instance, read invitations. Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
             &[],
             section("How to call"),
         ));

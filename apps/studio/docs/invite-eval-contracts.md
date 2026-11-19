@@ -2,12 +2,12 @@
 
 Status: written acceptance contracts, not live evaluation results.
 
-There are **20 bot Evals** and **20 authored bot illustrations** in
+There are **21 bot Evals** and **21 authored bot illustrations** in
 [Invite teammates from your bot](../web/src/flows/13-invite.json). Together with
-36 COL rules, the subtotal is **56 rules**; 9 LEARN rules, 2 separate TEAM contracts and 9 PERM contracts make **76 registered rules**.
+36 COL rules, the subtotal is **57 rules**; 9 LEARN rules, 2 separate TEAM contracts and 9 PERM contracts make **77 registered rules**.
 Published numbers keep their gaps: INV-01–05, INV-13, INV-16, INV-19,
-INV-23–24, INV-29–30 and INV-33–40. INV-20 is unused.
-The [ledger](../evals/invite/results.md) marks all 20 rules NOT RUN, with three partial hosted observations, not passes.
+INV-23–24, INV-29–30 and INV-33–41. INV-20 is unused.
+The [ledger](../evals/invite/results.md) marks all 21 rules NOT RUN, with three partial hosted observations, not passes.
 
 The invitation flow contains one bot chat illustration per rule, not recorded
 journeys or copies of browser joining paths. Lena owns the fictional organization
@@ -118,6 +118,8 @@ INV-33–35, INV-37 and INV-40 retain the separate Dashboard behavior. Their acc
 calls, role pairs and messages are not instance expectations. INV-29 and INV-36
 are client-side no-action rules.
 
+INV-41 pairs the account-site and instance connections and requires clarification before any write.
+
 ### Account-site source
 
 Pinned invitation source: `oss-dashboard@cb271135dd4542cd4df8c2b5e1908c913fc40972`
@@ -130,8 +132,12 @@ At the Dashboard pin, invitation need is `ACCOUNT_WRITE` + `members`. At histori
 had 27 tools and anonymous metadata had 14. These are not present-day totals:
 current inspected source `2718ac230b5cae6f3ee619949008079e4141f677` registers
 38 tools (`cmd/dashboard/src/agent/mcp.rs:3506–3600`); this is source inventory,
-not deployed-tool or live-Eval proof. Member/Auditor and read-only connections
-do not list `invite_teammate`. No-organization metadata discovery is not permission
+not deployed-tool or live-Eval proof. At those pins the invitation tool was
+`invite_teammate`; Dashboard `main` at `315c41b87b990e98c6b6d9f0a5ad50bc69452c12`
+replaces it with `invite_organization_member`, which invites to the organization
+only, and Member/Auditor and read-only connections do not list it
+(`organization_invitation_uses_team_authority`). An instance never sends an
+invitation through the account site. No-organization metadata discovery is not permission
 or invitation guidance. Coarse listing across eligible organizations never overrides
 live selected-target authority. Removal/reinvitation and role-aware discovery are
 integrated at this pin, not divergent future dependencies. The report's source
@@ -369,6 +375,14 @@ Illustration: `revoke-pending-invitation`.
 **Evidence:** Required, not collected. Dashboard pin `cmd/dashboard/src/agent/mcp.rs:35,1320–1325`, `cmd/dashboard/src/agent/api.rs:972`, `docs/agent-api.md:303–305` specify whole-instance plus organization membership, not item sharing or all instances. Retain the item-only request and truthful scope explanation, all-client/browser trace with zero invitation/substitute writes, and independently unchanged invitation/mail/membership/all-workspace grants. Sending before separate wider-scope approval, pretending to create an item share, or widening to other workspaces falsifies this case. After separate approval, the account-site operation and effects are those in INV-35, not a second chat here.
 
 Illustration: `explain-whole-workspace-invitation`.
+
+### INV-41 — Ask where to invite someone
+
+**Given** Lena can send invitations through the account site and the Tessera instance. The chat has not established which destination she means.
+**When** she asks her bot to invite marcus@tessera.dev.
+**Then** the bot asks whether she means the organization that owns your instances and billing or the Tessera instance. It changes nothing before she answers.
+
+**Evidence:** Required, not collected. Retain both usable connections, the question, the all-client trace and independent evidence of no invitation, mail, membership or grant changes on either server before the answer. Illustration: `ask-which-organization`.
 
 ## Person-facing template variants
 

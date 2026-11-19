@@ -10,7 +10,7 @@ const catalog = parseEvalCatalog(contracts, results);
 const scenarioIds = [
   "INV-01", "INV-02", "INV-03", "INV-04", "INV-05", "INV-13", "INV-16",
   "INV-19", "INV-23", "INV-24", "INV-29", "INV-30", "INV-33", "INV-34",
-  "INV-35", "INV-36", "INV-37", "INV-38", "INV-39", "INV-40",
+  "INV-35", "INV-36", "INV-37", "INV-38", "INV-39", "INV-40", "INV-41",
 ];
 const mechanism = /\bprovider\b|\btarget\b|\brole conflict\b|\bpending row\b|\btoken\b|\binvite_teammate\b|\b(?:400|401|403|404|409|502)\b|other permitted role|selected role/i;
 const connection = /\b(?:account|instance) connection\b/i;
@@ -29,6 +29,9 @@ test("invite evaluations keep their stable bot-only IDs and remain unrun", () =>
     }
     assert.equal(flow.steps.filter(step => step.evals?.includes(scenario.id)).length, 1, scenario.id);
   }
+  const paired = catalog.find(scenario => scenario.id === "INV-41");
+  assert.match(paired.then, /the organization that owns your instances and billing or the Tessera instance/);
+  assert.match(paired.evidence, /no invitation, mail, membership or grant changes on either server/);
   assert.equal(flow.observed, undefined);
 });
 

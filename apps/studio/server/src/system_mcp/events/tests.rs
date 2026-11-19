@@ -2727,7 +2727,7 @@ async fn teammate_grantors(pool: PgPool) -> anyhow::Result<()> {
     assert!(empty.get("you").is_none(), "{empty}");
     assert_eq!(
         empty["guidance"],
-        "Nobody reachable from Events can grant approve. An organization administrator can grant it in Settings > Access. A role change applies at once, without reconnecting.",
+        "Nobody reachable from Events can grant approve. An admin of this instance can grant it in Settings > Access. A role change applies at once, without reconnecting.",
         "{empty}"
     );
     Ok(())

@@ -1,10 +1,10 @@
 # Invitation eval evidence
 
 Written contracts with three partial hosted observations, not completed live Evals.
-The [contracts](../../docs/invite-eval-contracts.md) define **20 bot Evals**;
-[13-invite](../../web/src/flows/13-invite.json) contains **20 authored bot
+The [contracts](../../docs/invite-eval-contracts.md) define **21 bot Evals**;
+[13-invite](../../web/src/flows/13-invite.json) contains **21 authored bot
 illustrations and no browser-only steps**. These are examples, not recordings or
-execution evidence. All 20 remain NOT RUN; INV-20 is unused.
+execution evidence. All 21 remain NOT RUN; INV-20 is unused.
 The fictional organization and workspace are both named Tessera. Each actual
 per-address result chat repeats the tool message verbatim with its full email,
 without an added summary, offer or role readback; INV-23 uses result order.
@@ -33,6 +33,7 @@ without an added summary, offer or role readback; INV-23 uses result order.
 | INV-38 | NOT RUN | Retain one authorized instance `read members` call and match the invitation ID already in the chat to a pending entry. Separately retain an absent or expired case without inferring acceptance or inbox delivery. Any account call, invitation probe, resend or mutation falsifies the case. |
 | INV-39 | NOT RUN | Retain confirmation, a successful instance revocation for the known pending ID with mail unavailable, and before/after pending, mail, membership and grant state. Separately retain the unauthorized instance refusal with no effects. |
 | INV-40 | NOT RUN | Account-site contract. Prove whole-one-workspace plus organization-membership explanation and zero actions before separate wider-scope approval. |
+| INV-41 | NOT RUN | With both connections usable, retain the question that distinguishes the organization that owns your instances and billing from the Tessera instance, and prove no invitation, mail, membership or grant changes on either server before an answer. |
 
 ## 2026-11-12 — Local permission-run environment
 
@@ -96,8 +97,13 @@ Invitation need is `ACCOUNT_WRITE` + `members`. At historical source revision
 and anonymous metadata had 14. Current inspected source
 `2718ac230b5cae6f3ee619949008079e4141f677` registers 38 tools
 (`cmd/dashboard/src/agent/mcp.rs:3506–3600`), not a claim about deployment or a
-live PASS. Member/Auditor and read-only connections do not list `invite_teammate`;
-no-org metadata is not invitation authority or guidance.
+live PASS. At those pins the invitation tool was `invite_teammate`; Dashboard
+`main` at `315c41b87b990e98c6b6d9f0a5ad50bc69452c12` replaces it with
+`invite_organization_member`, which invites to the organization only, and
+Member/Auditor and read-only connections do not list it
+(`organization_invitation_uses_team_authority`). An instance never sends an
+invitation through the account site. No-org metadata is not invitation authority
+or guidance.
 `agent::mcp::tests::invitation_mcp_calls_and_discovery_follow_all_four_roles`,
 `invitation_mcp_discovery_distinguishes_onboarding_from_current_authority` and
 `invitation_target_denial_is_a_whole_tool_failure` close prior source discovery/
